@@ -41,3 +41,9 @@ npm run tauri:build
 - 手动改版本：`npm run version:set -- 0.1.42 42`
 
 macOS 构建使用 ad-hoc 签名；Windows 未配置代码签名证书。首次运行时系统可能显示安全提示，请确认文件来自本仓库的 Release 后再允许打开。
+
+## Third-party assets
+
+The PinRoute icon is adapted from “Swan breeze” by Lorc
+(https://game-icons.net/1x1/lorc/swan-breeze.html), licensed under CC BY 3.0.
+See `THIRD_PARTY_NOTICES.md` for details.

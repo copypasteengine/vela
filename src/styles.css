@@ -174,8 +174,8 @@ button:disabled {
   width: 25px;
   height: 25px;
   flex: 0 0 auto;
-  color: var(--acid);
-  filter: drop-shadow(0 0 9px rgba(201, 245, 109, 0.16));
+  color: #e9c272;
+  filter: drop-shadow(0 0 9px rgba(233, 194, 114, 0.18));
 }
 
 .brand-word {

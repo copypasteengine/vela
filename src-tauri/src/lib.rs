@@ -2,6 +2,8 @@ mod app;
 mod commands;
 mod config;
 mod core;
+#[cfg(target_os = "macos")]
+mod dock_icon;
 mod geo;
 mod helper;
 mod launch;
@@ -37,6 +39,8 @@ pub fn run() {
             let inner = state.inner.clone();
             inner.start_direct_exit_monitor();
             app.manage(state);
+            #[cfg(target_os = "macos")]
+            crate::dock_icon::apply();
             crate::tray::setup(app.handle())?;
             if hide_on_start {
                 crate::tray::hide_main_window(app.handle());

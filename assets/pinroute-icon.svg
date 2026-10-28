@@ -1,40 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- Adapted from "Swan breeze" by Lorc, CC BY 3.0. See THIRD_PARTY_NOTICES.md. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="128" y1="72" x2="896" y2="952" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#172019"/>
-      <stop offset="0.52" stop-color="#0d130f"/>
-      <stop offset="1" stop-color="#070a08"/>
+    <clipPath id="tile"><rect x="52" y="52" width="920" height="920" rx="224"/></clipPath>
+    <linearGradient id="bg" x1="150" y1="80" x2="880" y2="950" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1C2B42"/><stop offset=".55" stop-color="#0E1928"/><stop offset="1" stop-color="#07101B"/>
     </linearGradient>
-    <linearGradient id="pin" x1="380" y1="196" x2="650" y2="842" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#f5faee"/>
-      <stop offset="0.52" stop-color="#d9efb4"/>
-      <stop offset="1" stop-color="#c9f56d"/>
+    <linearGradient id="gold" x1="260" y1="220" x2="760" y2="820" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF0BF"/><stop offset=".35" stop-color="#E9C272"/><stop offset=".72" stop-color="#C7953E"/><stop offset="1" stop-color="#F0D795"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(512 396) rotate(90) scale(440)" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#c9f56d" stop-opacity="0.18"/>
-      <stop offset="1" stop-color="#c9f56d" stop-opacity="0"/>
-    </radialGradient>
-    <filter id="shadow" x="180" y="128" width="664" height="780" filterUnits="userSpaceOnUse">
-      <feDropShadow dx="0" dy="28" stdDeviation="30" flood-color="#000000" flood-opacity="0.36"/>
+    <linearGradient id="arc" x1="220" y1="730" x2="820" y2="280" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E9C272" stop-opacity="0"/><stop offset=".45" stop-color="#E9C272" stop-opacity=".55"/><stop offset="1" stop-color="#E9C272" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="24" stdDeviation="26" flood-color="#000" flood-opacity=".45"/>
     </filter>
-    <mask id="exit-arrow">
-      <rect width="1024" height="1024" fill="white"/>
-      <path d="M382 422H612M524 334L612 422L524 510" fill="none" stroke="black" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
-    </mask>
   </defs>
-
-  <rect x="44" y="44" width="936" height="936" rx="232" fill="url(#bg)"/>
-  <rect x="45.5" y="45.5" width="933" height="933" rx="230.5" fill="none" stroke="#ffffff" stroke-opacity="0.1" stroke-width="3"/>
-  <circle cx="512" cy="396" r="440" fill="url(#glow)"/>
-
-  <circle cx="512" cy="430" r="302" fill="none" stroke="#c9f56d" stroke-opacity="0.055" stroke-width="2"/>
-  <circle cx="512" cy="430" r="230" fill="none" stroke="#c9f56d" stroke-opacity="0.042" stroke-width="2"/>
-
-  <path d="M174 824C286 750 362 792 430 710C494 632 494 532 574 474C652 418 708 382 850 292" fill="none" stroke="#c9f56d" stroke-opacity="0.075" stroke-width="15" stroke-linecap="round"/>
-  <circle cx="174" cy="824" r="12" fill="#c9f56d" fill-opacity="0.2"/>
-  <circle cx="850" cy="292" r="12" fill="#c9f56d" fill-opacity="0.2"/>
-
-  <g filter="url(#shadow)">
-    <path d="M512 848C512 848 292 624 292 424C292 292 388 196 512 196C636 196 732 292 732 424C732 624 512 848 512 848Z" fill="url(#pin)" mask="url(#exit-arrow)"/>
+  <g clip-path="url(#tile)">
+    <rect x="52" y="52" width="920" height="920" fill="url(#bg)"/>
+    <circle cx="512" cy="512" r="354" fill="none" stroke="#D7AF61" stroke-opacity=".22" stroke-width="3"/>
+    <circle cx="512" cy="512" r="300" fill="none" stroke="#D7AF61" stroke-opacity=".14" stroke-width="2"/>
+    <path d="M182 715A400 400 0 0 1 824 330" fill="none" stroke="url(#arc)" stroke-width="7" stroke-linecap="round"/>
+    <path d="M842 714A400 400 0 0 0 206 356" fill="none" stroke="url(#arc)" stroke-width="4" stroke-linecap="round" opacity=".65"/>
+    <g transform="translate(150 128) scale(1.42)" filter="url(#shadow)">
+      <path fill="url(#gold)" d="M117.848 64.37c-4.216-.027-8.49.18-12.8.634c-55.17 5.8-95.806 49.862-90.71 98.35c.106 1.01.203 2.193.334 3.183c.927-1.65 1.642-3.144 2.717-4.79c25.247-38.602 83.043-59.15 129.063-45.745c46.02 13.403 62.854 55.91 37.608 94.516c-2.82 4.32-6.102 8.118-9.68 11.962c26.987-18.47 43.175-48.472 39.847-80.138c-4.7-44.703-46.632-77.64-96.38-77.97zm375.004 33.525c-42.71 89.996-101.97 173.25-167.03 230.687c-44.41 39.21-113.416 70.452-164.107 39.715c-30.767-18.66-42.313-70.813-15.77-116.22c-53.058 22.698-93.682 100.59-64.242 161.773c45.65 94.867 165.072 93.635 286.17 42.048c55.41-23.603 89.392-40.718 124.98-65.41v-33.066c-61.925 43.79-116.094 73.34-196.953 96.22c78.083-36.174 130.285-70.63 196.952-124.476V274.81c-67.75 72.44-145.933 116.294-223.89 154.854c80.25-47.795 155.855-110.53 223.89-186.113v-44.224c-42.886 57.34-97.62 102.83-150.82 149.85c54.818-60.357 107.696-122.268 150.82-191.983z"/>
+    </g>
+    <circle cx="783" cy="279" r="13" fill="#F4D58F"/>
+    <rect x="54" y="54" width="916" height="916" rx="222" fill="none" stroke="#E9C272" stroke-opacity=".22" stroke-width="4"/>
   </g>
 </svg>

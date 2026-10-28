@@ -40,7 +40,7 @@
     ],
     "resources": {
       "resources/bin/*": "bin/",
-      "icons/icon.icns": "PinRoute.icns"
+      "icons/icon.icns": "PinRouteNightSwan.icns"
     },
     "icon": [
       "icons/32x32.png",
@@ -52,7 +52,7 @@
     "macOS": {
       "minimumSystemVersion": "12.0",
       "signingIdentity": "-",
-      "bundleVersion": "3"
+      "bundleVersion": "4"
     },
     "windows": {
       "wix": null,
