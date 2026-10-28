@@ -1,0 +1,71 @@
+use serde::{Deserialize, Serialize};
+
+pub const HELPER_LABEL: &str = "app.pinroute.helper";
+pub const HELPER_ADDRESS: &str = "127.0.0.1:47831";
+pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HelperRequest {
+    pub token: String,
+    #[serde(flatten)]
+    pub command: HelperCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum HelperCommand {
+    Ping,
+    Start { config: String },
+    Stop,
+    Status,
+    Heartbeat,
+    Logs { tail: Option<usize> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HelperResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<HelperStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logs: Option<Vec<String>>,
+    pub version: String,
+}
+
+impl HelperResponse {
+    pub fn ok(status: Option<HelperStatus>) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            status,
+            logs: None,
+            version: HELPER_VERSION.to_string(),
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(message.into()),
+            status: None,
+            logs: None,
+            version: HELPER_VERSION.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HelperStatus {
+    pub running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uptime_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub version: String,
+}

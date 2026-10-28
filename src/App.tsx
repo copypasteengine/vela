@@ -1,0 +1,564 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, Power, ShieldCheck, X } from "lucide-react";
+import { api } from "./api";
+import type {
+  ActionResult,
+  ConnectionMode,
+  ManualNodeInput,
+  RouteMode,
+  RuleInput,
+  Snapshot,
+  SubscriptionInput,
+} from "./types";
+import CommandBar, { type Page } from "./components/CommandBar";
+import BrandMark from "./components/BrandMark";
+import ConnectionsPage from "./components/ConnectionsPage";
+import Overview from "./components/Overview";
+import NodesPage from "./components/NodesPage";
+import RulesPage from "./components/RulesPage";
+import SubscriptionsPage from "./components/SubscriptionsPage";
+import SettingsPage from "./components/SettingsPage";
+import { Modal, Spinner, Toast } from "./components/ui";
+import { cx } from "./utils";
+
+type ToastState = {
+  id: number;
+  message: string;
+  tone: "success" | "error" | "neutral";
+};
+
+type AsyncActionResult = Promise<ActionResult>;
+type AsyncVoidResult = Promise<void>;
+
+export default function App() {
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [page, setPage] = useState<Page>("overview");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [startupError, setStartupError] = useState<string | null>(null);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [permissionPrompt, setPermissionPrompt] = useState(false);
+  const pageScrollRef = useRef<HTMLDivElement>(null);
+  const scanWasRunning = useRef(false);
+
+  useEffect(() => {
+    pageScrollRef.current?.scrollTo({ top: 0 });
+  }, [page]);
+
+  const showToast = useCallback(
+    (message: string, tone: "success" | "error" | "neutral" = "success") => {
+      setToast({ id: Date.now() + Math.random(), message, tone });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const running = snapshot?.scan.running ?? false;
+    if (scanWasRunning.current && !running) {
+      const message = snapshot?.scan.message || "节点检测已结束";
+      const tone = message.includes("取消")
+        ? "neutral"
+        : message.includes("检测失败")
+          ? "error"
+        : message.includes("检测完成") && message.includes("失败 0 个")
+          ? "success"
+          : "neutral";
+      showToast(message, tone);
+    }
+    scanWasRunning.current = running;
+  }, [snapshot?.scan.message, snapshot?.scan.running, showToast]);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await api.snapshot();
+      setSnapshot(next);
+      setStartupError(null);
+      return next;
+    } catch (error) {
+      setStartupError(humanError(error));
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const tick = async () => {
+      try {
+        const next = await api.snapshot();
+        if (active) {
+          setSnapshot(next);
+          setStartupError(null);
+        }
+      } catch (error) {
+        if (active) setStartupError(humanError(error));
+      }
+      if (active) window.setTimeout(tick, 1800);
+    };
+    tick();
+    void api
+      .checkHelper()
+      .then((result) => {
+        if (active) setSnapshot(result.snapshot);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const runAction = useCallback(
+    async (
+      label: string,
+      action: () => AsyncActionResult,
+      options?: { silent?: boolean; onError?: boolean },
+    ): Promise<boolean> => {
+      setBusy(label);
+      try {
+        const result = await action();
+        setSnapshot(result.snapshot);
+        if (result.message && !options?.silent) showToast(result.message, "success");
+        return true;
+      } catch (error) {
+        const message = humanError(error);
+        showToast(message, "error");
+        await refresh();
+        return false;
+      } finally {
+        setBusy(null);
+      }
+    },
+    [refresh, showToast],
+  );
+
+  const connect = useCallback(async () => {
+    if (!snapshot) return;
+    const result = await runAction("connect", api.connect);
+    if (result) {
+      await refresh();
+    }
+  }, [refresh, runAction, snapshot]);
+
+  const requestConnect = useCallback(() => {
+    if (!snapshot) return;
+    if (snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled) {
+      setPermissionPrompt(true);
+      return;
+    }
+    void connect();
+  }, [connect, snapshot]);
+
+  const disconnect = useCallback(async () => {
+    await runAction("disconnect", api.disconnect);
+    await refresh();
+  }, [refresh, runAction]);
+
+  const scan = useCallback(async (): Promise<boolean> => {
+    setBusy("scan");
+    try {
+      const next = await api.startScan();
+      setSnapshot(next);
+      if (next.scan.running) showToast("已开始检测节点真实出口", "neutral");
+      else if (next.scan.message) showToast(next.scan.message, "error");
+      return true;
+    } catch (error) {
+      showToast(humanError(error), "error");
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }, [showToast]);
+
+  const cancelScan = useCallback(async () => {
+    try {
+      await api.cancelScan();
+      showToast("正在停止检测…", "neutral");
+      await refresh();
+    } catch (error) {
+      showToast(humanError(error), "error");
+    }
+  }, [refresh, showToast]);
+
+  const setMode = useCallback(
+    async (mode: RouteMode) => {
+      if (!snapshot || snapshot.mode === mode) return;
+      if (snapshot.connection.connected) {
+        showToast("正在应用路由模式…", "neutral");
+      }
+      const ok = await runAction("mode", () => api.setRouteMode(mode), { silent: true });
+      if (ok) {
+        showToast(
+          mode === "global"
+            ? "已切换为全局代理"
+            : mode === "ruleDirect"
+              ? "已切换为规则直连，未命中规则将直接使用本地网络"
+              : "已切换为规则 + 默认，未命中规则将使用默认出口",
+          "success",
+        );
+      }
+    },
+    [runAction, showToast, snapshot],
+  );
+
+  const setConnectionMode = useCallback(
+    async (mode: ConnectionMode) => {
+      if (!snapshot || snapshot.connectionMode === mode) return;
+      await runAction("connection-mode", () => api.setConnectionMode(mode));
+    },
+    [runAction, snapshot],
+  );
+
+  const setAllowLan = useCallback(
+    async (allow: boolean) => runAction("lan", () => api.setAllowLan(allow)),
+    [runAction],
+  );
+  const setDnsEnhanced = useCallback(
+    async (enabled: boolean) =>
+      runAction("dns", () => api.setDnsEnhanced(enabled)),
+    [runAction],
+  );
+  const setIpv6Enabled = useCallback(
+    async (enabled: boolean) =>
+      runAction("ipv6", () => api.setIpv6Enabled(enabled)),
+    [runAction],
+  );
+
+  const refreshDirectExit = useCallback(async () => {
+    setBusy("direct-exit");
+    try {
+      const next = await api.refreshDirectExit();
+      setSnapshot(next);
+      showToast("直连出口已刷新", "success");
+    } catch (error) {
+      showToast(humanError(error), "error");
+    } finally {
+      setBusy(null);
+    }
+  }, [showToast]);
+
+  const selectNode = useCallback(
+    async (nodeId: string) => {
+      await runAction(`select:${nodeId}`, () => api.selectNode(nodeId));
+    },
+    [runAction],
+  );
+
+  const selectRegion = useCallback(
+    async (code: string) => {
+      await runAction(`region:${code}`, () => api.selectRegion(code));
+    },
+    [runAction],
+  );
+
+  const addSubscription = useCallback(
+    async (input: SubscriptionInput) =>
+      runAction("subscription", () => api.addSubscription(input)),
+    [runAction],
+  );
+  const refreshSubscription = useCallback(
+    async (id: string) => runAction(`refresh:${id}`, () => api.refreshSubscription(id)),
+    [runAction],
+  );
+  const deleteSubscription = useCallback(
+    async (id: string) => runAction("delete", () => api.deleteSubscription(id)),
+    [runAction],
+  );
+  const setSubscriptionRuleImport = useCallback(
+    async (id: string, enabled: boolean) =>
+      runAction(`subscription-rules:${id}`, () =>
+        api.setSubscriptionRuleImport(id, enabled),
+      ),
+    [runAction],
+  );
+  const addManualNode = useCallback(
+    async (input: ManualNodeInput) => runAction("manual", () => api.addManualNode(input)),
+    [runAction],
+  );
+  const addManualLinks = useCallback(
+    async (links: string, name?: string) =>
+      runAction("manual", () => api.addManualLinks(links, name)),
+    [runAction],
+  );
+  const deleteManualNode = useCallback(
+    async (id: string) => runAction("delete", () => api.deleteManualNode(id)),
+    [runAction],
+  );
+  const saveRule = useCallback(
+    async (ruleId: string | null, input: RuleInput) =>
+      runAction("rule", () => api.saveRule(ruleId, input)),
+    [runAction],
+  );
+  const deleteRule = useCallback(
+    async (ruleId: string) => runAction("rule", () => api.deleteRule(ruleId)),
+    [runAction],
+  );
+  const reorderRule = useCallback(
+    async (ruleId: string, direction: number) =>
+      runAction("rule", () => api.reorderRule(ruleId, direction), { silent: true }),
+    [runAction],
+  );
+  const installHelper = useCallback(async () => {
+    showToast("等待系统管理员授权…", "neutral");
+    return runAction("helper", api.installHelper);
+  }, [runAction, showToast]);
+  const uninstallHelper = useCallback(
+    async () => runAction("helper", api.uninstallHelper),
+    [runAction],
+  );
+  const checkHelper = useCallback(async () => {
+    setBusy("helper-check");
+    try {
+      const result = await api.checkHelper();
+      setSnapshot(result.snapshot);
+      showToast(
+        result.snapshot.connection.helperInstalled ? "TUN 助手运行正常" : "未安装 TUN 助手",
+        result.snapshot.connection.helperInstalled ? "success" : "neutral",
+      );
+      return true;
+    } catch (error) {
+      showToast(humanError(error), "error");
+      await refresh();
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }, [refresh, showToast]);
+  const loadLogs = useCallback(async () => {
+    try {
+      return await api.helperLogs();
+    } catch (error) {
+      showToast(humanError(error), "error");
+      return null;
+    }
+  }, [showToast]);
+
+  if (!snapshot) {
+    return (
+      <div className="splash">
+        <div className="splash-orbit" aria-hidden="true"><span /></div>
+        <span className="splash-code">PR / 01</span>
+        <h1>PinRoute</h1>
+        <p>正在读取本地路由配置</p>
+        <span className="splash-loader" />
+        {startupError && <div className="splash-error">{startupError}</div>}
+      </div>
+    );
+  }
+
+  const connectionError =
+    snapshot.connection.error && snapshot.connection.error !== dismissedError
+      ? snapshot.connection.error
+      : null;
+
+  return (
+    <div className="app-shell">
+      <header className="app-topbar" data-tauri-drag-region>
+        <div className="brand-lockup" data-tauri-drag-region>
+          <BrandMark className="brand-mark" />
+          <span className="brand-word">PinRoute</span>
+          <span className="brand-subtitle">个人出口调度</span>
+        </div>
+        <div className="topbar-readouts">
+          <span className={cx("topbar-chip", snapshot.coreAvailable && "ready")}>
+            <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
+          </span>
+          <span className={cx("topbar-chip", snapshot.connection.helperInstalled && "ready")}>
+            <i /> {snapshot.connection.helperInstalled ? "TUN 助手就绪" : "未安装 TUN 助手"}
+          </span>
+          {snapshot.connection.connected && snapshot.allowLan && snapshot.lanEndpoint && (
+            <span className="topbar-chip ready" title={snapshot.lanEndpoint}>
+              <i /> 局域网共享
+            </span>
+          )}
+          <span className="topbar-version">v{snapshot.version}</span>
+        </div>
+      </header>
+
+      <main className="app-main">
+        {(connectionError || startupError) && (
+          <div className="app-banner error">
+            <AlertTriangle size={16} />
+            <span>{connectionError || startupError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (connectionError) setDismissedError(connectionError);
+                else setStartupError(null);
+              }}
+              aria-label="关闭错误提示"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+        {snapshot.connection.warning && (
+          <div className="app-banner warning">
+            <AlertTriangle size={16} />
+            <span>{snapshot.connection.warning}</span>
+          </div>
+        )}
+        <div className="page-scroll" ref={pageScrollRef}>
+          <div key={page} className="page-transition">
+            {page === "overview" && (
+              <Overview
+                snapshot={snapshot}
+                busy={busy}
+                onNavigate={setPage}
+                onScan={scan}
+                onCancelScan={cancelScan}
+                onSetMode={setMode}
+                onSelectRegion={selectRegion}
+                onSetConnectionMode={setConnectionMode}
+                onRefreshDirectExit={refreshDirectExit}
+                onToast={showToast}
+              />
+            )}
+            {page === "nodes" && (
+              <NodesPage
+                snapshot={snapshot}
+                busy={busy}
+                onSelect={selectNode}
+                onSelectRegion={selectRegion}
+                onScan={scan}
+                onCancelScan={cancelScan}
+                onNavigateSubscriptions={() => setPage("subscriptions")}
+              />
+            )}
+            {page === "connections" && <ConnectionsPage snapshot={snapshot} />}
+            {page === "rules" && (
+              <RulesPage
+                snapshot={snapshot}
+                busy={busy}
+                onSetMode={setMode}
+                onSaveRule={saveRule}
+                onDeleteRule={deleteRule}
+                onReorderRule={reorderRule}
+                onNavigateNodes={() => setPage("nodes")}
+              />
+            )}
+            {page === "subscriptions" && (
+              <SubscriptionsPage
+                snapshot={snapshot}
+                busy={busy}
+                onAddSubscription={addSubscription}
+                onRefreshSubscription={refreshSubscription}
+                onDeleteSubscription={deleteSubscription}
+                onSetSubscriptionRuleImport={setSubscriptionRuleImport}
+                onAddManualNode={addManualNode}
+                onAddManualLinks={addManualLinks}
+                onDeleteManualNode={deleteManualNode}
+              />
+            )}
+            {page === "settings" && (
+              <SettingsPage
+                snapshot={snapshot}
+                busy={busy}
+                onInstallHelper={installHelper}
+                onUninstallHelper={uninstallHelper}
+                onLoadLogs={loadLogs}
+                onCheckHelper={checkHelper}
+                onSetAllowLan={setAllowLan}
+                onSetDnsEnhanced={setDnsEnhanced}
+                onSetIpv6Enabled={setIpv6Enabled}
+                onToast={showToast}
+              />
+            )}
+          </div>
+        </div>
+      </main>
+
+      <CommandBar
+        snapshot={snapshot}
+        page={page}
+        busyAction={busy}
+        onNavigate={setPage}
+        onConnect={requestConnect}
+        onDisconnect={disconnect}
+      />
+
+      {toast && (
+        <Toast
+          key={toast.id}
+          message={toast.message}
+          tone={toast.tone}
+          onClose={() => setToast(null)}
+        />
+      )}
+
+      {permissionPrompt && (
+        <Modal
+          title="需要安装 TUN 助手"
+          description="只有 TUN 模式需要管理员权限创建虚拟网卡。PinRoute 会安装一个只用于启动和停止 Mihomo 的本地助手。"
+          onClose={() => setPermissionPrompt(false)}
+          footer={
+            <>
+              <button
+                className="button ghost"
+                type="button"
+                onClick={() => setPermissionPrompt(false)}
+              >
+                取消
+              </button>
+              <button
+                className="button primary"
+                type="button"
+                onClick={() => {
+                  setPermissionPrompt(false);
+                  void connect();
+                }}
+              >
+                <ShieldCheck size={16} />
+                继续并授权
+              </button>
+            </>
+          }
+        >
+          <div className="permission-body">
+            <div className="permission-row">
+              <Power size={17} />
+              <div>
+                <strong>只安装一次</strong>
+                <span>系统会弹出一次管理员授权，后续切换节点不会重复询问。</span>
+              </div>
+            </div>
+            <div className="permission-row">
+              <ShieldCheck size={17} />
+              <div>
+                <strong>权限边界固定</strong>
+                <span>助手不接受任意命令，只能操作内置的 Mihomo 内核。</span>
+              </div>
+            </div>
+            <div className="permission-note">
+              如果系统要求输入密码，请输入当前 Mac 或 Windows 管理员账户密码。
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {busy === "connect" && (
+        <div className="connect-overlay" aria-live="polite">
+          <div className="connect-overlay-card">
+            <Spinner size={20} />
+            <div>
+              <strong>
+                {snapshot.connectionMode === "tun" ? "正在建立 TUN 连接" : "正在建立系统代理连接"}
+              </strong>
+              <span>
+                {snapshot.connectionMode === "tun"
+                  ? snapshot.connection.helperInstalled
+                    ? "正在启动内核并核验真实出口…"
+                    : "等待系统授权并安装助手…"
+                  : "正在启动内核、设置系统代理并核验真实出口…"}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function humanError(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  return String(error);
+}

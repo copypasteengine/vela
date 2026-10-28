@@ -1,0 +1,360 @@
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Command;
+
+const BACKUP_FILE: &str = "system-proxy-backup.json";
+const PROXY_HOST: &str = "127.0.0.1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxyBackup {
+    version: u32,
+    applied_port: u16,
+    services: Vec<ServiceBackup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceBackup {
+    name: String,
+    web: ProxySetting,
+    secure_web: ProxySetting,
+    socks: ProxySetting,
+    auto: AutoProxySetting,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProxySetting {
+    enabled: bool,
+    server: String,
+    port: u16,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutoProxySetting {
+    enabled: bool,
+    url: String,
+}
+
+pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
+    #[cfg(target_os = "macos")]
+    {
+        let backup_path = data_dir.join(BACKUP_FILE);
+        if backup_path.exists() {
+            restore(data_dir)?;
+        }
+        let services = network_services()?;
+        if services.is_empty() {
+            bail!("没有找到可配置的 macOS 网络服务");
+        }
+        let backup = ProxyBackup {
+            version: 1,
+            applied_port: port,
+            services: services
+                .iter()
+                .map(|service| capture_service(service))
+                .collect::<Result<Vec<_>>>()?,
+        };
+        write_backup(data_dir, &backup)?;
+        if let Err(error) = enable_services(&services, port).and_then(|_| verify_enabled(&backup, port)) {
+            let restore_result = restore_backup(&backup);
+            if restore_result.is_ok() {
+                let _ = std::fs::remove_file(&backup_path);
+            }
+            return Err(match restore_result {
+                Ok(()) => error,
+                Err(restore_error) => anyhow!("{error}；恢复原代理设置失败：{restore_error}"),
+            });
+        }
+        Ok(services.len())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (port, data_dir);
+        bail!("当前平台暂不支持系统代理接管，请改用 TUN 模式")
+    }
+}
+
+pub fn restore(data_dir: &Path) -> Result<usize> {
+    #[cfg(target_os = "macos")]
+    {
+        let path = data_dir.join(BACKUP_FILE);
+        if !path.exists() {
+            return Ok(0);
+        }
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("读取系统代理备份失败：{}", path.display()))?;
+        let backup: ProxyBackup = serde_json::from_slice(&bytes).context("解析系统代理备份失败")?;
+        restore_backup(&backup)?;
+        verify_no_pinroute_proxy(&backup)?;
+        std::fs::remove_file(&path).with_context(|| format!("删除系统代理备份失败：{}", path.display()))?;
+        Ok(backup.services.len())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = data_dir;
+        Ok(0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_backup(data_dir: &Path, backup: &ProxyBackup) -> Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(BACKUP_FILE);
+    let temp = data_dir.join(format!("{BACKUP_FILE}.{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::write(&temp, serde_json::to_vec_pretty(backup)?)?;
+    crate::storage::restrict_file(&temp)?;
+    std::fs::rename(temp, path)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn network_services() -> Result<Vec<String>> {
+    let output = networksetup(&["-listnetworkserviceorder"])?;
+    Ok(parse_network_services(&output))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_network_services(output: &str) -> Vec<String> {
+    let mut services = Vec::new();
+    let mut pending = None;
+    for line in output.lines().map(str::trim) {
+        if line.starts_with("(Hardware Port:") {
+            let hardware_port = line
+                .split_once("Hardware Port: ")
+                .and_then(|(_, value)| value.split(',').next())
+                .unwrap_or_default();
+            let device = line
+                .split_once("Device: ")
+                .and_then(|(_, value)| value.strip_suffix(')'))
+                .unwrap_or_default()
+                .trim();
+            if !device.is_empty() && !hardware_port.starts_with("com.") {
+                if let Some(service) = pending.take() {
+                    services.push(service);
+                }
+            } else {
+                pending = None;
+            }
+        } else if let Some(rest) = line.strip_prefix('(') {
+            if let Some((index, name)) = rest.split_once(") ") {
+                if !index.contains('*') {
+                    pending = Some(name.trim().to_string());
+                } else {
+                    pending = None;
+                }
+            }
+        }
+    }
+    services
+}
+
+#[cfg(target_os = "macos")]
+fn capture_service(service: &str) -> Result<ServiceBackup> {
+    Ok(ServiceBackup {
+        name: service.to_string(),
+        web: get_proxy(service, "-getwebproxy")?,
+        secure_web: get_proxy(service, "-getsecurewebproxy")?,
+        socks: get_proxy(service, "-getsocksfirewallproxy")?,
+        auto: get_auto_proxy(service)?,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn get_proxy(service: &str, command: &str) -> Result<ProxySetting> {
+    let output = networksetup(&[command, service])?;
+    Ok(parse_proxy_setting(&output))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_proxy_setting(output: &str) -> ProxySetting {
+    let mut setting = ProxySetting::default();
+    for line in output.lines() {
+        if let Some(value) = line.strip_prefix("Enabled:") {
+            setting.enabled = value.trim().eq_ignore_ascii_case("yes");
+        } else if let Some(value) = line.strip_prefix("Server:") {
+            setting.server = value.trim().to_string();
+        } else if let Some(value) = line.strip_prefix("Port:") {
+            setting.port = value.trim().parse().unwrap_or(0);
+        }
+    }
+    setting
+}
+
+#[cfg(target_os = "macos")]
+fn get_auto_proxy(service: &str) -> Result<AutoProxySetting> {
+    let output = networksetup(&["-getautoproxyurl", service])?;
+    Ok(parse_auto_proxy(&output))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_auto_proxy(output: &str) -> AutoProxySetting {
+    let mut setting = AutoProxySetting {
+        enabled: output
+            .lines()
+            .find_map(|line| line.strip_prefix("Enabled:"))
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("yes")),
+        url: String::new(),
+    };
+    if let Some(url) = output
+        .lines()
+        .find_map(|line| line.strip_prefix("URL:"))
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "(null)")
+    {
+        setting.url = url.to_string();
+    }
+    setting
+}
+
+#[cfg(target_os = "macos")]
+fn enable_services(services: &[String], port: u16) -> Result<()> {
+    let port = port.to_string();
+    for service in services {
+        networksetup(&["-setwebproxy", service, PROXY_HOST, &port])?;
+        networksetup(&["-setwebproxystate", service, "on"])?;
+        networksetup(&["-setsecurewebproxy", service, PROXY_HOST, &port])?;
+        networksetup(&["-setsecurewebproxystate", service, "on"])?;
+        networksetup(&["-setsocksfirewallproxy", service, PROXY_HOST, &port])?;
+        networksetup(&["-setsocksfirewallproxystate", service, "on"])?;
+        networksetup(&["-setautoproxystate", service, "off"])?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn verify_enabled(backup: &ProxyBackup, port: u16) -> Result<()> {
+    for service in &backup.services {
+        for (command, label) in [
+            ("-getwebproxy", "HTTP"),
+            ("-getsecurewebproxy", "HTTPS"),
+            ("-getsocksfirewallproxy", "SOCKS"),
+        ] {
+            let current = get_proxy(&service.name, command)?;
+            if !current.enabled || current.server != PROXY_HOST || current.port != port {
+                bail!("{} 的 {} 代理没有正确启用", service.name, label);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn restore_backup(backup: &ProxyBackup) -> Result<()> {
+    let mut errors = Vec::new();
+    for service in &backup.services {
+        if let Err(error) = restore_service(service) {
+            errors.push(error.to_string());
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", errors.join("；"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn restore_service(service: &ServiceBackup) -> Result<()> {
+    restore_proxy(&service.name, &service.web, "-setwebproxy", "-setwebproxystate")?;
+    restore_proxy(
+        &service.name,
+        &service.secure_web,
+        "-setsecurewebproxy",
+        "-setsecurewebproxystate",
+    )?;
+    restore_proxy(
+        &service.name,
+        &service.socks,
+        "-setsocksfirewallproxy",
+        "-setsocksfirewallproxystate",
+    )?;
+    if !service.auto.url.is_empty() {
+        networksetup(&["-setautoproxyurl", &service.name, &service.auto.url])?;
+    }
+    networksetup(&[
+        "-setautoproxystate",
+        &service.name,
+        if service.auto.enabled { "on" } else { "off" },
+    ])?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn restore_proxy(service: &str, setting: &ProxySetting, set: &str, state: &str) -> Result<()> {
+    let port = setting.port.to_string();
+    networksetup(&[set, service, &setting.server, &port])?;
+    networksetup(&[state, service, if setting.enabled { "on" } else { "off" }])?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn verify_no_pinroute_proxy(backup: &ProxyBackup) -> Result<()> {
+    for service in &backup.services {
+        for (command, label) in [
+            ("-getwebproxy", "HTTP"),
+            ("-getsecurewebproxy", "HTTPS"),
+            ("-getsocksfirewallproxy", "SOCKS"),
+        ] {
+            let current = get_proxy(&service.name, command)?;
+            if current.enabled
+                && current.server == PROXY_HOST
+                && current.port == backup.applied_port
+            {
+                bail!("{} 的 {} 代理仍指向 PinRoute", service.name, label);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn networksetup(args: &[&str]) -> Result<String> {
+    let output = Command::new("/usr/sbin/networksetup")
+        .args(args)
+        .output()
+        .context("无法执行 networksetup")?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        bail!(
+            "macOS 网络设置失败：{}",
+            if error.is_empty() { stdout } else { error }
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_enabled_proxy() {
+        let setting = parse_proxy_setting("Enabled: Yes\nServer: 127.0.0.1\nPort: 7890\n");
+        assert!(setting.enabled);
+        assert_eq!(setting.server, "127.0.0.1");
+        assert_eq!(setting.port, 7890);
+    }
+
+    #[test]
+    fn parses_hardware_services_only() {
+        let services = parse_network_services(
+            "An asterisk (*) denotes that a network service is disabled.\n\
+             (1) USB LAN\n(Hardware Port: USB LAN, Device: en5)\n\n\
+             (2) Shadowrocket\n(Hardware Port: com.example.proxy, Device: )\n\n\
+             (3) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n",
+        );
+        assert_eq!(services, vec!["USB LAN", "Wi-Fi"]);
+    }
+
+    #[test]
+    fn parses_auto_proxy() {
+        let setting = parse_auto_proxy("URL: http://example.com/proxy.pac\nEnabled: Yes\n");
+        assert!(setting.enabled);
+        assert_eq!(setting.url, "http://example.com/proxy.pac");
+    }
+}

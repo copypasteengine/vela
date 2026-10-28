@@ -1,0 +1,987 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
+  CornerDownRight,
+  Globe2,
+  ListFilter,
+  LockKeyhole,
+  Pencil,
+  Plus,
+  Search,
+  ShieldOff,
+  Trash2,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type {
+  MatchType,
+  RouteMode,
+  RouteRule,
+  RuleInput,
+  RuleListItem,
+  RulePage,
+  RuleSourceFilter,
+  Snapshot,
+  StrategyExitSnapshot,
+  StrategyExitView,
+  TargetKind,
+} from "../types";
+import {
+  countryName,
+  cx,
+  countryMark,
+  formatRelative,
+  matchTypeLabels,
+  selectedNode,
+  selectedRegion,
+  targetLabel,
+} from "../utils";
+import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
+
+const matchTypes: MatchType[] = [
+  "domainSuffix",
+  "domain",
+  "domainKeyword",
+  "domainRegex",
+  "ipCidr",
+  "ipCidr6",
+  "geoIp",
+];
+
+const placeholders: Record<MatchType, string> = {
+  domain: "example.com",
+  domainSuffix: "google.com",
+  domainKeyword: "openai",
+  domainRegex: "^(ads?|track)\\\\.",
+  ipCidr: "10.0.0.0/8",
+  ipCidr6: "2001:db8::/32",
+  geoIp: "JP",
+};
+
+const RULE_PAGE_SIZE = 50;
+
+type EnabledFilter = "all" | "enabled" | "disabled";
+
+export default function RulesPage({
+  snapshot,
+  busy,
+  onSetMode,
+  onSaveRule,
+  onDeleteRule,
+  onReorderRule,
+  onNavigateNodes,
+}: {
+  snapshot: Snapshot;
+  busy: string | null;
+  onSetMode: (mode: RouteMode) => void;
+  onSaveRule: (ruleId: string | null, input: RuleInput) => Promise<boolean>;
+  onDeleteRule: (ruleId: string) => Promise<boolean>;
+  onReorderRule: (ruleId: string, direction: number) => Promise<boolean>;
+  onNavigateNodes: () => void;
+}) {
+  const [editing, setEditing] = useState<RuleListItem | "new" | null>(null);
+  const [deleting, setDeleting] = useState<RuleListItem | null>(null);
+  const [rulePage, setRulePage] = useState<RulePage | null>(null);
+  const [query, setQuery] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<RuleSourceFilter>("all");
+  const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
+  const [matchTypeFilter, setMatchTypeFilter] = useState<"all" | MatchType>("all");
+  const [offset, setOffset] = useState(0);
+  const [loadingRules, setLoadingRules] = useState(false);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [strategyExits, setStrategyExits] = useState<StrategyExitSnapshot | null>(null);
+  const [strategyError, setStrategyError] = useState<string | null>(null);
+  const requestSequence = useRef(0);
+  const fixed = selectedNode(snapshot);
+  const region = selectedRegion(snapshot);
+  const ruleDirect = snapshot.mode === "ruleDirect";
+  const activeRules = snapshot.enabledRuleCount;
+  const visibleRules = rulePage?.items || [];
+  const strategyKey = [
+    snapshot.mode,
+    snapshot.selectedNodeId,
+    snapshot.selectedRegion,
+    ...visibleRules.map(
+      (rule) =>
+        `${rule.id}:${rule.enabled}:${rule.target.kind}:${rule.target.value || ""}`,
+    ),
+  ].join("|");
+  const activeFilterCount =
+    Number(Boolean(query.trim())) +
+    Number(sourceFilter !== "all") +
+    Number(enabledFilter !== "all") +
+    Number(matchTypeFilter !== "all");
+  const pageCount = Math.max(
+    1,
+    Math.ceil((rulePage?.filteredTotal || 0) / RULE_PAGE_SIZE),
+  );
+  const pageNumber = Math.floor(offset / RULE_PAGE_SIZE) + 1;
+  const runtimeByRule = useMemo(
+    () => new Map((strategyExits?.rules || []).map((item) => [item.ruleId, item])),
+    [strategyExits],
+  );
+
+  const fetchRules = useCallback(
+    async (nextOffset: number) => {
+      const sequence = ++requestSequence.current;
+      setLoadingRules(true);
+      try {
+        const next = await api.rules({
+          query,
+          source: sourceFilter,
+          enabled:
+            enabledFilter === "all" ? null : enabledFilter === "enabled",
+          matchType: matchTypeFilter === "all" ? null : matchTypeFilter,
+          offset: nextOffset,
+          limit: RULE_PAGE_SIZE,
+        });
+        if (sequence !== requestSequence.current) return null;
+        setRulePage(next);
+        if (next.offset !== nextOffset) setOffset(next.offset);
+        setRulesError(null);
+        return next;
+      } catch (error) {
+        if (sequence === requestSequence.current) {
+          setRulesError(errorText(error));
+        }
+        return null;
+      } finally {
+        if (sequence === requestSequence.current) setLoadingRules(false);
+      }
+    },
+    [enabledFilter, matchTypeFilter, query, sourceFilter],
+  );
+
+  useEffect(() => {
+    setOffset(0);
+    const timer = window.setTimeout(() => {
+      void fetchRules(0);
+    }, query.trim() ? 240 : 0);
+    return () => window.clearTimeout(timer);
+  }, [fetchRules, query]);
+
+  useEffect(() => {
+    if (!snapshot.connection.connected) {
+      setStrategyExits(null);
+      setStrategyError(null);
+      return;
+    }
+    let cancelled = false;
+    let timer = 0;
+    const load = async () => {
+      try {
+        const next = await api.strategyExits(visibleRules.map((rule) => rule.id));
+        if (!cancelled) {
+          setStrategyExits(next);
+          setStrategyError(null);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setStrategyExits(null);
+          setStrategyError(errorText(error));
+        }
+      } finally {
+        if (!cancelled) timer = window.setTimeout(load, 5000);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [snapshot.connection.connected, strategyKey]);
+
+  const refreshCurrentPage = async () => {
+    const next = await fetchRules(offset);
+    if (next && next.items.length === 0 && next.filteredTotal > 0) {
+      const lastPageOffset =
+        Math.floor((next.filteredTotal - 1) / RULE_PAGE_SIZE) * RULE_PAGE_SIZE;
+      setOffset(lastPageOffset);
+      await fetchRules(lastPageOffset);
+    }
+  };
+
+  const resetFilters = () => {
+    setQuery("");
+    setSourceFilter("all");
+    setEnabledFilter("all");
+    setMatchTypeFilter("all");
+  };
+
+  return (
+    <div className="page rules-page">
+      <header className="page-heading">
+        <div>
+          <span className="tiny-index">04 / 分流</span>
+          <h1>规则</h1>
+          <p>规则按顺序命中。未命中流量可选择直连或走默认出口，默认出口也可被规则单独引用。</p>
+        </div>
+        <div className="page-actions">
+          <button
+            className="button primary"
+            type="button"
+            onClick={() => setEditing("new")}
+            disabled={snapshot.nodes.length === 0}
+          >
+            <Plus size={16} /> 添加规则
+          </button>
+        </div>
+      </header>
+
+      <div className="rules-console">
+        <aside className="default-route">
+          <div className="default-heading">
+            <span className="tiny-index">{ruleDirect ? "代理出口" : "默认路径"}</span>
+            <button type="button" onClick={onNavigateNodes}>更换 <ArrowRight size={14} /></button>
+          </div>
+
+          {region ? (
+            <button className="default-exit" type="button" onClick={onNavigateNodes}>
+              <span className="default-code">{region.code}</span>
+              <span className="default-flag">AUTO</span>
+              <span className="default-name">
+                <strong>{countryName(region.code)}</strong>
+                <small>自动最快 · 故障转移</small>
+              </span>
+            </button>
+          ) : fixed ? (
+            <button className="default-exit" type="button" onClick={onNavigateNodes}>
+              <span className="default-code">{fixed.geo?.countryCode || "—"}</span>
+              <span className="default-flag">FIXED</span>
+              <span className="default-name">
+                <strong>{fixed.name}</strong>
+                <small>固定节点 · 不自动切换</small>
+              </span>
+            </button>
+          ) : (
+            <button className="default-exit empty" type="button" onClick={onNavigateNodes}>
+              <Globe2 size={21} />
+              <span className="default-name">
+                <strong>{ruleDirect ? "选择代理出口" : "选择默认出口"}</strong>
+                <small>地区自动或固定节点</small>
+              </span>
+              <CornerDownRight size={15} />
+            </button>
+          )}
+
+          <div className={cx("default-runtime", !snapshot.connection.connected && "offline")}>
+            <span className="runtime-marker" aria-hidden="true" />
+            <div>
+              <strong>
+                {snapshot.connection.connected
+                  ? strategyError
+                    ? "状态不可用"
+                    : strategyExits?.defaultExit.activeNode || "读取内核中"
+                  : "内核未连接"}
+              </strong>
+              <small>
+                {runtimeCaption(
+                  strategyExits?.defaultExit,
+                  snapshot.connection.connected,
+                  strategyError,
+                )}
+              </small>
+            </div>
+          </div>
+
+          <div className="mode-choice">
+            <span className="tiny-index">路由模式</span>
+            <button
+              type="button"
+              className={cx(ruleDirect && "active")}
+              onClick={() => onSetMode("ruleDirect")}
+              disabled={busy !== null}
+            >
+              <span>规则直连</span>
+              <small>{activeRules} 条启用 · 未命中直连</small>
+            </button>
+            <button
+              type="button"
+              className={cx(snapshot.mode === "rules" && "active")}
+              onClick={() => onSetMode("rules")}
+              disabled={busy !== null}
+            >
+              <span>规则 + 默认</span>
+              <small>{activeRules} 条启用 · 未命中走默认</small>
+            </button>
+            <button
+              type="button"
+              className={cx(snapshot.mode === "global" && "active")}
+              onClick={() => onSetMode("global")}
+              disabled={busy !== null}
+            >
+              <span>全局代理</span>
+              <small>忽略全部规则</small>
+            </button>
+          </div>
+
+        </aside>
+
+        <section className="rule-stream">
+          <header className="rule-stream-head">
+            <div>
+              <span className="tiny-index">匹配顺序</span>
+              <strong>
+                {activeFilterCount > 0 && rulePage
+                  ? `${rulePage.filteredTotal} / ${rulePage.total} 条规则`
+                  : `${snapshot.ruleCount} 条规则`}
+              </strong>
+            </div>
+            <span>本地优先 · 订阅规则随刷新更新，可单独停用</span>
+          </header>
+
+          <div className="rule-filter-bar">
+            <label className="rule-search">
+              <Search size={14} />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="搜索域名、IP 或订阅来源"
+                aria-label="搜索规则"
+              />
+              {query && (
+                <button type="button" onClick={() => setQuery("")} aria-label="清空搜索">
+                  <X size={12} />
+                </button>
+              )}
+            </label>
+            <div className="rule-filter-control">
+              <Select
+                value={sourceFilter}
+                onChange={setSourceFilter}
+                ariaLabel="规则来源"
+                options={[
+                  { value: "all", label: "全部来源" },
+                  { value: "local", label: "本地规则" },
+                  { value: "subscription", label: "订阅规则" },
+                ]}
+              />
+            </div>
+            <div className="rule-filter-control">
+              <Select
+                value={enabledFilter}
+                onChange={setEnabledFilter}
+                ariaLabel="规则状态"
+                options={[
+                  { value: "all", label: "全部状态" },
+                  { value: "enabled", label: "已启用" },
+                  { value: "disabled", label: "已停用" },
+                ]}
+              />
+            </div>
+            <div className="rule-filter-control">
+              <Select
+                value={matchTypeFilter}
+                onChange={setMatchTypeFilter}
+                ariaLabel="匹配方式"
+                options={[
+                  { value: "all", label: "全部类型" },
+                  ...matchTypes.map((type) => ({
+                    value: type,
+                    label: matchTypeLabels[type],
+                  })),
+                ]}
+              />
+            </div>
+            {activeFilterCount > 0 && (
+              <button className="rule-filter-reset" type="button" onClick={resetFilters}>
+                清除
+              </button>
+            )}
+          </div>
+
+          {rulePage && (
+            <div className="rule-filter-summary">
+              <span>
+                本地 {rulePage.localTotal} · 订阅 {rulePage.subscriptionTotal} · 启用{" "}
+                {rulePage.enabledTotal}
+              </span>
+              <div className="rule-summary-actions">
+                {loadingRules && <small>正在更新</small>}
+                {pageCount > 1 && (
+                  <>
+                    <span>
+                      {pageNumber} / {pageCount}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={pageNumber <= 1 || loadingRules}
+                      onClick={() => {
+                        const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
+                        setOffset(nextOffset);
+                        void fetchRules(nextOffset);
+                      }}
+                      aria-label="上一页"
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pageNumber >= pageCount || loadingRules}
+                      onClick={() => {
+                        const nextOffset = offset + RULE_PAGE_SIZE;
+                        setOffset(nextOffset);
+                        void fetchRules(nextOffset);
+                      }}
+                      aria-label="下一页"
+                    >
+                      <ChevronRight size={13} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {snapshot.mode === "global" && snapshot.ruleCount > 0 && (
+            <div className="inline-notice">
+              <TriangleAlert size={15} />
+              当前为全局代理模式，以下规则不会参与分流。
+            </div>
+          )}
+
+          {rulesError && (
+            <div className="rule-load-error">
+              <TriangleAlert size={14} />
+              读取规则失败：{rulesError}
+            </div>
+          )}
+
+          {snapshot.ruleCount === 0 ? (
+            <div className="rule-empty">
+              <ListFilter size={24} />
+              <strong>还没有分流规则</strong>
+              <p>本地规则始终优先，也可以从 Clash/Mihomo 订阅中选择导入规则。</p>
+              <button className="button subtle" type="button" onClick={() => setEditing("new")}>
+                <Plus size={15} /> 添加第一条规则
+              </button>
+            </div>
+          ) : rulePage && rulePage.filteredTotal === 0 ? (
+            <div className="rule-empty filtered">
+              <Search size={23} />
+              <strong>没有匹配的规则</strong>
+              <p>调整搜索内容或来源、状态、类型筛选。</p>
+              <button className="button subtle" type="button" onClick={resetFilters}>
+                <X size={14} /> 清除筛选
+              </button>
+            </div>
+          ) : !rulePage ? (
+            <div className="rule-empty filtered">
+              <Spinner />
+              <strong>正在读取规则</strong>
+            </div>
+          ) : (
+            <>
+            <div
+              className={cx(
+                "rule-list scrollable",
+                snapshot.mode === "global" && "muted",
+              )}
+            >
+              {rulePage.items.map((rule) => (
+                <RuleRow
+                  key={rule.id}
+                  rule={rule}
+                  snapshot={snapshot}
+                  disabled={snapshot.mode === "global"}
+                  busy={busy}
+                  runtime={runtimeByRule.get(rule.id)}
+                  connected={snapshot.connection.connected}
+                  strategyError={strategyError}
+                  onEdit={() => setEditing(rule)}
+                  onDelete={() => setDeleting(rule)}
+                  onToggle={async () => {
+                    const ok = await onSaveRule(rule.id, {
+                      matchType: rule.matchType,
+                      value: rule.value,
+                      target: rule.target,
+                      enabled: !rule.enabled,
+                    });
+                    if (ok) await refreshCurrentPage();
+                  }}
+                  onMove={async (direction) => {
+                    const ok = await onReorderRule(rule.id, direction);
+                    if (ok) await refreshCurrentPage();
+                  }}
+                />
+              ))}
+            </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      {editing && (
+        <RuleModal
+          snapshot={snapshot}
+          existing={editing === "new" ? null : editing}
+          busy={busy === "rule"}
+          onClose={() => setEditing(null)}
+          onSubmit={async (ruleId, input) => {
+            const ok = await onSaveRule(ruleId, input);
+            if (ok) {
+              setEditing(null);
+              await refreshCurrentPage();
+            }
+            return ok;
+          }}
+        />
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title="删除这条规则？"
+          description={
+            ruleDirect
+              ? `删除后，匹配 ${deleting.value} 的流量将回落为直连。`
+              : `删除后，匹配 ${deleting.value} 的流量将回落到默认出口。`
+          }
+          confirmLabel="删除规则"
+          danger
+          busy={busy === "rule"}
+          onClose={() => setDeleting(null)}
+          onConfirm={async () => {
+            const ok = await onDeleteRule(deleting.id);
+            if (ok) {
+              setDeleting(null);
+              await refreshCurrentPage();
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function RuleRow({
+  rule,
+  snapshot,
+  disabled,
+  busy,
+  runtime,
+  connected,
+  strategyError,
+  onEdit,
+  onDelete,
+  onToggle,
+  onMove,
+}: {
+  rule: RuleListItem;
+  snapshot: Snapshot;
+  disabled: boolean;
+  busy: string | null;
+  runtime?: StrategyExitView;
+  connected: boolean;
+  strategyError: string | null;
+  onEdit: () => void;
+  onDelete: () => void;
+  onToggle: () => void;
+  onMove: (direction: number) => void;
+}) {
+  const imported = Boolean(rule.subscriptionId);
+  const sourceLabel = rule.sourceName || "订阅";
+  const brokenRegion =
+    rule.target.kind === "region" &&
+    !snapshot.regions.some((region) => region.code === rule.target.value);
+  const brokenNode =
+    rule.target.kind === "node" &&
+    !snapshot.nodes.some((node) => node.id === rule.target.value && node.geo);
+  const broken = brokenRegion || brokenNode;
+  const code =
+    rule.target.kind === "region" ? rule.target.value?.toUpperCase() || "" : "";
+
+  return (
+    <div className={cx("rule-row", disabled && "inactive", !rule.enabled && "off")}>
+      <span className="rule-number">{String(rule.priority).padStart(2, "0")}</span>
+      <div className="rule-match">
+        <span className="match-kind">
+          {matchTypeLabels[rule.matchType]}
+          {imported && (
+            <em className="subscription-rule-tag" title={sourceLabel}>
+              <LockKeyhole size={10} /> {sourceLabel}
+            </em>
+          )}
+        </span>
+        <strong>{rule.value}</strong>
+      </div>
+      <div className="rule-connector" aria-hidden="true">
+        <span />
+        <ArrowRight size={15} />
+      </div>
+      <div className="rule-target">
+        {code && <span className="target-flag">{countryMark(code)}</span>}
+        <div>
+          <strong>{targetLabel(rule.target, snapshot)}</strong>
+          <small
+            className={cx("rule-runtime", runtime?.error && "has-error")}
+            title={runtimeTitle(runtime)}
+          >
+            {ruleRuntimeCaption(rule, runtime, connected, strategyError, disabled)}
+          </small>
+        </div>
+        {broken && (
+          <span className="broken-target" title="目标已失效">
+            <ShieldOff size={13} />
+          </span>
+        )}
+      </div>
+      <div className="rule-toggle">
+        <Switch
+          checked={rule.enabled}
+          onChange={onToggle}
+          disabled={busy === "rule"}
+          label={`${rule.value} 规则开关`}
+        />
+      </div>
+      <div className="rule-actions">
+        <button
+          className="icon-button small"
+          type="button"
+          disabled={imported || !rule.canMoveUp || busy === "rule"}
+          onClick={() => onMove(-1)}
+          aria-label={imported ? "订阅规则不能移动" : "上移规则"}
+          title={imported ? "订阅规则保持订阅顺序" : undefined}
+        >
+          <ArrowUp size={14} />
+        </button>
+        <button
+          className="icon-button small"
+          type="button"
+          disabled={imported || !rule.canMoveDown || busy === "rule"}
+          onClick={() => onMove(1)}
+          aria-label={imported ? "订阅规则不能移动" : "下移规则"}
+          title={imported ? "订阅规则保持订阅顺序" : undefined}
+        >
+          <ArrowDown size={14} />
+        </button>
+        <button
+          className="icon-button small"
+          type="button"
+          onClick={onEdit}
+          aria-label={imported ? "订阅规则只读" : "编辑规则"}
+          title={imported ? "订阅规则随订阅更新，可停用但不能编辑" : undefined}
+          disabled={imported || busy === "rule"}
+        >
+          <Pencil size={14} />
+        </button>
+        <button
+          className="icon-button small danger-hover"
+          type="button"
+          onClick={onDelete}
+          aria-label={imported ? "订阅规则不能单独删除" : "删除规则"}
+          title={imported ? "删除订阅会一并移除其规则" : undefined}
+          disabled={imported || busy === "rule"}
+        >
+          <Trash2 size={14} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function RuleModal({
+  snapshot,
+  existing,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  snapshot: Snapshot;
+  existing: RouteRule | null;
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (ruleId: string | null, input: RuleInput) => Promise<boolean>;
+}) {
+  const regions = useMemo(() => snapshot.regions, [snapshot.regions]);
+  const verifiedNodes = useMemo(
+    () => snapshot.nodes.filter((node) => node.geo),
+    [snapshot.nodes],
+  );
+  const [matchType, setMatchType] = useState<MatchType>(existing?.matchType ?? "domainSuffix");
+  const [value, setValue] = useState(existing?.value ?? "");
+  const [targetKind, setTargetKind] = useState<TargetKind>(
+    existing?.target.kind ??
+      (snapshot.selectedRegion || snapshot.selectedNodeId
+        ? "default"
+        : regions.length
+          ? "region"
+          : "direct"),
+  );
+  const [regionCode, setRegionCode] = useState(
+    existing?.target.kind === "region"
+      ? existing.target.value || regions[0]?.code || ""
+      : snapshot.selectedRegion || regions[0]?.code || "",
+  );
+  const [nodeId, setNodeId] = useState(
+    existing?.target.kind === "node"
+      ? existing.target.value || ""
+      : verifiedNodes[0]?.id || "",
+  );
+  const [enabled, setEnabled] = useState(existing?.enabled ?? true);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (regionCode && !regions.some((region) => region.code === regionCode)) {
+      setRegionCode(regions[0]?.code || "");
+    }
+  }, [regions, regionCode]);
+
+  const submit = async () => {
+    setLocalError(null);
+    if (!value.trim()) {
+      setLocalError("请输入要匹配的内容");
+      return;
+    }
+    if (targetKind === "region" && !regionCode) {
+      setLocalError("还没有已识别地区，请先在节点页完成测速");
+      return;
+    }
+    if (targetKind === "node" && !nodeId) {
+      setLocalError("请选择目标节点");
+      return;
+    }
+    const target =
+      targetKind === "region"
+        ? { kind: targetKind, value: regionCode }
+        : targetKind === "node"
+          ? { kind: targetKind, value: nodeId }
+          : { kind: targetKind, value: null };
+    await onSubmit(existing?.id ?? null, {
+      matchType,
+      value: value.trim(),
+      target,
+      enabled,
+    });
+  };
+
+  return (
+    <Modal
+      title={existing ? "编辑分流规则" : "添加分流规则"}
+      description="规则从上到下匹配；目标可跟随默认出口、选择地区自动组或固定节点。"
+      onClose={onClose}
+      footer={
+        <>
+          <button className="button ghost" type="button" onClick={onClose}>
+            取消
+          </button>
+          <button className="button primary" type="button" disabled={busy} onClick={submit}>
+            {busy ? <Spinner /> : <Plus size={16} />}
+            {existing ? "保存规则" : "添加规则"}
+          </button>
+        </>
+      }
+    >
+      <div className="form-grid">
+        {localError && <div className="form-error">{localError}</div>}
+        <div className="field">
+          <span>匹配方式</span>
+          <Select
+            value={matchType}
+            onChange={setMatchType}
+            ariaLabel="匹配方式"
+            options={matchTypes.map((type) => ({
+              value: type,
+              label: matchTypeLabels[type],
+            }))}
+          />
+        </div>
+        <label className="field">
+          <span>匹配内容</span>
+          <input
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            placeholder={placeholders[matchType]}
+            autoFocus
+          />
+          <small>{hintFor(matchType)}</small>
+        </label>
+
+        <div className="field full">
+          <span>目标出口</span>
+          <div className="target-tabs">
+            <button
+              type="button"
+              className={cx(targetKind === "default" && "active")}
+              onClick={() => setTargetKind("default")}
+            >
+              默认出口
+            </button>
+            <button
+              type="button"
+              className={cx(targetKind === "region" && "active")}
+              onClick={() => setTargetKind("region")}
+            >
+              按地区自动
+            </button>
+            <button
+              type="button"
+              className={cx(targetKind === "node" && "active")}
+              onClick={() => setTargetKind("node")}
+            >
+              固定节点
+            </button>
+            <button
+              type="button"
+              className={cx(targetKind === "direct" && "active")}
+              onClick={() => setTargetKind("direct")}
+            >
+              直连
+            </button>
+            <button
+              type="button"
+              className={cx(targetKind === "reject" && "active")}
+              onClick={() => setTargetKind("reject")}
+            >
+              拒绝
+            </button>
+          </div>
+          {targetKind === "default" && (
+            <small>
+              跟随首屏选择的代理出口；之后更换地区或固定节点，这条规则会自动跟随。
+            </small>
+          )}
+        </div>
+
+        {targetKind === "region" && (
+          <div className="field full">
+            <span>地区</span>
+            {regions.length === 0 ? (
+              <div className="field-warning">
+                <TriangleAlert size={15} />
+                还没有已识别地区。先到节点页完成测速，再添加地区规则。
+              </div>
+            ) : (
+              <Select
+                value={regionCode}
+                onChange={setRegionCode}
+                ariaLabel="规则目标地区"
+                options={regions.map((region) => ({
+                  value: region.code,
+                  label: `${countryMark(region.code)} ${countryName(region.code)} · ${region.nodeCount} 节点 · 自动最快`,
+                }))}
+              />
+            )}
+            <small>命中后只使用该真实归属地的节点；最快节点变化或掉线时自动切换。</small>
+          </div>
+        )}
+
+        {targetKind === "node" && (
+          <div className="field full">
+            <span>节点</span>
+            {verifiedNodes.length === 0 ? (
+              <div className="field-warning">
+                <TriangleAlert size={15} />
+                还没有已验证归属地的节点，请先完成节点测速。
+              </div>
+            ) : (
+              <Select
+                value={nodeId}
+                onChange={setNodeId}
+                ariaLabel="规则目标节点"
+                options={verifiedNodes.map((node) => ({
+                  value: node.id,
+                  label: `${countryMark(node.geo?.countryCode)} ${node.name}`,
+                }))}
+              />
+            )}
+            <small>固定节点不会自动测速切换；适合明确需要某台服务器的场景。</small>
+          </div>
+        )}
+
+        <div className="field full inline-field">
+          <div>
+            <span>启用规则</span>
+            <small>保存后立即应用；连接中会热更新配置，无需断开。</small>
+          </div>
+          <Switch checked={enabled} onChange={setEnabled} label="启用规则" />
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function hintFor(type: MatchType) {
+  switch (type) {
+    case "domain":
+      return "只匹配完整域名，不含子域名。";
+    case "domainSuffix":
+      return "匹配该域名及所有子域名，最常用。";
+    case "domainKeyword":
+      return "域名中包含该关键词时匹配。";
+    case "domainRegex":
+      return "使用正则表达式匹配目标域名。";
+    case "ipCidr":
+      return "例如 8.8.8.0/24，目标解析后匹配。";
+    case "ipCidr6":
+      return "例如 2001:db8::/32。需要先启用 IPv6 才能命中。";
+    case "geoIp":
+      return "按目标 IP 的两位国家代码匹配，例如 JP、US。";
+  }
+}
+
+function ruleRuntimeCaption(
+  rule: RouteRule,
+  runtime: StrategyExitView | undefined,
+  connected: boolean,
+  strategyError: string | null,
+  globalMode: boolean,
+) {
+  if (!rule.enabled) return "已停用 · 不参与当前分流";
+  if (globalMode) return "全局代理模式 · 未下发内核";
+  if (rule.target.kind === "direct") {
+    return connected ? "直连 · 不经过代理内核" : "直连 · 内核未运行";
+  }
+  if (rule.target.kind === "reject") {
+    return connected ? "拒绝 · 内核直接阻断" : "拒绝 · 内核未运行";
+  }
+  if (!connected) return "未连接 · 暂无内核出口";
+  if (strategyError) return "内核策略读取失败";
+  if (!runtime) return "正在读取内核策略";
+  if (runtime.error) return runtime.error;
+  if (!runtime.activeNode) return "内核尚未选出节点";
+  if (rule.target.kind === "node") {
+    return `固定节点 · 最近核验 ${runtime.lastVerifiedIp || "IP 待核验"}`;
+  }
+  return `${runtime.activeNode} · ${runtime.lastVerifiedIp || "最近核验 IP 待更新"}`;
+}
+
+function runtimeCaption(
+  runtime: StrategyExitView | undefined,
+  connected: boolean,
+  strategyError: string | null,
+) {
+  if (!connected) return "连接后读取内核实际选择";
+  if (strategyError) return "无法读取内核策略";
+  if (!runtime) return "正在读取内核策略";
+  if (runtime.error) return runtime.error;
+  const parts = [
+    runtime.countryCode,
+    runtime.lastVerifiedIp ? `最近核验 ${runtime.lastVerifiedIp}` : null,
+    runtime.delayMs ? `内核 ${runtime.delayMs} ms` : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "内核节点已选择";
+}
+
+function runtimeTitle(runtime?: StrategyExitView) {
+  if (!runtime) return undefined;
+  return [
+    runtime.groupName ? `策略组：${runtime.groupName}` : null,
+    runtime.activeNode ? `内核当前节点：${runtime.activeNode}` : null,
+    runtime.countryCode ? `核验地区：${countryName(runtime.countryCode)}` : null,
+    runtime.lastVerifiedIp ? `最近核验 IP：${runtime.lastVerifiedIp}` : null,
+    runtime.lastVerifiedAt ? `核验时间：${formatRelative(runtime.lastVerifiedAt)}` : null,
+    runtime.delayMs ? `内核最近延迟：${runtime.delayMs} ms` : null,
+    runtime.error,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}

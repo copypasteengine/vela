@@ -1,0 +1,760 @@
+use pinroute_ipc::{
+    HELPER_ADDRESS, HELPER_LABEL, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse,
+    HelperStatus,
+};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(50);
+
+struct Inner {
+    child: Option<Child>,
+    pid: Option<u32>,
+    started: Option<Instant>,
+    started_at: Option<String>,
+    last_heartbeat: Instant,
+    last_error: Option<String>,
+}
+
+struct State {
+    inner: Mutex<Inner>,
+    paths: Paths,
+    token: String,
+}
+
+#[derive(Clone)]
+struct Paths {
+    install_dir: PathBuf,
+    data_dir: PathBuf,
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).map(String::as_str).unwrap_or("--help");
+    let result = match mode {
+        "--install" => install(&args),
+        "--uninstall" => uninstall(&args),
+        "--serve" => serve(),
+        "--version" => {
+            println!("pinroute-helper {HELPER_VERSION}");
+            Ok(())
+        }
+        _ => {
+            println!("pinroute-helper {HELPER_VERSION}");
+            println!("usage: pinroute-helper --install --core <path> --token <token> | --serve | --uninstall");
+            Ok(())
+        }
+    };
+
+    if let Err(error) = result {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+
+fn paths() -> Paths {
+    #[cfg(target_os = "macos")]
+    {
+        Paths {
+            install_dir: PathBuf::from("/Library/PrivilegedHelperTools/PinRoute"),
+            data_dir: PathBuf::from("/Library/Application Support/PinRoute"),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let root = std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"));
+        Paths {
+            install_dir: root.join("PinRoute"),
+            data_dir: root.join("PinRoute"),
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Paths {
+            install_dir: PathBuf::from("/usr/local/lib/pinroute"),
+            data_dir: PathBuf::from("/var/lib/pinroute"),
+        }
+    }
+}
+
+fn arg_value<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
+    args.iter()
+        .position(|value| value == name)
+        .and_then(|index| args.get(index + 1))
+        .map(String::as_str)
+        .ok_or_else(|| format!("missing argument: {name}"))
+}
+
+fn install(args: &[String]) -> Result<(), String> {
+    require_root()?;
+    let core = PathBuf::from(arg_value(args, "--core")?);
+    let token = arg_value(args, "--token")?;
+    if !core.is_file() {
+        return Err(format!("core binary not found: {}", core.display()));
+    }
+    if token.len() < 32 {
+        return Err("helper token is too short".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    stop_windows_service_for_upgrade()?;
+
+    let paths = paths();
+    fs::create_dir_all(&paths.install_dir).map_err(io_error)?;
+    fs::create_dir_all(&paths.data_dir).map_err(io_error)?;
+    restrict_dir(&paths.data_dir);
+
+    let current = std::env::current_exe().map_err(io_error)?;
+    let helper_dest = paths.install_dir.join(exe_name("pinroute-helper"));
+    if current != helper_dest {
+        copy_file_retry(&current, &helper_dest)?;
+    }
+    set_executable(&helper_dest)?;
+
+    let core_dest = paths.install_dir.join(exe_name("mihomo"));
+    copy_file_retry(&core, &core_dest)?;
+    set_executable(&core_dest)?;
+
+    if let Some(parent) = core.parent() {
+        let wintun = parent.join("wintun.dll");
+        if wintun.is_file() {
+            copy_file_retry(&wintun, &paths.install_dir.join("wintun.dll"))?;
+        }
+    }
+
+    fs::write(paths.data_dir.join("helper.token"), token).map_err(io_error)?;
+    restrict_file(&paths.data_dir.join("helper.token"))?;
+    cleanup_stale_process(&paths);
+
+    #[cfg(target_os = "macos")]
+    install_macos_service(&paths, &helper_dest)?;
+    #[cfg(target_os = "windows")]
+    install_windows_service(&paths, &helper_dest)?;
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        return Err("this helper currently supports macOS and Windows only".into());
+    }
+
+    println!("PinRoute helper installed");
+    Ok(())
+}
+
+fn uninstall(_args: &[String]) -> Result<(), String> {
+    require_root()?;
+    let paths = paths();
+    #[cfg(target_os = "macos")]
+    uninstall_macos_service()?;
+    #[cfg(target_os = "windows")]
+    uninstall_windows_service()?;
+    cleanup_stale_process(&paths);
+    let _ = fs::remove_dir_all(&paths.install_dir);
+    let _ = fs::remove_dir_all(&paths.data_dir);
+    println!("PinRoute helper removed");
+    Ok(())
+}
+
+fn serve() -> Result<(), String> {
+    let paths = paths();
+    let token = fs::read_to_string(paths.data_dir.join("helper.token"))
+        .map_err(|error| format!("cannot read helper token: {error}"))?
+        .trim()
+        .to_string();
+    if token.len() < 32 {
+        return Err("invalid helper token".into());
+    }
+    cleanup_stale_process(&paths);
+
+    let state = Arc::new(State {
+        inner: Mutex::new(Inner {
+            child: None,
+            pid: None,
+            started: None,
+            started_at: None,
+            last_heartbeat: Instant::now(),
+            last_error: None,
+        }),
+        paths,
+        token,
+    });
+
+    let monitor = Arc::clone(&state);
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(5));
+        let timed_out = {
+            let mut inner = monitor.inner.lock().unwrap();
+            if inner.child.is_some() && inner.last_heartbeat.elapsed() > HEARTBEAT_TIMEOUT {
+                true
+            } else {
+                if let Some(child) = inner.child.as_mut() {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            inner.last_error = Some(format!("core exited with {status}"));
+                            inner.child = None;
+                            inner.pid = None;
+                            inner.started = None;
+                            inner.started_at = None;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            inner.last_error = Some(format!("core status error: {error}"));
+                        }
+                    }
+                }
+                false
+            }
+        };
+        if timed_out {
+            stop_child(&monitor);
+            monitor.inner.lock().unwrap().last_error =
+                Some("core stopped because the app stopped responding".into());
+        }
+    });
+
+    let listener = TcpListener::bind(HELPER_ADDRESS)
+        .map_err(|error| format!("cannot listen on {HELPER_ADDRESS}: {error}"))?;
+    helper_log(&state, "helper service listening");
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                let state = Arc::clone(&state);
+                thread::spawn(move || {
+                    if let Err(error) = handle_client(stream, &state) {
+                        helper_log(&state, &format!("request failed: {error}"));
+                    }
+                });
+            }
+            Err(error) => helper_log(&state, &format!("accept failed: {error}")),
+        }
+    }
+    Ok(())
+}
+
+fn handle_client(mut stream: TcpStream, state: &State) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .map_err(io_error)?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(15)))
+        .map_err(io_error)?;
+
+    let mut buffer = Vec::new();
+    Read::take(&mut stream, MAX_REQUEST_BYTES as u64 + 1)
+        .read_to_end(&mut buffer)
+        .map_err(io_error)?;
+    if buffer.len() > MAX_REQUEST_BYTES {
+        write_response(&mut stream, HelperResponse::error("request is too large"))?;
+        return Ok(());
+    }
+    let request: HelperRequest = serde_json::from_slice(&buffer)
+        .map_err(|error| format!("invalid request: {error}"))?;
+    if !constant_time_eq(request.token.as_bytes(), state.token.as_bytes()) {
+        write_response(&mut stream, HelperResponse::error("unauthorized"))?;
+        return Ok(());
+    }
+    let response = dispatch(state, request.command);
+    write_response(&mut stream, response)
+}
+
+fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
+    match command {
+        HelperCommand::Ping => HelperResponse::ok(Some(status(state))),
+        HelperCommand::Heartbeat => {
+            state.inner.lock().unwrap().last_heartbeat = Instant::now();
+            HelperResponse::ok(Some(status(state)))
+        }
+        HelperCommand::Status => HelperResponse::ok(Some(status(state))),
+        HelperCommand::Logs { tail } => {
+            let count = tail.unwrap_or(120).clamp(1, 500);
+            HelperResponse {
+                logs: Some(read_tail(&state.paths.data_dir.join("core.log"), count)),
+                ..HelperResponse::ok(Some(status(state)))
+            }
+        }
+        HelperCommand::Stop => {
+            stop_child(state);
+            HelperResponse::ok(Some(status(state)))
+        }
+        HelperCommand::Start { config } => {
+            if let Err(error) = start_core(state, &config) {
+                state.inner.lock().unwrap().last_error = Some(error.clone());
+                HelperResponse {
+                    ok: false,
+                    error: Some(error),
+                    status: Some(status(state)),
+                    logs: Some(read_tail(&state.paths.data_dir.join("core.log"), 80)),
+                    version: HELPER_VERSION.into(),
+                }
+            } else {
+                HelperResponse::ok(Some(status(state)))
+            }
+        }
+    }
+}
+
+fn status(state: &State) -> HelperStatus {
+    let inner = state.inner.lock().unwrap();
+    HelperStatus {
+        running: inner.child.is_some(),
+        pid: inner.pid,
+        started_at: inner.started_at.clone(),
+        uptime_secs: inner.started.map(|value| value.elapsed().as_secs()),
+        last_error: inner.last_error.clone(),
+        version: HELPER_VERSION.into(),
+    }
+}
+
+fn start_core(state: &State, config: &str) -> Result<(), String> {
+    if config.len() > MAX_REQUEST_BYTES {
+        return Err("config is too large".into());
+    }
+    stop_child(state);
+    fs::create_dir_all(&state.paths.data_dir).map_err(io_error)?;
+    let config_path = state.paths.data_dir.join("config.yaml");
+    fs::write(&config_path, config).map_err(io_error)?;
+    restrict_file(&config_path)?;
+    let core = state.paths.install_dir.join(exe_name("mihomo"));
+    if !core.is_file() {
+        return Err(format!("mihomo is missing at {}", core.display()));
+    }
+    let log = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(state.paths.data_dir.join("core.log"))
+        .map_err(io_error)?;
+    let stderr = log.try_clone().map_err(io_error)?;
+    let mut command = Command::new(&core);
+    command
+        .arg("-d")
+        .arg(&state.paths.data_dir)
+        .arg("-f")
+        .arg(&config_path)
+        .current_dir(&state.paths.data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr));
+    #[cfg(target_os = "macos")]
+    {
+        command.env("MIHOMO_TUN_ENABLE", "1");
+    }
+    let child = command
+        .spawn()
+        .map_err(|error| format!("cannot start mihomo: {error}"))?;
+    let pid = child.id();
+    {
+        let mut inner = state.inner.lock().unwrap();
+        inner.child = Some(child);
+        inner.pid = Some(pid);
+        inner.started = Some(Instant::now());
+        inner.started_at = Some(unix_timestamp());
+        inner.last_heartbeat = Instant::now();
+        inner.last_error = None;
+    }
+    fs::write(state.paths.data_dir.join("core.pid"), pid.to_string()).map_err(io_error)?;
+    helper_log(state, &format!("mihomo started with pid {pid}"));
+    thread::sleep(Duration::from_millis(350));
+    let mut inner = state.inner.lock().unwrap();
+    if let Some(child) = inner.child.as_mut() {
+        if let Ok(Some(exit)) = child.try_wait() {
+            let error = format!("mihomo exited during startup ({exit})");
+            inner.last_error = Some(error.clone());
+            inner.child = None;
+            inner.pid = None;
+            inner.started = None;
+            inner.started_at = None;
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+fn stop_child(state: &State) {
+    let mut child = {
+        let mut inner = state.inner.lock().unwrap();
+        let child = inner.child.take();
+        inner.pid = None;
+        inner.started = None;
+        inner.started_at = None;
+        child
+    };
+    if let Some(mut child) = child.take() {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(child.id().to_string())
+                .status();
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(state.paths.data_dir.join("core.pid"));
+    helper_log(state, "mihomo stopped");
+}
+
+fn cleanup_stale_process(paths: &Paths) {
+    let pid_file = paths.data_dir.join("core.pid");
+    let Ok(text) = fs::read_to_string(&pid_file) else {
+        return;
+    };
+    let Ok(pid) = text.trim().parse::<u32>() else {
+        let _ = fs::remove_file(pid_file);
+        return;
+    };
+    if process_looks_like_core(pid) {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .status();
+        }
+    }
+    let _ = fs::remove_file(pid_file);
+}
+
+#[cfg(unix)]
+fn process_looks_like_core(pid: u32) -> bool {
+    Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).contains("mihomo"))
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn process_looks_like_core(pid: u32) -> bool {
+    Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}")])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).to_lowercase().contains("mihomo"))
+        .unwrap_or(false)
+}
+
+fn write_response(stream: &mut TcpStream, response: HelperResponse) -> Result<(), String> {
+    let encoded = serde_json::to_vec(&response).map_err(|error| error.to_string())?;
+    stream.write_all(&encoded).map_err(io_error)?;
+    stream.flush().map_err(io_error)
+}
+
+fn read_tail(path: &Path, count: usize) -> Vec<String> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    let lines: Vec<String> = BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .collect();
+    lines
+        .into_iter()
+        .rev()
+        .take(count)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
+fn helper_log(state: &State, message: &str) {
+    let line = format!("[{}] {message}\n", unix_timestamp());
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state.paths.data_dir.join("helper.log"))
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
+fn unix_timestamp() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    seconds.to_string()
+}
+
+fn require_root() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let output = Command::new("id").arg("-u").output().map_err(io_error)?;
+        let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if uid != "0" {
+            return Err("administrator privileges are required".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let output = Command::new("net")
+            .arg("session")
+            .output()
+            .map_err(io_error)?;
+        if !output.status.success() {
+            return Err("administrator privileges are required".into());
+        }
+    }
+    Ok(())
+}
+
+fn exe_name(base: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("{base}.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        base.to_string()
+    }
+}
+
+fn set_executable(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path).map_err(io_error)?.permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).map_err(io_error)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn copy_file_retry(source: &Path, destination: &Path) -> Result<(), String> {
+    let mut last_error = None;
+    for _ in 0..20 {
+        match fs::copy(source, destination) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+    Err(format!(
+        "cannot copy {} to {}: {}",
+        source.display(),
+        destination.display(),
+        last_error.map(|error| error.to_string()).unwrap_or_default()
+    ))
+}
+
+fn restrict_file(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(io_error)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn restrict_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+fn io_error(error: std::io::Error) -> String {
+    error.to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_service(paths: &Paths, helper: &Path) -> Result<(), String> {
+    let plist_path = PathBuf::from(format!("/Library/LaunchDaemons/{HELPER_LABEL}.plist"));
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{HELPER_LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{helper}</string>
+    <string>--serve</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+</dict>
+</plist>
+"#,
+        helper = xml_escape(&helper.to_string_lossy()),
+        log = xml_escape(
+            &paths
+                .data_dir
+                .join("service.log")
+                .to_string_lossy()
+        )
+    );
+    fs::write(&plist_path, plist).map_err(io_error)?;
+    set_root_owned(&plist_path)?;
+    let _ = Command::new("launchctl")
+        .args(["bootout", "system", plist_path.to_string_lossy().as_ref()])
+        .status();
+    let bootstrap = Command::new("launchctl")
+        .args(["bootstrap", "system", plist_path.to_string_lossy().as_ref()])
+        .status()
+        .map_err(io_error)?;
+    if !bootstrap.success() {
+        return Err("launchctl could not start the helper service".into());
+    }
+    let _ = Command::new("launchctl")
+        .args(["kickstart", "-k", &format!("system/{HELPER_LABEL}")])
+        .status();
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn uninstall_macos_service() -> Result<(), String> {
+    let plist_path = format!("/Library/LaunchDaemons/{HELPER_LABEL}.plist");
+    let _ = Command::new("launchctl")
+        .args(["bootout", "system", &plist_path])
+        .status();
+    let _ = fs::remove_file(plist_path);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn set_root_owned(path: &Path) -> Result<(), String> {
+    let output = Command::new("chown")
+        .args(["root:wheel", path.to_string_lossy().as_ref()])
+        .output()
+        .map_err(io_error)?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).to_string());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(target_os = "windows")]
+fn stop_windows_service_for_upgrade() -> Result<(), String> {
+    let output = Command::new("sc")
+        .args(["query", "PinRouteHelper"])
+        .output()
+        .map_err(io_error)?;
+    if !output.status.success() {
+        return Ok(());
+    }
+    let _ = Command::new("sc").args(["stop", "PinRouteHelper"]).status();
+    for _ in 0..25 {
+        let delete = Command::new("sc")
+            .args(["delete", "PinRouteHelper"])
+            .status()
+            .map_err(io_error)?;
+        if delete.success() {
+            thread::sleep(Duration::from_millis(400));
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    Err("could not stop the running PinRouteHelper service".into())
+}
+
+#[cfg(target_os = "windows")]
+fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
+    let bin_path = format!("\"{}\" --serve", helper.display());
+    let status = Command::new("sc")
+        .args([
+            "create",
+            "PinRouteHelper",
+            "binPath=",
+            &bin_path,
+            "start=",
+            "auto",
+            "DisplayName=",
+            "PinRoute Helper",
+        ])
+        .status()
+        .map_err(io_error)?;
+    if !status.success() {
+        return Err("could not create PinRouteHelper service".into());
+    }
+    let _ = Command::new("sc")
+        .args(["failure", "PinRouteHelper", "reset=", "86400", "actions=", "restart/5000"])
+        .status();
+    let _ = Command::new("sc").args(["start", "PinRouteHelper"]).status();
+    if let Ok(account) = std::env::var("USERNAME") {
+        let _ = Command::new("icacls")
+            .args([
+                paths.data_dir.to_string_lossy().as_ref(),
+                "/inheritance:r",
+                "/grant:r",
+                &format!("{account}:(OI)(CI)R"),
+                "/grant:r",
+                "SYSTEM:(OI)(CI)F",
+                "/grant:r",
+                "Administrators:(OI)(CI)F",
+            ])
+            .status();
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn uninstall_windows_service() -> Result<(), String> {
+    let _ = Command::new("sc").args(["stop", "PinRouteHelper"]).status();
+    let _ = Command::new("sc").args(["delete", "PinRouteHelper"]).status();
+    Ok(())
+}

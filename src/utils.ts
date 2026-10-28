@@ -1,0 +1,150 @@
+import type { MatchType, NodeView, RuleTarget, Snapshot } from "./types";
+
+const regionNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
+
+export function countryName(code?: string | null): string {
+  if (!code) return "未知地区";
+  try {
+    return regionNames.of(code.toUpperCase()) || code.toUpperCase();
+  } catch {
+    return code.toUpperCase();
+  }
+}
+
+export function countryMark(code?: string | null): string {
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) return "--";
+  return code.toUpperCase();
+}
+
+export function locationLine(node?: NodeView | null): string {
+  if (!node?.geo) return "等待检测";
+  return [node.geo.city, node.geo.region, countryName(node.geo.countryCode)]
+    .filter(Boolean)
+    .filter((value, index, values) => values.indexOf(value) === index)
+    .join(" · ");
+}
+
+export function latencyLabel(value?: number | null): string {
+  if (value == null) return "—";
+  return `${value} ms`;
+}
+
+export function latencyTone(value?: number | null): string {
+  if (value == null) return "muted";
+  if (value <= 100) return "good";
+  if (value <= 260) return "warn";
+  return "bad";
+}
+
+export function formatRate(value?: number | null): string {
+  if (value == null) return "—";
+  if (value < 1024) return `${value} B/s`;
+  if (value < 1024 * 1024) {
+    const kb = value / 1024;
+    return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB/s`;
+  }
+  return `${(value / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+export function formatRelative(value?: string | null): string {
+  if (!value) return "尚未检测";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "未知";
+  const diff = Date.now() - date.getTime();
+  if (diff < 45_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.round(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.round(diff / 3_600_000)} 小时前`;
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+export function dateTime(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+export const matchTypeLabels: Record<MatchType, string> = {
+  domain: "完整域名",
+  domainSuffix: "域名后缀",
+  domainKeyword: "域名关键词",
+  domainRegex: "域名正则",
+  ipCidr: "IP 段",
+  ipCidr6: "IPv6 段",
+  geoIp: "IP 归属国",
+};
+
+export const matchTypeClash: Record<MatchType, string> = {
+  domain: "DOMAIN",
+  domainSuffix: "DOMAIN-SUFFIX",
+  domainKeyword: "DOMAIN-KEYWORD",
+  domainRegex: "DOMAIN-REGEX",
+  ipCidr: "IP-CIDR",
+  ipCidr6: "IP-CIDR6",
+  geoIp: "GEOIP",
+};
+
+export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {
+  switch (target.kind) {
+    case "default":
+      return "默认代理出口";
+    case "direct":
+      return "直连";
+    case "reject":
+      return "拒绝";
+    case "region": {
+      const code = target.value?.toUpperCase() || "";
+      return `${countryName(code)} · 自动组`;
+    }
+    case "node": {
+      const node = snapshot.nodes.find((item) => item.id === target.value);
+      return node?.name || "节点已删除";
+    }
+  }
+}
+
+export function selectedNode(snapshot: Snapshot): NodeView | undefined {
+  return snapshot.nodes.find((node) => node.id === snapshot.selectedNodeId);
+}
+
+export function selectedRegion(snapshot: Snapshot) {
+  return snapshot.regions.find((region) => region.code === snapshot.selectedRegion);
+}
+
+export function fastestNodeForRegion(snapshot: Snapshot, code: string): NodeView | undefined {
+  const region = snapshot.regions.find((item) => item.code === code);
+  return snapshot.nodes.find((node) => node.id === region?.fastestNodeId);
+}
+
+export function cx(...values: Array<string | false | null | undefined>): string {
+  return values.filter(Boolean).join(" ");
+}
+
+export function protocolLabel(protocol: string): string {
+  const labels: Record<string, string> = {
+    ss: "SS",
+    ssr: "SSR",
+    vmess: "VMess",
+    vless: "VLESS",
+    trojan: "Trojan",
+    hysteria: "Hysteria",
+    hysteria2: "Hysteria2",
+    tuic: "TUIC",
+    snell: "Snell",
+    anytls: "AnyTLS",
+    socks5: "SOCKS5",
+    http: "HTTP",
+  };
+  return labels[protocol.toLowerCase()] || protocol.toUpperCase();
+}

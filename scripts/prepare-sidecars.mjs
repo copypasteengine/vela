@@ -1,0 +1,168 @@
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+
+const root = resolve(import.meta.dirname, "..");
+const version = process.env.MIHOMO_VERSION || "v1.19.33";
+const target = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple();
+const platform = target.includes("windows") ? "windows" : target.includes("apple-darwin") ? "darwin" : "linux";
+const arch = target.startsWith("aarch64") ? "arm64" : target.startsWith("x86_64") ? "amd64" : null;
+const isWindows = platform === "windows";
+if (!arch) throw new Error(`Unsupported target architecture: ${target}`);
+const coreDir = join(root, "resources", "core", target);
+const binDir = join(root, "src-tauri", "resources", "bin");
+mkdirSync(coreDir, { recursive: true });
+mkdirSync(binDir, { recursive: true });
+
+const assetArch = platform === "windows" ? arch : arch === "amd64" ? "amd64" : "arm64";
+const fileName = platform === "darwin"
+  ? `mihomo-darwin-${assetArch}-${version}.gz`
+  : platform === "windows"
+    ? `mihomo-windows-${assetArch}-${version}.zip`
+    : `mihomo-linux-${assetArch}-${version}.gz`;
+const coreUrl = `https://github.com/MetaCubeX/mihomo/releases/download/${version}/${fileName}`;
+const corePath = join(coreDir, isWindows ? "mihomo.exe" : "mihomo");
+
+if (!existsSync(corePath)) {
+  console.log(`Downloading Mihomo ${version} for ${target}...`);
+  const archivePath = join(tmpdir(), fileName);
+  await download(coreUrl, archivePath);
+  if (fileName.endsWith(".gz")) {
+    writeFileSync(corePath, gunzipSync(readFileSync(archivePath)));
+  } else {
+    const extractDir = mkdtempSync(join(tmpdir(), "pinroute-mihomo-"));
+    try {
+      extractZip(archivePath, extractDir);
+      const extracted = findFile(extractDir, (name) => {
+        const lower = name.toLowerCase();
+        return lower.startsWith("mihomo") && lower.endsWith(".exe");
+      });
+      if (!extracted) throw new Error("Mihomo archive did not contain the core binary");
+      copyFileSync(extracted, corePath);
+    } finally {
+      rmSync(extractDir, { recursive: true, force: true });
+    }
+  }
+  chmodSync(corePath, 0o755);
+}
+copyFileSync(corePath, join(binDir, isWindows ? "mihomo.exe" : "mihomo"));
+chmodSync(join(binDir, isWindows ? "mihomo.exe" : "mihomo"), 0o755);
+
+if (isWindows) {
+  const wintunPath = join(coreDir, "wintun.dll");
+  if (!existsSync(wintunPath)) {
+    console.log("Downloading Wintun 0.14.1...");
+    const archivePath = join(tmpdir(), "wintun-0.14.1.zip");
+    await download("https://www.wintun.net/builds/wintun-0.14.1.zip", archivePath);
+    const extractDir = mkdtempSync(join(tmpdir(), "pinroute-wintun-"));
+    try {
+      extractZip(archivePath, extractDir);
+      const extracted = findFile(
+        extractDir,
+        (name) => name.toLowerCase() === "wintun.dll",
+        (path) => path.replaceAll("\\", "/").includes(`/wintun/bin/${assetArch}/`),
+      );
+      if (!extracted) throw new Error("Wintun archive did not contain wintun.dll");
+      copyFileSync(extracted, wintunPath);
+    } finally {
+      rmSync(extractDir, { recursive: true, force: true });
+    }
+  }
+  copyFileSync(wintunPath, join(binDir, "wintun.dll"));
+}
+
+const debug = process.env.TAURI_ENV_DEBUG === "true";
+const profile = debug ? "debug" : "release";
+const cargoArgs = ["build", "-p", "pinroute-helper", "--target", target];
+if (!debug) cargoArgs.push("--release");
+const cargoEnv = { ...process.env };
+const cargoBin = process.env.HOME
+  ? join(process.env.HOME, ".cargo", "bin")
+  : process.env.USERPROFILE
+    ? join(process.env.USERPROFILE, ".cargo", "bin")
+    : null;
+if (cargoBin) cargoEnv.PATH = `${cargoBin}${delimiter}${cargoEnv.PATH || ""}`;
+console.log(`Building privileged helper for ${target} (${profile})...`);
+execFileSync("cargo", cargoArgs, { cwd: root, stdio: "inherit", env: cargoEnv });
+const helperName = isWindows ? "pinroute-helper.exe" : "pinroute-helper";
+const helperPath = join(root, "target", target, profile, helperName);
+copyFileSync(helperPath, join(binDir, helperName));
+chmodSync(join(binDir, helperName), 0o755);
+console.log(`Prepared ${join(binDir, isWindows ? "mihomo.exe" : "mihomo")}`);
+console.log(`Prepared ${join(binDir, helperName)}`);
+
+function hostTriple() {
+  const output = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
+  return output.match(/^host: (.+)$/m)?.[1] || `${process.platform}-${process.arch}`;
+}
+
+async function download(url, destination) {
+  const response = await fetch(url, { redirect: "follow" });
+  if (!response.ok || !response.body) throw new Error(`Download failed ${response.status}: ${url}`);
+  const file = createWriteStream(destination);
+  const reader = response.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    file.write(Buffer.from(value));
+  }
+  await new Promise((resolve, reject) => {
+    file.end(resolve);
+    file.on("error", reject);
+  });
+  const size = readFileSync(destination).length;
+  if (size < 100_000) throw new Error(`Downloaded file is unexpectedly small: ${url}`);
+  console.log(`  ${(size / 1024 / 1024).toFixed(1)} MB  sha256=${createHash("sha256").update(readFileSync(destination)).digest("hex").slice(0, 12)}`);
+}
+
+function extractZip(archive, destination) {
+  if (process.platform === "win32") {
+    const command = `Expand-Archive -LiteralPath '${archive.replaceAll("'", "''")}' -DestinationPath '${destination.replaceAll("'", "''")}' -Force`;
+    execFileSync("powershell.exe", ["-NoProfile", "-Command", command], { stdio: "inherit" });
+  } else {
+    execFileSync("unzip", ["-o", archive, "-d", destination], { stdio: "inherit" });
+  }
+}
+
+function findFile(directory, matches, pathFilter = () => true) {
+  for (const entry of readdirSafe(directory)) {
+    const path = join(directory, entry);
+    if (matches(entry) && pathFilter(path)) return path;
+    if (statSafe(path)?.isDirectory()) {
+      const nested = findFile(path, matches, pathFilter);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function readdirSafe(path) {
+  try {
+    return readdirSync(path);
+  } catch {
+    return [];
+  }
+}
+
+function statSafe(path) {
+  try {
+    return statSync(path);
+  } catch {
+    return null;
+  }
+}

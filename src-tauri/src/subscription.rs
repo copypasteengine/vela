@@ -1,0 +1,1183 @@
+use crate::models::{MatchType, RuleTarget, TargetKind};
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use serde_json::Value as JsonValue;
+use serde_yaml::{Mapping, Value};
+use std::collections::{HashMap, HashSet};
+use url::Url;
+
+const MAX_IMPORTED_RULES: usize = 20_000;
+
+#[derive(Debug, Clone)]
+pub struct ParsedProxy {
+    pub name: String,
+    pub protocol: String,
+    pub server: String,
+    pub port: u16,
+    pub proxy: Value,
+}
+
+impl ParsedProxy {
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "{}|{}|{}|{}",
+            self.protocol, self.server, self.port, self.name
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedSubscription {
+    pub proxies: Vec<ParsedProxy>,
+    pub rules: Vec<ParsedSubscriptionRule>,
+    pub skipped_unsupported: usize,
+    pub skipped_catch_all: usize,
+    pub duplicate_rules: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedSubscriptionRule {
+    pub match_type: MatchType,
+    pub value: String,
+    pub target: RuleTarget,
+}
+
+pub const USER_AGENT: &str = "clash.meta/1.19.33";
+
+pub async fn fetch_subscription(url: &str) -> Result<(String, String)> {
+    let parsed = Url::parse(url).context("订阅链接格式不正确")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("订阅链接必须是 http 或 https");
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .user_agent(USER_AGENT)
+        .timeout(std::time::Duration::from_secs(35))
+        .build()?;
+    let response = client
+        .get(parsed.as_str())
+        .header("Accept", "*/*")
+        .send()
+        .await
+        .context("无法下载订阅")?;
+    if !response.status().is_success() {
+        bail!("订阅服务器返回 HTTP {}", response.status());
+    }
+    let bytes = response.bytes().await.context("读取订阅内容失败")?;
+    if bytes.len() > 12 * 1024 * 1024 {
+        bail!("订阅内容超过 12 MB，已拒绝导入");
+    }
+    let text = String::from_utf8(bytes.to_vec()).context("订阅不是有效的 UTF-8 文本")?;
+    if text.trim_start().starts_with("<") && text.to_ascii_lowercase().contains("<html") {
+        bail!("订阅返回的是网页而不是节点配置，请检查链接或订阅格式");
+    }
+    Ok((text, parsed.host_str().unwrap_or("订阅").to_string()))
+}
+
+#[cfg(test)]
+pub fn parse_subscription(input: &str) -> Result<Vec<ParsedProxy>> {
+    Ok(parse_subscription_bundle(input)?.proxies)
+}
+
+pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
+    let trimmed = input.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        bail!("订阅内容为空");
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if (lower.starts_with("<!doctype") || lower.starts_with("<html"))
+        && lower.contains("html")
+    {
+        bail!("内容是一个网页，不是订阅配置");
+    }
+
+    if let Ok(bundle) = parse_clash_bundle(trimmed) {
+        if !bundle.proxies.is_empty() {
+            return Ok(bundle);
+        }
+    }
+
+    if looks_like_share_links(trimmed) {
+        return Ok(ParsedSubscription {
+            proxies: parse_share_links(trimmed)?,
+            rules: Vec::new(),
+            skipped_unsupported: 0,
+            skipped_catch_all: 0,
+            duplicate_rules: 0,
+        });
+    }
+
+    if let Some(decoded) = decode_base64_text(trimmed) {
+        if let Ok(bundle) = parse_clash_bundle(&decoded) {
+            if !bundle.proxies.is_empty() {
+                return Ok(bundle);
+            }
+        }
+        if looks_like_share_links(&decoded) {
+            return Ok(ParsedSubscription {
+                proxies: parse_share_links(&decoded)?,
+                rules: Vec::new(),
+                skipped_unsupported: 0,
+                skipped_catch_all: 0,
+                duplicate_rules: 0,
+            });
+        }
+    }
+
+    if let Ok(bundle) = parse_clash_bundle(trimmed) {
+        if !bundle.proxies.is_empty() {
+            return Ok(bundle);
+        }
+    }
+
+    bail!("无法识别订阅格式，请使用 Clash/Mihomo YAML、Base64 分享链接或纯文本分享链接")
+}
+
+fn looks_like_share_links(text: &str) -> bool {
+    text.lines().any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        [
+            "ss://", "ssr://", "vmess://", "vless://", "trojan://", "hysteria://", "hysteria2://",
+            "hy2://", "tuic://", "socks5://", "socks://", "snell://", "anytls://",
+        ]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    })
+}
+
+fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
+    let value: Value = serde_yaml::from_str(text).context("YAML 解析失败")?;
+    let (items, rules): (Vec<Value>, Vec<String>) = match value {
+        Value::Mapping(mapping) => {
+            let key = Value::String("proxies".into());
+            let proxies = match mapping.get(&key) {
+                Some(Value::Sequence(sequence)) => sequence.clone(),
+                _ => Vec::new(),
+            };
+            let rules = match mapping.get(Value::String("rules".into())) {
+                Some(Value::Sequence(sequence)) => sequence
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (proxies, rules)
+        }
+        Value::Sequence(sequence) => (sequence, Vec::new()),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let mut nodes = Vec::new();
+    for item in items {
+        if let Some(node) = parsed_from_clash_proxy(item) {
+            nodes.push(node);
+        }
+    }
+    let mut parsed = ParsedSubscription {
+        proxies: nodes,
+        rules: Vec::new(),
+        skipped_unsupported: 0,
+        skipped_catch_all: 0,
+        duplicate_rules: 0,
+    };
+    let mut seen = HashSet::new();
+    for raw in rules {
+        if parsed.rules.len() >= MAX_IMPORTED_RULES {
+            parsed.skipped_unsupported += 1;
+            continue;
+        }
+        match parse_subscription_rule(&raw) {
+            ParsedRuleOutcome::Rule(rule) => {
+                let key = format!(
+                    "{}|{}|{:?}",
+                    rule.match_type.clash_name(),
+                    rule.value.to_ascii_lowercase(),
+                    rule.target.kind
+                );
+                if seen.insert(key) {
+                    parsed.rules.push(rule);
+                } else {
+                    parsed.duplicate_rules += 1;
+                }
+            }
+            ParsedRuleOutcome::CatchAll => parsed.skipped_catch_all += 1,
+            ParsedRuleOutcome::Unsupported => parsed.skipped_unsupported += 1,
+        }
+    }
+    Ok(parsed)
+}
+
+enum ParsedRuleOutcome {
+    Rule(ParsedSubscriptionRule),
+    CatchAll,
+    Unsupported,
+}
+
+fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
+    let rule = raw.trim();
+    if rule.is_empty() || rule.starts_with('#') {
+        return ParsedRuleOutcome::Unsupported;
+    }
+    let parts = rule.split(',').map(str::trim).collect::<Vec<_>>();
+    let kind = parts.first().copied().unwrap_or_default().to_ascii_uppercase();
+    if kind == "MATCH" || kind == "FINAL" {
+        return ParsedRuleOutcome::CatchAll;
+    }
+    if parts.len() < 3 {
+        return ParsedRuleOutcome::Unsupported;
+    }
+    let match_type = match kind.as_str() {
+        "DOMAIN" => MatchType::Domain,
+        "DOMAIN-SUFFIX" => MatchType::DomainSuffix,
+        "DOMAIN-KEYWORD" => MatchType::DomainKeyword,
+        "DOMAIN-REGEX" => MatchType::DomainRegex,
+        "IP-CIDR" => MatchType::IpCidr,
+        "IP-CIDR6" => MatchType::IpCidr6,
+        "GEOIP" => MatchType::GeoIp,
+        _ => return ParsedRuleOutcome::Unsupported,
+    };
+    let mut value = parts[1].trim().to_string();
+    if matches!(match_type, MatchType::Domain | MatchType::DomainSuffix) {
+        value = value
+            .trim_start_matches("+.")
+            .trim_start_matches("*.")
+            .to_string();
+    }
+    if value.is_empty() {
+        return ParsedRuleOutcome::Unsupported;
+    }
+    let target = map_imported_target(parts[2]);
+    let mut rule = ParsedSubscriptionRule {
+        match_type,
+        value,
+        target,
+    };
+    if rule.match_type == MatchType::GeoIp {
+        rule.value = rule.value.to_ascii_uppercase();
+        let code = &rule.value;
+        if code.len() != 2 || !code.chars().all(|ch| ch.is_ascii_alphabetic()) {
+            return ParsedRuleOutcome::Unsupported;
+        }
+    }
+    ParsedRuleOutcome::Rule(rule)
+}
+
+fn map_imported_target(raw: &str) -> RuleTarget {
+    let upper = raw.trim().to_ascii_uppercase();
+    if upper == "DIRECT" || raw.contains("直连") || upper.contains("BYPASS") {
+        return RuleTarget {
+            kind: TargetKind::Direct,
+            value: None,
+        };
+    }
+    if upper == "REJECT"
+        || upper.contains("REJECT")
+        || raw.contains("拒绝")
+        || raw.contains("拦截")
+        || raw.contains("广告")
+    {
+        return RuleTarget {
+            kind: TargetKind::Reject,
+            value: None,
+        };
+    }
+    RuleTarget {
+        kind: TargetKind::Default,
+        value: None,
+    }
+}
+
+fn parsed_from_clash_proxy(value: Value) -> Option<ParsedProxy> {
+    let Value::Mapping(mapping) = value else {
+        return None;
+    };
+    let name = map_string(&mapping, "name")?;
+    let protocol = map_string(&mapping, "type")?.to_ascii_lowercase();
+    let server = map_string(&mapping, "server")?;
+    let port = map_port(&mapping, "port")?;
+    if server.is_empty() {
+        return None;
+    }
+    Some(ParsedProxy {
+        name,
+        protocol,
+        server,
+        port,
+        proxy: Value::Mapping(mapping),
+    })
+}
+
+pub fn parse_share_links(text: &str) -> Result<Vec<ParsedProxy>> {
+    let mut nodes = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        match parse_share_link(line) {
+            Ok(Some(node)) => nodes.push(node),
+            Ok(None) => {}
+            Err(error) => {
+                if nodes.is_empty() {
+                    return Err(anyhow!("第 {} 行：{error}", index + 1));
+                }
+            }
+        }
+    }
+    if nodes.is_empty() {
+        bail!("没有识别到可用的分享链接");
+    }
+    Ok(nodes)
+}
+
+pub fn parse_share_link(line: &str) -> Result<Option<ParsedProxy>> {
+    let lower = line.to_ascii_lowercase();
+    if lower.starts_with("ss://") {
+        return parse_ss(line).map(Some);
+    }
+    if lower.starts_with("ssr://") {
+        return parse_ssr(line).map(Some);
+    }
+    if lower.starts_with("vmess://") {
+        return parse_vmess(line).map(Some);
+    }
+    if lower.starts_with("vless://") {
+        return parse_url_proxy(line, "vless").map(Some);
+    }
+    if lower.starts_with("trojan://") {
+        return parse_url_proxy(line, "trojan").map(Some);
+    }
+    if lower.starts_with("hysteria2://") || lower.starts_with("hy2://") {
+        return parse_hysteria2(line).map(Some);
+    }
+    if lower.starts_with("hysteria://") {
+        return parse_hysteria(line).map(Some);
+    }
+    if lower.starts_with("tuic://") {
+        return parse_tuic(line).map(Some);
+    }
+    if lower.starts_with("anytls://") {
+        return parse_anytls(line).map(Some);
+    }
+    if lower.starts_with("snell://") {
+        return parse_snell(line).map(Some);
+    }
+    if lower.starts_with("socks5://") || lower.starts_with("socks://") {
+        return parse_socks_like(line, "socks5").map(Some);
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return parse_socks_like(line, "http").map(Some);
+    }
+    Ok(None)
+}
+
+fn parse_ss(line: &str) -> Result<ParsedProxy> {
+    let body = line.strip_prefix("ss://").unwrap_or_default();
+    let (body, fragment) = split_fragment(body);
+    let name = decode_component(fragment)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "Shadowsocks".into());
+    let (main, query) = body
+        .split_once('?')
+        .map(|(main, query)| (main, parse_query(query)))
+        .unwrap_or((body, HashMap::new()));
+    let (method, password, server, port) = if let Some((userinfo, hostport)) = main.rsplit_once('@') {
+        let decoded_userinfo = if userinfo.contains(':') {
+            decode_component(userinfo).unwrap_or_else(|| userinfo.to_string())
+        } else {
+            decode_base64_text(userinfo)
+                .ok_or_else(|| anyhow!("Shadowsocks 用户信息 Base64 无效"))?
+        };
+        let (method, password) = decoded_userinfo
+            .split_once(':')
+            .ok_or_else(|| anyhow!("Shadowsocks 缺少加密方式或密码"))?;
+        let (server, port) = split_host_port(hostport)?;
+        (method.to_string(), password.to_string(), server, port)
+    } else {
+        let decoded = decode_base64_text(main)
+            .ok_or_else(|| anyhow!("Shadowsocks Base64 内容无效"))?;
+        let (userinfo, hostport) = decoded
+            .rsplit_once('@')
+            .ok_or_else(|| anyhow!("Shadowsocks 节点缺少服务器地址"))?;
+        let (method, password) = userinfo
+            .split_once(':')
+            .ok_or_else(|| anyhow!("Shadowsocks 缺少加密方式或密码"))?;
+        let (server, port) = split_host_port(hostport)?;
+        (method.to_string(), password.to_string(), server, port)
+    };
+    let mut proxy = base_proxy("ss", &name, &server, port);
+    insert_str(&mut proxy, "cipher", &method);
+    insert_str(&mut proxy, "password", &password);
+    insert_bool(&mut proxy, "udp", true);
+    if let Some(plugin) = query.get("plugin") {
+        apply_ss_plugin(&mut proxy, plugin);
+    }
+    finish(name, "ss", server, port, proxy)
+}
+
+fn apply_ss_plugin(proxy: &mut Mapping, plugin: &str) {
+    let parts: Vec<&str> = plugin.split(';').collect();
+    let plugin_name = parts.first().copied().unwrap_or_default().to_ascii_lowercase();
+    let mut options = HashMap::new();
+    for part in parts.iter().skip(1) {
+        let (key, value) = part.split_once('=').unwrap_or((part, "true"));
+        options.insert(key.to_ascii_lowercase(), value.to_string());
+    }
+    if plugin_name.contains("v2ray") {
+        insert_str(proxy, "plugin", "v2ray-plugin");
+        let mut opts = Mapping::new();
+        insert_str(&mut opts, "mode", options.get("mode").map(String::as_str).unwrap_or("websocket"));
+        if options.get("tls").is_some_and(|value| value == "true") {
+            insert_bool(&mut opts, "tls", true);
+        }
+        if let Some(host) = options.get("host") {
+            insert_str(&mut opts, "host", host);
+        }
+        if let Some(path) = options.get("path") {
+            insert_str(&mut opts, "path", path);
+        }
+        proxy.insert(Value::String("plugin-opts".into()), Value::Mapping(opts));
+    } else if plugin_name.contains("obfs") {
+        insert_str(proxy, "plugin", "obfs");
+        let mut opts = Mapping::new();
+        insert_str(
+            &mut opts,
+            "mode",
+            options.get("obfs").map(String::as_str).unwrap_or("http"),
+        );
+        if let Some(host) = options.get("obfs-host") {
+            insert_str(&mut opts, "host", host);
+        }
+        proxy.insert(Value::String("plugin-opts".into()), Value::Mapping(opts));
+    }
+}
+
+fn parse_ssr(line: &str) -> Result<ParsedProxy> {
+    let body = line.strip_prefix("ssr://").unwrap_or_default();
+    let decoded = decode_base64_text(body).ok_or_else(|| anyhow!("SSR Base64 内容无效"))?;
+    let (main, params) = decoded
+        .split_once("/?")
+        .map(|(main, params)| (main, parse_query(params)))
+        .unwrap_or((decoded.as_str(), HashMap::new()));
+    let parts: Vec<&str> = main.split(':').collect();
+    if parts.len() < 6 {
+        bail!("SSR 节点字段不完整");
+    }
+    let port = parts[parts.len() - 5]
+        .parse::<u16>()
+        .context("SSR 端口无效")?;
+    let protocol = parts[parts.len() - 4].to_string();
+    let cipher = parts[parts.len() - 3].to_string();
+    let obfs = parts[parts.len() - 2].to_string();
+    let server = parts[..parts.len() - 5].join(":");
+    let password = decode_base64_text(parts[parts.len() - 1])
+        .ok_or_else(|| anyhow!("SSR 密码无效"))?;
+    let name = params
+        .get("remarks")
+        .and_then(|value| decode_base64_text(value))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "ShadowsocksR".into());
+    let mut proxy = base_proxy("ssr", &name, &server, port);
+    insert_str(&mut proxy, "cipher", &cipher);
+    insert_str(&mut proxy, "password", &password);
+    insert_str(&mut proxy, "protocol", &protocol);
+    insert_str(&mut proxy, "obfs", &obfs);
+    if let Some(value) = params.get("protoparam").and_then(|value| decode_base64_text(value)) {
+        insert_str(&mut proxy, "protocol-param", &value);
+    }
+    if let Some(value) = params.get("obfsparam").and_then(|value| decode_base64_text(value)) {
+        insert_str(&mut proxy, "obfs-param", &value);
+    }
+    insert_bool(&mut proxy, "udp", true);
+    finish(name, "ssr", server, port, proxy)
+}
+
+fn parse_vmess(line: &str) -> Result<ParsedProxy> {
+    let body = line.strip_prefix("vmess://").unwrap_or_default();
+    let decoded = decode_base64_text(body).ok_or_else(|| anyhow!("VMess Base64 内容无效"))?;
+    let json: JsonValue = serde_json::from_str(&decoded).context("VMess 配置不是有效 JSON")?;
+    let get = |key: &str| -> String {
+        match json.get(key) {
+            Some(JsonValue::String(value)) => value.clone(),
+            Some(value) if !value.is_null() => value.to_string(),
+            _ => String::new(),
+        }
+    };
+    let server = get("add");
+    let port = get("port").parse::<u16>().context("VMess 端口无效")?;
+    let uuid = get("id");
+    if server.is_empty() || uuid.is_empty() {
+        bail!("VMess 缺少服务器或 UUID");
+    }
+    let mut name = get("ps");
+    if name.is_empty() {
+        name = format!("VMess {server}");
+    }
+    let network = get("net");
+    let tls = get("tls").eq_ignore_ascii_case("tls")
+        || get("tls").eq_ignore_ascii_case("reality")
+        || get("security").eq_ignore_ascii_case("tls");
+    let mut proxy = base_proxy("vmess", &name, &server, port);
+    insert_str(&mut proxy, "uuid", &uuid);
+    let alter_id = get("aid").parse::<u32>().unwrap_or(0);
+    insert_num(&mut proxy, "alterId", alter_id);
+    let cipher = get("scy");
+    insert_str(&mut proxy, "cipher", if cipher.is_empty() { "auto" } else { &cipher });
+    insert_bool(&mut proxy, "udp", true);
+    if tls {
+        insert_bool(&mut proxy, "tls", true);
+        let sni = {
+            let value = get("sni");
+            if value.is_empty() { get("host") } else { value }
+        };
+        if !sni.is_empty() {
+            insert_str(&mut proxy, "servername", &sni);
+        }
+    }
+    apply_network(
+        &mut proxy,
+        &network,
+        &get("host"),
+        &get("path"),
+        &get("type"),
+        tls,
+    );
+    let alpn = get("alpn");
+    if !alpn.is_empty() {
+        insert_alpn(&mut proxy, &alpn);
+    }
+    if !get("fp").is_empty() {
+        insert_str(&mut proxy, "client-fingerprint", &get("fp"));
+    }
+    finish(name, "vmess", server, port, proxy)
+}
+
+fn parse_url_proxy(line: &str, protocol: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("分享链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let name = fragment_name(&url);
+    let username = decode_component(url.username()).unwrap_or_default();
+    let tls = query
+        .get("security")
+        .is_some_and(|value| value == "tls" || value == "reality" || value == "xtls")
+        || protocol == "trojan";
+    let mut proxy = base_proxy(protocol, &name, &server, port);
+    match protocol {
+        "vless" => {
+            if username.is_empty() {
+                bail!("VLESS 缺少 UUID");
+            }
+            insert_str(&mut proxy, "uuid", &username);
+            insert_bool(&mut proxy, "udp", true);
+            if let Some(flow) = query.get("flow").filter(|value| !value.is_empty()) {
+                insert_str(&mut proxy, "flow", flow);
+            }
+        }
+        "trojan" => {
+            if username.is_empty() {
+                bail!("Trojan 缺少密码");
+            }
+            insert_str(&mut proxy, "password", &username);
+        }
+        _ => {}
+    }
+    if tls {
+        insert_bool(&mut proxy, "tls", true);
+    }
+    if let Some(sni) = query
+        .get("sni")
+        .or_else(|| query.get("peer"))
+        .filter(|value| !value.is_empty())
+    {
+        insert_str(&mut proxy, "servername", sni);
+    }
+    if query
+        .get("allowInsecure")
+        .or_else(|| query.get("insecure"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        insert_bool(&mut proxy, "skip-cert-verify", true);
+    }
+    if let Some(alpn) = query.get("alpn").filter(|value| !value.is_empty()) {
+        insert_alpn(&mut proxy, alpn);
+    }
+    if let Some(fp) = query.get("fp").filter(|value| !value.is_empty()) {
+        insert_str(&mut proxy, "client-fingerprint", fp);
+    }
+    if query
+        .get("security")
+        .is_some_and(|value| value == "reality")
+    {
+        let mut reality = Mapping::new();
+        if let Some(public_key) = query.get("pbk").filter(|value| !value.is_empty()) {
+            insert_str(&mut reality, "public-key", public_key);
+        }
+        if let Some(short_id) = query.get("sid") {
+            insert_str(&mut reality, "short-id", short_id);
+        }
+        proxy.insert(
+            Value::String("reality-opts".into()),
+            Value::Mapping(reality),
+        );
+    }
+    let network = query.get("type").map(String::as_str).unwrap_or("tcp");
+    let host = query.get("host").map(String::as_str).unwrap_or("");
+    let path = query
+        .get("path")
+        .or_else(|| query.get("serviceName"))
+        .map(String::as_str)
+        .unwrap_or("");
+    apply_network(&mut proxy, network, host, path, "", tls);
+    if protocol == "vless" {
+        if let Some(packet_encoding) = query.get("packetEncoding") {
+            insert_str(&mut proxy, "packet-encoding", packet_encoding);
+        }
+    }
+    finish(name, protocol, server, port, proxy)
+}
+
+fn parse_hysteria2(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("Hysteria2 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let password = if !url.username().is_empty() {
+        decode_component(url.username()).unwrap_or_default()
+    } else {
+        query.get("auth").cloned().unwrap_or_default()
+    };
+    if password.is_empty() {
+        bail!("Hysteria2 缺少密码");
+    }
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("hysteria2", &name, &server, port);
+    insert_str(&mut proxy, "password", &password);
+    apply_tls_query(&mut proxy, &query);
+    if let Some(obfs) = query.get("obfs").filter(|value| !value.is_empty()) {
+        insert_str(&mut proxy, "obfs", obfs);
+        if let Some(value) = query
+            .get("obfs-password")
+            .or_else(|| query.get("obfs_password"))
+        {
+            insert_str(&mut proxy, "obfs-password", value);
+        }
+    }
+    if let Some(ports) = query.get("mport").or_else(|| query.get("ports")) {
+        insert_str(&mut proxy, "ports", ports);
+    }
+    if let Some(up) = query.get("up") {
+        insert_str(&mut proxy, "up", up);
+    }
+    if let Some(down) = query.get("down") {
+        insert_str(&mut proxy, "down", down);
+    }
+    finish(name, "hysteria2", server, port, proxy)
+}
+
+fn parse_hysteria(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("Hysteria 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let auth = if !url.username().is_empty() {
+        decode_component(url.username()).unwrap_or_default()
+    } else {
+        query.get("auth").cloned().unwrap_or_default()
+    };
+    if auth.is_empty() {
+        bail!("Hysteria 缺少认证信息");
+    }
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("hysteria", &name, &server, port);
+    insert_str(&mut proxy, "auth-str", &auth);
+    apply_tls_query(&mut proxy, &query);
+    if let Some(value) = query
+        .get("protocol")
+        .or_else(|| query.get("protocol"))
+        .filter(|value| !value.is_empty())
+    {
+        insert_str(&mut proxy, "protocol", value);
+    }
+    if let Some(up) = query.get("upmbps").or_else(|| query.get("up")) {
+        insert_str(&mut proxy, "up", up);
+    }
+    if let Some(down) = query.get("downmbps").or_else(|| query.get("down")) {
+        insert_str(&mut proxy, "down", down);
+    }
+    if let Some(ports) = query.get("mport").or_else(|| query.get("ports")) {
+        insert_str(&mut proxy, "ports", ports);
+    }
+    if let Some(obfs) = query.get("obfs").filter(|value| !value.is_empty()) {
+        insert_str(&mut proxy, "obfs", obfs);
+    }
+    finish(name, "hysteria", server, port, proxy)
+}
+
+fn parse_tuic(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("TUIC 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let uuid = decode_component(url.username()).unwrap_or_default();
+    let password = url
+        .password()
+        .and_then(decode_component)
+        .unwrap_or_default();
+    if uuid.is_empty() || password.is_empty() {
+        bail!("TUIC 缺少 UUID 或密码");
+    }
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("tuic", &name, &server, port);
+    insert_str(&mut proxy, "uuid", &uuid);
+    insert_str(&mut proxy, "password", &password);
+    apply_tls_query(&mut proxy, &query);
+    if let Some(value) = query
+        .get("congestion_control")
+        .or_else(|| query.get("congestion-controller"))
+    {
+        insert_str(&mut proxy, "congestion-controller", value);
+    }
+    if let Some(value) = query
+        .get("udp_relay_mode")
+        .or_else(|| query.get("udp-relay-mode"))
+    {
+        insert_str(&mut proxy, "udp-relay-mode", value);
+    }
+    if query
+        .get("reduce_rtt")
+        .or_else(|| query.get("reduce-rtt"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        insert_bool(&mut proxy, "reduce-rtt", true);
+    }
+    insert_bool(&mut proxy, "udp", true);
+    finish(name, "tuic", server, port, proxy)
+}
+
+fn parse_anytls(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("AnyTLS 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let password = if !url.username().is_empty() {
+        decode_component(url.username()).unwrap_or_default()
+    } else {
+        query.get("password").cloned().unwrap_or_default()
+    };
+    if password.is_empty() {
+        bail!("AnyTLS 缺少密码");
+    }
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("anytls", &name, &server, port);
+    insert_str(&mut proxy, "password", &password);
+    apply_tls_query(&mut proxy, &query);
+    finish(name, "anytls", server, port, proxy)
+}
+
+fn parse_snell(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("Snell 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let psk = decode_component(url.username()).unwrap_or_default();
+    if psk.is_empty() {
+        bail!("Snell 缺少 PSK");
+    }
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("snell", &name, &server, port);
+    insert_str(&mut proxy, "psk", &psk);
+    insert_num(
+        &mut proxy,
+        "version",
+        query
+            .get("version")
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(4),
+    );
+    if let Some(obfs) = query.get("obfs").filter(|value| !value.is_empty()) {
+        let mut opts = Mapping::new();
+        insert_str(&mut opts, "mode", obfs);
+        if let Some(host) = query.get("obfs-host") {
+            insert_str(&mut opts, "host", host);
+        }
+        proxy.insert(Value::String("obfs-opts".into()), Value::Mapping(opts));
+    }
+    finish(name, "snell", server, port, proxy)
+}
+
+fn parse_socks_like(line: &str, protocol: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("代理链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let username = decode_component(url.username()).unwrap_or_default();
+    let password = url.password().and_then(decode_component).unwrap_or_default();
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy(protocol, &name, &server, port);
+    if !username.is_empty() {
+        insert_str(&mut proxy, "username", &username);
+    }
+    if !password.is_empty() {
+        insert_str(&mut proxy, "password", &password);
+    }
+    if protocol == "http" && url.scheme() == "https" {
+        insert_bool(&mut proxy, "tls", true);
+    }
+    finish(name, protocol, server, port, proxy)
+}
+
+fn apply_tls_query(proxy: &mut Mapping, query: &HashMap<String, String>) {
+    if let Some(sni) = query
+        .get("sni")
+        .or_else(|| query.get("peer"))
+        .filter(|value| !value.is_empty())
+    {
+        insert_str(proxy, "sni", sni);
+    }
+    if query
+        .get("insecure")
+        .or_else(|| query.get("allowInsecure"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        insert_bool(proxy, "skip-cert-verify", true);
+    }
+    if let Some(alpn) = query.get("alpn").filter(|value| !value.is_empty()) {
+        insert_alpn(proxy, alpn);
+    }
+    if let Some(value) = query.get("fingerprint").filter(|value| !value.is_empty()) {
+        insert_str(proxy, "fingerprint", value);
+    }
+}
+
+fn apply_network(
+    proxy: &mut Mapping,
+    network: &str,
+    host: &str,
+    path: &str,
+    header_type: &str,
+    tls: bool,
+) {
+    let network = network.to_ascii_lowercase();
+    match network.as_str() {
+        "" | "tcp" => {
+            if !header_type.is_empty() && header_type != "none" {
+                let mut opts = Mapping::new();
+                insert_str(&mut opts, "header", &header_type.to_ascii_lowercase());
+                proxy.insert(Value::String("http-opts".into()), Value::Mapping(opts));
+            }
+        }
+        "ws" => {
+            insert_str(proxy, "network", "ws");
+            let mut opts = Mapping::new();
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
+            if !host.is_empty() {
+                let mut headers = Mapping::new();
+                insert_str(&mut headers, "Host", host);
+                opts.insert(Value::String("headers".into()), Value::Mapping(headers));
+            }
+            proxy.insert(Value::String("ws-opts".into()), Value::Mapping(opts));
+        }
+        "grpc" => {
+            insert_str(proxy, "network", "grpc");
+            let mut opts = Mapping::new();
+            insert_str(&mut opts, "grpc-service-name", path);
+            proxy.insert(Value::String("grpc-opts".into()), Value::Mapping(opts));
+        }
+        "h2" | "http" => {
+            insert_str(proxy, "network", "h2");
+            let mut opts = Mapping::new();
+            if !path.is_empty() {
+                let paths = Value::Sequence(vec![Value::String(path.into())]);
+                opts.insert(Value::String("path".into()), paths);
+            }
+            if !host.is_empty() {
+                let hosts = Value::Sequence(vec![Value::String(host.into())]);
+                opts.insert(Value::String("host".into()), hosts);
+            }
+            proxy.insert(Value::String("h2-opts".into()), Value::Mapping(opts));
+        }
+        "httpupgrade" => {
+            insert_str(proxy, "network", "httpupgrade");
+            let mut opts = Mapping::new();
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
+            if !host.is_empty() {
+                insert_str(&mut opts, "host", host);
+            }
+            proxy.insert(
+                Value::String("http-upgrade-opts".into()),
+                Value::Mapping(opts),
+            );
+        }
+        _ => {
+            let _ = tls;
+        }
+    }
+}
+
+fn base_proxy(protocol: &str, name: &str, server: &str, port: u16) -> Mapping {
+    let mut proxy = Mapping::new();
+    insert_str(&mut proxy, "name", name);
+    insert_str(&mut proxy, "type", protocol);
+    insert_str(&mut proxy, "server", server);
+    insert_num(&mut proxy, "port", port as u64);
+    proxy
+}
+
+fn finish(
+    name: String,
+    protocol: &str,
+    server: String,
+    port: u16,
+    proxy: Mapping,
+) -> Result<ParsedProxy> {
+    Ok(ParsedProxy {
+        name,
+        protocol: protocol.to_string(),
+        server,
+        port,
+        proxy: Value::Mapping(proxy),
+    })
+}
+
+fn insert_str(mapping: &mut Mapping, key: &str, value: &str) {
+    mapping.insert(
+        Value::String(key.into()),
+        Value::String(value.to_string()),
+    );
+}
+
+fn insert_bool(mapping: &mut Mapping, key: &str, value: bool) {
+    mapping.insert(Value::String(key.into()), Value::Bool(value));
+}
+
+fn insert_num(mapping: &mut Mapping, key: &str, value: impl Into<u64>) {
+    mapping.insert(
+        Value::String(key.into()),
+        Value::Number(serde_yaml::Number::from(value.into())),
+    );
+}
+
+fn insert_alpn(mapping: &mut Mapping, value: &str) {
+    let protocols = value
+        .split(|ch: char| ch == ',' || ch == '\n')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| Value::String(value.to_string()))
+        .collect::<Vec<_>>();
+    if !protocols.is_empty() {
+        mapping.insert(Value::String("alpn".into()), Value::Sequence(protocols));
+    }
+}
+
+fn map_string(mapping: &Mapping, key: &str) -> Option<String> {
+    mapping
+        .get(Value::String(key.into()))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn map_port(mapping: &Mapping, key: &str) -> Option<u16> {
+    let value = mapping.get(Value::String(key.into()))?;
+    if let Some(port) = value.as_u64() {
+        return u16::try_from(port).ok();
+    }
+    value.as_str()?.trim().parse().ok()
+}
+
+fn split_fragment(value: &str) -> (&str, &str) {
+    value.split_once('#').unwrap_or((value, ""))
+}
+
+fn parse_query(value: &str) -> HashMap<String, String> {
+    url::form_urlencoded::parse(value.as_bytes())
+        .into_owned()
+        .collect()
+}
+
+fn fragment_name(url: &Url) -> String {
+    url.fragment()
+        .map(|value| decode_component(value).unwrap_or_else(|| value.to_string()))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            url.host_str()
+                .map(|host| format!("{} {}", url.scheme().to_ascii_uppercase(), host))
+                .unwrap_or_else(|| url.scheme().to_ascii_uppercase())
+        })
+}
+
+fn decode_component(value: &str) -> Option<String> {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .ok()
+        .map(|value| value.into_owned())
+}
+
+fn split_host_port(value: &str) -> Result<(String, u16)> {
+    let value = value.trim_end_matches('/');
+    if let Some(rest) = value.strip_prefix('[') {
+        let (host, tail) = rest
+            .split_once(']')
+            .ok_or_else(|| anyhow!("IPv6 地址格式不正确"))?;
+        let port = tail
+            .strip_prefix(':')
+            .ok_or_else(|| anyhow!("节点缺少端口"))?
+            .parse::<u16>()
+            .context("节点端口无效")?;
+        return Ok((host.to_string(), port));
+    }
+    let (host, port) = value
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow!("节点缺少端口"))?;
+    Ok((
+        host.to_string(),
+        port.parse::<u16>().context("节点端口无效")?,
+    ))
+}
+
+fn decode_base64_text(value: &str) -> Option<String> {
+    let compact: String = value.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let compact = compact.trim_end_matches('=');
+    for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
+        if let Ok(bytes) = engine.decode(compact) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_clash_yaml() {
+        let text = r#"
+proxies:
+  - name: Tokyo 01
+    type: ss
+    server: example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+"#;
+        let nodes = parse_subscription(text).unwrap();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].name, "Tokyo 01");
+        assert_eq!(nodes[0].protocol, "ss");
+    }
+
+    #[test]
+    fn parses_base64_vmess() {
+        let json = r#"{"v":"2","ps":"US Node","add":"1.2.3.4","port":"443","id":"11111111-1111-1111-1111-111111111111","aid":"0","net":"ws","host":"example.com","path":"/ws","tls":"tls","sni":"example.com"}"#;
+        let encoded = STANDARD.encode(json);
+        let nodes = parse_subscription(&format!("vmess://{encoded}")).unwrap();
+        assert_eq!(nodes[0].name, "US Node");
+        assert_eq!(nodes[0].protocol, "vmess");
+    }
+
+    #[test]
+    fn parses_ss_sip002() {
+        let userinfo = STANDARD.encode("aes-128-gcm:pass word");
+        let link = format!(
+            "ss://{}@example.com:8388#{}",
+            userinfo,
+            percent_encoding::utf8_percent_encode("日本 01", percent_encoding::NON_ALPHANUMERIC)
+        );
+        let node = parse_share_link(&link).unwrap().unwrap();
+        assert_eq!(node.name, "日本 01");
+        assert_eq!(node.port, 8388);
+    }
+
+    #[test]
+    fn parses_vless_reality() {
+        let link = "vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality&pbk=abc&sid=12&sni=www.example.com&type=grpc&serviceName=svc#Reality";
+        let node = parse_share_link(link).unwrap().unwrap();
+        assert_eq!(node.name, "Reality");
+        assert_eq!(node.protocol, "vless");
+    }
+
+    #[test]
+    fn normalizes_alpn_to_sequence() {
+        let link = "anytls://secret@example.com:443?alpn=h2,http/1.1&sni=example.com#AnyTLS";
+        let node = parse_share_link(link).unwrap().unwrap();
+        let proxy = node.proxy.as_mapping().unwrap();
+        let alpn = proxy
+            .get(Value::String("alpn".into()))
+            .and_then(Value::as_sequence)
+            .unwrap();
+        let protocols = alpn.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        assert_eq!(protocols, vec!["h2", "http/1.1"]);
+    }
+
+    #[test]
+    fn base64_subscription_works() {
+        let yaml = "proxies:\n  - name: A\n    type: trojan\n    server: a.com\n    port: 443\n    password: p\n";
+        let encoded = STANDARD.encode(yaml);
+        let nodes = parse_subscription(&encoded).unwrap();
+        assert_eq!(nodes.len(), 1);
+    }
+
+    #[test]
+    fn imports_supported_subscription_rules_and_skips_catch_all() {
+        let text = r#"
+proxies:
+  - name: Tokyo 01
+    type: ss
+    server: example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [Tokyo 01]
+rules:
+  - DOMAIN-SUFFIX,example.org,PROXY
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - RULE-SET,ads,REJECT
+  - MATCH,PROXY
+"#;
+        let bundle = parse_subscription_bundle(text).unwrap();
+        assert_eq!(bundle.proxies.len(), 1);
+        assert_eq!(bundle.rules.len(), 2);
+        assert_eq!(bundle.skipped_catch_all, 1);
+        assert_eq!(bundle.skipped_unsupported, 1);
+        assert_eq!(bundle.rules[0].match_type, MatchType::DomainSuffix);
+        assert_eq!(bundle.rules[0].target.kind, TargetKind::Default);
+        assert_eq!(bundle.rules[1].target.kind, TargetKind::Direct);
+    }
+}

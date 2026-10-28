@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="128" y1="72" x2="896" y2="952" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#172019"/>
+      <stop offset="0.52" stop-color="#0d130f"/>
+      <stop offset="1" stop-color="#070a08"/>
+    </linearGradient>
+    <linearGradient id="pin" x1="380" y1="196" x2="650" y2="842" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f5faee"/>
+      <stop offset="0.52" stop-color="#d9efb4"/>
+      <stop offset="1" stop-color="#c9f56d"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(512 396) rotate(90) scale(440)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c9f56d" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#c9f56d" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="180" y="128" width="664" height="780" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="28" stdDeviation="30" flood-color="#000000" flood-opacity="0.36"/>
+    </filter>
+    <mask id="exit-arrow">
+      <rect width="1024" height="1024" fill="white"/>
+      <path d="M382 422H612M524 334L612 422L524 510" fill="none" stroke="black" stroke-width="68" stroke-linecap="round" stroke-linejoin="round"/>
+    </mask>
+  </defs>
+
+  <rect x="44" y="44" width="936" height="936" rx="232" fill="url(#bg)"/>
+  <rect x="45.5" y="45.5" width="933" height="933" rx="230.5" fill="none" stroke="#ffffff" stroke-opacity="0.1" stroke-width="3"/>
+  <circle cx="512" cy="396" r="440" fill="url(#glow)"/>
+
+  <circle cx="512" cy="430" r="302" fill="none" stroke="#c9f56d" stroke-opacity="0.055" stroke-width="2"/>
+  <circle cx="512" cy="430" r="230" fill="none" stroke="#c9f56d" stroke-opacity="0.042" stroke-width="2"/>
+
+  <path d="M174 824C286 750 362 792 430 710C494 632 494 532 574 474C652 418 708 382 850 292" fill="none" stroke="#c9f56d" stroke-opacity="0.075" stroke-width="15" stroke-linecap="round"/>
+  <circle cx="174" cy="824" r="12" fill="#c9f56d" fill-opacity="0.2"/>
+  <circle cx="850" cy="292" r="12" fill="#c9f56d" fill-opacity="0.2"/>
+
+  <g filter="url(#shadow)">
+    <path d="M512 848C512 848 292 624 292 424C292 292 388 196 512 196C636 196 732 292 732 424C732 624 512 848 512 848Z" fill="url(#pin)" mask="url(#exit-arrow)"/>
+  </g>
+</svg>

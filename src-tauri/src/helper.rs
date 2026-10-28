@@ -1,0 +1,308 @@
+use anyhow::{Context, Result, anyhow, bail};
+use pinroute_ipc::{
+    HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
+};
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
+use tokio::time::{Instant, sleep};
+
+pub fn helper_request(
+    token: &str,
+    command: HelperCommand,
+    timeout: Duration,
+) -> Result<HelperResponse> {
+    let addr: SocketAddr = HELPER_ADDRESS.parse()?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .context("无法连接 PinRoute 特权助手")?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let request = HelperRequest {
+        token: token.to_string(),
+        command,
+    };
+    let payload = serde_json::to_vec(&request)?;
+    stream.write_all(&payload)?;
+    stream.flush()?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut data = Vec::new();
+    stream.read_to_end(&mut data)?;
+    let response: HelperResponse = serde_json::from_slice(&data)
+        .context("特权助手返回了无效响应")?;
+    if !response.ok {
+        bail!(response.error.unwrap_or_else(|| "特权助手操作失败".into()));
+    }
+    Ok(response)
+}
+
+pub async fn request_async(
+    token: String,
+    command: HelperCommand,
+    timeout: Duration,
+) -> Result<HelperResponse> {
+    tokio::task::spawn_blocking(move || helper_request(&token, command, timeout))
+        .await
+        .map_err(|error| anyhow!("特权助手任务失败：{error}"))?
+}
+
+pub async fn status(token: &str) -> Result<HelperStatus> {
+    let response = request_async(
+        token.to_string(),
+        HelperCommand::Status,
+        Duration::from_millis(1200),
+    )
+    .await?;
+    response
+        .status
+        .ok_or_else(|| anyhow!("特权助手没有返回状态"))
+}
+
+pub async fn ping(token: &str) -> Result<HelperStatus> {
+    let response = request_async(
+        token.to_string(),
+        HelperCommand::Ping,
+        Duration::from_millis(1200),
+    )
+    .await?;
+    response
+        .status
+        .ok_or_else(|| anyhow!("特权助手没有返回状态"))
+}
+
+pub async fn ensure_installed(resource_dir: &Path, token: &str) -> Result<HelperStatus> {
+    if let Ok(status) = ping(token).await {
+        if status.version == HELPER_VERSION {
+            return Ok(status);
+        }
+    }
+    install(resource_dir, token).await?;
+    wait_until_ready(token).await
+}
+
+pub async fn reinstall(resource_dir: &Path, token: &str) -> Result<HelperStatus> {
+    install(resource_dir, token).await?;
+    wait_until_ready(token).await
+}
+
+pub async fn install(resource_dir: &Path, token: &str) -> Result<()> {
+    let helper = find_helper_path(resource_dir)?;
+    let core = find_core_in_resources(resource_dir)?;
+    #[cfg(target_os = "macos")]
+    run_macos_install(&helper, &core, token).await?;
+    #[cfg(target_os = "windows")]
+    run_windows_install(&helper, &core, token).await?;
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    bail!("当前系统暂不支持 TUN 特权助手");
+    Ok(())
+}
+
+pub async fn uninstall(resource_dir: &Path) -> Result<()> {
+    let helper = find_helper_path(resource_dir)?;
+    #[cfg(target_os = "macos")]
+    run_macos_uninstall(&helper).await?;
+    #[cfg(target_os = "windows")]
+    run_windows_uninstall(&helper).await?;
+    Ok(())
+}
+
+async fn wait_until_ready(token: &str) -> Result<HelperStatus> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(status) = ping(token).await {
+            return Ok(status);
+        }
+        if Instant::now() > deadline {
+            bail!("特权助手安装后没有成功启动，请检查系统授权或安全软件拦截");
+        }
+        sleep(Duration::from_millis(350)).await;
+    }
+}
+
+pub fn find_helper_path(resource_dir: &Path) -> Result<PathBuf> {
+    let name = if cfg!(windows) {
+        "pinroute-helper.exe"
+    } else {
+        "pinroute-helper"
+    };
+    let candidates = [
+        resource_dir.join("bin").join(name),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("bin")
+            .join(name),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| anyhow!("找不到内置特权助手，请重新安装 PinRoute"))
+}
+
+pub fn find_core_in_resources(resource_dir: &Path) -> Result<PathBuf> {
+    let name = if cfg!(windows) { "mihomo.exe" } else { "mihomo" };
+    let candidates = [
+        resource_dir.join("bin").join(name),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("bin")
+            .join(name),
+    ];
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核，请重新安装 PinRoute"))
+}
+
+fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+fn applescript_string(value: &str) -> String {
+    format!(
+        "\"{}\"",
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+}
+
+#[cfg(target_os = "macos")]
+async fn run_macos_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
+    let script_path = std::env::temp_dir().join(format!(
+        "pinroute-install-{}.sh",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let script = format!(
+        "#!/bin/sh\nset -e\nexec {} --install --core {} --token {}\n",
+        sh_quote(&helper.to_string_lossy()),
+        sh_quote(&core.to_string_lossy()),
+        sh_quote(token)
+    );
+    tokio::fs::write(&script_path, script).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    let shell_command = format!("/bin/sh {}", sh_quote(&script_path.to_string_lossy()));
+    let apple_script = format!(
+        "do shell script {} with administrator privileges",
+        applescript_string(&shell_command)
+    );
+    let output = run_authorized_command(&apple_script).await;
+    let _ = tokio::fs::remove_file(&script_path).await;
+    let output = output?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = format!("{stderr}{stdout}");
+        if detail.to_ascii_lowercase().contains("cancel") {
+            bail!("已取消管理员授权");
+        }
+        bail!("安装特权助手失败：{}", detail.trim());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+async fn run_authorized_command(script: &str) -> Result<std::process::Output> {
+    let mut command = Command::new("/usr/bin/osascript");
+    command.arg("-e").arg(script).kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
+        Ok(result) => result.context("无法发起管理员授权"),
+        Err(_) => bail!("管理员授权超时，请重新连接"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn run_macos_uninstall(helper: &Path) -> Result<()> {
+    let script = format!("exec {} --uninstall\n", sh_quote(&helper.to_string_lossy()));
+    let script_path = std::env::temp_dir().join(format!(
+        "pinroute-uninstall-{}.sh",
+        uuid::Uuid::new_v4().simple()
+    ));
+    tokio::fs::write(&script_path, script).await?;
+    let shell_command = format!("/bin/sh {}", sh_quote(&script_path.to_string_lossy()));
+    let apple_script = format!(
+        "do shell script {} with administrator privileges",
+        applescript_string(&shell_command)
+    );
+    let output = run_authorized_command(&apple_script).await;
+    let _ = tokio::fs::remove_file(&script_path).await;
+    let output = output?;
+    if !output.status.success() {
+        bail!(
+            "卸载特权助手失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn ps_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(target_os = "windows")]
+async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
+    let script_path = std::env::temp_dir().join(format!(
+        "pinroute-install-{}.ps1",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let script = format!(
+        "$p = Start-Process -FilePath {} -ArgumentList @('--install','--core',{},'--token',{}) -Verb RunAs -Wait -PassThru\nif ($p.ExitCode -ne 0) {{ exit $p.ExitCode }}\n",
+        ps_quote(&helper.to_string_lossy()),
+        ps_quote(&core.to_string_lossy()),
+        ps_quote(token)
+    );
+    tokio::fs::write(&script_path, script).await?;
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await
+        .context("无法发起管理员授权")?;
+    let _ = tokio::fs::remove_file(&script_path).await;
+    if !output.status.success() {
+        bail!(
+            "安装特权助手失败或用户取消了授权：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+async fn run_windows_uninstall(helper: &Path) -> Result<()> {
+    let script = format!(
+        "$p = Start-Process -FilePath {} -ArgumentList @('--uninstall') -Verb RunAs -Wait -PassThru\nif ($p.ExitCode -ne 0) {{ exit $p.ExitCode }}\n",
+        ps_quote(&helper.to_string_lossy())
+    );
+    let script_path = std::env::temp_dir().join(format!(
+        "pinroute-uninstall-{}.ps1",
+        uuid::Uuid::new_v4().simple()
+    ));
+    tokio::fs::write(&script_path, script).await?;
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .await;
+    let _ = tokio::fs::remove_file(&script_path).await;
+    if let Ok(output) = output {
+        if !output.status.success() {
+            bail!("卸载特权助手失败");
+        }
+    }
+    Ok(())
+}
