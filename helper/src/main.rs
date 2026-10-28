@@ -107,6 +107,8 @@ fn install(args: &[String]) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     stop_windows_service_for_upgrade()?;
+    #[cfg(target_os = "linux")]
+    stop_linux_service_for_upgrade();
 
     let paths = paths();
     fs::create_dir_all(&paths.install_dir).map_err(io_error)?;
@@ -139,9 +141,11 @@ fn install(args: &[String]) -> Result<(), String> {
     install_macos_service(&paths, &helper_dest)?;
     #[cfg(target_os = "windows")]
     install_windows_service(&paths, &helper_dest)?;
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    install_linux_service(&paths, &helper_dest)?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
-        return Err("this helper currently supports macOS and Windows only".into());
+        return Err("this helper does not support this operating system".into());
     }
 
     println!("PinRoute helper installed");
@@ -155,6 +159,8 @@ fn uninstall(_args: &[String]) -> Result<(), String> {
     uninstall_macos_service()?;
     #[cfg(target_os = "windows")]
     uninstall_windows_service()?;
+    #[cfg(target_os = "linux")]
+    uninstall_linux_service()?;
     cleanup_stale_process(&paths);
     let _ = fs::remove_dir_all(&paths.install_dir);
     let _ = fs::remove_dir_all(&paths.data_dir);
@@ -342,10 +348,6 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr));
-    #[cfg(target_os = "macos")]
-    {
-        command.env("MIHOMO_TUN_ENABLE", "1");
-    }
     let child = command
         .spawn()
         .map_err(|error| format!("cannot start mihomo: {error}"))?;
@@ -756,5 +758,66 @@ fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
 fn uninstall_windows_service() -> Result<(), String> {
     let _ = Command::new("sc").args(["stop", "PinRouteHelper"]).status();
     let _ = Command::new("sc").args(["delete", "PinRouteHelper"]).status();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
+    let unit_path = PathBuf::from("/etc/systemd/system/pinroute-helper.service");
+    let unit = format!(
+        "[Unit]\n\
+         Description=PinRoute privileged helper\n\
+         After=network-online.target\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         ExecStart={} --serve\n\
+         Restart=on-failure\n\
+         RestartSec=2\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n",
+        helper.display()
+    );
+    fs::write(&unit_path, unit).map_err(io_error)?;
+    Command::new("systemctl")
+        .args(["daemon-reload"])
+        .status()
+        .map_err(io_error)?;
+    let enabled = Command::new("systemctl")
+        .args(["enable", "pinroute-helper.service"])
+        .status()
+        .map_err(io_error)?;
+    if !enabled.success() {
+        return Err("systemctl could not enable the PinRoute helper service".into());
+    }
+    let started = Command::new("systemctl")
+        .args(["restart", "pinroute-helper.service"])
+        .status()
+        .map_err(io_error)?;
+    if !started.success() {
+        return Err("systemctl could not start the PinRoute helper service".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn stop_linux_service_for_upgrade() {
+    let _ = Command::new("systemctl")
+        .args(["stop", "pinroute-helper.service"])
+        .status();
+}
+
+#[cfg(target_os = "linux")]
+fn uninstall_linux_service() -> Result<(), String> {
+    let _ = Command::new("systemctl")
+        .args(["stop", "pinroute-helper.service"])
+        .status();
+    let _ = Command::new("systemctl")
+        .args(["disable", "pinroute-helper.service"])
+        .status();
+    let _ = fs::remove_file("/etc/systemd/system/pinroute-helper.service");
+    let _ = Command::new("systemctl").args(["daemon-reload"]).status();
     Ok(())
 }

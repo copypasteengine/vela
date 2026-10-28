@@ -34,7 +34,9 @@
     "targets": [
       "dmg",
       "app",
-      "nsis"
+      "nsis",
+      "deb",
+      "appimage"
     ],
     "resources": {
       "resources/bin/*": "bin/",

@@ -184,7 +184,7 @@ export default function Overview({
                   scanning
                 }
                 onClick={() => onSetConnectionMode("systemProxy")}
-                title="只设置 macOS 系统代理，不创建虚拟网卡"
+                title="只设置当前系统代理，不创建虚拟网卡"
               >
                 系统代理
               </button>

@@ -1,4 +1,4 @@
-name: Build and release macOS app
+name: Build and release desktop app
 
 on:
   push:
@@ -10,26 +10,66 @@ permissions:
   contents: write
 
 concurrency:
-  group: macos-release
+  group: desktop-release
   cancel-in-progress: false
 
-jobs:
-  release:
-    name: Build Apple Silicon release
-    runs-on: macos-15
-    timeout-minutes: 45
+defaults:
+  run:
+    shell: bash
 
-    env:
-      VERSION: 0.1.${{ github.run_number }}
-      TAG: v0.1.${{ github.run_number }}
-      CARGO_TERM_COLOR: always
+env:
+  VERSION: 0.1.${{ github.run_number }}
+  TAG: v0.1.${{ github.run_number }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-15
+            rust_target: aarch64-apple-darwin
+            bundles: app,dmg
+            artifact: macos-aarch64
+          - name: Windows x64
+            os: windows-2022
+            rust_target: x86_64-pc-windows-msvc
+            bundles: nsis
+            artifact: windows-x64
+          - name: Linux x64
+            os: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+            artifact: linux-x64
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
 
       - name: Verify Apple Silicon runner
+        if: runner.os == 'macOS'
         run: test "$(uname -m)" = "arm64"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            curl \
+            file \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            patchelf \
+            wget
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
@@ -40,7 +80,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.rust_target }}
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
@@ -59,38 +99,112 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
-      - name: Build application and DMG
-        run: npm run tauri:build -- --bundles app,dmg
+      - name: Build application
+        run: npm run tauri:build -- --bundles "${{ matrix.bundles }}"
 
-      - name: Package release files
+      - name: Package macOS files
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
 
           APP="target/release/bundle/macos/PinRoute.app"
           DMG="$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
-
           test -d "$APP"
           test -n "$DMG"
 
           mkdir -p artifacts
-          cp "$DMG" "artifacts/PinRoute-${VERSION}-aarch64.dmg"
+          cp "$DMG" "artifacts/PinRoute-${VERSION}-aarch64-macos.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$APP" \
             "artifacts/PinRoute-${VERSION}-aarch64-macos.zip"
 
           cd artifacts
-          shasum -a 256 "PinRoute-${VERSION}-aarch64.dmg" \
-            > "PinRoute-${VERSION}-aarch64.dmg.sha256"
+          shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.dmg" \
+            > "PinRoute-${VERSION}-aarch64-macos.dmg.sha256"
           shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.zip" \
             > "PinRoute-${VERSION}-aarch64-macos.zip.sha256"
-          shasum -a 256 -c "PinRoute-${VERSION}-aarch64.dmg.sha256"
-          shasum -a 256 -c "PinRoute-${VERSION}-aarch64-macos.zip.sha256"
 
-      - name: Upload build artifact
+      - name: Package Windows files
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" |
+            Select-Object -First 1
+          if (-not $setup) {
+            throw "NSIS installer was not produced"
+          }
+
+          New-Item -ItemType Directory -Force "artifacts" | Out-Null
+          $name = "PinRoute-$env:VERSION-x64-windows-setup.exe"
+          Copy-Item $setup.FullName "artifacts/$name"
+          $hash = (Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Set-Content "artifacts/$name.sha256" -NoNewline
+          $recorded = (Get-Content "artifacts/$name.sha256").Split()[0]
+          if ($recorded -ne $hash) {
+            throw "Windows installer checksum verification failed"
+          }
+
+      - name: Package Linux files
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+
+          APPIMAGE="$(find target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -print -quit)"
+          DEB="$(find target/release/bundle/deb -maxdepth 1 -name '*.deb' -print -quit)"
+          test -n "$APPIMAGE"
+          test -n "$DEB"
+
+          mkdir -p artifacts
+          cp "$APPIMAGE" "artifacts/PinRoute-${VERSION}-x64-linux.AppImage"
+          cp "$DEB" "artifacts/PinRoute-${VERSION}-x64-linux.deb"
+
+          cd artifacts
+          shasum -a 256 "PinRoute-${VERSION}-x64-linux.AppImage" \
+            > "PinRoute-${VERSION}-x64-linux.AppImage.sha256"
+          shasum -a 256 "PinRoute-${VERSION}-x64-linux.deb" \
+            > "PinRoute-${VERSION}-x64-linux.deb.sha256"
+
+      - name: Verify packaged files
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          cd artifacts
+          shasum -a 256 -c ./*.sha256
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PinRoute-${{ env.VERSION }}-aarch64
+          name: ${{ matrix.artifact }}
           path: artifacts/*
           if-no-files-found: error
+
+  release:
+    name: Publish multi-platform release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create checksum manifest
+        run: |
+          set -euo pipefail
+          cd artifacts
+          find . -maxdepth 1 -type f \
+            ! -name '*.sha256' \
+            ! -name 'SHA256SUMS.txt' \
+            -print0 |
+            sort -z |
+            xargs -0 shasum -a 256 > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
+          ls -lh
 
       - name: Publish GitHub Release
         env:

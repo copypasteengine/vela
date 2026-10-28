@@ -182,7 +182,7 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
     }
     TrayText {
         status: "PinRoute · 已断开".into(),
-        detail: format!("直连 · {} · 菜单栏常驻", transport),
+        detail: format!("直连 · {} · 托盘常驻", transport),
         toggle: if snapshot.scan.running {
             "正在测速".into()
         } else {

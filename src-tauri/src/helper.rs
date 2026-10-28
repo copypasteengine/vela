@@ -93,7 +93,9 @@ pub async fn install(resource_dir: &Path, token: &str) -> Result<()> {
     run_macos_install(&helper, &core, token).await?;
     #[cfg(target_os = "windows")]
     run_windows_install(&helper, &core, token).await?;
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    run_linux_install(&helper, &core, token).await?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     bail!("当前系统暂不支持 TUN 特权助手");
     Ok(())
 }
@@ -104,6 +106,8 @@ pub async fn uninstall(resource_dir: &Path) -> Result<()> {
     run_macos_uninstall(&helper).await?;
     #[cfg(target_os = "windows")]
     run_windows_uninstall(&helper).await?;
+    #[cfg(target_os = "linux")]
+    run_linux_uninstall(&helper).await?;
     Ok(())
 }
 
@@ -303,6 +307,54 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
         if !output.status.success() {
             bail!("卸载特权助手失败");
         }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn run_linux_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
+    let core = core.to_string_lossy().into_owned();
+    run_linux_authorized(
+        helper,
+        &[
+            "--install",
+            "--core",
+            &core,
+            "--token",
+            token,
+        ],
+    )
+    .await
+}
+
+#[cfg(target_os = "linux")]
+async fn run_linux_uninstall(helper: &Path) -> Result<()> {
+    run_linux_authorized(helper, &["--uninstall"]).await
+}
+
+#[cfg(target_os = "linux")]
+async fn run_linux_authorized(helper: &Path, arguments: &[&str]) -> Result<()> {
+    let mut command = Command::new("pkexec");
+    command.arg(helper).args(arguments).kill_on_drop(true);
+    let output = match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
+        Ok(result) => result.context("无法发起管理员授权，请确认系统已安装 pkexec 和 Polkit 授权代理")?,
+        Err(_) => bail!("管理员授权超时，请重新操作"),
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if stderr.is_empty() { stdout } else { stderr };
+        if output.status.code() == Some(126) {
+            bail!("已取消管理员授权");
+        }
+        bail!(
+            "安装或卸载 TUN 特权助手失败：{}",
+            if detail.is_empty() {
+                "pkexec 没有返回详细错误".to_string()
+            } else {
+                detail
+            }
+        );
     }
     Ok(())
 }

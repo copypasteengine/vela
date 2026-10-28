@@ -1,11 +1,23 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::Result;
+#[cfg(target_os = "macos")]
+use anyhow::{Context, anyhow, bail};
+#[cfg(target_os = "macos")]
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "macos")]
 const BACKUP_FILE: &str = "system-proxy-backup.json";
+#[cfg(target_os = "macos")]
 const PROXY_HOST: &str = "127.0.0.1";
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyBackup {
@@ -14,6 +26,7 @@ struct ProxyBackup {
     services: Vec<ServiceBackup>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ServiceBackup {
@@ -24,6 +37,7 @@ struct ServiceBackup {
     auto: AutoProxySetting,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxySetting {
@@ -32,6 +46,7 @@ struct ProxySetting {
     port: u16,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AutoProxySetting {
@@ -71,10 +86,18 @@ pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
         }
         Ok(services.len())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::apply(port, data_dir)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::apply(port, data_dir)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (port, data_dir);
-        bail!("当前平台暂不支持系统代理接管，请改用 TUN 模式")
+        anyhow::bail!("当前平台暂不支持系统代理接管，请改用 TUN 模式")
     }
 }
 
@@ -93,7 +116,15 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
         std::fs::remove_file(&path).with_context(|| format!("删除系统代理备份失败：{}", path.display()))?;
         Ok(backup.services.len())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::restore(data_dir)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::restore(data_dir)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = data_dir;
         Ok(0)

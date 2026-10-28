@@ -159,15 +159,15 @@ export default function SettingsPage({
             <Rocket size={19} />
           </span>
           <div>
-            <h2>启动与菜单栏</h2>
-            <p>关闭主窗口只会隐藏；需要彻底退出时使用菜单栏或右侧按钮。</p>
+            <h2>启动与托盘</h2>
+            <p>关闭主窗口只会隐藏；需要彻底退出时使用系统托盘或右侧按钮。</p>
           </div>
         </div>
         <div className="launch-options">
           <div className="launch-option">
             <div>
               <span>登录时自动启动</span>
-              <small>登录 macOS 后自动在后台运行 PinRoute。</small>
+              <small>登录系统后自动在后台运行 PinRoute。</small>
             </div>
             <Switch
               checked={launchSettings?.autostartEnabled ?? false}
@@ -179,7 +179,7 @@ export default function SettingsPage({
           <div className="launch-option">
             <div>
               <span>静默启动</span>
-              <small>由登录项启动时不弹出主窗口，只显示菜单栏图标。</small>
+              <small>由登录项启动时不弹出主窗口，只显示系统托盘图标。</small>
             </div>
             <Switch
               checked={launchSettings?.silentStart ?? true}
@@ -313,7 +313,7 @@ export default function SettingsPage({
             </span>
             <div>
               <h2>局域网共享</h2>
-              <p>允许同一网络内的手机或电脑把这台 Mac 当作 HTTP / SOCKS 代理。</p>
+              <p>允许同一网络内的手机或电脑把这台设备当作 HTTP / SOCKS 代理。</p>
             </div>
             <Switch
               checked={snapshot.allowLan}
@@ -486,7 +486,7 @@ export default function SettingsPage({
       {confirmLan && (
         <ConfirmDialog
           title="开启局域网共享？"
-          description="同一局域网内的设备无需密码即可通过这台 Mac 访问网络。开启前请确认当前 Wi-Fi 或局域网是可信网络。"
+          description="同一局域网内的设备无需密码即可通过这台设备访问网络。开启前请确认当前网络是可信网络。"
           confirmLabel="开启共享"
           busy={busy === "lan"}
           onClose={() => setConfirmLan(false)}
@@ -500,7 +500,7 @@ export default function SettingsPage({
       {confirmQuit && (
         <ConfirmDialog
           title="退出 PinRoute？"
-          description="应用会停止代理、恢复系统网络设置，并退出菜单栏。"
+          description="应用会停止代理、恢复系统网络设置，并退出系统托盘。"
           confirmLabel="退出应用"
           danger
           onClose={() => setConfirmQuit(false)}

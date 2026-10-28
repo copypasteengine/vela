@@ -528,7 +528,7 @@ export default function App() {
               </div>
             </div>
             <div className="permission-note">
-              如果系统要求输入密码，请输入当前 Mac 或 Windows 管理员账户密码。
+              如果系统要求输入密码，请输入当前系统管理员账户密码。
             </div>
           </div>
         </Modal>
