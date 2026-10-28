@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { AlertTriangle, Power, ShieldCheck, X } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import type {
   ActionResult,
@@ -331,6 +338,16 @@ export default function App() {
     }
   }, [showToast]);
 
+  const beginWindowDrag = useCallback((event: ReactMouseEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest("button, a, input, select, textarea, [data-no-drag]")) {
+      return;
+    }
+    event.preventDefault();
+    void getCurrentWindow().startDragging().catch(() => {});
+  }, []);
+
   if (!snapshot) {
     return (
       <div className="splash">
@@ -351,8 +368,8 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <header className="app-topbar" data-tauri-drag-region>
-        <div className="brand-lockup" data-tauri-drag-region>
+      <header className="app-topbar" onMouseDown={beginWindowDrag}>
+        <div className="brand-lockup">
           <BrandMark className="brand-mark" />
           <span className="brand-word">PinRoute</span>
           <span className="brand-subtitle">个人出口调度</span>
