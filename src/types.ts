@@ -1,5 +1,6 @@
 export type RouteMode = "rules" | "ruleDirect" | "global";
 export type ConnectionMode = "systemProxy" | "tun";
+export type ThemePreference = "system" | "dark" | "light";
 export type MatchType =
   | "domain"
   | "domainSuffix"
@@ -43,6 +44,7 @@ export interface NodeView {
   checkedAt?: string | null;
   probeError?: string | null;
   selected: boolean;
+  regionPinned: boolean;
 }
 
 export interface SubscriptionView {
@@ -64,6 +66,8 @@ export interface RegionView {
   bestLatencyMs?: number | null;
   fastestNodeId?: string | null;
   fastestNodeName?: string | null;
+  pinnedNodeId?: string | null;
+  pinnedNodeName?: string | null;
   selected: boolean;
 }
 
@@ -193,6 +197,21 @@ export interface ConnectionState {
   warning?: string | null;
 }
 
+export interface CoreStatus {
+  available: boolean;
+  version?: string | null;
+  path?: string | null;
+  source: "user" | "bundled" | string;
+  userDir: string;
+  binaryName: string;
+  latestVersion?: string | null;
+  updateAvailable: boolean;
+  checkedAt?: string | null;
+  lastError?: string | null;
+  autoCheck: boolean;
+  autoUpdate: boolean;
+}
+
 export interface Snapshot {
   version: string;
   platform: string;
@@ -214,9 +233,11 @@ export interface Snapshot {
   connection: ConnectionState;
   coreAvailable: boolean;
   coreVersion?: string | null;
+  core: CoreStatus;
   directExit?: GeoInfo | null;
   dnsEnhanced: boolean;
   ipv6Enabled: boolean;
+  theme: ThemePreference;
 }
 
 export interface ActionResult {

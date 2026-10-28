@@ -178,10 +178,7 @@ pub async fn proxies(
     if !response.status().is_success() {
         bail!("内核代理状态返回 HTTP {}", response.status());
     }
-    response
-        .json()
-        .await
-        .context("内核代理状态返回无效 JSON")
+    response.json().await.context("内核代理状态返回无效 JSON")
 }
 
 pub async fn connections(
@@ -189,10 +186,7 @@ pub async fn connections(
     controller: &ControllerInfo,
 ) -> Result<ConnectionsResponse> {
     let response = client
-        .get(format!(
-            "http://127.0.0.1:{}/connections",
-            controller.port
-        ))
+        .get(format!("http://127.0.0.1:{}/connections", controller.port))
         .bearer_auth(&controller.secret)
         .send()
         .await
@@ -200,10 +194,7 @@ pub async fn connections(
     if !response.status().is_success() {
         bail!("内核连接表返回 HTTP {}", response.status());
     }
-    response
-        .json()
-        .await
-        .context("内核连接表返回无效 JSON")
+    response.json().await.context("内核连接表返回无效 JSON")
 }
 
 pub async fn reload_config(
@@ -230,17 +221,17 @@ pub async fn reload_config(
     Ok(())
 }
 
-pub async fn stream_traffic(controller: ControllerInfo, sender: Sender<TrafficSample>) -> Result<()> {
+pub async fn stream_traffic(
+    controller: ControllerInfo,
+    sender: Sender<TrafficSample>,
+) -> Result<()> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
         .user_agent("PinRoute/0.1")
         .build()?;
     let response = client
-        .get(format!(
-            "http://127.0.0.1:{}/traffic",
-            controller.port
-        ))
+        .get(format!("http://127.0.0.1:{}/traffic", controller.port))
         .bearer_auth(&controller.secret)
         .send()
         .await
@@ -364,4 +355,3 @@ mod tests {
         assert!(snapshot.group_exit("NODE-rule").is_none());
     }
 }
-

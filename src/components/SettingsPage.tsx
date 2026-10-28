@@ -4,20 +4,32 @@ import {
   Clipboard,
   Copy,
   Cpu,
+  Download,
   FileText,
+  FolderOpen,
   Globe2,
   HardDrive,
   LogOut,
+  Monitor,
+  Moon,
   RefreshCw,
   Rocket,
   ShieldCheck,
   ShieldOff,
+  Sun,
   TriangleAlert,
   Wifi,
 } from "lucide-react";
 import { api } from "../api";
-import type { LaunchSettings, Snapshot } from "../types";
-import { countryMark, countryName, cx, selectedNode, selectedRegion } from "../utils";
+import type { LaunchSettings, Snapshot, ThemePreference } from "../types";
+import {
+  countryMark,
+  countryName,
+  cx,
+  formatRelative,
+  selectedNode,
+  selectedRegion,
+} from "../utils";
 import { ConfirmDialog, Spinner, Switch } from "./ui";
 
 export default function SettingsPage({
@@ -30,6 +42,11 @@ export default function SettingsPage({
   onSetAllowLan,
   onSetDnsEnhanced,
   onSetIpv6Enabled,
+  onSetTheme,
+  onCheckCoreUpdate,
+  onInstallCoreUpdate,
+  onRecheckCore,
+  onSetCoreUpdatePreferences,
   onToast,
 }: {
   snapshot: Snapshot;
@@ -41,6 +58,14 @@ export default function SettingsPage({
   onSetAllowLan: (allow: boolean) => Promise<boolean>;
   onSetDnsEnhanced: (enabled: boolean) => Promise<boolean>;
   onSetIpv6Enabled: (enabled: boolean) => Promise<boolean>;
+  onSetTheme: (theme: ThemePreference) => Promise<boolean>;
+  onCheckCoreUpdate: () => Promise<boolean>;
+  onInstallCoreUpdate: () => Promise<boolean>;
+  onRecheckCore: () => Promise<boolean>;
+  onSetCoreUpdatePreferences: (
+    autoCheck: boolean,
+    autoUpdate: boolean,
+  ) => Promise<boolean>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const [logs, setLogs] = useState<string[] | null>(null);
@@ -54,6 +79,7 @@ export default function SettingsPage({
   const region = selectedRegion(snapshot);
   const helperReady = snapshot.connection.helperInstalled;
   const connected = snapshot.connection.connected;
+  const core = snapshot.core;
 
   useEffect(() => {
     let active = true;
@@ -119,6 +145,23 @@ export default function SettingsPage({
       onToast("局域网代理地址已复制", "success");
     } catch {
       onToast("复制失败", "error");
+    }
+  };
+
+  const openCoreDir = async () => {
+    try {
+      await api.openCoreDir();
+      onToast("已打开内核目录，README.txt 中有放置说明", "neutral");
+    } catch (error) {
+      onToast(humanError(error), "error");
+    }
+  };
+
+  const openCoreReleases = async () => {
+    try {
+      await api.openCoreReleases();
+    } catch (error) {
+      onToast(humanError(error), "error");
     }
   };
 
@@ -355,33 +398,161 @@ export default function SettingsPage({
           )}
         </section>
 
+        <section className="setting-section appearance-card">
+          <div className="settings-card-head">
+            <span className="settings-icon ready">
+              {snapshot.theme === "light" ? (
+                <Sun size={19} />
+              ) : snapshot.theme === "dark" ? (
+                <Moon size={19} />
+              ) : (
+                <Monitor size={19} />
+              )}
+            </span>
+            <div>
+              <h2>外观</h2>
+              <p>跟随系统最省心，也可以固定为浅色或深色。</p>
+            </div>
+          </div>
+          <div className="theme-choice" aria-label="外观主题">
+            {(
+              [
+                ["system", Monitor, "跟随系统"],
+                ["dark", Moon, "深色"],
+                ["light", Sun, "浅色"],
+              ] as const
+            ).map(([value, Icon, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={cx(snapshot.theme === value && "active")}
+                disabled={busy === "theme"}
+                onClick={() => {
+                  if (snapshot.theme !== value) void onSetTheme(value);
+                }}
+              >
+                <Icon size={14} />
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="network-note">
+            <Sun size={13} />
+            切换会立即生效，并同步系统窗口标题栏。
+          </div>
+        </section>
+
         <section className="setting-section">
           <div className="settings-card-head">
             <span className="settings-icon ready">
               <Cpu size={19} />
             </span>
             <div>
-              <h2>内置内核</h2>
-              <p>随应用分发，不需要额外安装或修改系统网络配置。</p>
+              <h2>Mihomo 内核</h2>
+              <p>优先使用你的自定义内核；更新和替换都不需要重新安装应用。</p>
             </div>
-            <span className={cx("status-badge", snapshot.coreAvailable ? "ready" : "error")}>
-              {snapshot.coreAvailable ? "就绪" : "缺失"}
+            <span className={cx("status-badge", core.available ? "ready" : "error")}>
+              {core.available ? (core.updateAvailable ? "可更新" : "就绪") : "缺失"}
             </span>
           </div>
           <div className="settings-rows">
             <div>
-              <span>Mihomo</span>
-              <strong className="truncate">{snapshot.coreVersion || "未检测到版本"}</strong>
+              <span>当前版本</span>
+              <strong className="truncate">{core.version || "未检测到可运行内核"}</strong>
             </div>
             <div>
-              <span>协议覆盖</span>
-              <strong>SS / SSR / VMess / VLESS / Trojan / Hysteria / TUIC</strong>
+              <span>内核来源</span>
+              <strong>{core.source === "user" ? "自定义目录" : "随应用内置"}</strong>
             </div>
             <div>
-              <span>平台</span>
-              <strong>{snapshot.platform}</strong>
+              <span>最新版本</span>
+              <strong>
+                {core.latestVersion || "尚未检查"}
+                {core.checkedAt ? ` · ${formatRelative(core.checkedAt)}` : ""}
+              </strong>
             </div>
           </div>
+          <div className="core-actions">
+            <button
+              className="button subtle tiny"
+              type="button"
+              disabled={busy === "core-check" || busy === "core-update"}
+              onClick={onCheckCoreUpdate}
+            >
+              {busy === "core-check" ? <Spinner size={14} /> : <RefreshCw size={14} />}
+              检查更新
+            </button>
+            <button
+              className="button subtle tiny"
+              type="button"
+              disabled={busy === "core-check" || busy === "core-update" || connected}
+              onClick={onInstallCoreUpdate}
+              title={connected ? "请先断开连接再更新内核" : "下载并替换当前内核"}
+            >
+              {busy === "core-update" ? <Spinner size={14} /> : <Download size={14} />}
+              {core.updateAvailable ? "下载更新" : "下载最新"}
+            </button>
+            <button className="button subtle tiny" type="button" onClick={openCoreDir}>
+              <FolderOpen size={14} />
+              打开内核目录
+            </button>
+          </div>
+          <div className="core-preferences">
+            <div className="inline-field compact-inline">
+              <div>
+                <span>自动检查内核</span>
+                <small>启动后和每 6 小时最多检查一次，不下载。</small>
+              </div>
+              <Switch
+                checked={core.autoCheck}
+                onChange={(enabled) =>
+                  onSetCoreUpdatePreferences(enabled, enabled ? core.autoUpdate : false)
+                }
+                disabled={busy === "core-preferences"}
+                label="自动检查内核更新"
+              />
+            </div>
+            <div className="inline-field compact-inline">
+              <div>
+                <span>自动安装更新</span>
+                <small>只在未连接时替换；TUN 内核会在下次连接时同步。</small>
+              </div>
+              <Switch
+                checked={core.autoUpdate}
+                onChange={(enabled) =>
+                  onSetCoreUpdatePreferences(true, enabled)
+                }
+                disabled={busy === "core-preferences"}
+                label="自动安装内核更新"
+              />
+            </div>
+          </div>
+          <div className="core-manual-note">
+            <FolderOpen size={15} />
+            <div>
+              <strong>手动替换</strong>
+              <span>
+                文件名必须是 <code>{core.binaryName}</code>，只放内核本体。README.txt
+                已写清下载、解压与放置方式。
+              </span>
+            </div>
+            <button className="text-button" type="button" onClick={openCoreReleases}>
+              下载页
+            </button>
+          </div>
+          {(core.lastError || core.path) && (
+            <div className={cx("core-path-line", core.lastError && "error")}>
+              <span>{core.lastError || core.path}</span>
+              <button
+                className="text-button"
+                type="button"
+                disabled={busy === "core-recheck"}
+                onClick={onRecheckCore}
+              >
+                {busy === "core-recheck" ? "检测中…" : "重新检测"}
+              </button>
+            </div>
+          )}
         </section>
 
         <section className="setting-section">

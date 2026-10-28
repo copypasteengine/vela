@@ -1,7 +1,7 @@
 use crate::models::{
-    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, ManualNodeInput, RouteMode,
-    LaunchSettings, RuleInput, RulePage, RuleQuery, SelectNodeInput, SelectRegionInput,
-    StrategyExitSnapshot, SubscriptionInput,
+    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, LaunchSettings,
+    ManualNodeInput, RegionPinInput, RouteMode, RuleInput, RulePage, RuleQuery, SelectNodeInput,
+    SelectRegionInput, StrategyExitSnapshot, SubscriptionInput, ThemePreference,
 };
 use crate::state::AppState;
 use tauri::{AppHandle, State};
@@ -22,11 +22,7 @@ pub async fn get_strategy_exits(
     state: State<'_, AppState>,
     rule_ids: Option<Vec<String>>,
 ) -> CommandResult<StrategyExitSnapshot> {
-    state
-        .inner
-        .strategy_exits(rule_ids)
-        .await
-        .map_err(err)
+    state.inner.strategy_exits(rule_ids).await.map_err(err)
 }
 
 #[tauri::command]
@@ -35,16 +31,12 @@ pub async fn get_rules(state: State<'_, AppState>, query: RuleQuery) -> CommandR
 }
 
 #[tauri::command]
-pub async fn get_connections(
-    state: State<'_, AppState>,
-) -> CommandResult<ConnectionsSnapshot> {
+pub async fn get_connections(state: State<'_, AppState>) -> CommandResult<ConnectionsSnapshot> {
     state.inner.connections().await.map_err(err)
 }
 
 #[tauri::command]
-pub async fn get_launch_settings(
-    state: State<'_, AppState>,
-) -> CommandResult<LaunchSettings> {
+pub async fn get_launch_settings(state: State<'_, AppState>) -> CommandResult<LaunchSettings> {
     let silent_start = state.inner.data.read().await.silent_start;
     Ok(LaunchSettings {
         autostart_enabled: crate::launch::is_autostart_enabled(),
@@ -146,11 +138,7 @@ pub async fn add_manual_links(
     links: String,
     name: Option<String>,
 ) -> CommandResult<ActionResult> {
-    state
-        .inner
-        .add_manual_links(links, name)
-        .await
-        .map_err(err)
+    state.inner.add_manual_links(links, name).await.map_err(err)
 }
 
 #[tauri::command]
@@ -158,11 +146,7 @@ pub async fn delete_manual_node(
     state: State<'_, AppState>,
     node_id: String,
 ) -> CommandResult<ActionResult> {
-    state
-        .inner
-        .delete_manual_node(node_id)
-        .await
-        .map_err(err)
+    state.inner.delete_manual_node(node_id).await.map_err(err)
 }
 
 #[tauri::command]
@@ -190,10 +174,7 @@ pub async fn set_connection_mode(
 }
 
 #[tauri::command]
-pub async fn set_allow_lan(
-    state: State<'_, AppState>,
-    allow: bool,
-) -> CommandResult<ActionResult> {
+pub async fn set_allow_lan(state: State<'_, AppState>, allow: bool) -> CommandResult<ActionResult> {
     state.inner.set_allow_lan(allow).await.map_err(err)
 }
 
@@ -214,6 +195,52 @@ pub async fn set_ipv6_enabled(
 }
 
 #[tauri::command]
+pub async fn set_theme(
+    state: State<'_, AppState>,
+    theme: ThemePreference,
+) -> CommandResult<ActionResult> {
+    state.inner.set_theme(theme).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn check_core_update(state: State<'_, AppState>) -> CommandResult<ActionResult> {
+    state.inner.check_core_update().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn install_core_update(state: State<'_, AppState>) -> CommandResult<ActionResult> {
+    state.inner.install_core_update().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn recheck_core(state: State<'_, AppState>) -> CommandResult<ActionResult> {
+    state.inner.recheck_core().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_core_update_preferences(
+    state: State<'_, AppState>,
+    auto_check: bool,
+    auto_update: bool,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_core_update_preferences(auto_check, auto_update)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn open_core_dir(state: State<'_, AppState>) -> CommandResult<()> {
+    state.inner.open_core_dir().map_err(err)
+}
+
+#[tauri::command]
+pub fn open_core_releases(state: State<'_, AppState>) -> CommandResult<()> {
+    state.inner.open_core_releases().map_err(err)
+}
+
+#[tauri::command]
 pub async fn refresh_direct_exit(state: State<'_, AppState>) -> CommandResult<AppSnapshot> {
     state.inner.refresh_direct_exit().await.map_err(err)?;
     Ok(state.inner.snapshot().await)
@@ -225,6 +252,14 @@ pub async fn select_region(
     input: SelectRegionInput,
 ) -> CommandResult<ActionResult> {
     state.inner.select_region(input).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_region_pin(
+    state: State<'_, AppState>,
+    input: RegionPinInput,
+) -> CommandResult<ActionResult> {
+    state.inner.set_region_pin(input).await.map_err(err)
 }
 
 #[tauri::command]

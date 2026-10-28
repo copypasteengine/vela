@@ -1,0 +1,509 @@
+use crate::core::find_core_path;
+use anyhow::{Context, Result, anyhow, bail};
+use flate2::read::GzDecoder;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const RELEASE_API: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
+const RELEASES_PAGE: &str = "https://github.com/MetaCubeX/mihomo/releases";
+const DOWNLOAD_MIRRORS: [&str; 2] = ["https://gh-proxy.com/", "https://ghfast.top/"];
+const MAX_ARCHIVE_BYTES: usize = 160 * 1024 * 1024;
+const MAX_CORE_BYTES: usize = 256 * 1024 * 1024;
+const MIN_CORE_BYTES: u64 = 1_000_000;
+
+#[derive(Debug, Clone)]
+pub struct CoreResolution {
+    pub path: Option<PathBuf>,
+    pub version: Option<String>,
+    pub source: String,
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CoreRelease {
+    pub version: String,
+    pub asset_name: String,
+    pub download_url: String,
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+pub fn binary_name() -> &'static str {
+    if cfg!(windows) {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    }
+}
+
+pub fn user_core_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("core")
+}
+
+pub fn ensure_user_core_dir(data_dir: &Path) -> Result<PathBuf> {
+    let directory = user_core_dir(data_dir);
+    std::fs::create_dir_all(&directory)?;
+    crate::storage::restrict_dir(&directory)?;
+    write_readme(&directory)?;
+    Ok(directory)
+}
+
+pub fn resolve_core(data_dir: &Path, resource_dir: &Path) -> CoreResolution {
+    let user_path = match ensure_user_core_dir(data_dir) {
+        Ok(directory) => directory.join(binary_name()),
+        Err(error) => {
+            return CoreResolution {
+                path: find_core_path(resource_dir),
+                version: None,
+                source: "bundled".into(),
+                warning: Some(format!("无法准备用户内核目录：{error}")),
+            };
+        }
+    };
+    if user_path.is_file() {
+        match inspect_core(&user_path) {
+            Some(version) => {
+                return CoreResolution {
+                    path: Some(user_path),
+                    version: Some(version),
+                    source: "user".into(),
+                    warning: None,
+                };
+            }
+            None => {
+                let bundled = find_core_path(resource_dir);
+                return CoreResolution {
+                    version: bundled.as_deref().and_then(inspect_core),
+                    path: bundled,
+                    source: "bundled".into(),
+                    warning: Some(format!(
+                        "用户内核 {} 无法运行，已回退到应用内置版本",
+                        user_path.display()
+                    )),
+                };
+            }
+        }
+    }
+    let bundled = find_core_path(resource_dir);
+    let version = bundled.as_deref().and_then(inspect_core);
+    CoreResolution {
+        path: bundled,
+        version,
+        source: "bundled".into(),
+        warning: None,
+    }
+}
+
+pub fn inspect_core(path: &Path) -> Option<String> {
+    let output = Command::new(path).arg("-v").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(160).collect())
+}
+
+pub async fn fetch_latest_release() -> Result<CoreRelease> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(18))
+        .user_agent("PinRoute/0.1")
+        .build()?;
+    let response = client
+        .get(RELEASE_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .context("连接 GitHub 检查内核更新失败")?;
+    if !response.status().is_success() {
+        bail!("检查内核更新失败：GitHub 返回 HTTP {}", response.status());
+    }
+    let release: GithubRelease = response.json().await.context("解析内核更新信息失败")?;
+    let asset = select_asset(&release.assets).ok_or_else(|| {
+        anyhow!(
+            "最新版本 {} 没有适配当前平台 {} 的内核文件",
+            release.tag_name,
+            platform_label()
+        )
+    })?;
+    Ok(CoreRelease {
+        version: release.tag_name,
+        asset_name: asset.name.clone(),
+        download_url: asset.browser_download_url.clone(),
+        digest: asset.digest.clone(),
+    })
+}
+
+pub async fn install_release(data_dir: &Path, release: &CoreRelease) -> Result<PathBuf> {
+    let directory = ensure_user_core_dir(data_dir)?;
+    let archive = download_archive(release).await?;
+    let binary = unpack_core(&release.asset_name, &archive)?;
+    if binary.len() < MIN_CORE_BYTES as usize || binary.len() > MAX_CORE_BYTES {
+        bail!("解压后的 Mihomo 内核大小异常");
+    }
+
+    let temporary = directory.join(format!("{}.{}.tmp", binary_name(), uuid::Uuid::new_v4()));
+    std::fs::write(&temporary, binary)?;
+    set_executable(&temporary)?;
+    if inspect_core(&temporary).is_none() {
+        let _ = std::fs::remove_file(&temporary);
+        bail!("下载的 Mihomo 内核无法执行，未替换当前版本");
+    }
+    let destination = directory.join(binary_name());
+    replace_file(&temporary, &destination)?;
+    Ok(destination)
+}
+
+async fn download_archive(release: &CoreRelease) -> Result<Vec<u8>> {
+    let mut candidates = vec![(release.download_url.clone(), 25u64, false)];
+    if release.digest.is_some() {
+        candidates.extend(
+            DOWNLOAD_MIRRORS
+                .iter()
+                .map(|mirror| (format!("{mirror}{}", release.download_url), 90u64, true)),
+        );
+    }
+    let mut errors = Vec::new();
+    for (url, timeout_seconds, mirrored) in candidates {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(timeout_seconds))
+            .user_agent("PinRoute/0.1")
+            .build()?;
+        let result = async {
+            let response = client.get(&url).send().await?;
+            if !response.status().is_success() {
+                bail!("HTTP {}", response.status());
+            }
+            if response
+                .content_length()
+                .is_some_and(|size| size == 0 || size > MAX_ARCHIVE_BYTES as u64)
+            {
+                bail!("文件大小异常");
+            }
+            let archive = response.bytes().await?;
+            if archive.is_empty() || archive.len() > MAX_ARCHIVE_BYTES {
+                bail!("文件大小异常");
+            }
+            if mirrored && release.digest.is_none() {
+                bail!("镜像下载缺少 SHA-256 校验值");
+            }
+            verify_digest(&archive, release.digest.as_deref())?;
+            Ok::<_, anyhow::Error>(archive.to_vec())
+        }
+        .await;
+        match result {
+            Ok(archive) => return Ok(archive),
+            Err(error) => errors.push(format!(
+                "{}{}：{error}",
+                if mirrored { "镜像 " } else { "官方源 " },
+                host_label(&url)
+            )),
+        }
+    }
+    bail!("下载 Mihomo 内核失败（{}）", errors.join("；"))
+}
+
+fn host_label(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "未知地址".into())
+}
+
+pub fn open_core_dir(data_dir: &Path) -> Result<()> {
+    let directory = ensure_user_core_dir(data_dir)?;
+    open_path(&directory)
+}
+
+pub fn open_releases_page() -> Result<()> {
+    open_url(RELEASES_PAGE)
+}
+
+pub fn archive_name_for_platform(version: &str) -> String {
+    let platform = if cfg!(target_os = "macos") {
+        "darwin"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "amd64"
+    };
+    let extension = if cfg!(windows) { "zip" } else { "gz" };
+    format!("mihomo-{platform}-{arch}-{version}.{extension}")
+}
+
+fn select_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
+    let extension = if cfg!(windows) { ".zip" } else { ".gz" };
+    let prefix = {
+        let platform = if cfg!(target_os = "macos") {
+            "mihomo-darwin-"
+        } else if cfg!(windows) {
+            "mihomo-windows-"
+        } else {
+            "mihomo-linux-"
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64-"
+        } else {
+            "amd64-"
+        };
+        format!("{platform}{arch}")
+    };
+    assets
+        .iter()
+        .find(|asset| {
+            asset
+                .name
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with('v'))
+                && asset.name.ends_with(extension)
+                && !asset.name.contains("compatible")
+        })
+        .or_else(|| {
+            assets.iter().find(|asset| {
+                asset.name.starts_with(&prefix)
+                    && asset.name.ends_with(extension)
+                    && !asset.name.contains("compatible")
+            })
+        })
+}
+
+fn unpack_core(asset_name: &str, archive: &[u8]) -> Result<Vec<u8>> {
+    if asset_name.ends_with(".gz") {
+        let decoder = GzDecoder::new(Cursor::new(archive));
+        let mut limited = decoder.take(MAX_CORE_BYTES as u64 + 1);
+        let mut binary = Vec::new();
+        limited.read_to_end(&mut binary)?;
+        if binary.len() > MAX_CORE_BYTES {
+            bail!("Mihomo 内核解压后过大");
+        }
+        return Ok(binary);
+    }
+    if asset_name.ends_with(".zip") {
+        let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index)?;
+            if !entry.is_file() {
+                continue;
+            }
+            let name = entry.name().rsplit('/').next().unwrap_or(entry.name());
+            if !name.to_ascii_lowercase().starts_with("mihomo") {
+                continue;
+            }
+            if entry.size() > MAX_CORE_BYTES as u64 {
+                bail!("Mihomo 内核解压后过大");
+            }
+            let mut binary = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut binary)?;
+            return Ok(binary);
+        }
+        bail!("ZIP 中没有找到 Mihomo 内核文件");
+    }
+    bail!("不支持的内核压缩格式：{asset_name}");
+}
+
+fn verify_digest(archive: &[u8], digest: Option<&str>) -> Result<()> {
+    let Some(expected) = digest.and_then(|value| value.strip_prefix("sha256:")) else {
+        return Ok(());
+    };
+    let actual = Sha256::digest(archive)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if !actual.eq_ignore_ascii_case(expected.trim()) {
+        bail!("Mihomo 下载文件 SHA-256 校验失败");
+    }
+    Ok(())
+}
+
+fn replace_file(temporary: &Path, destination: &Path) -> Result<()> {
+    let backup = destination.with_file_name(format!("{}.backup", binary_name()));
+    if backup.exists() {
+        let _ = std::fs::remove_file(&backup);
+    }
+    let had_previous = destination.exists();
+    if had_previous {
+        std::fs::rename(destination, &backup)
+            .with_context(|| format!("无法备份旧内核：{}", destination.display()))?;
+    }
+    match std::fs::rename(temporary, destination) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if had_previous && backup.exists() {
+                let _ = std::fs::rename(&backup, destination);
+            }
+            let _ = std::fs::remove_file(temporary);
+            Err(error).context("替换 Mihomo 内核失败")
+        }
+    }
+}
+
+fn write_readme(directory: &Path) -> Result<()> {
+    let path = directory.join("README.txt");
+    let content = format!(
+        "PinRoute 自定义 Mihomo 内核\n\
+         ============================\n\n\
+         应用会优先使用本目录中的内核；文件无效或不存在时才回退到应用内置内核。\n\n\
+         文件名必须严格为：{binary}\n\
+         完整路径示例：{example}\n\n\
+         手动安装：\n\
+         1. 在浏览器打开内核下载页 {releases}\n\
+         2. 下载适配 {platform} 的 {archive_hint}\n\
+         3. macOS / Linux 解压得到 mihomo 可执行文件；Windows 解压得到 mihomo.exe\n\
+         4. 删除文件名后的版本号，只保留 {binary}\n\
+         5. 把它放进本目录，回到 PinRoute 设置页点“重新检测”\n\n\
+         注意：这里只放内核可执行文件，不要放 Clash/Mihomo YAML 配置。\n\
+         应用会校验内核能否运行；替换失败时保留 .backup 文件。\n",
+        binary = binary_name(),
+        example = directory.join(binary_name()).display(),
+        releases = RELEASES_PAGE,
+        platform = platform_label(),
+        archive_hint = archive_name_for_platform("<版本号>"),
+    );
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(content.as_str()) {
+        std::fs::write(&path, content)?;
+        crate::storage::restrict_file(&path)?;
+    }
+    Ok(())
+}
+
+fn platform_label() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn set_executable(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn open_path(path: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(path);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("explorer");
+        command.arg(path);
+        command
+    };
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(path);
+        command
+    };
+    let status = command.status().context("无法打开内核目录")?;
+    if status.success() {
+        Ok(())
+    } else {
+        bail!("系统未能打开内核目录")
+    }
+}
+
+fn open_url(url: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(url);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", "", url]);
+        command
+    };
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(url);
+        command
+    };
+    let status = command.status().context("无法打开内核下载页")?;
+    if status.success() {
+        Ok(())
+    } else {
+        bail!("系统未能打开内核下载页")
+    }
+}
+
+pub fn is_newer_version(current: Option<&str>, latest: &str) -> bool {
+    let Some(latest) = version_numbers(latest) else {
+        return current.map(str::trim) != Some(latest.trim());
+    };
+    let Some(current) = current.and_then(version_numbers) else {
+        return true;
+    };
+    latest > current
+}
+
+fn version_numbers(value: &str) -> Option<Vec<u64>> {
+    let start = value.find(|character: char| character.is_ascii_digit())?;
+    let numbers = value[start..]
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .take(3)
+        .map(str::parse::<u64>)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .ok()?;
+    (!numbers.is_empty()).then_some(numbers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_newer_version, version_numbers};
+
+    #[test]
+    fn compares_release_versions_numerically() {
+        assert!(is_newer_version(Some("v1.19.9"), "v1.19.10"));
+        assert!(!is_newer_version(Some("v1.19.33"), "v1.19.33"));
+        assert!(!is_newer_version(
+            Some("v1.19.33"),
+            "Mihomo Meta v1.19.33 darwin arm64 with go1.26.10"
+        ));
+        assert!(is_newer_version(None, "v1.19.33"));
+        assert_eq!(
+            version_numbers("Mihomo Meta v1.19.33").unwrap()[..3],
+            [1, 19, 33]
+        );
+    }
+}

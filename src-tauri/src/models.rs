@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
+use std::collections::BTreeMap;
 
 pub const DATA_VERSION: u32 = 1;
 
@@ -13,12 +14,16 @@ pub struct StoredState {
     pub rules: Vec<RouteRule>,
     pub selected_node_id: Option<String>,
     pub selected_region: Option<String>,
+    pub region_pins: BTreeMap<String, String>,
     pub mode: RouteMode,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,
     pub dns_enhanced: bool,
     pub ipv6_enabled: bool,
     pub silent_start: bool,
+    pub theme: ThemePreference,
+    pub core_auto_check: bool,
+    pub core_auto_update: bool,
 }
 
 impl Default for StoredState {
@@ -30,12 +35,16 @@ impl Default for StoredState {
             rules: Vec::new(),
             selected_node_id: None,
             selected_region: None,
+            region_pins: BTreeMap::new(),
             mode: RouteMode::default(),
             connection_mode: ConnectionMode::default(),
             allow_lan: false,
             dns_enhanced: true,
             ipv6_enabled: false,
             silent_start: true,
+            theme: ThemePreference::default(),
+            core_auto_check: true,
+            core_auto_update: false,
         }
     }
 }
@@ -48,6 +57,18 @@ impl StoredState {
         self.nodes.retain(|node| !node.name.trim().is_empty());
         let node_ids: std::collections::HashSet<&str> =
             self.nodes.iter().map(|node| node.id.as_str()).collect();
+        let pins = std::mem::take(&mut self.region_pins);
+        self.region_pins = pins
+            .into_iter()
+            .filter_map(|(code, node_id)| {
+                let code = code.trim().to_ascii_uppercase();
+                let node = self.nodes.iter().find(|node| node.id == node_id)?;
+                let geo = node.geo.as_ref()?;
+                geo.country_code
+                    .eq_ignore_ascii_case(&code)
+                    .then_some((code, node_id))
+            })
+            .collect();
         if self
             .selected_node_id
             .as_deref()
@@ -166,6 +187,15 @@ pub enum ConnectionMode {
     #[default]
     SystemProxy,
     Tun,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Dark,
+    Light,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -397,6 +427,7 @@ pub struct NodeView {
     pub checked_at: Option<DateTime<Utc>>,
     pub probe_error: Option<String>,
     pub selected: bool,
+    pub region_pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -422,6 +453,8 @@ pub struct RegionView {
     pub best_latency_ms: Option<u32>,
     pub fastest_node_id: Option<String>,
     pub fastest_node_name: Option<String>,
+    pub pinned_node_id: Option<String>,
+    pub pinned_node_name: Option<String>,
     pub selected: bool,
 }
 
@@ -483,6 +516,23 @@ pub struct ConnectionsSnapshot {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CoreStatus {
+    pub available: bool,
+    pub version: Option<String>,
+    pub path: Option<String>,
+    pub source: String,
+    pub user_dir: String,
+    pub binary_name: String,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub checked_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub auto_check: bool,
+    pub auto_update: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
     pub version: String,
     pub platform: String,
@@ -504,9 +554,11 @@ pub struct AppSnapshot {
     pub connection: ConnectionState,
     pub core_available: bool,
     pub core_version: Option<String>,
+    pub core: CoreStatus,
     pub direct_exit: Option<GeoInfo>,
     pub dns_enhanced: bool,
     pub ipv6_enabled: bool,
+    pub theme: ThemePreference,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -582,9 +634,16 @@ pub struct SelectRegionInput {
     pub code: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionPinInput {
+    pub region: String,
+    pub node_id: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MatchType, RouteRule, RuleTarget, StoredState, TargetKind};
+    use super::{GeoInfo, ManagedNode, MatchType, RouteRule, RuleTarget, StoredState, TargetKind};
 
     #[test]
     fn legacy_state_without_selected_region_loads() {
@@ -647,5 +706,36 @@ mod tests {
         state.normalize();
         assert!(state.rules.is_empty());
     }
-}
 
+    #[test]
+    fn normalize_removes_region_pin_when_node_country_changes() {
+        let mut state = StoredState::default();
+        state.nodes.push(ManagedNode {
+            id: "jp-node".into(),
+            name: "Tokyo".into(),
+            protocol: "ss".into(),
+            server: "example.com".into(),
+            port: 443,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
+            geo: Some(GeoInfo {
+                ip: "203.0.113.10".into(),
+                country_code: "JP".into(),
+                country: "Japan".into(),
+                city: None,
+                region: None,
+                asn: None,
+                organization: None,
+                source: "test".into(),
+                checked_at: chrono::Utc::now(),
+            }),
+            latency_ms: Some(40),
+            checked_at: Some(chrono::Utc::now()),
+            probe_error: None,
+        });
+        state.region_pins.insert("US".into(), "jp-node".into());
+        state.normalize();
+        assert!(state.region_pins.is_empty());
+    }
+}

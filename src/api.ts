@@ -13,6 +13,7 @@ import type {
   Snapshot,
   StrategyExitSnapshot,
   SubscriptionInput,
+  ThemePreference,
 } from "./types";
 
 export const api = {
@@ -48,6 +49,8 @@ export const api = {
     invoke<ActionResult>("select_node", { input: { nodeId } }),
   selectRegion: (code: string) =>
     invoke<ActionResult>("select_region", { input: { code } }),
+  setRegionPin: (region: string, nodeId: string | null) =>
+    invoke<ActionResult>("set_region_pin", { input: { region, nodeId } }),
   setRouteMode: (mode: RouteMode) =>
     invoke<ActionResult>("set_route_mode", { mode }),
   setConnectionMode: (mode: ConnectionMode) =>
@@ -58,6 +61,18 @@ export const api = {
     invoke<ActionResult>("set_dns_enhanced", { enabled }),
   setIpv6Enabled: (enabled: boolean) =>
     invoke<ActionResult>("set_ipv6_enabled", { enabled }),
+  setTheme: (theme: ThemePreference) =>
+    invoke<ActionResult>("set_theme", { theme }),
+  checkCoreUpdate: () => invoke<ActionResult>("check_core_update"),
+  installCoreUpdate: () => invoke<ActionResult>("install_core_update"),
+  recheckCore: () => invoke<ActionResult>("recheck_core"),
+  setCoreUpdatePreferences: (autoCheck: boolean, autoUpdate: boolean) =>
+    invoke<ActionResult>("set_core_update_preferences", {
+      autoCheck,
+      autoUpdate,
+    }),
+  openCoreDir: () => invoke<void>("open_core_dir"),
+  openCoreReleases: () => invoke<void>("open_core_releases"),
   saveRule: (ruleId: string | null, input: RuleInput) =>
     invoke<ActionResult>("save_rule", { ruleId, input }),
   deleteRule: (ruleId: string) =>

@@ -1,12 +1,13 @@
-use crate::core::find_core_path;
+use crate::core_manager::{self, CoreResolution};
 use crate::local_core::LocalCore;
 use crate::mihomo_api::ControllerInfo;
-use crate::models::GeoInfo;
 use crate::models::{
-    AppSnapshot, ConnectionState, NodeView, RegionView, ScanState, StoredState, SubscriptionView,
+    AppSnapshot, ConnectionState, CoreStatus, GeoInfo, NodeView, RegionView, ScanState,
+    StoredState, SubscriptionView,
 };
 use crate::storage;
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,13 +31,24 @@ pub struct AppInner {
     pub runtime_controller: std::sync::Mutex<Option<ControllerInfo>>,
     pub direct_exit: std::sync::Mutex<Option<GeoInfo>>,
     pub helper_token: String,
-    pub core_path: Option<PathBuf>,
-    pub core_version: Option<String>,
+    pub core: std::sync::RwLock<CoreRuntime>,
+    pub core_user_dir: PathBuf,
+    pub core_check_running: AtomicBool,
+    pub core_install_running: AtomicBool,
     pub scan_cancel: AtomicBool,
     pub heartbeat_running: AtomicBool,
     pub exit_check_running: AtomicBool,
     pub scan_resume_connection: AtomicBool,
     pub runtime_proxy_port: AtomicU16,
+}
+
+pub struct CoreRuntime {
+    pub path: Option<PathBuf>,
+    pub version: Option<String>,
+    pub source: String,
+    pub latest_version: Option<String>,
+    pub checked_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
 }
 
 impl AppState {
@@ -51,23 +63,23 @@ impl AppState {
         storage::restrict_dir(&runtime_dir)?;
         clear_stale_probe_files(&runtime_dir);
         crate::local_core::cleanup_stale(&runtime_dir);
-        let startup_warning = crate::system_proxy::restore(&data_dir)
+        let mut startup_warning = crate::system_proxy::restore(&data_dir)
             .err()
             .map(|error| format!("启动时清理系统代理失败：{error}"));
         let data = tauri::async_runtime::block_on(storage::load_state(&data_dir))?;
-        let helper_token = tauri::async_runtime::block_on(storage::load_or_create_token(&data_dir))?;
-        let core_path = find_core_path(&resource_dir);
-        let core_version = core_path.as_deref().and_then(|path| {
-            std::process::Command::new(path)
-                .arg("-v")
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        });
-        if core_path.is_none() {
+        let helper_token =
+            tauri::async_runtime::block_on(storage::load_or_create_token(&data_dir))?;
+        let core_resolution = core_manager::resolve_core(&data_dir, &resource_dir);
+        if let Some(warning) = core_resolution.warning.as_ref() {
+            startup_warning = Some(match startup_warning {
+                Some(existing) => format!("{existing}；{warning}"),
+                None => warning.clone(),
+            });
+        }
+        if core_resolution.path.is_none() {
             tracing_note("Mihomo core not found in app resources");
         }
+        let core_user_dir = core_manager::user_core_dir(&data_dir);
         Ok(Self {
             inner: Arc::new(AppInner {
                 data_dir,
@@ -84,8 +96,17 @@ impl AppState {
                 runtime_controller: std::sync::Mutex::new(None),
                 direct_exit: std::sync::Mutex::new(None),
                 helper_token,
-                core_path,
-                core_version,
+                core: std::sync::RwLock::new(CoreRuntime {
+                    path: core_resolution.path,
+                    version: core_resolution.version,
+                    source: core_resolution.source,
+                    latest_version: None,
+                    checked_at: None,
+                    error: core_resolution.warning,
+                }),
+                core_user_dir,
+                core_check_running: AtomicBool::new(false),
+                core_install_running: AtomicBool::new(false),
                 scan_cancel: AtomicBool::new(false),
                 heartbeat_running: AtomicBool::new(false),
                 exit_check_running: AtomicBool::new(false),
@@ -143,6 +164,47 @@ impl AppInner {
         self.snapshot_from(&data, scan, connection, direct_exit)
     }
 
+    pub fn core_path(&self) -> Option<PathBuf> {
+        self.core.read().unwrap().path.clone()
+    }
+
+    pub fn core_version(&self) -> Option<String> {
+        self.core.read().unwrap().version.clone()
+    }
+
+    pub fn update_core_resolution(&self, resolution: CoreResolution) {
+        let mut core = self.core.write().unwrap();
+        core.path = resolution.path;
+        core.version = resolution.version;
+        core.source = resolution.source;
+        core.error = resolution.warning;
+    }
+
+    fn core_status(&self, data: &StoredState) -> CoreStatus {
+        let core = self.core.read().unwrap();
+        let current = core.version.as_deref();
+        CoreStatus {
+            available: core.path.as_ref().is_some_and(|path| path.is_file()),
+            version: core.version.clone(),
+            path: core
+                .path
+                .as_ref()
+                .map(|path| path.to_string_lossy().to_string()),
+            source: core.source.clone(),
+            user_dir: self.core_user_dir.to_string_lossy().to_string(),
+            binary_name: core_manager::binary_name().to_string(),
+            latest_version: core.latest_version.clone(),
+            update_available: core
+                .latest_version
+                .as_deref()
+                .is_some_and(|latest| core_manager::is_newer_version(current, latest)),
+            checked_at: core.checked_at,
+            last_error: core.error.clone(),
+            auto_check: data.core_auto_check,
+            auto_update: data.core_auto_update,
+        }
+    }
+
     fn snapshot_from(
         &self,
         data: &StoredState,
@@ -151,9 +213,9 @@ impl AppInner {
         direct_exit: Option<GeoInfo>,
     ) -> AppSnapshot {
         let lan_endpoint = if data.allow_lan {
-            connection.proxy_port.and_then(|port| {
-                crate::core::lan_ipv4().map(|address| format!("{address}:{port}"))
-            })
+            connection
+                .proxy_port
+                .and_then(|port| crate::core::lan_ipv4().map(|address| format!("{address}:{port}")))
         } else {
             None
         };
@@ -165,24 +227,33 @@ impl AppInner {
         let nodes = data
             .nodes
             .iter()
-            .map(|node| NodeView {
-                id: node.id.clone(),
-                name: node.name.clone(),
-                protocol: node.protocol.clone(),
-                server: node.server.clone(),
-                port: node.port,
-                manual: node.manual,
-                subscription_id: node.subscription_id.clone(),
-                subscription_name: node
-                    .subscription_id
-                    .as_deref()
-                    .and_then(|id| subscription_names.get(id))
-                    .map(|value| (*value).to_string()),
-                geo: node.geo.clone(),
-                latency_ms: node.latency_ms,
-                checked_at: node.checked_at,
-                probe_error: node.probe_error.clone(),
-                selected: data.selected_node_id.as_deref() == Some(node.id.as_str()),
+            .map(|node| {
+                let country_code = node
+                    .geo
+                    .as_ref()
+                    .map(|geo| geo.country_code.to_ascii_uppercase());
+                NodeView {
+                    id: node.id.clone(),
+                    name: node.name.clone(),
+                    protocol: node.protocol.clone(),
+                    server: node.server.clone(),
+                    port: node.port,
+                    manual: node.manual,
+                    subscription_id: node.subscription_id.clone(),
+                    subscription_name: node
+                        .subscription_id
+                        .as_deref()
+                        .and_then(|id| subscription_names.get(id))
+                        .map(|value| (*value).to_string()),
+                    geo: node.geo.clone(),
+                    latency_ms: node.latency_ms,
+                    checked_at: node.checked_at,
+                    probe_error: node.probe_error.clone(),
+                    selected: data.selected_node_id.as_deref() == Some(node.id.as_str()),
+                    region_pinned: country_code.is_some_and(|code| {
+                        data.region_pins.get(&code).is_some_and(|id| id == &node.id)
+                    }),
+                }
             })
             .collect::<Vec<_>>();
 
@@ -201,6 +272,10 @@ impl AppInner {
                 let fastest = nodes
                     .iter()
                     .min_by_key(|node| node.latency_ms.unwrap_or(u32::MAX));
+                let pinned = data
+                    .region_pins
+                    .get(&code)
+                    .and_then(|node_id| nodes.iter().find(|node| node.id == *node_id));
                 RegionView {
                     selected: data.selected_region.as_deref() == Some(code.as_str()),
                     code,
@@ -208,6 +283,8 @@ impl AppInner {
                     best_latency_ms: fastest.and_then(|node| node.latency_ms),
                     fastest_node_id: fastest.map(|node| node.id.clone()),
                     fastest_node_name: fastest.map(|node| node.name.clone()),
+                    pinned_node_id: pinned.map(|node| node.id.clone()),
+                    pinned_node_name: pinned.map(|node| node.name.clone()),
                 }
             })
             .collect::<Vec<_>>();
@@ -240,6 +317,7 @@ impl AppInner {
             .iter()
             .filter(|rule| rule.subscription_id.is_some())
             .count();
+        let core = self.core_status(data);
         AppSnapshot {
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
@@ -259,14 +337,15 @@ impl AppInner {
             lan_endpoint,
             scan,
             connection,
-            core_available: self.core_path.is_some(),
-            core_version: self.core_version.clone(),
+            core_available: core.available,
+            core_version: core.version.clone(),
+            core,
             direct_exit,
             dns_enhanced: data.dns_enhanced,
             ipv6_enabled: data.ipv6_enabled,
+            theme: data.theme,
         }
     }
-
 }
 
 fn tracing_note(message: &str) {
@@ -302,4 +381,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
-

@@ -53,7 +53,11 @@ pub fn parsed_from_manual(input: ManualNodeInput) -> Result<ParsedProxy> {
             }
             insert_str(&mut proxy, "type", "vmess");
             insert_str(&mut proxy, "uuid", uuid);
-            insert_str(&mut proxy, "cipher", input.cipher.as_deref().unwrap_or("auto"));
+            insert_str(
+                &mut proxy,
+                "cipher",
+                input.cipher.as_deref().unwrap_or("auto"),
+            );
             insert_num(&mut proxy, "alterId", 0u64);
             insert_bool(&mut proxy, "udp", true);
             apply_tls(&mut proxy, &input, input.tls.unwrap_or(false));
@@ -113,22 +117,27 @@ fn apply_tls(proxy: &mut Mapping, input: &ManualNodeInput, enabled: bool) {
 }
 
 fn apply_sni(proxy: &mut Mapping, input: &ManualNodeInput) {
-    if let Some(sni) = input.sni.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(sni) = input
+        .sni
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         insert_str(proxy, "sni", sni);
     }
 }
 
 fn apply_network(proxy: &mut Mapping, input: &ManualNodeInput) {
-    let network = input.network.as_deref().unwrap_or("tcp").to_ascii_lowercase();
+    let network = input
+        .network
+        .as_deref()
+        .unwrap_or("tcp")
+        .to_ascii_lowercase();
     match network.as_str() {
         "ws" => {
             insert_str(proxy, "network", "ws");
             let mut opts = Mapping::new();
-            insert_str(
-                &mut opts,
-                "path",
-                input.path.as_deref().unwrap_or("/"),
-            );
+            insert_str(&mut opts, "path", input.path.as_deref().unwrap_or("/"));
             if let Some(host) = input.host.as_deref().filter(|value| !value.is_empty()) {
                 let mut headers = Mapping::new();
                 insert_str(&mut headers, "Host", host);
@@ -167,10 +176,7 @@ fn apply_network(proxy: &mut Mapping, input: &ManualNodeInput) {
 }
 
 fn insert_str(mapping: &mut Mapping, key: &str, value: &str) {
-    mapping.insert(
-        Value::String(key.into()),
-        Value::String(value.to_string()),
-    );
+    mapping.insert(Value::String(key.into()), Value::String(value.to_string()));
 }
 
 fn insert_bool(mapping: &mut Mapping, key: &str, value: bool) {

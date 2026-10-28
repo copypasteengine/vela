@@ -45,6 +45,7 @@ export default function Overview({
 }) {
   const fixed = selectedNode(snapshot);
   const region = selectedRegion(snapshot);
+  const regionPinned = Boolean(region?.pinnedNodeId);
   const code = region?.code || fixed?.geo?.countryCode || "";
   const connected = snapshot.connection.connected;
   const ruleDirect = snapshot.mode === "ruleDirect";
@@ -64,7 +65,10 @@ export default function Overview({
   const fastestNode = region?.fastestNodeId
     ? snapshot.nodes.find((node) => node.id === region.fastestNodeId)
     : undefined;
-  const routeNode = region ? fastestNode : fixed;
+  const pinnedNode = region?.pinnedNodeId
+    ? snapshot.nodes.find((node) => node.id === region.pinnedNodeId)
+    : undefined;
+  const routeNode = region ? pinnedNode || fastestNode : fixed;
   const starting = snapshot.connection.starting || busy === "connect";
   const disconnecting = connected && busy === "disconnect";
   const displayedExitIp = ruleDirect
@@ -107,7 +111,9 @@ export default function Overview({
         ? ruleDirect
           ? "规则直连"
           : region
-            ? "地区自动出口"
+            ? regionPinned
+              ? "地区固定出口"
+              : "地区自动出口"
             : fixed
               ? "固定节点出口"
               : "出口未指定"
@@ -119,7 +125,9 @@ export default function Overview({
       : connected
         ? ruleDirect
           ? "RULES"
-          : "LIVE"
+          : regionPinned
+            ? "LOCKED"
+            : "LIVE"
         : "DIRECT";
   const exitDescription = starting
     ? "正在建立连接并核验真实出口"
@@ -129,7 +137,9 @@ export default function Overview({
         ? ruleDirect
           ? "命中规则按各自出口；未命中流量直连"
           : region
-            ? "同地区自动测速，节点故障自动切换"
+            ? regionPinned
+              ? "锁定这条地区线路，不随测速结果切换"
+              : "同地区自动测速，节点故障自动切换"
             : fixed
               ? "锁定线路，不随测速结果改变"
               : "从下方选择地区或到节点页固定线路"
@@ -356,6 +366,7 @@ export default function Overview({
             .map((item) => {
               const selecting = busy === `region:${item.code}`;
               const fixedRegion = !region && fixed?.geo?.countryCode === item.code;
+              const pinnedRegion = Boolean(item.pinnedNodeId);
               return (
                 <button
                   type="button"
@@ -367,11 +378,19 @@ export default function Overview({
                   <span className="ticket-flag">{countryMark(item.code)}</span>
                   <span className="ticket-copy">
                     <strong>{countryName(item.code)}</strong>
-                    <small>{item.nodeCount} 节点 · {latencyLabel(item.bestLatencyMs)}</small>
+                    <small>
+                      {pinnedRegion
+                        ? `固定 ${item.pinnedNodeName || "当前线路"}`
+                        : `${item.nodeCount} 节点 · ${latencyLabel(item.bestLatencyMs)}`}
+                    </small>
                   </span>
                   <span className="ticket-state">
                     {selecting ? (
                       <Spinner size={14} />
+                    ) : item.selected && pinnedRegion ? (
+                      <>
+                        <Pin size={12} /> 固定
+                      </>
                     ) : item.selected ? (
                       <Check size={14} />
                     ) : fixedRegion ? (

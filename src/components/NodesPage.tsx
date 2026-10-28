@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   Check,
   Gauge,
+  MapPin,
   Pin,
   RefreshCw,
   Search,
@@ -26,6 +27,7 @@ export default function NodesPage({
   busy,
   onSelect,
   onSelectRegion,
+  onSetRegionPin,
   onScan,
   onCancelScan,
   onNavigateSubscriptions,
@@ -34,6 +36,7 @@ export default function NodesPage({
   busy: string | null;
   onSelect: (nodeId: string) => void;
   onSelectRegion: (code: string) => void;
+  onSetRegionPin: (region: string, nodeId: string | null) => void;
   onScan: () => void;
   onCancelScan: () => void;
   onNavigateSubscriptions: () => void;
@@ -120,7 +123,7 @@ export default function NodesPage({
         <div>
           <span className="tiny-index">02 / 线路库</span>
           <h1>节点</h1>
-          <p>按真实归属地归档。选地区就是自动组，固定节点才是锁定单条线路。</p>
+          <p>地区默认自动切换；可把地区内的某条线路固定住，规则指向该地区时也不会再跳。</p>
         </div>
         <div className="page-actions">
           {scanning ? (
@@ -221,7 +224,9 @@ export default function NodesPage({
         ) : (
           grouped.map((group) => {
             const selected = Boolean(group.region?.selected);
+            const pinned = Boolean(group.region?.pinnedNodeId);
             const selectingRegion = busy === `region:${group.code}`;
+            const togglingRegionPin = busy === `pin:${group.code}:auto`;
             return (
               <section className={cx("node-region", selected && "active-region")} key={group.code}>
                 <header className="region-row-head">
@@ -236,25 +241,45 @@ export default function NodesPage({
                     <small>
                       {group.code === "unscanned"
                         ? "完成测速后会归入真实地区"
-                        : `最快 ${latencyLabel(group.region?.bestLatencyMs)} · ${group.region?.fastestNodeName || "等待测速"}`}
+                        : group.region?.pinnedNodeName
+                          ? `已固定 ${group.region.pinnedNodeName} · 不自动切换`
+                          : `最快 ${latencyLabel(group.region?.bestLatencyMs)} · ${group.region?.fastestNodeName || "等待测速"}`}
                     </small>
                   </div>
                   {group.code !== "unscanned" && (
                     <button
                       type="button"
                       className={cx("region-auto", selected && "active")}
-                      disabled={selectingRegion || scanning}
-                      title={scanning ? "测速结束后可切换地区" : "按地区自动选择最快节点"}
-                      onClick={() => onSelectRegion(group.code)}
+                      disabled={selectingRegion || togglingRegionPin || scanning}
+                      title={
+                        scanning
+                          ? "测速结束后可切换地区"
+                          : selected && pinned
+                            ? "取消地区固定，恢复自动选择最快节点"
+                            : "按地区自动选择最快节点"
+                      }
+                      onClick={() =>
+                        selected && pinned
+                          ? onSetRegionPin(group.code, null)
+                          : onSelectRegion(group.code)
+                      }
                     >
-                      {selectingRegion ? (
+                      {selectingRegion || togglingRegionPin ? (
                         <Spinner size={14} />
+                      ) : selected && pinned ? (
+                        <MapPin size={14} />
                       ) : selected ? (
                         <Check size={15} />
                       ) : (
                         <Gauge size={14} />
                       )}
-                      {selected ? (connected ? "地区自动中" : "已选地区") : "用这个地区"}
+                      {selected
+                        ? pinned
+                          ? "恢复自动"
+                          : connected
+                            ? "地区自动中"
+                            : "已选地区"
+                        : "用这个地区"}
                     </button>
                   )}
                 </header>
@@ -264,11 +289,13 @@ export default function NodesPage({
                     <NodeRow
                       key={node.id}
                       node={node}
+                      regionCode={group.code}
                       fastestNodeId={group.region?.fastestNodeId}
                       busy={busy}
                       scanning={scanning}
                       connected={connected}
                       onSelect={onSelect}
+                      onSetRegionPin={onSetRegionPin}
                     />
                   ))}
                 </div>
@@ -283,20 +310,25 @@ export default function NodesPage({
 
 function NodeRow({
   node,
+  regionCode,
   fastestNodeId,
   busy,
   scanning,
   connected,
   onSelect,
+  onSetRegionPin,
 }: {
   node: NodeView;
+  regionCode: string;
   fastestNodeId?: string | null;
   busy: string | null;
   scanning: boolean;
   connected: boolean;
   onSelect: (nodeId: string) => void;
+  onSetRegionPin: (region: string, nodeId: string | null) => void;
 }) {
   const selecting = busy === `select:${node.id}`;
+  const pinningRegion = busy === `pin:${regionCode}:${node.id || "auto"}`;
   const canSelect = Boolean(node.geo);
   const isFastest = node.id === fastestNodeId;
 
@@ -341,6 +373,28 @@ function NodeRow({
           >
             {selecting ? <Spinner size={14} /> : <Pin size={14} />}
             固定节点
+          </button>
+        )}
+        {regionCode !== "unscanned" && (
+          <button
+            type="button"
+            className={cx("region-pin-button", node.regionPinned && "active")}
+            disabled={pinningRegion || scanning}
+            onClick={() =>
+              onSetRegionPin(regionCode, node.regionPinned ? null : node.id)
+            }
+            title={
+              node.regionPinned
+                ? "取消这个地区的固定线路，恢复自动选择"
+                : `把 ${regionCode} 地区固定到这条线路；规则指向该地区时也不再切换`
+            }
+            aria-label={
+              node.regionPinned
+                ? `取消 ${regionCode} 地区固定线路`
+                : `将 ${node.name} 固定为 ${regionCode} 地区线路`
+            }
+          >
+            {pinningRegion ? <Spinner size={13} /> : <MapPin size={13} />}
           </button>
         )}
         {isFastest && !node.selected && <span className="fastest-mark">最快</span>}

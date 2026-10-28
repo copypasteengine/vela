@@ -15,8 +15,8 @@ pub fn helper_request(
     timeout: Duration,
 ) -> Result<HelperResponse> {
     let addr: SocketAddr = HELPER_ADDRESS.parse()?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .context("无法连接 PinRoute 特权助手")?;
+    let mut stream =
+        TcpStream::connect_timeout(&addr, timeout).context("无法连接 PinRoute 特权助手")?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let request = HelperRequest {
@@ -29,8 +29,8 @@ pub fn helper_request(
     stream.shutdown(Shutdown::Write)?;
     let mut data = Vec::new();
     stream.read_to_end(&mut data)?;
-    let response: HelperResponse = serde_json::from_slice(&data)
-        .context("特权助手返回了无效响应")?;
+    let response: HelperResponse =
+        serde_json::from_slice(&data).context("特权助手返回了无效响应")?;
     if !response.ok {
         bail!(response.error.unwrap_or_else(|| "特权助手操作失败".into()));
     }
@@ -71,24 +71,33 @@ pub async fn ping(token: &str) -> Result<HelperStatus> {
         .ok_or_else(|| anyhow!("特权助手没有返回状态"))
 }
 
-pub async fn ensure_installed(resource_dir: &Path, token: &str) -> Result<HelperStatus> {
+pub async fn ensure_installed(
+    resource_dir: &Path,
+    core: &Path,
+    token: &str,
+) -> Result<HelperStatus> {
+    let expected_core = crate::core_manager::inspect_core(core);
     if let Ok(status) = ping(token).await {
-        if status.version == HELPER_VERSION {
+        if status.version == HELPER_VERSION && status.core_version == expected_core {
             return Ok(status);
         }
     }
-    install(resource_dir, token).await?;
+    install(resource_dir, core, token).await?;
     wait_until_ready(token).await
 }
 
-pub async fn reinstall(resource_dir: &Path, token: &str) -> Result<HelperStatus> {
-    install(resource_dir, token).await?;
+pub async fn reinstall(resource_dir: &Path, core: &Path, token: &str) -> Result<HelperStatus> {
+    install(resource_dir, core, token).await?;
     wait_until_ready(token).await
 }
 
-pub async fn install(resource_dir: &Path, token: &str) -> Result<()> {
+pub async fn install(resource_dir: &Path, selected_core: &Path, token: &str) -> Result<()> {
     let helper = find_helper_path(resource_dir)?;
-    let core = find_core_in_resources(resource_dir)?;
+    let core = if selected_core.is_file() {
+        selected_core.to_path_buf()
+    } else {
+        find_core_in_resources(resource_dir)?
+    };
     #[cfg(target_os = "macos")]
     run_macos_install(&helper, &core, token).await?;
     #[cfg(target_os = "windows")]
@@ -144,7 +153,11 @@ pub fn find_helper_path(resource_dir: &Path) -> Result<PathBuf> {
 }
 
 pub fn find_core_in_resources(resource_dir: &Path) -> Result<PathBuf> {
-    let name = if cfg!(windows) { "mihomo.exe" } else { "mihomo" };
+    let name = if cfg!(windows) {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    };
     let candidates = [
         resource_dir.join("bin").join(name),
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -163,10 +176,7 @@ fn sh_quote(value: &str) -> String {
 }
 
 fn applescript_string(value: &str) -> String {
-    format!(
-        "\"{}\"",
-        value.replace('\\', "\\\\").replace('"', "\\\"")
-    )
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 #[cfg(target_os = "macos")]
@@ -314,17 +324,7 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
 #[cfg(target_os = "linux")]
 async fn run_linux_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
     let core = core.to_string_lossy().into_owned();
-    run_linux_authorized(
-        helper,
-        &[
-            "--install",
-            "--core",
-            &core,
-            "--token",
-            token,
-        ],
-    )
-    .await
+    run_linux_authorized(helper, &["--install", "--core", &core, "--token", token]).await
 }
 
 #[cfg(target_os = "linux")]
@@ -337,7 +337,9 @@ async fn run_linux_authorized(helper: &Path, arguments: &[&str]) -> Result<()> {
     let mut command = Command::new("pkexec");
     command.arg(helper).args(arguments).kill_on_drop(true);
     let output = match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
-        Ok(result) => result.context("无法发起管理员授权，请确认系统已安装 pkexec 和 Polkit 授权代理")?,
+        Ok(result) => {
+            result.context("无法发起管理员授权，请确认系统已安装 pkexec 和 Polkit 授权代理")?
+        }
         Err(_) => bail!("管理员授权超时，请重新操作"),
     };
     if !output.status.success() {

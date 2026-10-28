@@ -1,8 +1,8 @@
+#[cfg(target_os = "macos")]
+use pinroute_ipc::HELPER_LABEL;
 use pinroute_ipc::{
     HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
 };
-#[cfg(target_os = "macos")]
-use pinroute_ipc::HELPER_LABEL;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -49,7 +49,9 @@ fn main() {
         }
         _ => {
             println!("pinroute-helper {HELPER_VERSION}");
-            println!("usage: pinroute-helper --install --core <path> --token <token> | --serve | --uninstall");
+            println!(
+                "usage: pinroute-helper --install --core <path> --token <token> | --serve | --uninstall"
+            );
             Ok(())
         }
     };
@@ -126,6 +128,10 @@ fn install(args: &[String]) -> Result<(), String> {
     let core_dest = paths.install_dir.join(exe_name("mihomo"));
     copy_file_retry(&core, &core_dest)?;
     set_executable(&core_dest)?;
+    if let Some(version) = inspect_core_version(&core_dest) {
+        fs::write(paths.data_dir.join("core.version"), version).map_err(io_error)?;
+        restrict_file(&paths.data_dir.join("core.version"))?;
+    }
 
     if let Some(parent) = core.parent() {
         let wintun = parent.join("wintun.dll");
@@ -194,35 +200,37 @@ fn serve() -> Result<(), String> {
     });
 
     let monitor = Arc::clone(&state);
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_secs(5));
-        let timed_out = {
-            let mut inner = monitor.inner.lock().unwrap();
-            if inner.child.is_some() && inner.last_heartbeat.elapsed() > HEARTBEAT_TIMEOUT {
-                true
-            } else {
-                if let Some(child) = inner.child.as_mut() {
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            inner.last_error = Some(format!("core exited with {status}"));
-                            inner.child = None;
-                            inner.pid = None;
-                            inner.started = None;
-                            inner.started_at = None;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            inner.last_error = Some(format!("core status error: {error}"));
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(5));
+            let timed_out = {
+                let mut inner = monitor.inner.lock().unwrap();
+                if inner.child.is_some() && inner.last_heartbeat.elapsed() > HEARTBEAT_TIMEOUT {
+                    true
+                } else {
+                    if let Some(child) = inner.child.as_mut() {
+                        match child.try_wait() {
+                            Ok(Some(status)) => {
+                                inner.last_error = Some(format!("core exited with {status}"));
+                                inner.child = None;
+                                inner.pid = None;
+                                inner.started = None;
+                                inner.started_at = None;
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                inner.last_error = Some(format!("core status error: {error}"));
+                            }
                         }
                     }
+                    false
                 }
-                false
+            };
+            if timed_out {
+                stop_child(&monitor);
+                monitor.inner.lock().unwrap().last_error =
+                    Some("core stopped because the app stopped responding".into());
             }
-        };
-        if timed_out {
-            stop_child(&monitor);
-            monitor.inner.lock().unwrap().last_error =
-                Some("core stopped because the app stopped responding".into());
         }
     });
 
@@ -261,8 +269,8 @@ fn handle_client(mut stream: TcpStream, state: &State) -> Result<(), String> {
         write_response(&mut stream, HelperResponse::error("request is too large"))?;
         return Ok(());
     }
-    let request: HelperRequest = serde_json::from_slice(&buffer)
-        .map_err(|error| format!("invalid request: {error}"))?;
+    let request: HelperRequest =
+        serde_json::from_slice(&buffer).map_err(|error| format!("invalid request: {error}"))?;
     if !constant_time_eq(request.token.as_bytes(), state.token.as_bytes()) {
         write_response(&mut stream, HelperResponse::error("unauthorized"))?;
         return Ok(());
@@ -315,8 +323,27 @@ fn status(state: &State) -> HelperStatus {
         started_at: inner.started_at.clone(),
         uptime_secs: inner.started.map(|value| value.elapsed().as_secs()),
         last_error: inner.last_error.clone(),
+        core_version: fs::read_to_string(state.paths.data_dir.join("core.version"))
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
         version: HELPER_VERSION.into(),
     }
+}
+
+fn inspect_core_version(path: &Path) -> Option<String> {
+    let output = Command::new(path).arg("-v").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(160).collect())
 }
 
 fn start_core(state: &State, config: &str) -> Result<(), String> {
@@ -426,7 +453,10 @@ fn cleanup_stale_process(paths: &Paths) {
     if process_looks_like_core(pid) {
         #[cfg(unix)]
         {
-            let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(pid.to_string())
+                .status();
         }
         #[cfg(windows)]
         {
@@ -452,7 +482,11 @@ fn process_looks_like_core(pid: u32) -> bool {
     Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}")])
         .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).to_lowercase().contains("mihomo"))
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .to_lowercase()
+                .contains("mihomo")
+        })
         .unwrap_or(false)
 }
 
@@ -466,10 +500,7 @@ fn read_tail(path: &Path, count: usize) -> Vec<String> {
     let Ok(file) = File::open(path) else {
         return Vec::new();
     };
-    let lines: Vec<String> = BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .collect();
+    let lines: Vec<String> = BufReader::new(file).lines().map_while(Result::ok).collect();
     lines
         .into_iter()
         .rev()
@@ -562,7 +593,9 @@ fn copy_file_retry(source: &Path, destination: &Path) -> Result<(), String> {
         "cannot copy {} to {}: {}",
         source.display(),
         destination.display(),
-        last_error.map(|error| error.to_string()).unwrap_or_default()
+        last_error
+            .map(|error| error.to_string())
+            .unwrap_or_default()
     ))
 }
 
@@ -635,12 +668,7 @@ fn install_macos_service(paths: &Paths, helper: &Path) -> Result<(), String> {
 </plist>
 "#,
         helper = xml_escape(&helper.to_string_lossy()),
-        log = xml_escape(
-            &paths
-                .data_dir
-                .join("service.log")
-                .to_string_lossy()
-        )
+        log = xml_escape(&paths.data_dir.join("service.log").to_string_lossy())
     );
     fs::write(&plist_path, plist).map_err(io_error)?;
     set_root_owned(&plist_path)?;
@@ -735,9 +763,18 @@ fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
         return Err("could not create PinRouteHelper service".into());
     }
     let _ = Command::new("sc")
-        .args(["failure", "PinRouteHelper", "reset=", "86400", "actions=", "restart/5000"])
+        .args([
+            "failure",
+            "PinRouteHelper",
+            "reset=",
+            "86400",
+            "actions=",
+            "restart/5000",
+        ])
         .status();
-    let _ = Command::new("sc").args(["start", "PinRouteHelper"]).status();
+    let _ = Command::new("sc")
+        .args(["start", "PinRouteHelper"])
+        .status();
     if let Ok(account) = std::env::var("USERNAME") {
         let _ = Command::new("icacls")
             .args([
@@ -758,7 +795,9 @@ fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn uninstall_windows_service() -> Result<(), String> {
     let _ = Command::new("sc").args(["stop", "PinRouteHelper"]).status();
-    let _ = Command::new("sc").args(["delete", "PinRouteHelper"]).status();
+    let _ = Command::new("sc")
+        .args(["delete", "PinRouteHelper"])
+        .status();
     Ok(())
 }
 

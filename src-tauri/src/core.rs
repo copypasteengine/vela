@@ -108,8 +108,23 @@ impl ProbeCore {
                 let logs = tokio::fs::read_to_string(&probe.log_path)
                     .await
                     .unwrap_or_default();
-                let detail = logs.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-                Err(anyhow!("{error}{}", if detail.is_empty() { String::new() } else { format!("\n{detail}") }))
+                let detail = logs
+                    .lines()
+                    .rev()
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Err(anyhow!(
+                    "{error}{}",
+                    if detail.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{detail}")
+                    }
+                ))
             }
         }
     }
@@ -126,7 +141,10 @@ impl ProbeCore {
                 .bearer_auth(&self.secret)
                 .send()
                 .await;
-            if response.as_ref().is_ok_and(|response| response.status().is_success()) {
+            if response
+                .as_ref()
+                .is_ok_and(|response| response.status().is_success())
+            {
                 return Ok(());
             }
             sleep(Duration::from_millis(120)).await;
@@ -245,7 +263,11 @@ fn free_port_excluding(excluded: u16) -> Result<u16> {
 }
 
 pub fn find_core_path(resource_dir: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "mihomo.exe" } else { "mihomo" };
+    let name = if cfg!(windows) {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    };
     let candidates = [
         resource_dir.join("bin").join(name),
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

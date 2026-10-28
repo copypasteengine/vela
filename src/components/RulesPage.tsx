@@ -99,6 +99,7 @@ export default function RulesPage({
   const requestSequence = useRef(0);
   const fixed = selectedNode(snapshot);
   const region = selectedRegion(snapshot);
+  const regionPinned = Boolean(region?.pinnedNodeId);
   const ruleDirect = snapshot.mode === "ruleDirect";
   const activeRules = snapshot.enabledRuleCount;
   const visibleRules = rulePage?.items || [];
@@ -106,6 +107,7 @@ export default function RulesPage({
     snapshot.mode,
     snapshot.selectedNodeId,
     snapshot.selectedRegion,
+    ...snapshot.regions.map((region) => `${region.code}:${region.pinnedNodeId || ""}`),
     ...visibleRules.map(
       (rule) =>
         `${rule.id}:${rule.enabled}:${rule.target.kind}:${rule.target.value || ""}`,
@@ -243,10 +245,14 @@ export default function RulesPage({
           {region ? (
             <button className="default-exit" type="button" onClick={onNavigateNodes}>
               <span className="default-code">{region.code}</span>
-              <span className="default-flag">AUTO</span>
+              <span className="default-flag">{regionPinned ? "PINNED" : "AUTO"}</span>
               <span className="default-name">
                 <strong>{countryName(region.code)}</strong>
-                <small>自动最快 · 故障转移</small>
+                <small>
+                  {regionPinned
+                    ? `固定 ${region.pinnedNodeName || "当前线路"} · 不切换`
+                    : "自动最快 · 故障转移"}
+                </small>
               </span>
             </button>
           ) : fixed ? (
@@ -730,6 +736,7 @@ function RuleModal({
       setRegionCode(regions[0]?.code || "");
     }
   }, [regions, regionCode]);
+  const selectedRegionOption = regions.find((region) => region.code === regionCode);
 
   const submit = async () => {
     setLocalError(null);
@@ -762,7 +769,7 @@ function RuleModal({
   return (
     <Modal
       title={existing ? "编辑分流规则" : "添加分流规则"}
-      description="规则从上到下匹配；目标可跟随默认出口、选择地区自动组或固定节点。"
+      description="规则从上到下匹配；地区目标默认自动选快，地区内固定节点后也会跟随锁定。"
       onClose={onClose}
       footer={
         <>
@@ -816,7 +823,7 @@ function RuleModal({
               className={cx(targetKind === "region" && "active")}
               onClick={() => setTargetKind("region")}
             >
-              按地区自动
+              按地区
             </button>
             <button
               type="button"
@@ -862,11 +869,17 @@ function RuleModal({
                 ariaLabel="规则目标地区"
                 options={regions.map((region) => ({
                   value: region.code,
-                  label: `${countryMark(region.code)} ${countryName(region.code)} · ${region.nodeCount} 节点 · 自动最快`,
+                  label: region.pinnedNodeName
+                    ? `${countryMark(region.code)} ${countryName(region.code)} · 固定 ${region.pinnedNodeName}`
+                    : `${countryMark(region.code)} ${countryName(region.code)} · ${region.nodeCount} 节点 · 自动最快`,
                 }))}
               />
             )}
-            <small>命中后只使用该真实归属地的节点；最快节点变化或掉线时自动切换。</small>
+            <small>
+              {selectedRegionOption?.pinnedNodeName
+                ? `该地区已固定到「${selectedRegionOption.pinnedNodeName}」，命中后不会自动切换。`
+                : "命中后只使用该真实归属地的节点；最快节点变化或掉线时自动切换。"}
+            </small>
           </div>
         )}
 

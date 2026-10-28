@@ -6,9 +6,6 @@ const HEALTH_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
 
 pub struct RuntimeConfig {
     pub yaml: String,
-    pub expected_country: String,
-    pub fixed_node: Option<ManagedNode>,
-    pub region: Option<String>,
     pub controller_port: u16,
     pub controller_secret: String,
 }
@@ -32,20 +29,6 @@ impl ExitSelection {
                 .unwrap_or_default(),
         }
     }
-
-    pub fn fixed_node(&self) -> Option<ManagedNode> {
-        match self {
-            Self::Node(node) => Some(node.clone()),
-            Self::Region { .. } => None,
-        }
-    }
-
-    pub fn region_code(&self) -> Option<String> {
-        match self {
-            Self::Region { code, .. } => Some(code.clone()),
-            Self::Node(_) => None,
-        }
-    }
 }
 
 pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
@@ -66,6 +49,17 @@ pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
             .then_with(|| left.name.cmp(&right.name))
     });
     nodes
+}
+
+pub fn pinned_node_for_region(state: &StoredState, code: &str) -> Option<ManagedNode> {
+    let code = code.trim().to_ascii_uppercase();
+    let node_id = state.region_pins.get(&code)?;
+    state.node(node_id).and_then(|node| {
+        node.geo
+            .as_ref()
+            .is_some_and(|geo| geo.country_code.eq_ignore_ascii_case(&code))
+            .then(|| node.clone())
+    })
 }
 
 pub fn selected_exit(state: &StoredState) -> Result<ExitSelection> {
@@ -148,10 +142,11 @@ fn build_runtime_config_inner(
     let mut groups = Vec::new();
 
     groups.push(match &selection {
-        ExitSelection::Region { nodes, .. } => {
-            url_test_group("PIN-CURRENT", &node_names(nodes))
-        }
-        ExitSelection::Node(node) => url_test_group("PIN-CURRENT", &[node.name.clone()]),
+        ExitSelection::Region { code, nodes } => match pinned_node_for_region(state, code) {
+            Some(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
+            None => url_test_group("PIN-CURRENT", &node_names(nodes)),
+        },
+        ExitSelection::Node(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
     });
 
     let mut rules = Vec::new();
@@ -187,7 +182,10 @@ fn build_runtime_config_inner(
                             .and_then(Value::as_str)
                             .is_some_and(|name| name == group_name)
                     }) {
-                        groups.push(url_test_group(&group_name, &node_names(&nodes)));
+                        groups.push(match pinned_node_for_region(state, &code) {
+                            Some(node) => selector_group(&group_name, &[node.name.clone()]),
+                            None => url_test_group(&group_name, &node_names(&nodes)),
+                        });
                     }
                     group_name
                 }
@@ -252,9 +250,6 @@ fn build_runtime_config_inner(
     let yaml = serde_yaml::to_string(&mapping)?;
     Ok(RuntimeConfig {
         yaml,
-        expected_country,
-        fixed_node: selection.fixed_node(),
-        region: selection.region_code(),
         controller_port,
         controller_secret,
     })
@@ -308,6 +303,11 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
         ExitSelection::Region { code, nodes } => {
             if nodes.is_empty() {
                 bail!("{code} 地区暂无可用节点，请重新检测节点");
+            }
+            if let Some(node) = pinned_node_for_region(state, code) {
+                if node.geo.is_none() {
+                    bail!("{code} 地区固定节点还没有检测真实归属地");
+                }
             }
         }
         ExitSelection::Node(node) => {
@@ -426,16 +426,10 @@ fn root_base(
     insert_bool(&mut sniffer, "enable", true);
     let mut sniff = Mapping::new();
     let mut http = Mapping::new();
-    http.insert(
-        Value::String("ports".into()),
-        strings(&["80", "8080-8880"]),
-    );
+    http.insert(Value::String("ports".into()), strings(&["80", "8080-8880"]));
     sniff.insert(Value::String("HTTP".into()), Value::Mapping(http));
     let mut tls = Mapping::new();
-    tls.insert(
-        Value::String("ports".into()),
-        strings(&["443", "8443"]),
-    );
+    tls.insert(Value::String("ports".into()), strings(&["443", "8443"]));
     sniff.insert(Value::String("TLS".into()), Value::Mapping(tls));
     let mut quic = Mapping::new();
     quic.insert(Value::String("ports".into()), strings(&["443", "8443"]));
@@ -477,7 +471,7 @@ fn url_test_group(name: &str, proxies: &[String]) -> Value {
     insert_str(&mut group, "type", "url-test");
     insert_str(&mut group, "url", HEALTH_CHECK_URL);
     insert_num(&mut group, "interval", 300u64);
-    insert_num(&mut group, "tolerance", 30u64);
+    insert_num(&mut group, "tolerance", 100u64);
     insert_bool(&mut group, "lazy", true);
     group.insert(
         Value::String("proxies".into()),
@@ -491,14 +485,16 @@ fn node_names(nodes: &[ManagedNode]) -> Vec<String> {
 }
 
 fn strings(values: &[&str]) -> Value {
-    Value::Sequence(values.iter().map(|value| Value::String((*value).into())).collect())
+    Value::Sequence(
+        values
+            .iter()
+            .map(|value| Value::String((*value).into()))
+            .collect(),
+    )
 }
 
 fn insert_str(mapping: &mut Mapping, key: &str, value: &str) {
-    mapping.insert(
-        Value::String(key.into()),
-        Value::String(value.to_string()),
-    );
+    mapping.insert(Value::String(key.into()), Value::String(value.to_string()));
 }
 
 fn insert_bool(mapping: &mut Mapping, key: &str, value: bool) {
@@ -591,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_node_uses_single_candidate_url_test_group() {
+    fn fixed_node_uses_single_candidate_select_group() {
         let mut state = state_with_nodes();
         state.selected_region = None;
         state.selected_node_id = Some("jp1".into());
@@ -599,10 +595,8 @@ mod tests {
         let document = parsed(&config);
         assert!(config.yaml.contains("tun:"));
         assert!(config.yaml.contains("auto-route: true"));
-        assert_eq!(group_type(&document, "PIN-CURRENT"), "url-test");
+        assert_eq!(group_type(&document, "PIN-CURRENT"), "select");
         assert_eq!(group_proxies(&document, "PIN-CURRENT"), vec!["Tokyo"]);
-        assert_eq!(config.expected_country, "JP");
-        assert_eq!(config.fixed_node.unwrap().id, "jp1");
     }
 
     #[test]
@@ -615,9 +609,6 @@ mod tests {
             group_proxies(&document, "PIN-CURRENT"),
             vec!["Los Angeles", "Seattle", "New York"]
         );
-        assert_eq!(config.expected_country, "US");
-        assert_eq!(config.region.as_deref(), Some("US"));
-        assert!(config.fixed_node.is_none());
     }
 
     #[test]
@@ -643,6 +634,34 @@ mod tests {
     }
 
     #[test]
+    fn region_pin_locks_current_and_matching_rule_groups() {
+        let mut state = state_with_nodes();
+        state.region_pins.insert("US".into(), "us2".into());
+        state.rules.push(crate::models::RouteRule {
+            id: "r1".into(),
+            match_type: MatchType::IpCidr,
+            value: "203.0.113.0/24".into(),
+            target: RuleTarget::region("US"),
+            enabled: true,
+            subscription_id: None,
+        });
+        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let document = parsed(&config);
+        assert_eq!(group_type(&document, "PIN-CURRENT"), "select");
+        assert_eq!(group_proxies(&document, "PIN-CURRENT"), vec!["Los Angeles"]);
+        assert_eq!(group_type(&document, "REGION-US"), "select");
+        assert_eq!(group_proxies(&document, "REGION-US"), vec!["Los Angeles"]);
+        assert_eq!(
+            document["rules"]
+                .as_sequence()
+                .unwrap()
+                .last()
+                .and_then(Value::as_str),
+            Some("MATCH,PIN-CURRENT")
+        );
+    }
+
+    #[test]
     fn rule_direct_mode_falls_back_to_direct() {
         let mut state = state_with_nodes();
         state.mode = RouteMode::RuleDirect;
@@ -657,10 +676,7 @@ mod tests {
         let config = build_runtime_config(&state, 17890, true).unwrap();
         let document = parsed(&config);
         let rules = document["rules"].as_sequence().unwrap();
-        assert_eq!(
-            rules.last().and_then(Value::as_str),
-            Some("MATCH,DIRECT")
-        );
+        assert_eq!(rules.last().and_then(Value::as_str), Some("MATCH,DIRECT"));
         assert!(rules.iter().any(|rule| {
             rule.as_str()
                 .is_some_and(|line| line == "DOMAIN-SUFFIX,example.com,REGION-DE")

@@ -74,7 +74,9 @@ pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
                 .collect::<Result<Vec<_>>>()?,
         };
         write_backup(data_dir, &backup)?;
-        if let Err(error) = enable_services(&services, port).and_then(|_| verify_enabled(&backup, port)) {
+        if let Err(error) =
+            enable_services(&services, port).and_then(|_| verify_enabled(&backup, port))
+        {
             let restore_result = restore_backup(&backup);
             if restore_result.is_ok() {
                 let _ = std::fs::remove_file(&backup_path);
@@ -113,7 +115,8 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
         let backup: ProxyBackup = serde_json::from_slice(&bytes).context("解析系统代理备份失败")?;
         restore_backup(&backup)?;
         verify_no_pinroute_proxy(&backup)?;
-        std::fs::remove_file(&path).with_context(|| format!("删除系统代理备份失败：{}", path.display()))?;
+        std::fs::remove_file(&path)
+            .with_context(|| format!("删除系统代理备份失败：{}", path.display()))?;
         Ok(backup.services.len())
     }
     #[cfg(target_os = "windows")]
@@ -290,7 +293,12 @@ fn restore_backup(backup: &ProxyBackup) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn restore_service(service: &ServiceBackup) -> Result<()> {
-    restore_proxy(&service.name, &service.web, "-setwebproxy", "-setwebproxystate")?;
+    restore_proxy(
+        &service.name,
+        &service.web,
+        "-setwebproxy",
+        "-setwebproxystate",
+    )?;
     restore_proxy(
         &service.name,
         &service.secure_web,

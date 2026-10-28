@@ -12,7 +12,8 @@ pub fn build_subscription_nodes(
     other_nodes: &[ManagedNode],
     parsed: Vec<ParsedProxy>,
 ) -> Vec<ManagedNode> {
-    let mut used_names: HashSet<String> = other_nodes.iter().map(|node| node.name.clone()).collect();
+    let mut used_names: HashSet<String> =
+        other_nodes.iter().map(|node| node.name.clone()).collect();
     let mut previous_by_fingerprint: HashMap<String, Vec<&ManagedNode>> = HashMap::new();
     for node in previous {
         previous_by_fingerprint
@@ -34,10 +35,7 @@ pub fn build_subscription_nodes(
                     Some(items.remove(0))
                 }
             });
-        let stable_source = format!(
-            "{}|{}|{}",
-            subscription_id, fingerprint, *occurrence
-        );
+        let stable_source = format!("{}|{}|{}", subscription_id, fingerprint, *occurrence);
         *occurrence += 1;
         let id = prior
             .map(|node| node.id.clone())
@@ -94,7 +92,12 @@ pub fn build_manual_node(
     }
 }
 
-pub fn apply_geo(node: &mut ManagedNode, geo: Option<GeoInfo>, latency_ms: Option<u32>, checked: DateTime<Utc>) {
+pub fn apply_geo(
+    node: &mut ManagedNode,
+    geo: Option<GeoInfo>,
+    latency_ms: Option<u32>,
+    checked: DateTime<Utc>,
+) {
     node.geo = geo;
     node.latency_ms = latency_ms;
     node.checked_at = Some(checked);
@@ -157,7 +160,10 @@ fn unique_name(base: &str, used: &mut HashSet<String>) -> String {
 
 fn rename_proxy(mut proxy: Value, name: &str) -> Value {
     if let Value::Mapping(mapping) = &mut proxy {
-        mapping.insert(Value::String("name".into()), Value::String(name.to_string()));
+        mapping.insert(
+            Value::String("name".into()),
+            Value::String(name.to_string()),
+        );
         ensure_mapping_name(mapping, "type", "unknown");
     }
     proxy
@@ -169,10 +175,7 @@ fn ensure_mapping_name(mapping: &mut Mapping, key: &str, value: &str) {
         .and_then(Value::as_str)
         .is_none()
     {
-        mapping.insert(
-            Value::String(key.into()),
-            Value::String(value.to_string()),
-        );
+        mapping.insert(Value::String(key.into()), Value::String(value.to_string()));
     }
 }
 
@@ -181,7 +184,11 @@ fn strip_name_suffix(name: &str) -> &str {
         return name;
     };
     let suffix = &name[index + 2..];
-    if suffix.ends_with(')') && suffix[..suffix.len() - 1].chars().all(|ch| ch.is_ascii_digit()) {
+    if suffix.ends_with(')')
+        && suffix[..suffix.len() - 1]
+            .chars()
+            .all(|ch| ch.is_ascii_digit())
+    {
         &name[..index]
     } else {
         name
@@ -207,7 +214,9 @@ mod tests {
             panic!("expected mapping");
         };
         assert_eq!(
-            proxy.get(Value::String("name".into())).and_then(Value::as_str),
+            proxy
+                .get(Value::String("name".into()))
+                .and_then(Value::as_str),
             Some(node.name.as_str())
         );
     }

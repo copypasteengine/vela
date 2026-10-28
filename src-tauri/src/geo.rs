@@ -123,7 +123,9 @@ fn parse_ipwho(value: &Value, source: &'static str) -> Result<GeoInfo> {
     let city = string_field(value, "city");
     let region = string_field(value, "region");
     let connection = value.get("connection");
-    let asn = connection.and_then(|value| value.get("asn")).and_then(parse_asn);
+    let asn = connection
+        .and_then(|value| value.get("asn"))
+        .and_then(parse_asn);
     let organization = connection
         .and_then(|value| value.get("org"))
         .and_then(Value::as_str)
@@ -134,7 +136,16 @@ fn parse_ipwho(value: &Value, source: &'static str) -> Result<GeoInfo> {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
-    geo_from(ip, country_code, country, city, region, asn, organization, source)
+    geo_from(
+        ip,
+        country_code,
+        country,
+        city,
+        region,
+        asn,
+        organization,
+        source,
+    )
 }
 
 fn parse_ipinfo(value: &Value, source: &'static str) -> Result<GeoInfo> {
@@ -151,7 +162,16 @@ fn parse_ipinfo(value: &Value, source: &'static str) -> Result<GeoInfo> {
             .and_then(|value| value.split_whitespace().next())
             .and_then(|value| value.parse::<u32>().ok())
     });
-    geo_from(ip, country_code.clone(), country_code, city, region, asn, org, source)
+    geo_from(
+        ip,
+        country_code.clone(),
+        country_code,
+        city,
+        region,
+        asn,
+        org,
+        source,
+    )
 }
 
 fn parse_ipsb(value: &Value, source: &'static str) -> Result<GeoInfo> {
@@ -164,7 +184,16 @@ fn parse_ipsb(value: &Value, source: &'static str) -> Result<GeoInfo> {
     let region = string_field(value, "region");
     let asn = value.get("asn").and_then(parse_asn);
     let organization = string_field(value, "organization").or_else(|| string_field(value, "isp"));
-    geo_from(ip, country_code, country, city, region, asn, organization, source)
+    geo_from(
+        ip,
+        country_code,
+        country,
+        city,
+        region,
+        asn,
+        organization,
+        source,
+    )
 }
 
 fn geo_from(
@@ -246,4 +275,3 @@ pub async fn check_direct_exit() -> Result<GeoInfo> {
     }
     bail!("无法检测本机直连出口：{}", errors.join("; "))
 }
-

@@ -79,7 +79,10 @@ pub fn cleanup_stale(runtime_dir: &Path) {
     if process_matches(pid, &runtime_dir.join(CONFIG_FILE)) {
         #[cfg(unix)]
         {
-            let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(pid.to_string())
+                .status();
         }
         #[cfg(windows)]
         {
@@ -94,7 +97,10 @@ pub fn cleanup_stale(runtime_dir: &Path) {
 fn terminate(child: &mut Child, pid: u32) -> Result<()> {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill").arg("-TERM").arg(pid.to_string()).status();
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status();
     }
     #[cfg(windows)]
     {
@@ -170,9 +176,11 @@ fn process_exists(pid: u32) -> bool {
 
 pub fn port_is_closed(port: u16) -> bool {
     std::net::TcpStream::connect_timeout(
-        &format!("127.0.0.1:{port}")
-            .parse()
-            .unwrap_or_else(|_| "127.0.0.1:1".parse().expect("valid fallback socket address")),
+        &format!("127.0.0.1:{port}").parse().unwrap_or_else(|_| {
+            "127.0.0.1:1"
+                .parse()
+                .expect("valid fallback socket address")
+        }),
         Duration::from_millis(250),
     )
     .is_err()

@@ -1,18 +1,20 @@
 use crate::config::{
-    ExitSelection, build_probe_config, build_runtime_config,
-    build_runtime_config_with_controller, nodes_for_region, selected_exit, validate_for_connect,
+    build_probe_config, build_runtime_config, build_runtime_config_with_controller,
+    nodes_for_region, validate_for_connect,
 };
 use crate::core::{ProbeCore, ProbePorts};
+use crate::core_manager;
 use crate::geo::{check_direct_exit, check_exit_via_proxy, probe_node};
 use crate::helper;
 use crate::local_core::{self, LocalCore};
-use crate::mihomo_api::{self, ControllerInfo};
 use crate::manual::parsed_from_manual;
+use crate::mihomo_api::{self, ControllerInfo};
 use crate::models::{
-    ActionResult, ConnectionMode, ConnectionState, ConnectionsSnapshot, GeoInfo,
-    LiveConnectionView, ManagedNode, ManualNodeInput, RouteMode, RouteRule, RuleInput, RuleListItem,
+    ActionResult, ConnectionMode, ConnectionState, ConnectionsSnapshot, LiveConnectionView,
+    ManagedNode, ManualNodeInput, RegionPinInput, RouteMode, RouteRule, RuleInput, RuleListItem,
     RulePage, RuleQuery, RuleSourceFilter, ScanState, SelectNodeInput, SelectRegionInput,
     StrategyExitSnapshot, StrategyExitView, SubscriptionInput, SubscriptionSource, TargetKind,
+    ThemePreference,
 };
 use crate::nodes::{apply_geo, build_manual_node, build_subscription_nodes, stable_id};
 use crate::state::AppInner;
@@ -386,6 +388,192 @@ impl AppInner {
         });
     }
 
+    pub async fn check_core_update(self: &Arc<Self>) -> Result<ActionResult> {
+        if self.core_check_running.swap(true, Ordering::SeqCst) {
+            bail!("正在检查内核更新，请稍候");
+        }
+        let result = core_manager::fetch_latest_release().await;
+        self.core_check_running.store(false, Ordering::SeqCst);
+        match result {
+            Ok(release) => {
+                let available = core_manager::is_newer_version(
+                    self.core_version().as_deref(),
+                    &release.version,
+                );
+                {
+                    let mut core = self.core.write().unwrap();
+                    core.latest_version = Some(release.version.clone());
+                    core.checked_at = Some(Utc::now());
+                    core.error = None;
+                }
+                Ok(ActionResult {
+                    snapshot: self.snapshot().await,
+                    message: Some(if available {
+                        format!(
+                            "发现新内核 {}，当前版本为 {}",
+                            release.version,
+                            self.core_version().unwrap_or_else(|| "未知".into())
+                        )
+                    } else {
+                        format!("Mihomo 已是最新版本 {}", release.version)
+                    }),
+                })
+            }
+            Err(error) => {
+                {
+                    let mut core = self.core.write().unwrap();
+                    core.checked_at = Some(Utc::now());
+                    core.error = Some(error.to_string());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn install_core_update(self: &Arc<Self>) -> Result<ActionResult> {
+        if self.connection.lock().await.connected {
+            bail!("请先断开连接再更新内核");
+        }
+        if self.core_install_running.swap(true, Ordering::SeqCst) {
+            bail!("正在准备内核更新，请稍候");
+        }
+        let result = self.install_core_update_inner().await;
+        self.core_install_running.store(false, Ordering::SeqCst);
+        match result {
+            Ok(message) => Ok(ActionResult {
+                snapshot: self.snapshot().await,
+                message: Some(message),
+            }),
+            Err(error) => {
+                self.core.write().unwrap().error = Some(error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    async fn install_core_update_inner(&self) -> Result<String> {
+        let release = core_manager::fetch_latest_release().await?;
+        {
+            let mut core = self.core.write().unwrap();
+            core.latest_version = Some(release.version.clone());
+            core.checked_at = Some(Utc::now());
+            core.error = None;
+        }
+        if self
+            .core_version()
+            .as_deref()
+            .is_some_and(|current| core_manager::is_newer_version(Some(&release.version), current))
+        {
+            bail!(
+                "当前内核比最新发布版本 {} 更新，已取消降级",
+                release.version
+            );
+        }
+        if self.connection.lock().await.connected {
+            bail!("更新期间连接被建立，已取消替换内核");
+        }
+        core_manager::install_release(&self.data_dir, &release).await?;
+        let resolution = core_manager::resolve_core(&self.data_dir, &self.resource_dir);
+        self.update_core_resolution(resolution);
+        {
+            let mut core = self.core.write().unwrap();
+            core.latest_version = Some(release.version.clone());
+            core.checked_at = Some(Utc::now());
+        }
+        Ok(format!(
+            "Mihomo 已更新到 {}，下次连接使用新内核",
+            release.version
+        ))
+    }
+
+    pub async fn recheck_core(self: &Arc<Self>) -> Result<ActionResult> {
+        if self.core_install_running.load(Ordering::SeqCst) {
+            bail!("内核正在更新，请稍候");
+        }
+        let resolution = core_manager::resolve_core(&self.data_dir, &self.resource_dir);
+        let version = resolution.version.clone();
+        let has_core = resolution.path.is_some();
+        let warning = resolution.warning.clone();
+        self.update_core_resolution(resolution);
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(if has_core {
+                match warning {
+                    Some(warning) => warning,
+                    None => format!(
+                        "内核已重新检测：{}",
+                        version.unwrap_or_else(|| "版本未知".into())
+                    ),
+                }
+            } else {
+                "仍未找到可运行的内核".into()
+            }),
+        })
+    }
+
+    pub async fn set_core_update_preferences(
+        &self,
+        auto_check: bool,
+        auto_update: bool,
+    ) -> Result<ActionResult> {
+        {
+            let mut data = self.data.write().await;
+            data.core_auto_check = auto_check || auto_update;
+            data.core_auto_update = auto_update;
+        }
+        self.persist().await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(match (auto_check || auto_update, auto_update) {
+                (true, true) => "已开启内核自动检查与自动安装；仅未连接时安装".into(),
+                (true, false) => "已开启内核自动检查，更新前会先提示".into(),
+                (false, false) => "已关闭内核自动检查".into(),
+                _ => unreachable!(),
+            }),
+        })
+    }
+
+    pub fn open_core_dir(&self) -> Result<()> {
+        core_manager::open_core_dir(&self.data_dir)
+    }
+
+    pub fn open_core_releases(&self) -> Result<()> {
+        core_manager::open_releases_page()
+    }
+
+    pub fn start_core_update_monitor(self: &Arc<Self>) {
+        let inner = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            sleep(Duration::from_secs(8)).await;
+            loop {
+                let (auto_check, auto_update, last_checked) = {
+                    let data = inner.data.read().await;
+                    let core = inner.core.read().unwrap();
+                    (data.core_auto_check, data.core_auto_update, core.checked_at)
+                };
+                let connected = inner.connection.lock().await.connected;
+                let check_due = last_checked.is_none_or(|checked| {
+                    Utc::now().signed_duration_since(checked).num_hours() >= 6
+                });
+                if auto_check && check_due && !inner.core_check_running.load(Ordering::SeqCst) {
+                    let _ = inner.check_core_update().await;
+                }
+                if auto_update && !connected && !inner.core_install_running.load(Ordering::SeqCst) {
+                    let has_update = {
+                        let core = inner.core.read().unwrap();
+                        core.latest_version.as_deref().is_some_and(|latest| {
+                            core_manager::is_newer_version(core.version.as_deref(), latest)
+                        })
+                    };
+                    if has_update {
+                        let _ = inner.install_core_update().await;
+                    }
+                }
+                sleep(Duration::from_secs(30 * 60)).await;
+            }
+        });
+    }
+
     pub async fn add_subscription(
         self: &Arc<Self>,
         input: SubscriptionInput,
@@ -451,11 +639,11 @@ impl AppInner {
         };
         let nodes = {
             let data = self.data.read().await;
-            if source
-                .url
-                .as_deref()
-                .is_some_and(|url| data.subscriptions.iter().any(|item| item.url.as_deref() == Some(url)))
-            {
+            if source.url.as_deref().is_some_and(|url| {
+                data.subscriptions
+                    .iter()
+                    .any(|item| item.url.as_deref() == Some(url))
+            }) {
                 bail!("这个订阅链接已经添加过了");
             }
             build_subscription_nodes(&source_id, &[], &data.nodes, parsed.proxies)
@@ -596,7 +784,8 @@ impl AppInner {
         self.ensure_not_scanning().await?;
         {
             let mut data = self.data.write().await;
-            data.subscriptions.retain(|source| source.id != subscription_id);
+            data.subscriptions
+                .retain(|source| source.id != subscription_id);
             let removed_ids: Vec<String> = data
                 .nodes
                 .iter()
@@ -690,8 +879,7 @@ impl AppInner {
             let (imported, note) = if let Some(parsed) = parsed.as_ref() {
                 let (imported, invalid) =
                     build_imported_rules(&subscription_id, &parsed.rules, &previous_enabled);
-                let note =
-                    subscription_rule_note(parsed, imported.len(), invalid);
+                let note = subscription_rule_note(parsed, imported.len(), invalid);
                 (imported, note)
             } else {
                 (Vec::new(), None)
@@ -723,10 +911,7 @@ impl AppInner {
         })
     }
 
-    pub async fn add_manual_node(
-        self: &Arc<Self>,
-        input: ManualNodeInput,
-    ) -> Result<ActionResult> {
+    pub async fn add_manual_node(self: &Arc<Self>, input: ManualNodeInput) -> Result<ActionResult> {
         self.ensure_not_scanning().await?;
         let parsed = parsed_from_manual(input)?;
         let node = {
@@ -778,7 +963,10 @@ impl AppInner {
         self.ensure_not_scanning().await?;
         {
             let mut data = self.data.write().await;
-            let node = data.node(&node_id).cloned().ok_or_else(|| anyhow!("节点不存在"))?;
+            let node = data
+                .node(&node_id)
+                .cloned()
+                .ok_or_else(|| anyhow!("节点不存在"))?;
             if !node.manual {
                 bail!("订阅节点请在订阅管理中删除或刷新");
             }
@@ -819,10 +1007,7 @@ impl AppInner {
         })
     }
 
-    pub async fn select_region(
-        self: &Arc<Self>,
-        input: SelectRegionInput,
-    ) -> Result<ActionResult> {
+    pub async fn select_region(self: &Arc<Self>, input: SelectRegionInput) -> Result<ActionResult> {
         let code = input.code.trim().to_ascii_uppercase();
         if code.len() != 2 || !code.chars().all(|ch| ch.is_ascii_alphabetic()) {
             bail!("请选择有效的地区");
@@ -843,6 +1028,50 @@ impl AppInner {
         })
     }
 
+    pub async fn set_region_pin(self: &Arc<Self>, input: RegionPinInput) -> Result<ActionResult> {
+        let code = input.region.trim().to_ascii_uppercase();
+        if code.len() != 2 || !code.chars().all(|ch| ch.is_ascii_alphabetic()) {
+            bail!("请选择有效的地区");
+        }
+        let message = {
+            let mut data = self.data.write().await;
+            match input.node_id {
+                Some(node_id) => {
+                    let node = data
+                        .node(&node_id)
+                        .cloned()
+                        .ok_or_else(|| anyhow!("节点不存在"))?;
+                    let node_code = node
+                        .geo
+                        .as_ref()
+                        .map(|geo| geo.country_code.to_ascii_uppercase())
+                        .ok_or_else(|| anyhow!("该节点还没有检测出真实归属地"))?;
+                    if node_code != code {
+                        bail!("该节点的真实归属地不是 {code}");
+                    }
+                    data.region_pins.insert(code.clone(), node_id);
+                    format!(
+                        "已将 {} 地区固定到「{}」，规则中的该地区也会跟随固定",
+                        code, node.name
+                    )
+                }
+                None => {
+                    if data.region_pins.remove(&code).is_some() {
+                        format!("{code} 地区已恢复自动选择，不再锁定单条线路")
+                    } else {
+                        format!("{code} 地区当前没有固定节点")
+                    }
+                }
+            }
+        };
+        self.persist().await?;
+        self.apply_connection_changes().await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(message),
+        })
+    }
+
     pub async fn set_mode(self: &Arc<Self>, mode: RouteMode) -> Result<ActionResult> {
         {
             let mut data = self.data.write().await;
@@ -856,7 +1085,10 @@ impl AppInner {
         })
     }
 
-    pub async fn set_connection_mode(self: &Arc<Self>, mode: ConnectionMode) -> Result<ActionResult> {
+    pub async fn set_connection_mode(
+        self: &Arc<Self>,
+        mode: ConnectionMode,
+    ) -> Result<ActionResult> {
         self.ensure_not_scanning().await?;
         let (connected, starting) = {
             let connection = self.connection.lock().await;
@@ -984,6 +1216,22 @@ impl AppInner {
         })
     }
 
+    pub async fn set_theme(&self, theme: ThemePreference) -> Result<ActionResult> {
+        self.data.write().await.theme = theme;
+        self.persist().await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(
+                match theme {
+                    ThemePreference::System => "外观已跟随系统",
+                    ThemePreference::Dark => "外观已切换为深色",
+                    ThemePreference::Light => "外观已切换为浅色",
+                }
+                .into(),
+            ),
+        })
+    }
+
     pub async fn save_rule(
         self: &Arc<Self>,
         rule_id: Option<String>,
@@ -1012,7 +1260,8 @@ impl AppInner {
             let mut data = self.data.write().await;
             if rule.target.kind == TargetKind::Node {
                 let node_id = rule.target.value.as_deref().unwrap_or_default();
-                data.node(node_id).ok_or_else(|| anyhow!("规则指向的节点不存在"))?;
+                data.node(node_id)
+                    .ok_or_else(|| anyhow!("规则指向的节点不存在"))?;
             }
             if let Some(existing) = data.rules.iter_mut().find(|existing| existing.id == id) {
                 if existing.subscription_id.is_some() {
@@ -1107,13 +1356,16 @@ impl AppInner {
     }
 
     pub async fn start_scan(self: &Arc<Self>) -> Result<()> {
+        if self.core_install_running.load(Ordering::SeqCst) {
+            bail!("内核更新中，请完成后再检测节点");
+        }
         {
             let scan = self.scan.lock().await;
             if scan.running {
                 return Ok(());
             }
         }
-        if self.core_path.is_none() {
+        if self.core_path().is_none() {
             let mut scan = self.scan.lock().await;
             scan.message = Some("找不到内置 Mihomo 内核".into());
             return Ok(());
@@ -1160,9 +1412,7 @@ impl AppInner {
             Err(error) if error.to_string() == "已取消" => "检测已取消".into(),
             Err(error) => format!("检测失败：{error}"),
         };
-        let resume_connection = self
-            .scan_resume_connection
-            .swap(false, Ordering::SeqCst);
+        let resume_connection = self.scan_resume_connection.swap(false, Ordering::SeqCst);
         {
             let mut scan = self.scan.lock().await;
             scan.running = false;
@@ -1200,8 +1450,7 @@ impl AppInner {
 
     async fn run_scan_inner(self: &Arc<Self>) -> Result<String> {
         let core_path = self
-            .core_path
-            .clone()
+            .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
         let ports = ProbePorts::allocate()?;
         let state = self.data.read().await.clone();
@@ -1311,11 +1560,12 @@ impl AppInner {
                 .and_modify(|current| *current = (*current).min(latency))
                 .or_insert(latency);
         }
-        if let Some((code, _)) = fastest
-            .into_iter()
-            .min_by(|(left_code, left), (right_code, right)| {
-                left.cmp(right).then_with(|| left_code.cmp(right_code))
-            })
+        if let Some((code, _)) =
+            fastest
+                .into_iter()
+                .min_by(|(left_code, left), (right_code, right)| {
+                    left.cmp(right).then_with(|| left_code.cmp(right_code))
+                })
         {
             data.selected_region = Some(code);
         }
@@ -1367,8 +1617,8 @@ impl AppInner {
                     connection.download_bps = None;
                     connection.traffic_checked_at = None;
                     connection.error = Some(error.to_string());
-                    connection.warning = cleanup_error
-                        .map(|cleanup| format!("连接失败后清理未完成：{cleanup}"));
+                    connection.warning =
+                        cleanup_error.map(|cleanup| format!("连接失败后清理未完成：{cleanup}"));
                 }
                 Err(error)
             }
@@ -1379,6 +1629,9 @@ impl AppInner {
         if self.scan.lock().await.running {
             bail!("节点检测进行中，请等待检测完成后再连接");
         }
+        if self.core_install_running.load(Ordering::SeqCst) {
+            bail!("内核更新中，请等待更新完成后再连接");
+        }
         let stale_core = self.local_core.lock().unwrap().take();
         if let Some(core) = stale_core {
             tokio::task::spawn_blocking(move || core.stop())
@@ -1387,45 +1640,8 @@ impl AppInner {
         }
         let state = self.data.read().await.clone();
         validate_for_connect(&state)?;
-        let selection = selected_exit(&state)?;
-        let expected = selection.country_code();
-        match selection {
-            ExitSelection::Node(selected) => {
-                let actual = self.verify_node_before_connect(&selected).await?;
-                if actual.country_code != expected {
-                    {
-                        let mut data = self.data.write().await;
-                        if let Some(node) =
-                            data.nodes.iter_mut().find(|node| node.id == selected.id)
-                        {
-                            node.geo = Some(actual.clone());
-                            node.checked_at = Some(Utc::now());
-                            node.probe_error = None;
-                        }
-                    }
-                    let _ = self.persist().await;
-                    bail!(
-                        "固定节点真实出口已从 {} 变为 {}，已阻止连接",
-                        expected,
-                        actual.country_code
-                    );
-                }
-                let mut data = self.data.write().await;
-                if let Some(node) = data.nodes.iter_mut().find(|node| node.id == selected.id) {
-                    node.geo = Some(actual);
-                    node.checked_at = Some(Utc::now());
-                    node.probe_error = None;
-                }
-            }
-            ExitSelection::Region { code, nodes } => {
-                self.verify_region_before_connect(&code, &nodes).await?;
-            }
-        }
-        self.persist().await?;
-        let state = self.data.read().await.clone();
         let core_path = self
-            .core_path
-            .clone()
+            .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
         if !core_path.is_file() {
             bail!("Mihomo 内核文件不存在，请重新安装 PinRoute");
@@ -1440,7 +1656,8 @@ impl AppInner {
         system_proxy::restore(&self.data_dir)?;
         if enable_tun {
             let helper_status =
-                helper::ensure_installed(&self.resource_dir, &self.helper_token).await?;
+                helper::ensure_installed(&self.resource_dir, &core_path, &self.helper_token)
+                    .await?;
             {
                 let mut connection = self.connection.lock().await;
                 connection.helper_installed = true;
@@ -1473,59 +1690,6 @@ impl AppInner {
         }
         self.runtime_proxy_port.store(proxy_port, Ordering::SeqCst);
         *self.runtime_controller.lock().unwrap() = Some(controller.clone());
-        let mut warning = None;
-        if state.mode != RouteMode::RuleDirect {
-            let proxy_url = format!("http://127.0.0.1:{proxy_port}");
-            match check_exit_with_retry(&proxy_url).await {
-                Ok(actual) => {
-                    let exit_ip = actual.ip.clone();
-                    let exit_country = actual.country_code.clone();
-                    if actual.country_code != config.expected_country {
-                        if let Some(fixed) = config.fixed_node.as_ref() {
-                            let mut data = self.data.write().await;
-                            if let Some(node) =
-                                data.nodes.iter_mut().find(|node| node.id == fixed.id)
-                            {
-                                node.geo = Some(actual.clone());
-                                node.checked_at = Some(Utc::now());
-                            }
-                        }
-                        let _ = self.persist().await;
-                        if let Some(region) = config.region.as_deref() {
-                            bail!(
-                                "{} 地区自动出口实际返回 {}，已阻止连接，请重新检测节点",
-                                region,
-                                actual.country_code
-                            );
-                        }
-                        bail!(
-                            "固定节点真实出口已从 {} 变为 {}，已阻止连接",
-                            config.expected_country,
-                            actual.country_code
-                        );
-                    }
-                    if let Some(fixed) = config.fixed_node.as_ref() {
-                        let mut data = self.data.write().await;
-                        if let Some(node) = data
-                            .nodes
-                            .iter_mut()
-                            .find(|node| node.id == fixed.id)
-                        {
-                            node.geo = Some(actual);
-                            node.checked_at = Some(Utc::now());
-                            node.probe_error = None;
-                        }
-                    }
-                    let _ = self.persist().await;
-                    let mut connection = self.connection.lock().await;
-                    connection.exit_ip = Some(exit_ip);
-                    connection.exit_country = Some(exit_country);
-                }
-                Err(error) => {
-                    warning = Some(format!("出口 IP 未能二次校验：{error}"));
-                }
-            }
-        }
         let proxy_services = if enable_tun {
             0
         } else {
@@ -1541,7 +1705,7 @@ impl AppInner {
             connection.download_bps = None;
             connection.traffic_checked_at = None;
             connection.error = None;
-            connection.warning = warning.clone();
+            connection.warning = None;
         }
         self.start_heartbeat();
         self.start_controller_monitor(controller);
@@ -1550,10 +1714,10 @@ impl AppInner {
             tokio::spawn(async move {
                 let _ = direct_inner.refresh_direct_exit().await;
             });
+        } else {
+            self.trigger_exit_check();
         }
-        Ok(Some(if let Some(warning) = warning {
-            format!("已连接；{warning}")
-        } else if state.mode == RouteMode::RuleDirect {
+        Ok(Some(if state.mode == RouteMode::RuleDirect {
             if enable_tun {
                 "已连接，TUN 已接管；仅命中规则的流量走代理，其余直连".into()
             } else {
@@ -1566,108 +1730,6 @@ impl AppInner {
         } else {
             format!("已连接，系统代理已接管（{proxy_services} 个网络服务）")
         }))
-    }
-
-    async fn verify_region_before_connect(
-        self: &Arc<Self>,
-        code: &str,
-        nodes: &[ManagedNode],
-    ) -> Result<()> {
-        let core_path = self
-            .core_path
-            .clone()
-            .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
-        let ports = ProbePorts::allocate()?;
-        let state = self.data.read().await.clone();
-        let config = build_probe_config(
-            &state,
-            ports.proxy_port,
-            ports.controller_port,
-            &ports.secret,
-        )?;
-        let probe = ProbeCore::start(&core_path, &self.runtime_dir, &config, ports)
-            .await
-            .context("启动地区出口校验内核失败")?;
-        let mut failures = Vec::new();
-        for node in nodes.iter().take(3) {
-            let result = probe_node(&probe, node).await;
-            match result.geo {
-                Some(actual) => {
-                    let actual_code = actual.country_code.to_ascii_uppercase();
-                    {
-                        let mut data = self.data.write().await;
-                        if let Some(current) =
-                            data.nodes.iter_mut().find(|item| item.id == node.id)
-                        {
-                            apply_geo(current, Some(actual.clone()), result.latency_ms, Utc::now());
-                            current.probe_error = None;
-                        }
-                    }
-                    if actual_code == code {
-                        probe.stop().await;
-                        return Ok(());
-                    }
-                    failures.push(format!("{} 实际出口为 {}", node.name, actual_code));
-                }
-                None => {
-                    {
-                        let mut data = self.data.write().await;
-                        if let Some(current) =
-                            data.nodes.iter_mut().find(|item| item.id == node.id)
-                        {
-                            current.geo = None;
-                            current.latency_ms = None;
-                            current.checked_at = None;
-                            current.probe_error = result.error.clone();
-                        }
-                    }
-                    failures.push(format!(
-                        "{} {}",
-                        node.name,
-                        result.error.unwrap_or_else(|| "连接失败".into())
-                    ));
-                }
-            }
-        }
-        probe.stop().await;
-        let _ = self.persist().await;
-        bail!(
-            "{code} 地区暂无可验证的可用节点{}",
-            if failures.is_empty() {
-                String::new()
-            } else {
-                format!("：{}", failures.join("；"))
-            }
-        )
-    }
-
-    async fn verify_node_before_connect(&self, selected: &ManagedNode) -> Result<GeoInfo> {
-        let core_path = self
-            .core_path
-            .clone()
-            .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
-        let ports = ProbePorts::allocate()?;
-        let state = self.data.read().await.clone();
-        let config = build_probe_config(
-            &state,
-            ports.proxy_port,
-            ports.controller_port,
-            &ports.secret,
-        )?;
-        let probe = ProbeCore::start(&core_path, &self.runtime_dir, &config, ports)
-            .await
-            .context("启动连接前出口校验内核失败")?;
-        let result = probe_node(&probe, selected).await;
-        probe.stop().await;
-        result.geo.ok_or_else(|| {
-            anyhow!(
-                "连接前无法验证当前节点的真实出口，已阻止连接{}",
-                result
-                    .error
-                    .map(|error| format!("：{error}"))
-                    .unwrap_or_default()
-            )
-        })
     }
 
     async fn wait_for_core(&self, proxy_port: u16) -> Result<()> {
@@ -1826,7 +1888,10 @@ impl AppInner {
         if self.connection.lock().await.connected {
             bail!("请先断开连接再重新安装特权助手");
         }
-        let status = helper::reinstall(&self.resource_dir, &self.helper_token).await?;
+        let core_path = self
+            .core_path()
+            .ok_or_else(|| anyhow!("找不到可用的 Mihomo 内核"))?;
+        let status = helper::reinstall(&self.resource_dir, &core_path, &self.helper_token).await?;
         {
             let mut connection = self.connection.lock().await;
             connection.helper_installed = true;
@@ -1857,7 +1922,9 @@ impl AppInner {
 
     pub async fn helper_logs(&self) -> Result<Vec<String>> {
         let mut logs = Vec::new();
-        if let Ok(content) = tokio::fs::read_to_string(self.runtime_dir.join("local-core.log")).await {
+        if let Ok(content) =
+            tokio::fs::read_to_string(self.runtime_dir.join("local-core.log")).await
+        {
             let mut local = content
                 .lines()
                 .rev()
@@ -1930,14 +1997,10 @@ impl AppInner {
             Ok(()) => {
                 {
                     let mut connection = self.connection.lock().await;
-                    if connection
-                        .warning
-                        .as_deref()
-                        .is_some_and(|warning| {
-                            warning.starts_with("配置热更新失败")
-                                || warning.starts_with("节点已更新，但代理配置")
-                        })
-                    {
+                    if connection.warning.as_deref().is_some_and(|warning| {
+                        warning.starts_with("配置热更新失败")
+                            || warning.starts_with("节点已更新，但代理配置")
+                    }) {
                         connection.warning = None;
                     }
                 }
@@ -1947,14 +2010,10 @@ impl AppInner {
             Err(hot_error) => {
                 let _ = self.disconnect().await;
                 self.connect().await.map_err(|reconnect_error| {
-                    anyhow!(
-                        "配置热更新失败（{hot_error}），自动重连也失败：{reconnect_error}"
-                    )
+                    anyhow!("配置热更新失败（{hot_error}），自动重连也失败：{reconnect_error}")
                 })?;
                 let mut connection = self.connection.lock().await;
-                connection.warning = Some(format!(
-                    "配置热更新失败，已自动重建连接：{hot_error}"
-                ));
+                connection.warning = Some(format!("配置热更新失败，已自动重建连接：{hot_error}"));
                 Ok(())
             }
         }
@@ -1970,14 +2029,10 @@ impl AppInner {
             Ok(()) => {
                 {
                     let mut connection = self.connection.lock().await;
-                    if connection
-                        .warning
-                        .as_deref()
-                        .is_some_and(|warning| {
-                            warning.starts_with("配置热更新失败")
-                                || warning.starts_with("节点已更新，但代理配置")
-                        })
-                    {
+                    if connection.warning.as_deref().is_some_and(|warning| {
+                        warning.starts_with("配置热更新失败")
+                            || warning.starts_with("节点已更新，但代理配置")
+                    }) {
                         connection.warning = None;
                     }
                 }
@@ -2006,8 +2061,12 @@ impl AppInner {
             let proxy_port = checker.runtime_proxy_port.load(Ordering::SeqCst);
             if proxy_port != 0 {
                 let proxy_url = format!("http://127.0.0.1:{proxy_port}");
-                if let Ok(actual) = check_exit_via_proxy(&proxy_url).await {
-                    if checker.runtime_proxy_port.load(Ordering::SeqCst) == proxy_port {
+                match check_exit_via_proxy(&proxy_url).await {
+                    Ok(actual) => {
+                        if checker.runtime_proxy_port.load(Ordering::SeqCst) != proxy_port {
+                            checker.exit_check_running.store(false, Ordering::SeqCst);
+                            return;
+                        }
                         let expected = {
                             let data = checker.data.read().await;
                             data.selected_region.clone().or_else(|| {
@@ -2018,9 +2077,10 @@ impl AppInner {
                                     .map(|geo| geo.country_code.clone())
                             })
                         };
-                        if expected.as_deref().is_some_and(|code| {
-                            !code.eq_ignore_ascii_case(&actual.country_code)
-                        }) {
+                        if expected
+                            .as_deref()
+                            .is_some_and(|code| !code.eq_ignore_ascii_case(&actual.country_code))
+                        {
                             checker
                                 .handle_connection_lost(&format!(
                                     "当前出口已变为 {}（{}），与所选地区 {} 不符，已自动断开",
@@ -2039,10 +2099,16 @@ impl AppInner {
                             if connection
                                 .warning
                                 .as_deref()
-                                .is_some_and(|warning| warning.starts_with("出口 IP 未能二次校验"))
+                                .is_some_and(|warning| warning.starts_with("出口信息暂未更新"))
                             {
                                 connection.warning = None;
                             }
+                        }
+                    }
+                    Err(error) => {
+                        let mut connection = checker.connection.lock().await;
+                        if connection.connected {
+                            connection.warning = Some(format!("出口信息暂未更新：{error}"));
                         }
                     }
                 }
@@ -2066,7 +2132,7 @@ impl AppInner {
                     Duration::from_secs(4),
                 )
                 .await;
-                if tick % 2 == 0 {
+                if tick % 30 == 0 {
                     inner.trigger_exit_check();
                 }
                 tick = tick.wrapping_add(1);
@@ -2202,11 +2268,7 @@ fn build_imported_rules(
     let mut rules = Vec::new();
     let mut invalid = 0;
     for parsed_rule in parsed {
-        let target_key = parsed_rule
-            .target
-            .value
-            .as_deref()
-            .unwrap_or_default();
+        let target_key = parsed_rule.target.value.as_deref().unwrap_or_default();
         let stable_source = format!(
             "{}|{}|{}|{:?}|{}",
             subscription_id,
@@ -2233,13 +2295,14 @@ fn build_imported_rules(
     (rules, invalid)
 }
 
-fn subscription_rule_note(parsed: &ParsedSubscription, imported: usize, invalid: usize) -> Option<String> {
+fn subscription_rule_note(
+    parsed: &ParsedSubscription,
+    imported: usize,
+    invalid: usize,
+) -> Option<String> {
     let mut notes = Vec::new();
     if parsed.skipped_catch_all > 0 {
-        notes.push(format!(
-            "跳过 {} 条订阅兜底规则",
-            parsed.skipped_catch_all
-        ));
+        notes.push(format!("跳过 {} 条订阅兜底规则", parsed.skipped_catch_all));
     }
     if parsed.skipped_unsupported + invalid > 0 {
         notes.push(format!(
@@ -2283,20 +2346,6 @@ fn join_host_port(host: &str, port: &str) -> String {
     } else {
         format!("{host}:{port}")
     }
-}
-
-async fn check_exit_with_retry(proxy_url: &str) -> Result<GeoInfo> {
-    let mut last_error = None;
-    for attempt in 0..3 {
-        match check_exit_via_proxy(proxy_url).await {
-            Ok(actual) => return Ok(actual),
-            Err(error) => last_error = Some(error),
-        }
-        if attempt < 2 {
-            sleep(Duration::from_millis(1200)).await;
-        }
-    }
-    Err(last_error.unwrap_or_else(|| anyhow!("出口校验失败")))
 }
 
 fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> String {

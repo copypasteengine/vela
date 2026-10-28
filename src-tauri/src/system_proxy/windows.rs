@@ -116,9 +116,7 @@ fn enable_proxy(port: u16) -> Result<()> {
     set_dword("ProxyEnable", 1)?;
     set_string(
         "ProxyServer",
-        &format!(
-            "http={PROXY_HOST}:{port};https={PROXY_HOST}:{port};socks={PROXY_HOST}:{port}"
-        ),
+        &format!("http={PROXY_HOST}:{port};https={PROXY_HOST}:{port};socks={PROXY_HOST}:{port}"),
     )?;
     set_dword("AutoDetect", 0)?;
     delete_value("AutoConfigURL")?;
@@ -126,8 +124,8 @@ fn enable_proxy(port: u16) -> Result<()> {
 }
 
 fn verify_enabled(port: u16) -> Result<()> {
-    let enabled = query_value("ProxyEnable")?
-        .is_some_and(|value| parse_dword(&value.data).unwrap_or(0) != 0);
+    let enabled =
+        query_value("ProxyEnable")?.is_some_and(|value| parse_dword(&value.data).unwrap_or(0) != 0);
     if !enabled {
         bail!("Windows 系统代理没有正确启用");
     }

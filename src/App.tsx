@@ -16,6 +16,7 @@ import type {
   RuleInput,
   Snapshot,
   SubscriptionInput,
+  ThemePreference,
 } from "./types";
 import CommandBar, { type Page } from "./components/CommandBar";
 import BrandMark from "./components/BrandMark";
@@ -51,6 +52,26 @@ export default function App() {
   useEffect(() => {
     pageScrollRef.current?.scrollTo({ top: 0 });
   }, [page]);
+
+  useEffect(() => {
+    const preference = snapshot?.theme ?? "system";
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const applyTheme = () => {
+      const resolved =
+        preference === "system" ? (media.matches ? "dark" : "light") : preference;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.style.colorScheme = resolved;
+      document
+        .querySelector('meta[name="theme-color"]')
+        ?.setAttribute("content", resolved === "dark" ? "#0b0e0c" : "#f4f2eb");
+      void getCurrentWindow()
+        .setTheme(preference === "system" ? null : preference)
+        .catch(() => undefined);
+    };
+    applyTheme();
+    media.addEventListener("change", applyTheme);
+    return () => media.removeEventListener("change", applyTheme);
+  }, [snapshot?.theme]);
 
   const showToast = useCallback(
     (message: string, tone: "success" | "error" | "neutral" = "success") => {
@@ -229,6 +250,32 @@ export default function App() {
     [runAction],
   );
 
+  const setTheme = useCallback(
+    async (theme: ThemePreference) =>
+      runAction("theme", () => api.setTheme(theme)),
+    [runAction],
+  );
+
+  const checkCoreUpdate = useCallback(
+    async () => runAction("core-check", api.checkCoreUpdate),
+    [runAction],
+  );
+  const installCoreUpdate = useCallback(
+    async () => runAction("core-update", api.installCoreUpdate),
+    [runAction],
+  );
+  const recheckCore = useCallback(
+    async () => runAction("core-recheck", api.recheckCore),
+    [runAction],
+  );
+  const setCoreUpdatePreferences = useCallback(
+    async (autoCheck: boolean, autoUpdate: boolean) =>
+      runAction("core-preferences", () =>
+        api.setCoreUpdatePreferences(autoCheck, autoUpdate),
+      ),
+    [runAction],
+  );
+
   const refreshDirectExit = useCallback(async () => {
     setBusy("direct-exit");
     try {
@@ -252,6 +299,15 @@ export default function App() {
   const selectRegion = useCallback(
     async (code: string) => {
       await runAction(`region:${code}`, () => api.selectRegion(code));
+    },
+    [runAction],
+  );
+
+  const setRegionPin = useCallback(
+    async (region: string, nodeId: string | null) => {
+      await runAction(`pin:${region}:${nodeId || "auto"}`, () =>
+        api.setRegionPin(region, nodeId),
+      );
     },
     [runAction],
   );
@@ -435,6 +491,7 @@ export default function App() {
                 busy={busy}
                 onSelect={selectNode}
                 onSelectRegion={selectRegion}
+                onSetRegionPin={setRegionPin}
                 onScan={scan}
                 onCancelScan={cancelScan}
                 onNavigateSubscriptions={() => setPage("subscriptions")}
@@ -476,6 +533,11 @@ export default function App() {
                 onSetAllowLan={setAllowLan}
                 onSetDnsEnhanced={setDnsEnhanced}
                 onSetIpv6Enabled={setIpv6Enabled}
+                onSetTheme={setTheme}
+                onCheckCoreUpdate={checkCoreUpdate}
+                onInstallCoreUpdate={installCoreUpdate}
+                onRecheckCore={recheckCore}
+                onSetCoreUpdatePreferences={setCoreUpdatePreferences}
                 onToast={showToast}
               />
             )}

@@ -86,9 +86,7 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
         bail!("订阅内容为空");
     }
     let lower = trimmed.to_ascii_lowercase();
-    if (lower.starts_with("<!doctype") || lower.starts_with("<html"))
-        && lower.contains("html")
-    {
+    if (lower.starts_with("<!doctype") || lower.starts_with("<html")) && lower.contains("html") {
         bail!("内容是一个网页，不是订阅配置");
     }
 
@@ -138,8 +136,19 @@ fn looks_like_share_links(text: &str) -> bool {
     text.lines().any(|line| {
         let lower = line.trim().to_ascii_lowercase();
         [
-            "ss://", "ssr://", "vmess://", "vless://", "trojan://", "hysteria://", "hysteria2://",
-            "hy2://", "tuic://", "socks5://", "socks://", "snell://", "anytls://",
+            "ss://",
+            "ssr://",
+            "vmess://",
+            "vless://",
+            "trojan://",
+            "hysteria://",
+            "hysteria2://",
+            "hy2://",
+            "tuic://",
+            "socks5://",
+            "socks://",
+            "snell://",
+            "anytls://",
         ]
         .iter()
         .any(|prefix| lower.starts_with(prefix))
@@ -220,7 +229,11 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         return ParsedRuleOutcome::Unsupported;
     }
     let parts = rule.split(',').map(str::trim).collect::<Vec<_>>();
-    let kind = parts.first().copied().unwrap_or_default().to_ascii_uppercase();
+    let kind = parts
+        .first()
+        .copied()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
     if kind == "MATCH" || kind == "FINAL" {
         return ParsedRuleOutcome::CatchAll;
     }
@@ -382,7 +395,8 @@ fn parse_ss(line: &str) -> Result<ParsedProxy> {
         .split_once('?')
         .map(|(main, query)| (main, parse_query(query)))
         .unwrap_or((body, HashMap::new()));
-    let (method, password, server, port) = if let Some((userinfo, hostport)) = main.rsplit_once('@') {
+    let (method, password, server, port) = if let Some((userinfo, hostport)) = main.rsplit_once('@')
+    {
         let decoded_userinfo = if userinfo.contains(':') {
             decode_component(userinfo).unwrap_or_else(|| userinfo.to_string())
         } else {
@@ -395,8 +409,8 @@ fn parse_ss(line: &str) -> Result<ParsedProxy> {
         let (server, port) = split_host_port(hostport)?;
         (method.to_string(), password.to_string(), server, port)
     } else {
-        let decoded = decode_base64_text(main)
-            .ok_or_else(|| anyhow!("Shadowsocks Base64 内容无效"))?;
+        let decoded =
+            decode_base64_text(main).ok_or_else(|| anyhow!("Shadowsocks Base64 内容无效"))?;
         let (userinfo, hostport) = decoded
             .rsplit_once('@')
             .ok_or_else(|| anyhow!("Shadowsocks 节点缺少服务器地址"))?;
@@ -418,7 +432,11 @@ fn parse_ss(line: &str) -> Result<ParsedProxy> {
 
 fn apply_ss_plugin(proxy: &mut Mapping, plugin: &str) {
     let parts: Vec<&str> = plugin.split(';').collect();
-    let plugin_name = parts.first().copied().unwrap_or_default().to_ascii_lowercase();
+    let plugin_name = parts
+        .first()
+        .copied()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let mut options = HashMap::new();
     for part in parts.iter().skip(1) {
         let (key, value) = part.split_once('=').unwrap_or((part, "true"));
@@ -427,7 +445,14 @@ fn apply_ss_plugin(proxy: &mut Mapping, plugin: &str) {
     if plugin_name.contains("v2ray") {
         insert_str(proxy, "plugin", "v2ray-plugin");
         let mut opts = Mapping::new();
-        insert_str(&mut opts, "mode", options.get("mode").map(String::as_str).unwrap_or("websocket"));
+        insert_str(
+            &mut opts,
+            "mode",
+            options
+                .get("mode")
+                .map(String::as_str)
+                .unwrap_or("websocket"),
+        );
         if options.get("tls").is_some_and(|value| value == "true") {
             insert_bool(&mut opts, "tls", true);
         }
@@ -471,8 +496,8 @@ fn parse_ssr(line: &str) -> Result<ParsedProxy> {
     let cipher = parts[parts.len() - 3].to_string();
     let obfs = parts[parts.len() - 2].to_string();
     let server = parts[..parts.len() - 5].join(":");
-    let password = decode_base64_text(parts[parts.len() - 1])
-        .ok_or_else(|| anyhow!("SSR 密码无效"))?;
+    let password =
+        decode_base64_text(parts[parts.len() - 1]).ok_or_else(|| anyhow!("SSR 密码无效"))?;
     let name = params
         .get("remarks")
         .and_then(|value| decode_base64_text(value))
@@ -483,10 +508,16 @@ fn parse_ssr(line: &str) -> Result<ParsedProxy> {
     insert_str(&mut proxy, "password", &password);
     insert_str(&mut proxy, "protocol", &protocol);
     insert_str(&mut proxy, "obfs", &obfs);
-    if let Some(value) = params.get("protoparam").and_then(|value| decode_base64_text(value)) {
+    if let Some(value) = params
+        .get("protoparam")
+        .and_then(|value| decode_base64_text(value))
+    {
         insert_str(&mut proxy, "protocol-param", &value);
     }
-    if let Some(value) = params.get("obfsparam").and_then(|value| decode_base64_text(value)) {
+    if let Some(value) = params
+        .get("obfsparam")
+        .and_then(|value| decode_base64_text(value))
+    {
         insert_str(&mut proxy, "obfs-param", &value);
     }
     insert_bool(&mut proxy, "udp", true);
@@ -523,7 +554,11 @@ fn parse_vmess(line: &str) -> Result<ParsedProxy> {
     let alter_id = get("aid").parse::<u32>().unwrap_or(0);
     insert_num(&mut proxy, "alterId", alter_id);
     let cipher = get("scy");
-    insert_str(&mut proxy, "cipher", if cipher.is_empty() { "auto" } else { &cipher });
+    insert_str(
+        &mut proxy,
+        "cipher",
+        if cipher.is_empty() { "auto" } else { &cipher },
+    );
     insert_bool(&mut proxy, "udp", true);
     if tls {
         insert_bool(&mut proxy, "tls", true);
@@ -841,7 +876,10 @@ fn parse_socks_like(line: &str, protocol: &str) -> Result<ParsedProxy> {
         .to_string();
     let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
     let username = decode_component(url.username()).unwrap_or_default();
-    let password = url.password().and_then(decode_component).unwrap_or_default();
+    let password = url
+        .password()
+        .and_then(decode_component)
+        .unwrap_or_default();
     let name = fragment_name(&url);
     let mut proxy = base_proxy(protocol, &name, &server, port);
     if !username.is_empty() {
@@ -970,10 +1008,7 @@ fn finish(
 }
 
 fn insert_str(mapping: &mut Mapping, key: &str, value: &str) {
-    mapping.insert(
-        Value::String(key.into()),
-        Value::String(value.to_string()),
-    );
+    mapping.insert(Value::String(key.into()), Value::String(value.to_string()));
 }
 
 fn insert_bool(mapping: &mut Mapping, key: &str, value: bool) {

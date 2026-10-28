@@ -105,7 +105,10 @@ export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {
       return "拒绝";
     case "region": {
       const code = target.value?.toUpperCase() || "";
-      return `${countryName(code)} · 自动组`;
+      const region = snapshot.regions.find((item) => item.code === code);
+      return region?.pinnedNodeName
+        ? `${countryName(code)} · 固定 ${region.pinnedNodeName}`
+        : `${countryName(code)} · 自动组`;
     }
     case "node": {
       const node = snapshot.nodes.find((item) => item.id === target.value);

@@ -2,6 +2,7 @@ mod app;
 mod commands;
 mod config;
 mod core;
+mod core_manager;
 #[cfg(target_os = "macos")]
 mod dock_icon;
 mod geo;
@@ -32,12 +33,14 @@ pub fn run() {
         .setup(|app| {
             let state = AppState::new(app.handle())?;
             let _ = crate::launch::refresh_autostart_path();
-            let silent_start =
-                tauri::async_runtime::block_on(async { state.inner.data.read().await.silent_start });
+            let silent_start = tauri::async_runtime::block_on(async {
+                state.inner.data.read().await.silent_start
+            });
             let hide_on_start = (crate::launch::launched_by_autostart() && silent_start)
                 || std::env::args_os().any(|arg| arg == "--silent");
             let inner = state.inner.clone();
             inner.start_direct_exit_monitor();
+            inner.start_core_update_monitor();
             app.manage(state);
             #[cfg(target_os = "macos")]
             crate::dock_icon::apply();
@@ -86,6 +89,7 @@ pub fn run() {
             commands::select_node,
             commands::set_route_mode,
             commands::select_region,
+            commands::set_region_pin,
             commands::save_rule,
             commands::delete_rule,
             commands::reorder_rule,
@@ -93,6 +97,13 @@ pub fn run() {
             commands::set_allow_lan,
             commands::set_dns_enhanced,
             commands::set_ipv6_enabled,
+            commands::set_theme,
+            commands::check_core_update,
+            commands::install_core_update,
+            commands::recheck_core,
+            commands::set_core_update_preferences,
+            commands::open_core_dir,
+            commands::open_core_releases,
             commands::refresh_direct_exit,
             commands::start_scan,
             commands::cancel_scan,
@@ -105,23 +116,21 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building PinRoute")
-        .run(|app_handle, event| {
-            match event {
-                #[cfg(target_os = "macos")]
-                tauri::RunEvent::Reopen { .. } => crate::tray::show_main_window(app_handle),
-                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
-                    let state = app_handle.state::<AppState>();
-                    let _ = crate::system_proxy::restore(&state.inner.data_dir);
-                    if let Some(core) = state.inner.local_core.lock().unwrap().take() {
-                        let _ = core.stop();
-                    }
-                    let _ = crate::helper::helper_request(
-                        &state.inner.helper_token,
-                        HelperCommand::Stop,
-                        Duration::from_secs(4),
-                    );
+        .run(|app_handle, event| match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => crate::tray::show_main_window(app_handle),
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                let state = app_handle.state::<AppState>();
+                let _ = crate::system_proxy::restore(&state.inner.data_dir);
+                if let Some(core) = state.inner.local_core.lock().unwrap().take() {
+                    let _ = core.stop();
                 }
-                _ => {}
+                let _ = crate::helper::helper_request(
+                    &state.inner.helper_token,
+                    HelperCommand::Stop,
+                    Duration::from_secs(4),
+                );
             }
+            _ => {}
         });
 }

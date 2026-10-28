@@ -45,6 +45,7 @@ export default function CommandBar({
 }) {
   const fixed = selectedNode(snapshot);
   const region = selectedRegion(snapshot);
+  const regionPinned = Boolean(region?.pinnedNodeId);
   const code = region?.code || fixed?.geo?.countryCode;
   const connected = snapshot.connection.connected;
   const ruleDirect = snapshot.mode === "ruleDirect";
@@ -55,7 +56,7 @@ export default function CommandBar({
   const disconnecting = connected && busyAction === "disconnect";
   const controlBusy = connecting || disconnecting;
   const routeTitle = region
-    ? `${countryName(region.code)} · 自动`
+    ? `${countryName(region.code)} · ${regionPinned ? "固定" : "自动"}`
     : fixed
       ? `${countryName(fixed.geo?.countryCode)} · 固定`
       : "尚未指定出口";
@@ -67,12 +68,16 @@ export default function CommandBar({
         ? connected
           ? "未命中规则直连 · 规则出口见连接页"
           : region
-            ? `${region.nodeCount} 个节点 · 供默认出口规则使用`
+            ? regionPinned
+              ? `${region.pinnedNodeName || "当前线路"} · 不自动切换`
+              : `${region.nodeCount} 个节点 · 供默认出口规则使用`
             : fixed?.name || "在地区或节点页选择"
         : region
           ? connected && snapshot.connection.exitIp
             ? `当前出口：${snapshot.connection.exitIp}`
-            : `${region.nodeCount} 个节点自动比速`
+            : regionPinned
+              ? `${region.pinnedNodeName || "当前线路"} · 固定线路`
+              : `${region.nodeCount} 个节点自动比速`
           : fixed?.name || "在地区或节点页选择";
   const routeState = disconnecting
     ? "断开中"
@@ -82,7 +87,9 @@ export default function CommandBar({
         ? ruleDirect
           ? "规则"
           : region
-            ? "自动"
+            ? regionPinned
+              ? "固定"
+              : "自动"
             : fixed
               ? "固定"
               : "待设置"
@@ -137,7 +144,9 @@ export default function CommandBar({
               : !connected && (region || fixed)
                 ? "direct"
                 : region
-                  ? "auto"
+                  ? regionPinned
+                    ? "fixed"
+                    : "auto"
                   : fixed
                     ? "fixed"
                     : "empty",
