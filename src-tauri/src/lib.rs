@@ -103,6 +103,7 @@ pub fn run() {
         .expect("error while building PinRoute")
         .run(|app_handle, event| {
             match event {
+                #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { .. } => crate::tray::show_main_window(app_handle),
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
                     let state = app_handle.state::<AppState>();

@@ -1,7 +1,8 @@
 use pinroute_ipc::{
-    HELPER_ADDRESS, HELPER_LABEL, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse,
-    HelperStatus,
+    HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
 };
+#[cfg(target_os = "macos")]
+use pinroute_ipc::HELPER_LABEL;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
