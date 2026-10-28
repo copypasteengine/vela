@@ -66,8 +66,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          APP="src-tauri/target/release/bundle/macos/PinRoute.app"
-          DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
+          APP="target/release/bundle/macos/PinRoute.app"
+          DMG="$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
 
           test -d "$APP"
           test -n "$DMG"

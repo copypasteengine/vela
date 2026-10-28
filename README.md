@@ -18,7 +18,7 @@ npm test
 npm run tauri:build -- --bundles app,dmg
 ```
 
-构建时会自动下载 Mihomo 并编译提权 helper，产物位于 `src-tauri/target/release/bundle/`。这些运行时二进制不会提交进仓库。
+构建时会自动下载 Mihomo 并编译提权 helper，产物位于 `target/release/bundle/`。这些运行时二进制不会提交进仓库。
 
 ## 自动发布
 
