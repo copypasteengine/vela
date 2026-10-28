@@ -25,7 +25,7 @@ import NodesPage from "./components/NodesPage";
 import RulesPage from "./components/RulesPage";
 import SubscriptionsPage from "./components/SubscriptionsPage";
 import SettingsPage from "./components/SettingsPage";
-import { Modal, Spinner, Toast } from "./components/ui";
+import { Modal, Toast } from "./components/ui";
 import { cx } from "./utils";
 
 type ToastState = {
@@ -551,25 +551,6 @@ export default function App() {
         </Modal>
       )}
 
-      {busy === "connect" && (
-        <div className="connect-overlay" aria-live="polite">
-          <div className="connect-overlay-card">
-            <Spinner size={20} />
-            <div>
-              <strong>
-                {snapshot.connectionMode === "tun" ? "正在建立 TUN 连接" : "正在建立系统代理连接"}
-              </strong>
-              <span>
-                {snapshot.connectionMode === "tun"
-                  ? snapshot.connection.helperInstalled
-                    ? "正在启动内核并核验真实出口…"
-                    : "等待系统授权并安装助手…"
-                  : "正在启动内核、设置系统代理并核验真实出口…"}
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
