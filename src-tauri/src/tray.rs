@@ -194,7 +194,9 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
 }
 
 fn active_route(snapshot: &AppSnapshot) -> String {
-    if snapshot.fallback == DefaultFallback::Direct && !snapshot.global_proxy {
+    if snapshot.direct_only
+        || (snapshot.fallback == DefaultFallback::Direct && !snapshot.global_proxy)
+    {
         return snapshot
             .direct_exit
             .as_ref()

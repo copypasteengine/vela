@@ -1,5 +1,5 @@
 export type DefaultFallback = "direct" | "proxy";
-export type RoutingPolicy = "direct" | "proxy" | "global";
+export type RoutingPolicy = "direct" | "split" | "global";
 export type ConnectionMode = "systemProxy" | "tun";
 export type ThemePreference = "system" | "dark" | "light";
 export type MatchType =
@@ -237,6 +237,7 @@ export interface Snapshot {
   subscriptionRuleCount: number;
   selectedRegion?: string | null;
   fallback: DefaultFallback;
+  directOnly: boolean;
   globalProxy: boolean;
   connectionMode: ConnectionMode;
   allowLan: boolean;

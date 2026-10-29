@@ -87,6 +87,7 @@ pub fn run() {
             commands::add_manual_links,
             commands::delete_manual_node,
             commands::set_routing_policy,
+            commands::set_fallback,
             commands::select_region,
             commands::set_region_pin,
             commands::save_rule,

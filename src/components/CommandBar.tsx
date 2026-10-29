@@ -46,23 +46,29 @@ export default function CommandBar({
 }) {
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
-  const code = region?.code;
+  const directOnly = snapshot.directOnly;
+  const code = directOnly ? undefined : region?.code;
   const connected = snapshot.connection.connected;
   const globalProxy = snapshot.globalProxy;
-  const fallbackDirect = snapshot.fallback === "direct" && !globalProxy;
+  const fallbackDirect =
+    !directOnly && snapshot.fallback === "direct" && !globalProxy;
   const starting = snapshot.connection.starting;
   const scanning = snapshot.scan.running;
   const modeLabel = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
   const connecting = starting || busyAction === "connect";
   const disconnecting = connected && busyAction === "disconnect";
   const controlBusy = connecting || disconnecting;
-  const routeTitle = region
+  const routeTitle = directOnly
+    ? "全部直连"
+    : region
     ? `${countryName(region.code)} · ${regionPinned ? "固定" : "自动"}`
     : "尚未选择地区";
   const routeDetail = disconnecting
     ? "正在停止内核并恢复系统设置"
     : connecting
       ? `正在启动${modeLabel}`
+      : directOnly
+        ? "规则与代理未启用"
       : globalProxy
         ? connected
           ? "全局流量经过所选代理地区"
@@ -87,7 +93,9 @@ export default function CommandBar({
     : connecting
       ? "连接中"
       : connected
-        ? globalProxy
+        ? directOnly
+          ? "直连"
+          : globalProxy
           ? "全局"
           : fallbackDirect
             ? "规则"
@@ -96,7 +104,7 @@ export default function CommandBar({
               ? "固定"
               : "自动"
             : "待设置"
-        : region
+        : directOnly || region
           ? "直连"
           : "待设置";
 
@@ -147,7 +155,9 @@ export default function CommandBar({
               ? "connecting"
               : !connected && region
                 ? "direct"
-                : globalProxy
+                : directOnly
+                  ? "direct"
+                  : globalProxy
                   ? "fixed"
                   : region
                   ? regionPinned

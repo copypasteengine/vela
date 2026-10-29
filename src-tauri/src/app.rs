@@ -265,16 +265,23 @@ impl AppInner {
             (data, connected, controller)
         };
         let has_default = data.selected_region.is_some();
+        let routing_suspended = data.global_proxy || data.direct_only;
         let selected_ids = rule_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
         let mut default_exit = StrategyExitView {
             rule_id: None,
-            group_name: has_default.then(|| "PIN-CURRENT".to_string()),
+            group_name: (has_default && !routing_suspended).then(|| "PIN-CURRENT".to_string()),
             active_node: None,
             country_code: None,
             last_verified_ip: None,
             last_verified_at: None,
             delay_ms: None,
-            error: (!has_default).then(|| "尚未选择默认出口".to_string()),
+            error: if data.direct_only {
+                Some("全部直连模式下未启用".into())
+            } else if data.global_proxy {
+                Some("全局代理模式下未启用规则默认出口".into())
+            } else {
+                (!has_default).then(|| "尚未选择默认出口".to_string())
+            },
         };
         let mut rules = data
             .rules
@@ -287,7 +294,7 @@ impl AppInner {
             .map(|rule| {
                 let group_name = if !rule.enabled {
                     None
-                } else if data.global_proxy {
+                } else if routing_suspended {
                     None
                 } else {
                     match rule.target.kind {
@@ -303,6 +310,8 @@ impl AppInner {
                 };
                 let error = if !rule.enabled {
                     Some("规则已停用".to_string())
+                } else if data.direct_only {
+                    Some("全部直连模式下未启用".to_string())
                 } else if data.global_proxy {
                     Some("全局代理模式下未启用".to_string())
                 } else {
@@ -357,7 +366,9 @@ impl AppInner {
         let should_refresh = {
             let connected = self.connection.lock().await.connected;
             let data = self.data.read().await;
-            !connected || (data.fallback == DefaultFallback::Direct && !data.global_proxy)
+            !connected
+                || data.direct_only
+                || (data.fallback == DefaultFallback::Direct && !data.global_proxy)
         };
         if !should_refresh {
             return Ok(());
@@ -366,7 +377,9 @@ impl AppInner {
         let still_applies = {
             let connected = self.connection.lock().await.connected;
             let data = self.data.read().await;
-            !connected || (data.fallback == DefaultFallback::Direct && !data.global_proxy)
+            !connected
+                || data.direct_only
+                || (data.fallback == DefaultFallback::Direct && !data.global_proxy)
         };
         if still_applies {
             *self.direct_exit.lock().unwrap() = Some(geo);
@@ -399,7 +412,8 @@ impl AppInner {
             return Ok(());
         };
         let data = self.data.read().await;
-        let mode_matches = data.fallback == DefaultFallback::Direct && !data.global_proxy;
+        let mode_matches =
+            !data.direct_only && data.fallback == DefaultFallback::Direct && !data.global_proxy;
         drop(data);
         let controller_matches = self
             .runtime_controller
@@ -424,7 +438,9 @@ impl AppInner {
                 let should_refresh = {
                     let connected = inner.connection.lock().await.connected;
                     let data = inner.data.read().await;
-                    !connected || (data.fallback == DefaultFallback::Direct && !data.global_proxy)
+                    !connected
+                        || data.direct_only
+                        || (data.fallback == DefaultFallback::Direct && !data.global_proxy)
                 };
                 if should_refresh {
                     let _ = inner.refresh_direct_exit().await;
@@ -1111,14 +1127,15 @@ impl AppInner {
             let mut data = self.data.write().await;
             match policy {
                 RoutingPolicy::Direct => {
+                    data.direct_only = true;
                     data.global_proxy = false;
-                    data.fallback = DefaultFallback::Direct;
                 }
-                RoutingPolicy::Proxy => {
+                RoutingPolicy::Split => {
+                    data.direct_only = false;
                     data.global_proxy = false;
-                    data.fallback = DefaultFallback::Proxy;
                 }
                 RoutingPolicy::Global => {
+                    data.direct_only = false;
                     data.global_proxy = true;
                 }
             }
@@ -1129,9 +1146,25 @@ impl AppInner {
             snapshot: self.snapshot().await,
             message: Some(
                 match policy {
-                    RoutingPolicy::Direct => "未命中规则时使用本地直连",
-                    RoutingPolicy::Proxy => "未命中规则时使用默认代理出口",
+                    RoutingPolicy::Direct => "全部流量直接连接，规则与代理已暂停",
+                    RoutingPolicy::Split => "已恢复按规则分流",
                     RoutingPolicy::Global => "全局代理已开启，规则暂时停用",
+                }
+                .into(),
+            ),
+        })
+    }
+
+    pub async fn set_fallback(self: &Arc<Self>, fallback: DefaultFallback) -> Result<ActionResult> {
+        self.data.write().await.fallback = fallback;
+        self.persist().await?;
+        self.apply_connection_changes().await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(
+                match fallback {
+                    DefaultFallback::Direct => "未命中规则时使用本地直连",
+                    DefaultFallback::Proxy => "未命中规则时使用默认代理出口",
                 }
                 .into(),
             ),
@@ -1784,7 +1817,12 @@ impl AppInner {
         self.start_heartbeat();
         self.start_controller_monitor(controller);
         let fallback_direct = state.fallback == DefaultFallback::Direct && !state.global_proxy;
-        if fallback_direct {
+        if state.direct_only {
+            let direct_inner = Arc::clone(self);
+            tokio::spawn(async move {
+                let _ = direct_inner.refresh_direct_exit().await;
+            });
+        } else if fallback_direct {
             let direct_inner = Arc::clone(self);
             tokio::spawn(async move {
                 let _ = direct_inner.refresh_rule_route_metadata().await;
@@ -1793,7 +1831,15 @@ impl AppInner {
         } else {
             self.trigger_exit_check();
         }
-        Ok(Some(if fallback_direct {
+        Ok(Some(if state.direct_only {
+            if enable_tun {
+                "已连接，TUN 已接管；全部流量直连，规则未启用".into()
+            } else {
+                format!(
+                    "已连接，系统代理已接管（{proxy_services} 个网络服务）；全部流量直连，规则未启用"
+                )
+            }
+        } else if fallback_direct {
             if enable_tun {
                 "已连接，TUN 已接管；仅命中规则的流量走代理，其余直连".into()
             } else {
@@ -2129,10 +2175,18 @@ impl AppInner {
         }
         let checker = Arc::clone(self);
         tokio::spawn(async move {
-            let fallback_direct = {
+            let (direct_only, fallback_direct) = {
                 let data = checker.data.read().await;
-                data.fallback == DefaultFallback::Direct && !data.global_proxy
+                (
+                    data.direct_only,
+                    data.fallback == DefaultFallback::Direct && !data.global_proxy,
+                )
             };
+            if direct_only {
+                let _ = checker.refresh_direct_exit().await;
+                checker.exit_check_running.store(false, Ordering::SeqCst);
+                return;
+            }
             if fallback_direct {
                 let _ = checker.refresh_rule_route_metadata().await;
                 let _ = checker.refresh_direct_exit().await;
@@ -2210,11 +2264,14 @@ impl AppInner {
                 if tick % 30 == 0 {
                     inner.trigger_exit_check();
                 }
-                let fallback_direct = {
+                let (direct_only, fallback_direct) = {
                     let data = inner.data.read().await;
-                    data.fallback == DefaultFallback::Direct && !data.global_proxy
+                    (
+                        data.direct_only,
+                        data.fallback == DefaultFallback::Direct && !data.global_proxy,
+                    )
                 };
-                if fallback_direct {
+                if fallback_direct && !direct_only {
                     let _ = inner.refresh_rule_route_metadata().await;
                 }
                 tick = tick.wrapping_add(1);

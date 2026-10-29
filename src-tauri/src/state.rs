@@ -349,6 +349,7 @@ impl AppInner {
             subscription_rule_count,
             selected_region: data.selected_region.clone(),
             fallback: data.fallback,
+            direct_only: data.direct_only,
             global_proxy: data.global_proxy,
             connection_mode: data.connection_mode,
             allow_lan: data.allow_lan,

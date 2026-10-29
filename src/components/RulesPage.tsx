@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  DefaultFallback,
   MatchType,
   RoutingPolicy,
   RouteRule,
@@ -72,6 +73,7 @@ export default function RulesPage({
   snapshot,
   busy,
   onSetRoutingPolicy,
+  onSetFallback,
   onSaveRule,
   onDeleteRule,
   onReorderRule,
@@ -80,6 +82,7 @@ export default function RulesPage({
   snapshot: Snapshot;
   busy: string | null;
   onSetRoutingPolicy: (policy: RoutingPolicy) => void;
+  onSetFallback: (fallback: DefaultFallback) => void;
   onSaveRule: (ruleId: string | null, input: RuleInput) => Promise<boolean>;
   onDeleteRule: (ruleId: string) => Promise<boolean>;
   onReorderRule: (ruleId: string, direction: number) => Promise<boolean>;
@@ -101,12 +104,13 @@ export default function RulesPage({
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
   const globalProxy = snapshot.globalProxy;
+  const directOnly = snapshot.directOnly;
   const fallbackDirect = snapshot.fallback === "direct";
-  const routingPolicy: RoutingPolicy = globalProxy
-    ? "global"
-    : snapshot.fallback === "proxy"
-      ? "proxy"
-      : "direct";
+  const routingPolicy: RoutingPolicy = directOnly
+    ? "direct"
+    : globalProxy
+      ? "global"
+      : "split";
   const visibleRules = rulePage?.items || [];
   const strategyKey = [
     snapshot.fallback,
@@ -299,6 +303,29 @@ export default function RulesPage({
               onChange={onSetRoutingPolicy}
               disabled={busy !== null}
             />
+            {!directOnly && !globalProxy && (
+              <div className="rule-policy-fallback">
+                <span>未命中</span>
+                <div className="segmented compact-mode" aria-label="未命中规则时的出口">
+                  <button
+                    type="button"
+                    className={cx(fallbackDirect && "active")}
+                    onClick={() => onSetFallback("direct")}
+                    disabled={busy !== null}
+                  >
+                    直连
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(!fallbackDirect && "active")}
+                    onClick={() => onSetFallback("proxy")}
+                    disabled={busy !== null}
+                  >
+                    代理
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
         </aside>
@@ -419,10 +446,12 @@ export default function RulesPage({
             </div>
           )}
 
-          {globalProxy && snapshot.ruleCount > 0 && (
+          {(directOnly || globalProxy) && snapshot.ruleCount > 0 && (
             <div className="inline-notice">
               <TriangleAlert size={15} />
-              当前为全局代理模式，以下规则不会参与分流。
+              {directOnly
+                ? "当前为全部直连模式，以下规则不会生效。"
+                : "当前为全局代理模式，以下规则不会参与分流。"}
             </div>
           )}
 
@@ -461,7 +490,7 @@ export default function RulesPage({
             <div
               className={cx(
                 "rule-list scrollable",
-                globalProxy && "muted",
+                (directOnly || globalProxy) && "muted",
               )}
             >
               {rulePage.items.map((rule) => (
@@ -469,7 +498,7 @@ export default function RulesPage({
                   key={rule.id}
                   rule={rule}
                   snapshot={snapshot}
-                  disabled={globalProxy}
+                  disabled={directOnly || globalProxy}
                   busy={busy}
                   runtime={runtimeByRule.get(rule.id)}
                   connected={snapshot.connection.connected}
@@ -518,7 +547,9 @@ export default function RulesPage({
         <ConfirmDialog
           title="删除这条规则？"
           description={
-            fallbackDirect
+            directOnly || globalProxy
+              ? `当前模式未启用规则，删除 ${deleting.value} 不会影响当前流量路径。`
+              : fallbackDirect
               ? `删除后，匹配 ${deleting.value} 的流量将回落为直连。`
               : `删除后，匹配 ${deleting.value} 的流量将回落到默认出口。`
           }
@@ -919,10 +950,10 @@ function ruleRuntimeCaption(
   runtime: StrategyExitView | undefined,
   connected: boolean,
   strategyError: string | null,
-  globalMode: boolean,
+  routingSuspended: boolean,
 ) {
   if (!rule.enabled) return "已停用 · 不参与当前分流";
-  if (globalMode) return "全局代理模式 · 未下发内核";
+  if (routingSuspended) return "当前模式未启用规则";
   if (rule.target.kind === "direct") {
     return connected ? "直连 · 不经过代理内核" : "直连 · 内核未运行";
   }

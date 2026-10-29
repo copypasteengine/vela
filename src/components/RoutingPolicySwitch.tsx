@@ -8,9 +8,9 @@ const options: Array<{ value: RoutingPolicy; label: string; title: string }> = [
     title: "未命中规则时使用本地网络",
   },
   {
-    value: "proxy",
-    label: "代理",
-    title: "未命中规则时使用所选地区代理出口",
+    value: "split",
+    label: "分流",
+    title: "按规则分流，未命中流量使用单独设置的默认处理",
   },
   {
     value: "global",

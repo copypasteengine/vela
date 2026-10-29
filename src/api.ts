@@ -3,6 +3,7 @@ import type {
   ActionResult,
   ConnectionMode,
   ConnectionsSnapshot,
+  DefaultFallback,
   LaunchSettings,
   ManualNodeInput,
   RegionView,
@@ -51,6 +52,8 @@ export const api = {
     invoke<ActionResult>("set_region_pin", { input: { region, nodeId } }),
   setRoutingPolicy: (policy: RoutingPolicy) =>
     invoke<ActionResult>("set_routing_policy", { policy }),
+  setFallback: (fallback: DefaultFallback) =>
+    invoke<ActionResult>("set_fallback", { fallback }),
   setConnectionMode: (mode: ConnectionMode) =>
     invoke<ActionResult>("set_connection_mode", { mode }),
   setAllowLan: (allow: boolean) =>

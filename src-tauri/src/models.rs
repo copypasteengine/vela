@@ -15,6 +15,7 @@ pub struct StoredState {
     pub selected_region: Option<String>,
     pub region_pins: BTreeMap<String, String>,
     pub fallback: DefaultFallback,
+    pub direct_only: bool,
     pub global_proxy: bool,
     #[serde(default, rename = "selectedNodeId", skip_serializing)]
     pub legacy_selected_node_id: Option<String>,
@@ -40,6 +41,7 @@ impl Default for StoredState {
             selected_region: None,
             region_pins: BTreeMap::new(),
             fallback: DefaultFallback::default(),
+            direct_only: false,
             global_proxy: false,
             legacy_selected_node_id: None,
             legacy_mode: None,
@@ -226,7 +228,7 @@ pub enum DefaultFallback {
 #[serde(rename_all = "camelCase")]
 pub enum RoutingPolicy {
     Direct,
-    Proxy,
+    Split,
     Global,
 }
 
@@ -608,6 +610,7 @@ pub struct AppSnapshot {
     pub subscription_rule_count: usize,
     pub selected_region: Option<String>,
     pub fallback: DefaultFallback,
+    pub direct_only: bool,
     pub global_proxy: bool,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,

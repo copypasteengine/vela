@@ -57,20 +57,26 @@ export default function Overview({
   const regionPinned = Boolean(region?.pinnedNodeId);
   const code = region?.code || "";
   const connected = snapshot.connection.connected;
+  const directOnly = snapshot.directOnly;
   const globalProxy = snapshot.globalProxy;
-  const fallbackDirect = snapshot.fallback === "direct" && !globalProxy;
-  const routingPolicy: RoutingPolicy = globalProxy
-    ? "global"
-    : snapshot.fallback === "proxy"
-      ? "proxy"
-      : "direct";
+  const fallbackDirect =
+    !directOnly && snapshot.fallback === "direct" && !globalProxy;
+  const routingPolicy: RoutingPolicy = directOnly
+    ? "direct"
+    : globalProxy
+      ? "global"
+      : "split";
   const directExit = snapshot.directExit;
   const currentCode = connected
-    ? code || snapshot.connection.exitCountry || directExit?.countryCode || ""
+    ? directOnly
+      ? directExit?.countryCode || ""
+      : code || snapshot.connection.exitCountry || directExit?.countryCode || ""
     : directExit?.countryCode || "";
   const currentName = currentCode
     ? countryName(currentCode)
-    : connected
+    : directOnly || !connected
+      ? "直连"
+      : connected
       ? "代理出口未就绪"
       : "直连";
   const fastestNode = region?.fastestNodeId
@@ -89,7 +95,9 @@ export default function Overview({
       ? snapshot.connection.exitIp
       : undefined;
   const displayedExitIp = connected
-    ? proxyExitIp || routeNode?.geo?.ip
+    ? directOnly
+      ? directExit?.ip
+      : proxyExitIp || routeNode?.geo?.ip
     : directExit?.ip;
   const scanning = snapshot.scan.running;
   const activeRules = snapshot.enabledRuleCount;
@@ -107,7 +115,9 @@ export default function Overview({
     : disconnecting
       ? "正在断开并恢复系统设置"
       : connected
-        ? globalProxy
+        ? directOnly
+          ? "全部流量直接连接"
+          : globalProxy
           ? "全局流量经过代理"
           : fallbackDirect
             ? "仅规则流量经过代理"
@@ -122,7 +132,9 @@ export default function Overview({
     : disconnecting
       ? "正在停止内核、关闭代理并清理路由"
       : connected
-        ? globalProxy
+        ? directOnly
+          ? "规则与代理均已暂停"
+          : globalProxy
           ? "全部分流规则已暂停"
           : fallbackDirect
             ? "未命中规则直接使用本地网络"
@@ -135,7 +147,9 @@ export default function Overview({
     : disconnecting
       ? "正在断开"
       : connected
-        ? globalProxy
+        ? directOnly
+          ? "全部直连"
+          : globalProxy
           ? "全局代理出口"
           : fallbackDirect
             ? "规则代理出口"
@@ -150,7 +164,9 @@ export default function Overview({
     : disconnecting
       ? "DISCONNECTING"
       : connected
-        ? globalProxy
+        ? directOnly
+          ? "DIRECT"
+          : globalProxy
           ? "GLOBAL"
           : fallbackDirect
             ? "RULES"
@@ -163,7 +179,9 @@ export default function Overview({
     : disconnecting
       ? "正在停止接管，完成后恢复直连"
       : connected
-        ? globalProxy
+        ? directOnly
+          ? "所有流量绕过代理与规则，直接使用本地网络"
+          : globalProxy
           ? "全部流量使用此地区出口；规则暂时停用"
           : fallbackDirect
             ? region
@@ -320,9 +338,11 @@ export default function Overview({
             <div className="readout">
               <span>
                 {connected
-                  ? fallbackDirect
-                    ? "规则代理 IP"
-                    : "真实出口 IP"
+                  ? directOnly
+                    ? "直连出口 IP"
+                    : fallbackDirect
+                      ? "规则代理 IP"
+                      : "真实出口 IP"
                   : "直连出口 IP"}
               </span>
               <strong className="mono">
@@ -345,7 +365,11 @@ export default function Overview({
               </strong>
               <small>
                 {connected
-                  ? fallbackDirect
+                  ? directOnly
+                    ? directExit?.checkedAt
+                      ? `${formatRelative(directExit.checkedAt)}更新`
+                      : "后台检测中"
+                    : fallbackDirect
                     ? routeNode?.checkedAt
                       ? `${formatRelative(routeNode.checkedAt)}核验`
                       : "节点最近核验"
@@ -396,7 +420,9 @@ export default function Overview({
             <span>代理地区</span>
           </div>
           <button className="rail-rules-link" type="button" onClick={() => onNavigate("rules")}>
-            {globalProxy
+            {directOnly
+              ? "直连模式 · 规则暂停"
+              : globalProxy
               ? "全局代理 · 规则暂停"
               : fallbackDirect
                 ? activeRules

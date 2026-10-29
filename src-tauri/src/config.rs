@@ -124,7 +124,7 @@ fn build_runtime_config_inner(
     });
 
     let mut rules = Vec::new();
-    if !state.global_proxy {
+    if !state.direct_only && !state.global_proxy {
         for rule in rules_local_first(state)
             .into_iter()
             .filter(|rule| rule.enabled)
@@ -200,7 +200,7 @@ fn build_runtime_config_inner(
         }
     }
     rules.push(Value::String(
-        if state.fallback == DefaultFallback::Direct {
+        if state.direct_only || state.fallback == DefaultFallback::Direct {
             "MATCH,DIRECT"
         } else {
             "MATCH,PIN-CURRENT"
@@ -281,7 +281,7 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
             bail!("{} 地区固定节点还没有检测真实归属地", selection.code);
         }
     }
-    if !state.global_proxy {
+    if !state.direct_only && !state.global_proxy {
         for rule in rules_local_first(state)
             .into_iter()
             .filter(|rule| rule.enabled)
@@ -656,6 +656,29 @@ mod tests {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>();
         assert_eq!(rules, vec!["MATCH,PIN-CURRENT"]);
+    }
+
+    #[test]
+    fn direct_only_bypasses_rules_and_proxy() {
+        let mut state = state_with_nodes();
+        state.direct_only = true;
+        state.rules.push(crate::models::RouteRule {
+            id: "r1".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "example.com".into(),
+            target: RuleTarget::region("DE"),
+            enabled: true,
+            subscription_id: None,
+        });
+        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let document = parsed(&config);
+        let rules = document["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(rules, vec!["MATCH,DIRECT"]);
     }
 
     #[test]

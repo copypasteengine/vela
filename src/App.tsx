@@ -11,6 +11,7 @@ import { api } from "./api";
 import type {
   ActionResult,
   ConnectionMode,
+  DefaultFallback,
   ManualNodeInput,
   RoutingPolicy,
   RuleInput,
@@ -221,9 +222,9 @@ export default function App() {
     async (policy: RoutingPolicy) => {
       const current: RoutingPolicy = snapshot?.globalProxy
         ? "global"
-        : snapshot?.fallback === "proxy"
-          ? "proxy"
-          : "direct";
+        : snapshot?.directOnly
+          ? "direct"
+          : "split";
       if (!snapshot || current === policy) return;
       if (snapshot.connection.connected) {
         showToast("正在应用分流设置…", "neutral");
@@ -231,6 +232,14 @@ export default function App() {
       await runAction("routing-policy", () => api.setRoutingPolicy(policy));
     },
     [runAction, showToast, snapshot],
+  );
+
+  const setFallback = useCallback(
+    async (fallback: DefaultFallback) => {
+      if (!snapshot || snapshot.fallback === fallback) return;
+      await runAction("fallback", () => api.setFallback(fallback));
+    },
+    [runAction, snapshot],
   );
 
   const setConnectionMode = useCallback(
@@ -506,6 +515,7 @@ export default function App() {
                 snapshot={snapshot}
                 busy={busy}
                 onSetRoutingPolicy={setRoutingPolicy}
+                onSetFallback={setFallback}
                 onSaveRule={saveRule}
                 onDeleteRule={deleteRule}
                 onReorderRule={reorderRule}

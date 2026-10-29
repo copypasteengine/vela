@@ -1,6 +1,6 @@
 use crate::models::{
-    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, LaunchSettings,
-    ManualNodeInput, RegionPinInput, RoutingPolicy, RuleInput, RulePage, RuleQuery,
+    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, DefaultFallback,
+    LaunchSettings, ManualNodeInput, RegionPinInput, RoutingPolicy, RuleInput, RulePage, RuleQuery,
     SelectRegionInput, StrategyExitSnapshot, SubscriptionInput, ThemePreference,
 };
 use crate::state::AppState;
@@ -155,6 +155,14 @@ pub async fn set_routing_policy(
     policy: RoutingPolicy,
 ) -> CommandResult<ActionResult> {
     state.inner.set_routing_policy(policy).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_fallback(
+    state: State<'_, AppState>,
+    fallback: DefaultFallback,
+) -> CommandResult<ActionResult> {
+    state.inner.set_fallback(fallback).await.map_err(err)
 }
 
 #[tauri::command]
