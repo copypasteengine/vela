@@ -44,11 +44,6 @@
   background-clip: padding-box;
 }
 
-:root[data-theme="light"] .brand-mark {
-  color: #9c6e1e;
-  filter: drop-shadow(0 0 9px rgba(156, 110, 30, 0.12));
-}
-
 :root[data-theme="light"] .command-bar {
   border-color: rgba(33, 46, 26, 0.16);
   background: rgba(253, 251, 245, 0.92);

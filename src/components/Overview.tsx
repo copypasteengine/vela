@@ -2,11 +2,19 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Monitor,
+  Moon,
   Pin,
   RefreshCw,
+  Sun,
   X,
 } from "lucide-react";
-import type { ConnectionMode, RouteMode, Snapshot } from "../types";
+import type {
+  ConnectionMode,
+  RouteMode,
+  Snapshot,
+  ThemePreference,
+} from "../types";
 import {
   countryName,
   cx,
@@ -28,6 +36,7 @@ export default function Overview({
   onCancelScan,
   onSetMode,
   onSetConnectionMode,
+  onSetTheme,
   onSelectRegion,
   onRefreshDirectExit,
   onToast,
@@ -39,6 +48,7 @@ export default function Overview({
   onCancelScan: () => void;
   onSetMode: (mode: RouteMode) => void;
   onSetConnectionMode: (mode: ConnectionMode) => void;
+  onSetTheme: (theme: ThemePreference) => Promise<boolean>;
   onSelectRegion: (code: string) => void;
   onRefreshDirectExit: () => void;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
@@ -187,6 +197,29 @@ export default function Overview({
         </div>
 
         <div className="overview-toolbar-actions">
+          <div className="segmented compact-mode theme-quick" aria-label="外观主题">
+            {(
+              [
+                ["system", Monitor, "跟随系统"],
+                ["dark", Moon, "深色"],
+                ["light", Sun, "浅色"],
+              ] as const
+            ).map(([value, Icon, label]) => (
+              <button
+                key={value}
+                type="button"
+                className={cx(snapshot.theme === value && "active")}
+                disabled={busy !== null}
+                onClick={() => {
+                  if (snapshot.theme !== value) void onSetTheme(value);
+                }}
+                aria-label={`${label}主题`}
+                title={`${label}主题`}
+              >
+                <Icon size={14} />
+              </button>
+            ))}
+          </div>
           <div className="connection-mode-control">
             <span>接管</span>
             <div className="segmented compact-mode" aria-label="接管方式">
@@ -381,7 +414,6 @@ export default function Overview({
           {[...snapshot.regions]
             .sort(
               (left, right) =>
-                Number(right.code === code) - Number(left.code === code) ||
                 (left.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) -
                   (right.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) ||
                 countryName(left.code).localeCompare(countryName(right.code), "zh-CN"),

@@ -19,7 +19,6 @@ import type {
   ThemePreference,
 } from "./types";
 import CommandBar, { type Page } from "./components/CommandBar";
-import BrandMark from "./components/BrandMark";
 import ConnectionsPage from "./components/ConnectionsPage";
 import Overview from "./components/Overview";
 import NodesPage from "./components/NodesPage";
@@ -425,11 +424,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-topbar" onMouseDown={beginWindowDrag}>
-        <div className="brand-lockup">
-          <BrandMark className="brand-mark" />
-          <span className="brand-word">PinRoute</span>
-          <span className="brand-subtitle">个人出口调度</span>
-        </div>
+        <div className="app-title">PinRoute</div>
         <div className="topbar-readouts">
           <span className={cx("topbar-chip", snapshot.coreAvailable && "ready")}>
             <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
@@ -481,6 +476,7 @@ export default function App() {
                 onSetMode={setMode}
                 onSelectRegion={selectRegion}
                 onSetConnectionMode={setConnectionMode}
+                onSetTheme={setTheme}
                 onRefreshDirectExit={refreshDirectExit}
                 onToast={showToast}
               />

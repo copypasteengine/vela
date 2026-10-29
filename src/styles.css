@@ -157,41 +157,22 @@ button:disabled {
   z-index: 10;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   height: 58px;
   flex: 0 0 58px;
-  padding: 0 28px 0 84px;
+  padding: 0 28px;
   user-select: none;
 }
 
-.brand-lockup {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 11px;
-  user-select: none;
-}
-
-.brand-mark {
-  width: 25px;
-  height: 25px;
-  flex: 0 0 auto;
-  color: #e9c272;
-  filter: drop-shadow(0 0 9px rgba(233, 194, 114, 0.18));
-}
-
-.brand-word {
-  font-size: 15px;
-  font-weight: 680;
-  letter-spacing: -0.025em;
-}
-
-.brand-subtitle {
-  padding-left: 12px;
-  border-left: 1px solid var(--line);
-  color: var(--faint);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+.app-title {
+  position: absolute;
+  left: 50%;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 580;
+  letter-spacing: -0.02em;
+  pointer-events: none;
+  transform: translateX(-50%);
 }
 
 .topbar-readouts {
@@ -954,12 +935,22 @@ button:disabled {
 .overview-toolbar-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 13px;
 }
 
 .compact-mode button {
   min-width: 44px;
   padding-inline: 9px;
+}
+
+.theme-quick button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding-inline: 7px;
 }
 
 .scan-line {
@@ -5326,7 +5317,6 @@ button.node-book-empty {
     padding-right: 20px;
   }
 
-  .brand-subtitle,
   .topbar-version,
   .live-status > span:last-child {
     display: none;

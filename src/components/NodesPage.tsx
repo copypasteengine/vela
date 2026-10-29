@@ -45,21 +45,15 @@ export default function NodesPage({
   const [filter, setFilter] = useState<string>("all");
   const scanning = snapshot.scan.running;
   const connected = snapshot.connection.connected;
-  const activeCode =
-    snapshot.selectedRegion ||
-    snapshot.nodes.find((node) => node.selected)?.geo?.countryCode ||
-    "";
-
   const regions = useMemo(
     () =>
       [...snapshot.regions].sort(
         (left, right) =>
-          Number(right.code === activeCode) - Number(left.code === activeCode) ||
           (left.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) -
             (right.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) ||
           countryName(left.code).localeCompare(countryName(right.code), "zh-CN"),
       ),
-    [activeCode, snapshot.regions],
+    [snapshot.regions],
   );
 
   const filtered = useMemo(() => {
@@ -88,13 +82,6 @@ export default function NodesPage({
       .sort(([left], [right]) => {
         const leftGroup = regions.find((region) => region.code === left);
         const rightGroup = regions.find((region) => region.code === right);
-        const leftSelected =
-          Boolean(leftGroup?.selected) ||
-          Boolean(groups.get(left)?.some((node) => node.selected));
-        const rightSelected =
-          Boolean(rightGroup?.selected) ||
-          Boolean(groups.get(right)?.some((node) => node.selected));
-        if (leftSelected !== rightSelected) return leftSelected ? -1 : 1;
         if (left === "unscanned") return 1;
         if (right === "unscanned") return -1;
         const leftLatency = leftGroup?.bestLatencyMs ?? Number.MAX_SAFE_INTEGER;
