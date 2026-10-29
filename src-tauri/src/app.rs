@@ -372,6 +372,47 @@ impl AppInner {
         Ok(())
     }
 
+    async fn refresh_rule_route_metadata(&self) -> Result<()> {
+        let (controller, proxy_port) = {
+            let controller = self.runtime_controller.lock().unwrap().clone();
+            let proxy_port = self.runtime_proxy_port.load(Ordering::SeqCst);
+            (controller, proxy_port)
+        };
+        let (Some(controller), true) = (controller, proxy_port != 0) else {
+            return Ok(());
+        };
+        let client = mihomo_api::client()?;
+        let proxies = mihomo_api::proxies(&client, &controller).await?;
+        let Some(exit) = proxies.group_exit("PIN-CURRENT") else {
+            return Ok(());
+        };
+        let geo = {
+            let data = self.data.read().await;
+            data.nodes
+                .iter()
+                .find(|node| node.name == exit.node)
+                .and_then(|node| node.geo.clone())
+        };
+        let Some(geo) = geo else {
+            return Ok(());
+        };
+        let mode_matches = self.data.read().await.mode == RouteMode::RuleDirect;
+        let controller_matches = self
+            .runtime_controller
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|current| current == &controller);
+        let still_applies =
+            mode_matches && controller_matches && self.connection.lock().await.connected;
+        if still_applies {
+            let mut connection = self.connection.lock().await;
+            connection.exit_ip = Some(geo.ip);
+            connection.exit_country = Some(geo.country_code);
+        }
+        Ok(())
+    }
+
     pub fn start_direct_exit_monitor(self: &Arc<Self>) {
         let inner = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
@@ -1712,6 +1753,7 @@ impl AppInner {
         if state.mode == RouteMode::RuleDirect {
             let direct_inner = Arc::clone(self);
             tokio::spawn(async move {
+                let _ = direct_inner.refresh_rule_route_metadata().await;
                 let _ = direct_inner.refresh_direct_exit().await;
             });
         } else {
@@ -2054,6 +2096,7 @@ impl AppInner {
         let checker = Arc::clone(self);
         tokio::spawn(async move {
             if checker.data.read().await.mode == RouteMode::RuleDirect {
+                let _ = checker.refresh_rule_route_metadata().await;
                 let _ = checker.refresh_direct_exit().await;
                 checker.exit_check_running.store(false, Ordering::SeqCst);
                 return;
@@ -2134,6 +2177,9 @@ impl AppInner {
                 .await;
                 if tick % 30 == 0 {
                     inner.trigger_exit_check();
+                }
+                if inner.data.read().await.mode == RouteMode::RuleDirect {
+                    let _ = inner.refresh_rule_route_metadata().await;
                 }
                 tick = tick.wrapping_add(1);
                 sleep(Duration::from_secs(10)).await;

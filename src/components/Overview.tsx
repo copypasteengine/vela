@@ -51,17 +51,13 @@ export default function Overview({
   const ruleDirect = snapshot.mode === "ruleDirect";
   const directExit = snapshot.directExit;
   const currentCode = connected
-    ? ruleDirect
-      ? directExit?.countryCode || ""
-      : snapshot.connection.exitCountry || code
+    ? code || snapshot.connection.exitCountry || directExit?.countryCode || ""
     : directExit?.countryCode || "";
   const currentName = currentCode
     ? countryName(currentCode)
-    : ruleDirect
-      ? "规则直连"
-      : connected
-        ? "未知地区"
-        : "直连";
+    : connected
+      ? "代理出口未就绪"
+      : "直连";
   const fastestNode = region?.fastestNodeId
     ? snapshot.nodes.find((node) => node.id === region.fastestNodeId)
     : undefined;
@@ -71,11 +67,15 @@ export default function Overview({
   const routeNode = region ? pinnedNode || fastestNode : fixed;
   const starting = snapshot.connection.starting || busy === "connect";
   const disconnecting = connected && busy === "disconnect";
-  const displayedExitIp = ruleDirect
-    ? directExit?.ip
-    : connected
-      ? snapshot.connection.exitIp || routeNode?.geo?.ip
-      : directExit?.ip;
+  const proxyExitIp =
+    connected &&
+    (!code ||
+      snapshot.connection.exitCountry?.toUpperCase() === code.toUpperCase())
+      ? snapshot.connection.exitIp
+      : undefined;
+  const displayedExitIp = connected
+    ? proxyExitIp || routeNode?.geo?.ip
+    : directExit?.ip;
   const scanning = snapshot.scan.running;
   const activeRules = snapshot.enabledRuleCount;
   const modeName = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
@@ -109,7 +109,7 @@ export default function Overview({
       ? "正在断开"
       : connected
         ? ruleDirect
-          ? "规则直连"
+          ? "规则代理出口"
           : region
             ? regionPinned
               ? "地区固定出口"
@@ -135,7 +135,13 @@ export default function Overview({
       ? "正在停止接管，完成后恢复直连"
       : connected
         ? ruleDirect
-          ? "命中规则按各自出口；未命中流量直连"
+          ? region
+            ? regionPinned
+              ? "仅命中规则的流量走这条固定线路；未命中流量直连"
+              : "仅命中规则的流量按地区自动出口；未命中流量直连"
+            : fixed
+              ? "仅命中规则的流量走固定节点；未命中流量直连"
+              : "规则流量按各自目标；未命中流量直连"
           : region
             ? regionPinned
               ? "锁定这条地区线路，不随测速结果切换"
@@ -279,11 +285,11 @@ export default function Overview({
           <div className="exit-readouts">
             <div className="readout">
               <span>
-                {connected && !ruleDirect
-                  ? "真实出口 IP"
-                  : ruleDirect
-                    ? "默认直连 IP"
-                    : "直连出口 IP"}
+                {connected
+                  ? ruleDirect
+                    ? "规则代理 IP"
+                    : "真实出口 IP"
+                  : "直连出口 IP"}
               </span>
               <strong className="mono">
                 {displayedExitIp || "—"}
@@ -292,7 +298,7 @@ export default function Overview({
                     <Copy size={13} />
                   </button>
                 )}
-                {(!connected || ruleDirect) && (
+                {!connected && (
                   <button
                     type="button"
                     onClick={onRefreshDirectExit}
@@ -304,8 +310,14 @@ export default function Overview({
                 )}
               </strong>
               <small>
-                {connected && !ruleDirect && snapshot.connection.startedAt
-                  ? `${formatRelative(snapshot.connection.startedAt)}核验`
+                {connected
+                  ? ruleDirect
+                    ? routeNode?.checkedAt
+                      ? `${formatRelative(routeNode.checkedAt)}核验`
+                      : "节点最近核验"
+                    : snapshot.connection.startedAt
+                      ? `${formatRelative(snapshot.connection.startedAt)}核验`
+                      : "正在核验"
                   : directExit?.checkedAt
                     ? `${formatRelative(directExit.checkedAt)}更新`
                     : "后台检测中"}
@@ -319,6 +331,17 @@ export default function Overview({
                   <em>↓ {formatRate(snapshot.connection.downloadBps)}</em>
                 </strong>
                 <small>内核实时统计</small>
+              </div>
+            )}
+            {connected && ruleDirect && (
+              <div className="readout">
+                <span>未命中流量</span>
+                <strong className="mono">{directExit?.ip || "—"}</strong>
+                <small>
+                  {directExit
+                    ? `本地直连 · ${countryName(directExit.countryCode)}`
+                    : "本地直连 · 后台检测中"}
+                </small>
               </div>
             )}
             {!connected && (
