@@ -115,7 +115,7 @@ pub fn run() {
             commands::helper_logs,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building PinRoute")
+        .expect("error while building SwanRoute")
         .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => crate::tray::show_main_window(app_handle),

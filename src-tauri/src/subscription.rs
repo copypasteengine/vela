@@ -1,7 +1,8 @@
-use crate::models::{MatchType, RuleTarget, TargetKind};
+use crate::models::{MatchType, RuleTarget, SubscriptionUsage, TargetKind};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
 use serde_yaml::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
@@ -45,7 +46,13 @@ pub struct ParsedSubscriptionRule {
 
 pub const USER_AGENT: &str = "clash.meta/1.19.33";
 
-pub async fn fetch_subscription(url: &str) -> Result<(String, String)> {
+pub struct FetchedSubscription {
+    pub content: String,
+    pub host: String,
+    pub usage: Option<SubscriptionUsage>,
+}
+
+pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription> {
     let parsed = Url::parse(url).context("订阅链接格式不正确")?;
     if !matches!(parsed.scheme(), "http" | "https") {
         bail!("订阅链接必须是 http 或 https");
@@ -64,6 +71,7 @@ pub async fn fetch_subscription(url: &str) -> Result<(String, String)> {
     if !response.status().is_success() {
         bail!("订阅服务器返回 HTTP {}", response.status());
     }
+    let usage = parse_response_usage(response.headers());
     let bytes = response.bytes().await.context("读取订阅内容失败")?;
     if bytes.len() > 12 * 1024 * 1024 {
         bail!("订阅内容超过 12 MB，已拒绝导入");
@@ -72,7 +80,90 @@ pub async fn fetch_subscription(url: &str) -> Result<(String, String)> {
     if text.trim_start().starts_with("<") && text.to_ascii_lowercase().contains("<html") {
         bail!("订阅返回的是网页而不是节点配置，请检查链接或订阅格式");
     }
-    Ok((text, parsed.host_str().unwrap_or("订阅").to_string()))
+    Ok(FetchedSubscription {
+        content: text,
+        host: parsed.host_str().unwrap_or("订阅").to_string(),
+        usage,
+    })
+}
+
+fn parse_response_usage(headers: &reqwest::header::HeaderMap) -> Option<SubscriptionUsage> {
+    const NAMES: [&str; 4] = [
+        "subscription-userinfo",
+        "x-subscription-userinfo",
+        "subscription-user-info",
+        "x-userinfo",
+    ];
+    NAMES.iter().find_map(|name| {
+        headers
+            .get(*name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(parse_subscription_userinfo)
+    })
+}
+
+fn parse_subscription_userinfo(raw: &str) -> Option<SubscriptionUsage> {
+    let mut upload = 0u64;
+    let mut download = 0u64;
+    let mut total = 0u64;
+    let mut expire = None;
+    let mut recognized = false;
+    for part in raw.split(';') {
+        let Some((key, value)) = part.split_once('=') else {
+            continue;
+        };
+        let parsed = parse_usage_number(value);
+        match key.trim().to_ascii_lowercase().as_str() {
+            "upload" => {
+                upload = parsed.unwrap_or(0);
+                recognized = true;
+            }
+            "download" => {
+                download = parsed.unwrap_or(0);
+                recognized = true;
+            }
+            "total" => {
+                total = parsed.unwrap_or(0);
+                recognized = true;
+            }
+            "expire" | "expires" => {
+                expire = parsed.filter(|value| *value > 0);
+                recognized = true;
+            }
+            _ => {}
+        }
+    }
+    if !recognized {
+        return None;
+    }
+    let expires_at = expire.and_then(|value| {
+        let seconds = if value > 10_000_000_000 {
+            value / 1000
+        } else {
+            value
+        };
+        i64::try_from(seconds)
+            .ok()
+            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+    });
+    Some(SubscriptionUsage {
+        upload_bytes: upload,
+        download_bytes: download,
+        total_bytes: total,
+        expires_at,
+        updated_at: Utc::now(),
+    })
+}
+
+fn parse_usage_number(value: &str) -> Option<u64> {
+    let value = value.trim();
+    value.parse::<u64>().ok().or_else(|| {
+        value
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite() && *number >= 0.0)
+            .map(|number| number as u64)
+    })
 }
 
 #[cfg(test)]
@@ -1184,6 +1275,34 @@ proxies:
         let encoded = STANDARD.encode(yaml);
         let nodes = parse_subscription(&encoded).unwrap();
         assert_eq!(nodes.len(), 1);
+    }
+
+    #[test]
+    fn parses_subscription_userinfo_header() {
+        let usage = parse_subscription_userinfo(
+            "upload=1073741824; download=5368709120; total=107374182400; expire=1798761600",
+        )
+        .unwrap();
+        assert_eq!(usage.upload_bytes, 1_073_741_824);
+        assert_eq!(usage.download_bytes, 5_368_709_120);
+        assert_eq!(usage.total_bytes, 107_374_182_400);
+        assert_eq!(
+            usage.expires_at.map(|value| value.timestamp()),
+            Some(1_798_761_600)
+        );
+    }
+
+    #[test]
+    fn subscription_userinfo_supports_unlimited_and_millisecond_expiry() {
+        let usage =
+            parse_subscription_userinfo("upload=0; download=1024; total=0; expire=1798761600000")
+                .unwrap();
+        assert_eq!(usage.total_bytes, 0);
+        assert_eq!(
+            usage.expires_at.map(|value| value.timestamp()),
+            Some(1_798_761_600)
+        );
+        assert!(parse_subscription_userinfo("unknown=1").is_none());
     }
 
     #[test]

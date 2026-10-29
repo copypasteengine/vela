@@ -937,7 +937,7 @@ button:disabled {
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 13px;
+  gap: 10px;
 }
 
 .compact-mode button {
@@ -945,12 +945,17 @@ button:disabled {
   padding-inline: 9px;
 }
 
-.theme-quick button {
-  display: inline-flex;
+.toolbar-utility {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  padding-inline: 7px;
+  padding-left: 9px;
+  gap: 3px;
+  border-left: 1px solid var(--line);
+}
+
+.toolbar-icon {
+  width: 30px;
+  height: 30px;
 }
 
 .scan-line {
@@ -3555,6 +3560,73 @@ button.node-book-empty {
   font-size: 8px;
 }
 
+.source-traffic {
+  display: flex;
+  width: min(100%, 390px);
+  flex-direction: column;
+  margin-top: 5px;
+  gap: 4px;
+}
+
+.source-traffic-head,
+.source-traffic-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.source-traffic-head {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.source-traffic-head strong {
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 560;
+}
+
+.source-traffic-head small {
+  color: var(--faint);
+  font-size: 8px;
+}
+
+.source-traffic-track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--line);
+}
+
+.source-traffic-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--acid);
+}
+
+.source-traffic.warning .source-traffic-track > span {
+  background: var(--orange);
+}
+
+.source-traffic.critical .source-traffic-track > span {
+  background: var(--red);
+}
+
+.source-traffic.warning .source-traffic-head strong {
+  color: var(--orange);
+}
+
+.source-traffic.critical .source-traffic-head strong {
+  color: var(--red);
+}
+
+.source-traffic-meta {
+  color: var(--faint);
+  font-size: 8px;
+}
+
 .source-error {
   margin: 3px 0 0;
   color: var(--red);
@@ -4957,7 +5029,7 @@ button.node-book-empty {
 
 .exit-stage {
   grid-template-columns: 1fr;
-  min-height: 286px;
+  min-height: 270px;
 }
 
 .exit-identity {
@@ -4980,7 +5052,7 @@ button.node-book-empty {
 }
 
 .country-code {
-  font-size: clamp(96px, 10.5vw, 138px);
+  font-size: clamp(88px, 9.6vw, 122px);
 }
 
 .country-name {
@@ -5092,7 +5164,7 @@ button.node-book-empty {
 }
 
 .country-code {
-  font-size: clamp(96px, 10.5vw, 138px);
+  font-size: clamp(88px, 9.6vw, 122px);
 }
 
 .region-pin-button {
@@ -5283,7 +5355,7 @@ button.node-book-empty {
   }
 
   .country-code {
-    font-size: clamp(96px, 10.5vw, 132px);
+    font-size: clamp(88px, 9.4vw, 112px);
   }
 
   .node-row {
@@ -5349,7 +5421,7 @@ button.node-book-empty {
   }
 
   .country-code {
-    font-size: 112px;
+    font-size: 98px;
   }
 
   .overview-toolbar {

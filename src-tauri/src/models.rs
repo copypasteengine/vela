@@ -137,6 +137,18 @@ pub struct SubscriptionSource {
     pub rule_count: usize,
     #[serde(default)]
     pub rule_import_note: Option<String>,
+    #[serde(default)]
+    pub usage: Option<SubscriptionUsage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionUsage {
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub total_bytes: u64,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,6 +455,19 @@ pub struct SubscriptionView {
     pub import_rules: bool,
     pub rule_count: usize,
     pub rule_import_note: Option<String>,
+    pub traffic: Option<SubscriptionTrafficView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionTrafficView {
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub used_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub remaining_bytes: Option<u64>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize)]

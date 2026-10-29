@@ -89,6 +89,14 @@ export default function Overview({
   const scanning = snapshot.scan.running;
   const activeRules = snapshot.enabledRuleCount;
   const modeName = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
+  const ThemeIcon =
+    snapshot.theme === "light" ? Sun : snapshot.theme === "dark" ? Moon : Monitor;
+  const themeLabel =
+    snapshot.theme === "light" ? "浅色" : snapshot.theme === "dark" ? "深色" : "跟随系统";
+  const nextTheme: ThemePreference =
+    snapshot.theme === "system" ? "light" : snapshot.theme === "light" ? "dark" : "system";
+  const nextThemeLabel =
+    nextTheme === "light" ? "浅色" : nextTheme === "dark" ? "深色" : "跟随系统";
   const statusTitle = starting
     ? `正在建立${modeName}连接`
     : disconnecting
@@ -197,29 +205,6 @@ export default function Overview({
         </div>
 
         <div className="overview-toolbar-actions">
-          <div className="segmented compact-mode theme-quick" aria-label="外观主题">
-            {(
-              [
-                ["system", Monitor, "跟随系统"],
-                ["dark", Moon, "深色"],
-                ["light", Sun, "浅色"],
-              ] as const
-            ).map(([value, Icon, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={cx(snapshot.theme === value && "active")}
-                disabled={busy !== null}
-                onClick={() => {
-                  if (snapshot.theme !== value) void onSetTheme(value);
-                }}
-                aria-label={`${label}主题`}
-                title={`${label}主题`}
-              >
-                <Icon size={14} />
-              </button>
-            ))}
-          </div>
           <div className="connection-mode-control">
             <span>接管</span>
             <div className="segmented compact-mode" aria-label="接管方式">
@@ -253,48 +238,66 @@ export default function Overview({
               </button>
             </div>
           </div>
-          <div className="segmented compact-mode" aria-label="路由模式">
-            <button
-              type="button"
-              className={cx(snapshot.mode === "ruleDirect" && "active")}
-              onClick={() => onSetMode("ruleDirect")}
-              disabled={busy !== null || starting || disconnecting || scanning}
-              title="只有命中规则的流量走代理，其余直接使用本地网络"
-            >
-              规则直连
-            </button>
-            <button
-              type="button"
-              className={cx(snapshot.mode === "rules" && "active")}
-              onClick={() => onSetMode("rules")}
-              disabled={busy !== null || starting || disconnecting || scanning}
-              title="未命中规则的流量使用首屏代理出口"
-            >
-              规则+默认
-            </button>
-            <button
-              type="button"
-              className={cx(snapshot.mode === "global" && "active")}
-              onClick={() => onSetMode("global")}
-              disabled={busy !== null || starting || disconnecting || scanning}
-            >
-              全局
-            </button>
+          <div className="connection-mode-control">
+            <span>分流</span>
+            <div className="segmented compact-mode" aria-label="路由模式">
+              <button
+                type="button"
+                className={cx(snapshot.mode === "ruleDirect" && "active")}
+                onClick={() => onSetMode("ruleDirect")}
+                disabled={busy !== null || starting || disconnecting || scanning}
+                title="只有命中规则的流量走代理，其余直接使用本地网络"
+              >
+                规则直连
+              </button>
+              <button
+                type="button"
+                className={cx(snapshot.mode === "rules" && "active")}
+                onClick={() => onSetMode("rules")}
+                disabled={busy !== null || starting || disconnecting || scanning}
+                title="未命中规则的流量使用首屏代理出口"
+              >
+                规则+默认
+              </button>
+              <button
+                type="button"
+                className={cx(snapshot.mode === "global" && "active")}
+                onClick={() => onSetMode("global")}
+                disabled={busy !== null || starting || disconnecting || scanning}
+              >
+                全局
+              </button>
+            </div>
           </div>
-          {scanning ? (
-            <button className="quiet-button" type="button" onClick={onCancelScan}>
-              <X size={15} /> 停止测速
-            </button>
-          ) : (
+          <div className="toolbar-utility">
             <button
-              className="quiet-button"
+              className="icon-button small toolbar-icon"
               type="button"
-              onClick={onScan}
-              disabled={snapshot.nodes.length === 0 || busy !== null || starting || disconnecting}
+              disabled={busy !== null}
+              onClick={() => void onSetTheme(nextTheme)}
+              title={`外观：${themeLabel}，点击切换为${nextThemeLabel}`}
+              aria-label={`外观：${themeLabel}，切换为${nextThemeLabel}`}
             >
-              <RefreshCw size={15} /> 重新测速
+              <ThemeIcon size={15} />
             </button>
-          )}
+            {scanning ? (
+              <button className="quiet-button" type="button" onClick={onCancelScan}>
+                <X size={15} /> 停止
+              </button>
+            ) : (
+              <button
+                className="quiet-button"
+                type="button"
+                onClick={onScan}
+                disabled={
+                  snapshot.nodes.length === 0 || busy !== null || starting || disconnecting
+                }
+                title="重新核验所有节点的真实出口"
+              >
+                <RefreshCw size={15} /> 测速
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -484,7 +487,7 @@ function FirstFlight({ onNavigate }: { onNavigate: (page: Page) => void }) {
         <span className="tiny-index">第一次启动</span>
         <h1>先接入一条线路，<br />再让它自己挑最快。</h1>
         <p>
-          导入订阅或添加节点后，PinRoute 会验证每个节点的真实出口。
+          导入订阅或添加节点后，SwanRoute 会验证每个节点的真实出口。
           你只需要选择国家，最快节点与故障转移交给内核处理。
         </p>
         <div className="first-actions">

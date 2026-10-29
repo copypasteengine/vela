@@ -58,6 +58,17 @@ export interface SubscriptionView {
   importRules: boolean;
   ruleCount: number;
   ruleImportNote?: string | null;
+  traffic?: SubscriptionTraffic | null;
+}
+
+export interface SubscriptionTraffic {
+  uploadBytes: number;
+  downloadBytes: number;
+  usedBytes: number;
+  totalBytes?: number | null;
+  remainingBytes?: number | null;
+  expiresAt?: string | null;
+  updatedAt: string;
 }
 
 export interface RegionView {

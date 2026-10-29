@@ -407,8 +407,8 @@ export default function App() {
     return (
       <div className="splash">
         <div className="splash-orbit" aria-hidden="true"><span /></div>
-        <span className="splash-code">PR / 01</span>
-        <h1>PinRoute</h1>
+        <span className="splash-code">SR / 01</span>
+        <h1>SwanRoute</h1>
         <p>正在读取本地路由配置</p>
         <span className="splash-loader" />
         {startupError && <div className="splash-error">{startupError}</div>}
@@ -424,14 +424,21 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-topbar" onMouseDown={beginWindowDrag}>
-        <div className="app-title">PinRoute</div>
+        <div className="app-title">SwanRoute</div>
         <div className="topbar-readouts">
           <span className={cx("topbar-chip", snapshot.coreAvailable && "ready")}>
             <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
           </span>
-          <span className={cx("topbar-chip", snapshot.connection.helperInstalled && "ready")}>
-            <i /> {snapshot.connection.helperInstalled ? "TUN 助手就绪" : "未安装 TUN 助手"}
-          </span>
+          {snapshot.connection.helperInstalled && (
+            <span className="topbar-chip ready">
+              <i /> TUN 就绪
+            </span>
+          )}
+          {snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled && (
+            <span className="topbar-chip">
+              <i /> TUN 待授权
+            </span>
+          )}
           {snapshot.connection.connected && snapshot.allowLan && snapshot.lanEndpoint && (
             <span className="topbar-chip ready" title={snapshot.lanEndpoint}>
               <i /> 局域网共享
@@ -562,7 +569,7 @@ export default function App() {
       {permissionPrompt && (
         <Modal
           title="需要安装 TUN 助手"
-          description="只有 TUN 模式需要管理员权限创建虚拟网卡。PinRoute 会安装一个只用于启动和停止 Mihomo 的本地助手。"
+          description="只有 TUN 模式需要管理员权限创建虚拟网卡。SwanRoute 会安装一个只用于启动和停止 Mihomo 的本地助手。"
           onClose={() => setPermissionPrompt(false)}
           footer={
             <>

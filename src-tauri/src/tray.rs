@@ -19,14 +19,14 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     let status = MenuItem::with_id(
         app,
         "status",
-        "PinRoute · 正在读取状态",
+        "SwanRoute · 正在读取状态",
         false,
         None::<&str>,
     )?;
     let detail = MenuItem::with_id(app, "detail", "直连", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "连接", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 PinRoute", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 SwanRoute", true, None::<&str>)?;
     let separator_one = PredefinedMenuItem::separator(app)?;
     let separator_two = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
@@ -45,7 +45,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .tooltip("PinRoute");
+        .tooltip("SwanRoute");
     #[cfg(target_os = "macos")]
     {
         builder = builder.icon(tray_template_icon()).icon_as_template(true);
@@ -155,7 +155,7 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
     };
     if connection.starting {
         return TrayText {
-            status: "PinRoute · 正在连接".into(),
+            status: "SwanRoute · 正在连接".into(),
             detail: "正在核验出口".into(),
             toggle: "正在连接".into(),
             enabled: false,
@@ -172,9 +172,9 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
         );
         return TrayText {
             status: if connection.error.is_some() {
-                "PinRoute · 连接异常".into()
+                "SwanRoute · 连接异常".into()
             } else {
-                "PinRoute · 已连接".into()
+                "SwanRoute · 已连接".into()
             },
             detail,
             toggle: "断开连接".into(),
@@ -182,7 +182,7 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
         };
     }
     TrayText {
-        status: "PinRoute · 已断开".into(),
+        status: "SwanRoute · 已断开".into(),
         detail: format!("直连 · {} · 托盘常驻", transport),
         toggle: if snapshot.scan.running {
             "正在测速".into()

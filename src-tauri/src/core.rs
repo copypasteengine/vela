@@ -160,7 +160,7 @@ impl ProbeCore {
         Ok(reqwest::Client::builder()
             .proxy(proxy)
             .timeout(Duration::from_secs(18))
-            .user_agent("PinRoute/0.1")
+            .user_agent("SwanRoute/0.1")
             .build()?)
     }
 

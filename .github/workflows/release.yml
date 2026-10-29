@@ -107,21 +107,21 @@ jobs:
         run: |
           set -euo pipefail
 
-          APP="target/release/bundle/macos/PinRoute.app"
+          APP="target/release/bundle/macos/SwanRoute.app"
           DMG="$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
           test -d "$APP"
           test -n "$DMG"
 
           mkdir -p artifacts
-          cp "$DMG" "artifacts/PinRoute-${VERSION}-aarch64-macos.dmg"
+          cp "$DMG" "artifacts/SwanRoute-${VERSION}-aarch64-macos.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$APP" \
-            "artifacts/PinRoute-${VERSION}-aarch64-macos.zip"
+            "artifacts/SwanRoute-${VERSION}-aarch64-macos.zip"
 
           cd artifacts
-          shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.dmg" \
-            > "PinRoute-${VERSION}-aarch64-macos.dmg.sha256"
-          shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.zip" \
-            > "PinRoute-${VERSION}-aarch64-macos.zip.sha256"
+          shasum -a 256 "SwanRoute-${VERSION}-aarch64-macos.dmg" \
+            > "SwanRoute-${VERSION}-aarch64-macos.dmg.sha256"
+          shasum -a 256 "SwanRoute-${VERSION}-aarch64-macos.zip" \
+            > "SwanRoute-${VERSION}-aarch64-macos.zip.sha256"
 
       - name: Package Windows files
         if: runner.os == 'Windows'
@@ -134,7 +134,7 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force "artifacts" | Out-Null
-          $name = "PinRoute-$env:VERSION-x64-windows-setup.exe"
+          $name = "SwanRoute-$env:VERSION-x64-windows-setup.exe"
           Copy-Item $setup.FullName "artifacts/$name"
           $hash = (Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Set-Content "artifacts/$name.sha256" -NoNewline
@@ -154,14 +154,14 @@ jobs:
           test -n "$DEB"
 
           mkdir -p artifacts
-          cp "$APPIMAGE" "artifacts/PinRoute-${VERSION}-x64-linux.AppImage"
-          cp "$DEB" "artifacts/PinRoute-${VERSION}-x64-linux.deb"
+          cp "$APPIMAGE" "artifacts/SwanRoute-${VERSION}-x64-linux.AppImage"
+          cp "$DEB" "artifacts/SwanRoute-${VERSION}-x64-linux.deb"
 
           cd artifacts
-          shasum -a 256 "PinRoute-${VERSION}-x64-linux.AppImage" \
-            > "PinRoute-${VERSION}-x64-linux.AppImage.sha256"
-          shasum -a 256 "PinRoute-${VERSION}-x64-linux.deb" \
-            > "PinRoute-${VERSION}-x64-linux.deb.sha256"
+          shasum -a 256 "SwanRoute-${VERSION}-x64-linux.AppImage" \
+            > "SwanRoute-${VERSION}-x64-linux.AppImage.sha256"
+          shasum -a 256 "SwanRoute-${VERSION}-x64-linux.deb" \
+            > "SwanRoute-${VERSION}-x64-linux.deb.sha256"
 
       - name: Verify packaged files
         if: runner.os != 'Windows'
@@ -216,6 +216,6 @@ jobs:
             gh release upload "$TAG" artifacts/* --clobber
           else
             gh release create "$TAG" artifacts/* \
-              --title "PinRoute $VERSION" \
+              --title "SwanRoute $VERSION" \
               --generate-notes
           fi

@@ -1,6 +1,6 @@
-# PinRoute
+# SwanRoute
 
-PinRoute 是一个多平台个人代理客户端，负责管理订阅、策略出口、系统代理、TUN、局域网共享与内核进程。界面基于 Tauri + React，支持 macOS、Windows 和 Linux。
+SwanRoute 是一个多平台个人代理客户端，负责管理订阅、策略出口、系统代理、TUN、局域网共享与内核进程。界面基于 Tauri + React，支持 macOS、Windows 和 Linux。名称与天鹅图标对应“迁徙、跨区与线路”的含义，内部包名和应用标识继续使用 `pinroute` 以保持旧数据兼容。
 
 ## 平台支持
 
@@ -37,9 +37,11 @@ npm run tauri:build
 
 ## 订阅配置
 
-订阅会被解析为 PinRoute 本地节点与规则，再由当前设置生成 Mihomo YAML。原始订阅 YAML 不会直接作为内核配置运行，因此订阅中的 DNS、TUN、控制器等设置不会覆盖 PinRoute 界面配置。
+订阅会被解析为 SwanRoute 本地节点与规则，再由当前设置生成 Mihomo YAML。原始订阅 YAML 不会直接作为内核配置运行，因此订阅中的 DNS、TUN、控制器等设置不会覆盖 SwanRoute 界面配置。
 
 订阅刷新时会重新核验节点归属地；已经核验的节点会复用上次核验结果，新增或未核验节点需完成检测后才能参与默认出口和地区规则。
+
+如果订阅服务返回 Clash 标准的 `subscription-userinfo` 响应头，SwanRoute 会同时显示剩余流量、已用流量和到期日期。该信息只在刷新订阅时更新；不返回此响应头的订阅不会显示流量块。
 
 ## 内核更新
 
@@ -65,6 +67,6 @@ macOS 构建使用 ad-hoc 签名；Windows 未配置代码签名证书。首次�
 
 ## Third-party assets
 
-The PinRoute icon is adapted from “Swan breeze” by Lorc
+The SwanRoute icon is adapted from “Swan breeze” by Lorc
 (https://game-icons.net/1x1/lorc/swan-breeze.html), licensed under CC BY 3.0.
 See `THIRD_PARTY_NOTICES.md` for details.

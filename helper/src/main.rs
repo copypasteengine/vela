@@ -155,7 +155,7 @@ fn install(args: &[String]) -> Result<(), String> {
         return Err("this helper does not support this operating system".into());
     }
 
-    println!("PinRoute helper installed");
+    println!("SwanRoute helper installed");
     Ok(())
 }
 
@@ -171,7 +171,7 @@ fn uninstall(_args: &[String]) -> Result<(), String> {
     cleanup_stale_process(&paths);
     let _ = fs::remove_dir_all(&paths.install_dir);
     let _ = fs::remove_dir_all(&paths.data_dir);
-    println!("PinRoute helper removed");
+    println!("SwanRoute helper removed");
     Ok(())
 }
 
@@ -740,7 +740,7 @@ fn stop_windows_service_for_upgrade() -> Result<(), String> {
         }
         thread::sleep(Duration::from_millis(250));
     }
-    Err("could not stop the running PinRouteHelper service".into())
+    Err("could not stop the running SwanRoute helper service".into())
 }
 
 #[cfg(target_os = "windows")]
@@ -755,12 +755,12 @@ fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
             "start=",
             "auto",
             "DisplayName=",
-            "PinRoute Helper",
+            "SwanRoute Helper",
         ])
         .status()
         .map_err(io_error)?;
     if !status.success() {
-        return Err("could not create PinRouteHelper service".into());
+        return Err("could not create SwanRoute helper service".into());
     }
     let _ = Command::new("sc")
         .args([
@@ -806,7 +806,7 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
     let unit_path = PathBuf::from("/etc/systemd/system/pinroute-helper.service");
     let unit = format!(
         "[Unit]\n\
-         Description=PinRoute privileged helper\n\
+         Description=SwanRoute privileged helper\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
          \n\
@@ -830,14 +830,14 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
         .status()
         .map_err(io_error)?;
     if !enabled.success() {
-        return Err("systemctl could not enable the PinRoute helper service".into());
+        return Err("systemctl could not enable the SwanRoute helper service".into());
     }
     let started = Command::new("systemctl")
         .args(["restart", "pinroute-helper.service"])
         .status()
         .map_err(io_error)?;
     if !started.success() {
-        return Err("systemctl could not start the PinRoute helper service".into());
+        return Err("systemctl could not start the SwanRoute helper service".into());
     }
     Ok(())
 }

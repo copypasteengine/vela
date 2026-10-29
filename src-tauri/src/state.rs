@@ -3,7 +3,7 @@ use crate::local_core::LocalCore;
 use crate::mihomo_api::ControllerInfo;
 use crate::models::{
     AppSnapshot, ConnectionState, CoreStatus, GeoInfo, NodeView, RegionView, ScanState,
-    StoredState, SubscriptionView,
+    StoredState, SubscriptionTrafficView, SubscriptionView,
 };
 use crate::storage;
 use anyhow::{Context, Result};
@@ -292,21 +292,37 @@ impl AppInner {
         let subscriptions = data
             .subscriptions
             .iter()
-            .map(|source| SubscriptionView {
-                id: source.id.clone(),
-                name: source.name.clone(),
-                url: source.url.clone(),
-                node_count: data
-                    .nodes
-                    .iter()
-                    .filter(|node| node.subscription_id.as_deref() == Some(source.id.as_str()))
-                    .count(),
-                created_at: source.created_at,
-                updated_at: source.updated_at,
-                last_error: source.last_error.clone(),
-                import_rules: source.import_rules,
-                rule_count: source.rule_count,
-                rule_import_note: source.rule_import_note.clone(),
+            .map(|source| {
+                let traffic = source.usage.as_ref().map(|usage| {
+                    let used_bytes = usage.upload_bytes.saturating_add(usage.download_bytes);
+                    let total_bytes = (usage.total_bytes > 0).then_some(usage.total_bytes);
+                    SubscriptionTrafficView {
+                        upload_bytes: usage.upload_bytes,
+                        download_bytes: usage.download_bytes,
+                        used_bytes,
+                        total_bytes,
+                        remaining_bytes: total_bytes.map(|total| total.saturating_sub(used_bytes)),
+                        expires_at: usage.expires_at,
+                        updated_at: usage.updated_at,
+                    }
+                });
+                SubscriptionView {
+                    id: source.id.clone(),
+                    name: source.name.clone(),
+                    url: source.url.clone(),
+                    node_count: data
+                        .nodes
+                        .iter()
+                        .filter(|node| node.subscription_id.as_deref() == Some(source.id.as_str()))
+                        .count(),
+                    created_at: source.created_at,
+                    updated_at: source.updated_at,
+                    last_error: source.last_error.clone(),
+                    import_rules: source.import_rules,
+                    rule_count: source.rule_count,
+                    rule_import_note: source.rule_import_note.clone(),
+                    traffic,
+                }
             })
             .collect::<Vec<_>>();
 

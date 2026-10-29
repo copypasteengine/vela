@@ -46,6 +46,19 @@ export function formatRate(value?: number | null): string {
   return `${(value / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
+export function formatBytes(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let size = Math.max(0, value);
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  if (unit === 0) return `${Math.round(size)} B`;
+  return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
+}
+
 export function formatRelative(value?: string | null): string {
   if (!value) return "尚未检测";
   const date = new Date(value);
@@ -59,6 +72,17 @@ export function formatRelative(value?: string | null): string {
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+  }).format(date);
+}
+
+export function dateOnly(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
   }).format(date);
 }
 

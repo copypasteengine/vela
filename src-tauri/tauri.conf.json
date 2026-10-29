@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "PinRoute",
+  "productName": "SwanRoute",
   "version": "0.1.0",
   "identifier": "app.pinroute.client",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "PinRoute",
+        "title": "SwanRoute",
         "width": 1200,
         "height": 780,
         "minWidth": 1000,
@@ -40,7 +40,7 @@
     ],
     "resources": {
       "resources/bin/*": "bin/",
-      "icons/icon.icns": "PinRouteNightSwan.icns"
+      "icons/icon.icns": "SwanRoute.icns"
     },
     "icon": [
       "icons/32x32.png",

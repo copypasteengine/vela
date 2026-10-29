@@ -16,7 +16,7 @@ pub fn helper_request(
 ) -> Result<HelperResponse> {
     let addr: SocketAddr = HELPER_ADDRESS.parse()?;
     let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).context("无法连接 PinRoute 特权助手")?;
+        TcpStream::connect_timeout(&addr, timeout).context("无法连接 SwanRoute 特权助手")?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let request = HelperRequest {
@@ -149,7 +149,7 @@ pub fn find_helper_path(resource_dir: &Path) -> Result<PathBuf> {
     candidates
         .into_iter()
         .find(|path| path.is_file())
-        .ok_or_else(|| anyhow!("找不到内置特权助手，请重新安装 PinRoute"))
+        .ok_or_else(|| anyhow!("找不到内置特权助手，请重新安装 SwanRoute"))
 }
 
 pub fn find_core_in_resources(resource_dir: &Path) -> Result<PathBuf> {
@@ -168,7 +168,7 @@ pub fn find_core_in_resources(resource_dir: &Path) -> Result<PathBuf> {
     candidates
         .into_iter()
         .find(|path| path.is_file())
-        .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核，请重新安装 PinRoute"))
+        .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核，请重新安装 SwanRoute"))
 }
 
 fn sh_quote(value: &str) -> String {

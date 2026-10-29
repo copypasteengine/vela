@@ -16,12 +16,15 @@ import type {
   NodeView,
   Snapshot,
   SubscriptionInput,
+  SubscriptionTraffic,
   SubscriptionView,
 } from "../types";
 import {
   countryName,
   cx,
+  dateOnly,
   dateTime,
+  formatBytes,
   countryMark,
   formatRelative,
   locationLine,
@@ -91,7 +94,7 @@ export default function SubscriptionsPage({
       <div className="subscription-schema-note">
         <Info size={14} />
         <span>
-          订阅会被解析为 PinRoute 本地节点与规则，再按当前设置生成 Mihomo
+          订阅会被解析为 SwanRoute 本地节点与规则，再按当前设置生成 Mihomo
           配置；原始 YAML 不会直接作为内核配置运行，避免界面设置被覆盖。
         </span>
       </div>
@@ -155,6 +158,7 @@ export default function SubscriptionsPage({
                     <span>更新于 {formatRelative(source.updatedAt)}</span>
                     <span>创建于 {dateTime(source.createdAt)}</span>
                   </div>
+                  {source.traffic && <SubscriptionTrafficMeter traffic={source.traffic} />}
                   {source.ruleImportNote && (
                     <p className="source-rule-note">{source.ruleImportNote}</p>
                   )}
@@ -322,6 +326,53 @@ export default function SubscriptionsPage({
           }}
         />
       )}
+    </div>
+  );
+}
+
+function SubscriptionTrafficMeter({ traffic }: { traffic: SubscriptionTraffic }) {
+  const total = traffic.totalBytes ?? null;
+  const remaining = traffic.remainingBytes ?? null;
+  const percent =
+    total && total > 0 ? Math.min(100, Math.max(0, (traffic.usedBytes / total) * 100)) : 0;
+  const expired = traffic.expiresAt
+    ? new Date(traffic.expiresAt).getTime() < Date.now()
+    : false;
+  const tone = expired
+    ? "critical"
+    : total == null
+      ? "unlimited"
+      : percent >= 90
+        ? "critical"
+        : percent >= 70
+          ? "warning"
+          : "healthy";
+  return (
+    <div
+      className={cx("source-traffic", tone)}
+      title={`上传 ${formatBytes(traffic.uploadBytes)} · 下载 ${formatBytes(traffic.downloadBytes)}`}
+    >
+      <div className="source-traffic-head">
+        <span>
+          剩余 <strong>{total == null ? "不限" : formatBytes(remaining)}</strong>
+        </span>
+        <small>
+          {total == null ? "不限流量" : `共 ${formatBytes(total)}`}
+        </small>
+      </div>
+      {total != null && (
+        <div className="source-traffic-track" aria-hidden="true">
+          <span style={{ width: `${percent}%` }} />
+        </div>
+      )}
+      <div className="source-traffic-meta">
+        <span>已用 {formatBytes(traffic.usedBytes)}</span>
+        <span>
+          {traffic.expiresAt
+            ? `${expired ? "已到期" : "到期"} ${dateOnly(traffic.expiresAt)}`
+            : "长期有效"}
+        </span>
+      </div>
     </div>
   );
 }

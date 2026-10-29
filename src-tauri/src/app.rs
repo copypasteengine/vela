@@ -638,17 +638,17 @@ impl AppInner {
             bail!("请填写订阅链接或粘贴订阅内容");
         }
         let mut suggested_name = input.name.filter(|value| !value.trim().is_empty());
-        let content = if let Some(content) = inline.clone() {
-            content
+        let (content, usage) = if let Some(content) = inline.clone() {
+            (content, None)
         } else {
             let url = url.as_deref().expect("url exists");
-            let (text, host) = fetch_subscription(url)
+            let fetched = fetch_subscription(url)
                 .await
                 .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
             if suggested_name.is_none() {
-                suggested_name = Some(host);
+                suggested_name = Some(fetched.host);
             }
-            text
+            (fetched.content, fetched.usage)
         };
         let parsed = parse_subscription_bundle(&content)?;
         if parsed.proxies.len() > 2000 {
@@ -677,6 +677,7 @@ impl AppInner {
             import_rules,
             rule_count: imported_rule_count,
             rule_import_note,
+            usage,
         };
         let nodes = {
             let data = self.data.read().await;
@@ -726,13 +727,13 @@ impl AppInner {
                 .cloned()
                 .ok_or_else(|| anyhow!("订阅不存在"))?
         };
-        let content = if let Some(content) = source.content.clone() {
-            content
+        let (content, usage) = if let Some(content) = source.content.clone() {
+            (content, source.usage.clone())
         } else if let Some(url) = source.url.as_deref() {
-            let (text, _) = fetch_subscription(url)
+            let fetched = fetch_subscription(url)
                 .await
                 .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
-            text
+            (fetched.content, fetched.usage)
         } else {
             bail!("订阅没有可用的下载地址");
         };
@@ -806,6 +807,7 @@ impl AppInner {
                 item.last_error = None;
                 item.rule_count = imported_rule_count;
                 item.rule_import_note = rule_import_note;
+                item.usage = usage;
             }
             data.normalize();
         }
@@ -876,14 +878,17 @@ impl AppInner {
                 message: None,
             });
         }
+        let mut usage = None;
         let parsed = if enabled {
             let content = if let Some(content) = source.content.clone() {
+                usage = source.usage.clone();
                 content
             } else if let Some(url) = source.url.as_deref() {
-                fetch_subscription(url)
+                let fetched = fetch_subscription(url)
                     .await
-                    .map_err(|error| anyhow!("下载订阅失败：{error}"))?
-                    .0
+                    .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
+                usage = fetched.usage;
+                fetched.content
             } else {
                 bail!("订阅没有可用的下载地址");
             };
@@ -936,6 +941,9 @@ impl AppInner {
                 item.rule_count = count;
                 item.rule_import_note = note.clone();
                 item.last_error = None;
+                if enabled {
+                    item.usage = usage;
+                }
             }
             data.normalize();
             count
@@ -1685,7 +1693,7 @@ impl AppInner {
             .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
         if !core_path.is_file() {
-            bail!("Mihomo 内核文件不存在，请重新安装 PinRoute");
+            bail!("Mihomo 内核文件不存在，请重新安装 SwanRoute");
         }
         let enable_tun = state.connection_mode == ConnectionMode::Tun;
         let proxy_port = crate::core::runtime_proxy_port(state.allow_lan)?;
