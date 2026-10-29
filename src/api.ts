@@ -3,13 +3,13 @@ import type {
   ActionResult,
   ConnectionMode,
   ConnectionsSnapshot,
-  DefaultFallback,
   LaunchSettings,
   ManualNodeInput,
   RegionView,
   RuleInput,
   RulePage,
   RuleQuery,
+  RoutingPolicy,
   Snapshot,
   StrategyExitSnapshot,
   SubscriptionInput,
@@ -49,10 +49,8 @@ export const api = {
     invoke<ActionResult>("select_region", { input: { code } }),
   setRegionPin: (region: string, nodeId: string | null) =>
     invoke<ActionResult>("set_region_pin", { input: { region, nodeId } }),
-  setFallback: (fallback: DefaultFallback) =>
-    invoke<ActionResult>("set_fallback", { fallback }),
-  setGlobalProxy: (enabled: boolean) =>
-    invoke<ActionResult>("set_global_proxy", { enabled }),
+  setRoutingPolicy: (policy: RoutingPolicy) =>
+    invoke<ActionResult>("set_routing_policy", { policy }),
   setConnectionMode: (mode: ConnectionMode) =>
     invoke<ActionResult>("set_connection_mode", { mode }),
   setAllowLan: (allow: boolean) =>
@@ -79,7 +77,8 @@ export const api = {
     invoke<ActionResult>("delete_rule", { ruleId }),
   reorderRule: (ruleId: string, direction: number) =>
     invoke<ActionResult>("reorder_rule", { ruleId, direction }),
-  startScan: () => invoke<Snapshot>("start_scan"),
+  startScan: (nodeIds?: string[]) =>
+    invoke<Snapshot>("start_scan", { nodeIds: nodeIds ?? null }),
   cancelScan: () => invoke<void>("cancel_scan"),
   connect: () => invoke<ActionResult>("connect"),
   disconnect: () => invoke<ActionResult>("disconnect"),

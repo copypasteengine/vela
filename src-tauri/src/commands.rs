@@ -1,6 +1,6 @@
 use crate::models::{
-    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, DefaultFallback,
-    LaunchSettings, ManualNodeInput, RegionPinInput, RuleInput, RulePage, RuleQuery,
+    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, LaunchSettings,
+    ManualNodeInput, RegionPinInput, RoutingPolicy, RuleInput, RulePage, RuleQuery,
     SelectRegionInput, StrategyExitSnapshot, SubscriptionInput, ThemePreference,
 };
 use crate::state::AppState;
@@ -150,19 +150,11 @@ pub async fn delete_manual_node(
 }
 
 #[tauri::command]
-pub async fn set_fallback(
+pub async fn set_routing_policy(
     state: State<'_, AppState>,
-    fallback: DefaultFallback,
+    policy: RoutingPolicy,
 ) -> CommandResult<ActionResult> {
-    state.inner.set_fallback(fallback).await.map_err(err)
-}
-
-#[tauri::command]
-pub async fn set_global_proxy(
-    state: State<'_, AppState>,
-    enabled: bool,
-) -> CommandResult<ActionResult> {
-    state.inner.set_global_proxy(enabled).await.map_err(err)
+    state.inner.set_routing_policy(policy).await.map_err(err)
 }
 
 #[tauri::command]
@@ -293,8 +285,11 @@ pub async fn reorder_rule(
 }
 
 #[tauri::command]
-pub async fn start_scan(state: State<'_, AppState>) -> CommandResult<AppSnapshot> {
-    state.inner.start_scan().await.map_err(err)?;
+pub async fn start_scan(
+    state: State<'_, AppState>,
+    node_ids: Option<Vec<String>>,
+) -> CommandResult<AppSnapshot> {
+    state.inner.start_scan(node_ids).await.map_err(err)?;
     Ok(state.inner.snapshot().await)
 }
 

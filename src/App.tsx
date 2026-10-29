@@ -11,8 +11,8 @@ import { api } from "./api";
 import type {
   ActionResult,
   ConnectionMode,
-  DefaultFallback,
   ManualNodeInput,
+  RoutingPolicy,
   RuleInput,
   Snapshot,
   SubscriptionInput,
@@ -179,12 +179,19 @@ export default function App() {
     await refresh();
   }, [refresh, runAction]);
 
-  const scan = useCallback(async (): Promise<boolean> => {
+  const runScan = useCallback(async (nodeIds?: string[]): Promise<boolean> => {
     setBusy("scan");
     try {
-      const next = await api.startScan();
+      const next = await api.startScan(nodeIds);
       setSnapshot(next);
-      if (next.scan.running) showToast("已开始检测节点真实出口", "neutral");
+      if (next.scan.running) {
+        showToast(
+          nodeIds?.length
+            ? `已开始核验 ${nodeIds.length} 个节点`
+            : "已开始核验全部节点",
+          "neutral",
+        );
+      }
       else if (next.scan.message) showToast(next.scan.message, "error");
       return true;
     } catch (error) {
@@ -194,6 +201,11 @@ export default function App() {
       setBusy(null);
     }
   }, [showToast]);
+  const scanAll = useCallback(() => runScan(), [runScan]);
+  const verifyNodes = useCallback(
+    (nodeIds: string[]) => runScan(nodeIds),
+    [runScan],
+  );
 
   const cancelScan = useCallback(async () => {
     try {
@@ -205,23 +217,20 @@ export default function App() {
     }
   }, [refresh, showToast]);
 
-  const setFallback = useCallback(
-    async (fallback: DefaultFallback) => {
-      if (!snapshot || snapshot.fallback === fallback) return;
+  const setRoutingPolicy = useCallback(
+    async (policy: RoutingPolicy) => {
+      const current: RoutingPolicy = snapshot?.globalProxy
+        ? "global"
+        : snapshot?.fallback === "proxy"
+          ? "proxy"
+          : "direct";
+      if (!snapshot || current === policy) return;
       if (snapshot.connection.connected) {
         showToast("正在应用分流设置…", "neutral");
       }
-      await runAction("fallback", () => api.setFallback(fallback));
+      await runAction("routing-policy", () => api.setRoutingPolicy(policy));
     },
     [runAction, showToast, snapshot],
-  );
-
-  const setGlobalProxy = useCallback(
-    async (enabled: boolean) => {
-      if (!snapshot || snapshot.globalProxy === enabled) return;
-      await runAction("global-proxy", () => api.setGlobalProxy(enabled));
-    },
-    [runAction, snapshot],
   );
 
   const setConnectionMode = useCallback(
@@ -469,10 +478,9 @@ export default function App() {
                 snapshot={snapshot}
                 busy={busy}
                 onNavigate={setPage}
-                onScan={scan}
+                onScan={scanAll}
                 onCancelScan={cancelScan}
-                onSetFallback={setFallback}
-                onSetGlobalProxy={setGlobalProxy}
+                onSetRoutingPolicy={setRoutingPolicy}
                 onSelectRegion={selectRegion}
                 onSetConnectionMode={setConnectionMode}
                 onSetTheme={setTheme}
@@ -486,7 +494,8 @@ export default function App() {
                 busy={busy}
                 onSelectRegion={selectRegion}
                 onSetRegionPin={setRegionPin}
-                onScan={scan}
+                onScan={scanAll}
+                onVerifyNodes={verifyNodes}
                 onCancelScan={cancelScan}
                 onNavigateSubscriptions={() => setPage("subscriptions")}
               />
@@ -496,8 +505,7 @@ export default function App() {
               <RulesPage
                 snapshot={snapshot}
                 busy={busy}
-                onSetFallback={setFallback}
-                onSetGlobalProxy={setGlobalProxy}
+                onSetRoutingPolicy={setRoutingPolicy}
                 onSaveRule={saveRule}
                 onDeleteRule={deleteRule}
                 onReorderRule={reorderRule}

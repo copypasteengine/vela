@@ -120,7 +120,6 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
         <div>
           <span className="tiny-index">03 / 实时</span>
           <h1>连接</h1>
-          <p>直接读取内核活动连接。这里看的是每条连接本身，不需要先为它配置策略规则。</p>
         </div>
         <div className="connection-live-state">
           <span
@@ -143,6 +142,57 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
         </div>
       </header>
 
+      <div className="connection-toolbar">
+        <label className="connection-search">
+          <Search size={15} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索进程、域名、IP、节点或规则"
+            aria-label="搜索活动连接"
+            disabled={!connected}
+          />
+        </label>
+
+        <div className="connection-filters" aria-label="连接类型">
+          <FilterButton
+            active={filter === "all"}
+            label="全部"
+            count={connections.length}
+            disabled={!connected}
+            onClick={() => setFilter("all")}
+          />
+          <FilterButton
+            active={filter === "proxy"}
+            label="代理"
+            count={proxyCount}
+            disabled={!connected}
+            onClick={() => setFilter("proxy")}
+          />
+          <FilterButton
+            active={filter === "direct"}
+            label="直连"
+            count={directCount}
+            disabled={!connected}
+            onClick={() => setFilter("direct")}
+          />
+        </div>
+
+        <div className="connection-session">
+          <span>会话流量</span>
+          <strong>
+            ↑ {formatBytes(data?.uploadTotal || 0)}
+            <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
+          </strong>
+        </div>
+      </div>
+
+      {error && connected && (
+        <div className="connection-warning">
+          内核连接表暂时不可读，当前显示上次成功结果：{error}
+        </div>
+      )}
+
       {!connected ? (
         <div className="connection-empty">
           <CircleSlash2 size={26} />
@@ -151,53 +201,6 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
         </div>
       ) : (
         <>
-          <div className="connection-toolbar">
-            <label className="connection-search">
-              <Search size={15} />
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索进程、域名、IP、节点或规则"
-                aria-label="搜索活动连接"
-              />
-            </label>
-
-            <div className="connection-filters" aria-label="连接类型">
-              <FilterButton
-                active={filter === "all"}
-                label="全部"
-                count={connections.length}
-                onClick={() => setFilter("all")}
-              />
-              <FilterButton
-                active={filter === "proxy"}
-                label="代理"
-                count={proxyCount}
-                onClick={() => setFilter("proxy")}
-              />
-              <FilterButton
-                active={filter === "direct"}
-                label="直连"
-                count={directCount}
-                onClick={() => setFilter("direct")}
-              />
-            </div>
-
-            <div className="connection-session">
-              <span>会话流量</span>
-              <strong>
-                ↑ {formatBytes(data?.uploadTotal || 0)}
-                <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
-              </strong>
-            </div>
-          </div>
-
-          {error && (
-            <div className="connection-warning">
-              内核连接表暂时不可读，当前显示上次成功结果：{error}
-            </div>
-          )}
-
           <div className="connection-register">
             <div className="connection-register-head" aria-hidden="true">
               <span>来源</span>
@@ -218,9 +221,7 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
               <div className="connection-empty inline">
                 <Waypoints size={24} />
                 <strong>
-                  {connections.length
-                    ? "没有匹配的连接"
-                    : "当前没有活动连接"}
+                  {connections.length ? "没有匹配的连接" : "当前没有活动连接"}
                 </strong>
                 <p>
                   {connections.length
@@ -262,17 +263,20 @@ function FilterButton({
   active,
   label,
   count,
+  disabled,
   onClick,
 }: {
   active: boolean;
   label: string;
   count: number;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
       className={cx("connection-filter", active && "active")}
+      disabled={disabled}
       onClick={onClick}
     >
       {label}

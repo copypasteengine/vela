@@ -65,18 +65,17 @@ export default function SubscriptionsPage({
         <div>
           <span className="tiny-index">05 / 来源</span>
           <h1>订阅</h1>
-          <p>订阅与手动节点放在一处。导入后自动核验真实出口，不需要逐条配置。</p>
         </div>
         <div className="page-actions">
           <button
-            className="button ghost"
+            className="icon-button"
             type="button"
             onClick={() => setManualModal(true)}
             disabled={scanning}
             title={scanning ? "节点检测完成后再修改节点" : undefined}
+            aria-label="手动添加节点"
           >
             <Server size={16} />
-            手动添加节点
           </button>
           <button
             className="button primary"
@@ -93,10 +92,7 @@ export default function SubscriptionsPage({
 
       <div className="subscription-schema-note">
         <Info size={14} />
-        <span>
-          订阅会被解析为 PinRoute 本地节点与规则，再按当前设置生成 Mihomo
-          配置；原始 YAML 不会直接作为内核配置运行，避免界面设置被覆盖。
-        </span>
+        <span>订阅内容会转换为本地节点与规则，原始 YAML 不会直接运行。</span>
       </div>
 
       {scanning && (

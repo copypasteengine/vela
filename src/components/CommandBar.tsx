@@ -3,6 +3,7 @@ import {
   Globe2,
   ListFilter,
   LoaderCircle,
+  Pin,
   Power,
   Rss,
   Settings,
@@ -139,6 +140,7 @@ export default function CommandBar({
           <small>{routeDetail}</small>
         </span>
         <span
+          title={routeState === "固定" ? "固定线路" : undefined}
           className={cx(
             "route-mode",
             controlBusy
@@ -154,7 +156,7 @@ export default function CommandBar({
                   : "empty",
           )}
         >
-          {routeState}
+          {routeState === "固定" ? <Pin size={11} fill="currentColor" /> : routeState}
         </span>
       </button>
 

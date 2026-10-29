@@ -27,6 +27,7 @@ export default function NodesPage({
   onSelectRegion,
   onSetRegionPin,
   onScan,
+  onVerifyNodes,
   onCancelScan,
   onNavigateSubscriptions,
 }: {
@@ -35,13 +36,13 @@ export default function NodesPage({
   onSelectRegion: (code: string) => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onScan: () => void;
+  onVerifyNodes: (nodeIds: string[]) => void;
   onCancelScan: () => void;
   onNavigateSubscriptions: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<string>("all");
   const scanning = snapshot.scan.running;
-  const connected = snapshot.connection.connected;
   const regions = useMemo(
     () =>
       [...snapshot.regions].sort(
@@ -106,21 +107,28 @@ export default function NodesPage({
         <div>
           <span className="tiny-index">02 / 线路库</span>
           <h1>节点</h1>
-          <p>地区默认自动切换；可把地区内的某条线路固定住，规则指向该地区时也不会再跳。</p>
         </div>
         <div className="page-actions">
           {scanning ? (
-            <button className="button ghost" type="button" onClick={onCancelScan}>
-              <X size={16} /> 停止测速
+            <button
+              className="icon-button"
+              type="button"
+              onClick={onCancelScan}
+              title="停止核验"
+              aria-label="停止核验"
+            >
+              <X size={16} />
             </button>
           ) : (
             <button
-              className="button ghost"
+              className="icon-button"
               type="button"
               onClick={onScan}
               disabled={snapshot.nodes.length === 0}
+              title="核验全部节点"
+              aria-label="核验全部节点"
             >
-              <RefreshCw size={16} /> 核验全部
+              <RefreshCw size={16} />
             </button>
           )}
         </div>
@@ -207,9 +215,9 @@ export default function NodesPage({
         ) : (
           grouped.map((group) => {
             const selected = Boolean(group.region?.selected);
-            const pinned = Boolean(group.region?.pinnedNodeId);
             const selectingRegion = busy === `region:${group.code}`;
-            const togglingRegionPin = busy === `pin:${group.code}:auto`;
+            const verifyingRegion =
+              scanning && group.nodes.some((node) => node.name === snapshot.scan.current);
             return (
               <section className={cx("node-region", selected && "active-region")} key={group.code}>
                 <header className="region-row-head">
@@ -224,46 +232,47 @@ export default function NodesPage({
                     <small>
                       {group.code === "unscanned"
                         ? "完成测速后会归入真实地区"
-                        : group.region?.pinnedNodeName
-                          ? `已固定 ${group.region.pinnedNodeName} · 不自动切换`
-                          : `最快 ${latencyLabel(group.region?.bestLatencyMs)} · ${group.region?.fastestNodeName || "等待测速"}`}
+                        : group.region?.pinnedNodeName && (
+                            <span className="pinned-region-node">
+                              {group.region.pinnedNodeName}
+                              <Pin size={10} fill="currentColor" />
+                            </span>
+                          )}
                     </small>
                   </div>
                   {group.code !== "unscanned" && (
-                    <button
-                      type="button"
-                      className={cx("region-auto", selected && "active")}
-                      disabled={selectingRegion || togglingRegionPin || scanning}
-                      title={
-                        scanning
-                          ? "测速结束后可切换地区"
-                          : selected && pinned
-                            ? "取消地区固定，恢复自动选择最快节点"
-                            : "按地区自动选择最快节点"
-                      }
-                      onClick={() =>
-                        selected && pinned
-                          ? onSetRegionPin(group.code, null)
-                          : onSelectRegion(group.code)
-                      }
-                    >
-                      {selectingRegion || togglingRegionPin ? (
-                        <Spinner size={14} />
-                      ) : selected && pinned ? (
-                        <Pin size={14} />
-                      ) : selected ? (
-                        <Check size={15} />
-                      ) : (
-                        <Gauge size={14} />
-                      )}
-                      {selected
-                        ? pinned
-                          ? "恢复自动"
-                          : connected
-                            ? "地区自动中"
-                            : "已选地区"
-                        : "用这个地区"}
-                    </button>
+                    <div className="region-actions">
+                      <button
+                        type="button"
+                        className="icon-button small region-icon-button"
+                        disabled={scanning}
+                        onClick={() => onVerifyNodes(group.nodes.map((node) => node.id))}
+                        title={`核验 ${countryName(group.code)} 地区全部节点`}
+                        aria-label={`核验 ${countryName(group.code)} 地区全部节点`}
+                      >
+                        {verifyingRegion ? <Spinner size={14} /> : <RefreshCw size={14} />}
+                      </button>
+                      <button
+                        type="button"
+                        className={cx("region-select-button", selected && "active")}
+                        disabled={selectingRegion || scanning}
+                        title={selected ? "当前默认出口地区" : "设为默认出口地区"}
+                        aria-label={
+                          selected
+                            ? "当前默认出口地区"
+                            : `选择 ${countryName(group.code)} 为默认出口`
+                        }
+                        onClick={() => onSelectRegion(group.code)}
+                      >
+                        {selectingRegion ? (
+                          <Spinner size={14} />
+                        ) : selected ? (
+                          <Check size={14} />
+                        ) : (
+                          <Gauge size={14} />
+                        )}
+                      </button>
+                    </div>
                   )}
                 </header>
 
@@ -273,11 +282,11 @@ export default function NodesPage({
                       key={node.id}
                       node={node}
                       regionCode={group.code}
-                      fastestNodeId={group.region?.fastestNodeId}
                       busy={busy}
                       scanning={scanning}
-                      connected={connected}
+                      verifying={scanning && snapshot.scan.current === node.name}
                       onSetRegionPin={onSetRegionPin}
+                      onVerifyNodes={onVerifyNodes}
                     />
                   ))}
                 </div>
@@ -293,22 +302,21 @@ export default function NodesPage({
 function NodeRow({
   node,
   regionCode,
-  fastestNodeId,
   busy,
   scanning,
-  connected,
+  verifying,
   onSetRegionPin,
+  onVerifyNodes,
 }: {
   node: NodeView;
   regionCode: string;
-  fastestNodeId?: string | null;
   busy: string | null;
   scanning: boolean;
-  connected: boolean;
+  verifying: boolean;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
+  onVerifyNodes: (nodeIds: string[]) => void;
 }) {
   const pinningRegion = busy === `pin:${regionCode}:${node.id || "auto"}`;
-  const isFastest = node.id === fastestNodeId;
 
   return (
     <div className={cx("node-row", node.regionPinned && "region-pinned")}>
@@ -333,10 +341,20 @@ function NodeRow({
         <span>{formatRelative(node.checkedAt)}</span>
       </div>
       <div className="node-mode">
+        <button
+          type="button"
+          className="node-icon-action"
+          disabled={scanning}
+          onClick={() => onVerifyNodes([node.id])}
+          title="核验此节点"
+          aria-label={`核验节点 ${node.name}`}
+        >
+          {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
+        </button>
         {regionCode !== "unscanned" && (
           <button
             type="button"
-            className={cx("node-pin-action", node.regionPinned && "active")}
+            className={cx("node-icon-action", node.regionPinned && "active")}
             disabled={pinningRegion || scanning}
             onClick={() => onSetRegionPin(regionCode, node.regionPinned ? null : node.id)}
             title={
@@ -350,11 +368,16 @@ function NodeRow({
                 : `将 ${node.name} 固定为 ${regionCode} 地区线路`
             }
           >
-            {pinningRegion ? <Spinner size={13} /> : <Pin size={13} />}
-            {node.regionPinned ? (connected ? "固定中" : "已固定") : "固定"}
+            {pinningRegion ? (
+              <Spinner size={13} />
+            ) : (
+              <Pin
+                size={13}
+                fill={node.regionPinned ? "currentColor" : "none"}
+              />
+            )}
           </button>
         )}
-        {isFastest && <span className="fastest-mark">最快</span>}
       </div>
     </div>
   );

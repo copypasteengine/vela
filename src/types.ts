@@ -1,4 +1,5 @@
 export type DefaultFallback = "direct" | "proxy";
+export type RoutingPolicy = "direct" | "proxy" | "global";
 export type ConnectionMode = "systemProxy" | "tun";
 export type ThemePreference = "system" | "dark" | "light";
 export type MatchType =

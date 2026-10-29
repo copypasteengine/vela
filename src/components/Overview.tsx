@@ -2,7 +2,6 @@ import {
   ArrowRight,
   Check,
   Copy,
-  Globe2,
   Monitor,
   Moon,
   Pin,
@@ -12,7 +11,7 @@ import {
 } from "lucide-react";
 import type {
   ConnectionMode,
-  DefaultFallback,
+  RoutingPolicy,
   Snapshot,
   ThemePreference,
 } from "../types";
@@ -26,6 +25,7 @@ import {
   selectedRegion,
 } from "../utils";
 import type { Page } from "./CommandBar";
+import RoutingPolicySwitch from "./RoutingPolicySwitch";
 import { Spinner } from "./ui";
 
 export default function Overview({
@@ -34,8 +34,7 @@ export default function Overview({
   onNavigate,
   onScan,
   onCancelScan,
-  onSetFallback,
-  onSetGlobalProxy,
+  onSetRoutingPolicy,
   onSetConnectionMode,
   onSetTheme,
   onSelectRegion,
@@ -47,8 +46,7 @@ export default function Overview({
   onNavigate: (page: Page) => void;
   onScan: () => void;
   onCancelScan: () => void;
-  onSetFallback: (fallback: DefaultFallback) => void;
-  onSetGlobalProxy: (enabled: boolean) => void;
+  onSetRoutingPolicy: (policy: RoutingPolicy) => void;
   onSetConnectionMode: (mode: ConnectionMode) => void;
   onSetTheme: (theme: ThemePreference) => Promise<boolean>;
   onSelectRegion: (code: string) => void;
@@ -61,6 +59,11 @@ export default function Overview({
   const connected = snapshot.connection.connected;
   const globalProxy = snapshot.globalProxy;
   const fallbackDirect = snapshot.fallback === "direct" && !globalProxy;
+  const routingPolicy: RoutingPolicy = globalProxy
+    ? "global"
+    : snapshot.fallback === "proxy"
+      ? "proxy"
+      : "direct";
   const directExit = snapshot.directExit;
   const currentCode = connected
     ? code || snapshot.connection.exitCountry || directExit?.countryCode || ""
@@ -200,11 +203,10 @@ export default function Overview({
         <div>
           <span className="tiny-index">01 / 出口</span>
           <h1>出口</h1>
-          <p>当前线路、分流策略与实时流量都在这一屏完成。</p>
         </div>
         <div className="page-actions">
           <button
-            className="button ghost theme-cycle"
+            className="icon-button"
             type="button"
             disabled={busy !== null}
             onClick={() => void onSetTheme(nextTheme)}
@@ -212,21 +214,27 @@ export default function Overview({
             aria-label={`外观：${themeLabel}，切换为${nextThemeLabel}`}
           >
             <ThemeIcon size={16} />
-            {themeLabel}
           </button>
           {scanning ? (
-            <button className="button ghost" type="button" onClick={onCancelScan}>
-              <X size={16} /> 停止测速
+            <button
+              className="icon-button"
+              type="button"
+              onClick={onCancelScan}
+              aria-label="停止测速"
+              title="停止测速"
+            >
+              <X size={16} />
             </button>
           ) : (
             <button
-              className="button ghost"
+              className="icon-button"
               type="button"
               onClick={onScan}
               disabled={snapshot.nodes.length === 0 || busy !== null || starting || disconnecting}
               title="重新核验所有节点的真实出口"
+              aria-label="核验全部节点"
             >
-              <RefreshCw size={16} /> 重新测速
+              <RefreshCw size={16} />
             </button>
           )}
         </div>
@@ -281,54 +289,13 @@ export default function Overview({
             </div>
           </div>
           <div className="connection-mode-control">
-            <span>未命中</span>
-            <div className="segmented compact-mode" aria-label="未命中规则时的出口">
-              <button
-                type="button"
-                className={cx(snapshot.fallback === "direct" && "active")}
-                onClick={() => onSetFallback("direct")}
-                disabled={
-                  globalProxy ||
-                  busy !== null ||
-                  starting ||
-                  disconnecting ||
-                  scanning
-                }
-                title="未命中任何规则时使用本地网络直连"
-              >
-                直连
-              </button>
-              <button
-                type="button"
-                className={cx(snapshot.fallback === "proxy" && "active")}
-                onClick={() => onSetFallback("proxy")}
-                disabled={
-                  globalProxy ||
-                  busy !== null ||
-                  starting ||
-                  disconnecting ||
-                  scanning
-                }
-                title="未命中任何规则时使用所选地区代理出口"
-              >
-                代理
-              </button>
-            </div>
+            <span>分流</span>
+            <RoutingPolicySwitch
+              value={routingPolicy}
+              onChange={onSetRoutingPolicy}
+              disabled={busy !== null || starting || disconnecting || scanning}
+            />
           </div>
-          <button
-            className={cx("global-proxy-button", globalProxy && "active")}
-            type="button"
-            disabled={busy !== null || starting || disconnecting || scanning}
-            onClick={() => onSetGlobalProxy(!globalProxy)}
-            title={
-              globalProxy
-                ? "关闭全局代理，恢复规则分流"
-                : "忽略全部分流规则，所有流量使用所选代理地区"
-            }
-          >
-            <Globe2 size={14} />
-            全局
-          </button>
         </div>
       </div>
 
@@ -427,7 +394,6 @@ export default function Overview({
         <div className="rail-heading">
           <div>
             <span>代理地区</span>
-            <strong>地区自动选快，也可在节点页锁定线路</strong>
           </div>
           <button className="rail-rules-link" type="button" onClick={() => onNavigate("rules")}>
             {globalProxy
@@ -466,17 +432,18 @@ export default function Overview({
                     <strong>{countryName(item.code)}</strong>
                     <small>
                       {pinnedRegion
-                        ? `固定 ${item.pinnedNodeName || "当前线路"}`
+                        ? (
+                            <span className="ticket-pinned-node">
+                              {item.pinnedNodeName || "当前线路"}
+                              <Pin size={10} fill="currentColor" />
+                            </span>
+                          )
                         : `${item.nodeCount} 节点 · ${latencyLabel(item.bestLatencyMs)}`}
                     </small>
                   </span>
                   <span className="ticket-state">
                     {selecting ? (
                       <Spinner size={14} />
-                    ) : item.selected && pinnedRegion ? (
-                      <>
-                        <Pin size={12} /> 固定
-                      </>
                     ) : item.selected ? (
                       <Check size={14} />
                     ) : (

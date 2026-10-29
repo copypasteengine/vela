@@ -10,6 +10,7 @@ import {
   ListFilter,
   LockKeyhole,
   Pencil,
+  Pin,
   Plus,
   Search,
   ShieldOff,
@@ -19,8 +20,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
-  DefaultFallback,
   MatchType,
+  RoutingPolicy,
   RouteRule,
   RuleInput,
   RuleListItem,
@@ -41,6 +42,7 @@ import {
   targetLabel,
 } from "../utils";
 import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
+import RoutingPolicySwitch from "./RoutingPolicySwitch";
 
 const matchTypes: MatchType[] = [
   "domainSuffix",
@@ -69,8 +71,7 @@ type EnabledFilter = "all" | "enabled" | "disabled";
 export default function RulesPage({
   snapshot,
   busy,
-  onSetFallback,
-  onSetGlobalProxy,
+  onSetRoutingPolicy,
   onSaveRule,
   onDeleteRule,
   onReorderRule,
@@ -78,8 +79,7 @@ export default function RulesPage({
 }: {
   snapshot: Snapshot;
   busy: string | null;
-  onSetFallback: (fallback: DefaultFallback) => void;
-  onSetGlobalProxy: (enabled: boolean) => void;
+  onSetRoutingPolicy: (policy: RoutingPolicy) => void;
   onSaveRule: (ruleId: string | null, input: RuleInput) => Promise<boolean>;
   onDeleteRule: (ruleId: string) => Promise<boolean>;
   onReorderRule: (ruleId: string, direction: number) => Promise<boolean>;
@@ -102,7 +102,11 @@ export default function RulesPage({
   const regionPinned = Boolean(region?.pinnedNodeId);
   const globalProxy = snapshot.globalProxy;
   const fallbackDirect = snapshot.fallback === "direct";
-  const activeRules = snapshot.enabledRuleCount;
+  const routingPolicy: RoutingPolicy = globalProxy
+    ? "global"
+    : snapshot.fallback === "proxy"
+      ? "proxy"
+      : "direct";
   const visibleRules = rulePage?.items || [];
   const strategyKey = [
     snapshot.fallback,
@@ -222,7 +226,6 @@ export default function RulesPage({
         <div>
           <span className="tiny-index">04 / 分流</span>
           <h1>规则</h1>
-          <p>规则按顺序命中。未命中流量可选择直连或走默认出口，默认出口也可被规则单独引用。</p>
         </div>
         <div className="page-actions">
           <button
@@ -246,7 +249,9 @@ export default function RulesPage({
           {region ? (
             <button className="default-exit" type="button" onClick={onNavigateNodes}>
               <span className="default-code">{region.code}</span>
-              <span className="default-flag">{regionPinned ? "PINNED" : "AUTO"}</span>
+              <span className="default-flag">
+                {regionPinned ? <Pin size={13} fill="currentColor" /> : "AUTO"}
+              </span>
               <span className="default-name">
                 <strong>{countryName(region.code)}</strong>
                 <small>
@@ -288,50 +293,12 @@ export default function RulesPage({
           </div>
 
           <div className="rule-policy">
-            <span className="tiny-index">分流策略</span>
-            <div className="rule-policy-row">
-              <div>
-                <span>未命中规则</span>
-                <small>没有规则匹配时采用的出口</small>
-              </div>
-              <div className="segmented compact-mode" aria-label="未命中规则时的出口">
-                <button
-                  type="button"
-                  className={cx(!globalProxy && fallbackDirect && "active")}
-                  onClick={() => onSetFallback("direct")}
-                  disabled={busy !== null || globalProxy}
-                >
-                  直连
-                </button>
-                <button
-                  type="button"
-                  className={cx(!globalProxy && !fallbackDirect && "active")}
-                  onClick={() => onSetFallback("proxy")}
-                  disabled={busy !== null || globalProxy}
-                >
-                  代理出口
-                </button>
-              </div>
-            </div>
-            <div className="rule-policy-row">
-              <div>
-                <span>全局代理</span>
-                <small>忽略全部规则，所有流量走默认出口</small>
-              </div>
-              <Switch
-                checked={globalProxy}
-                onChange={onSetGlobalProxy}
-                disabled={busy !== null}
-                label="全局代理"
-              />
-            </div>
-            <small className="rule-policy-note">
-              {globalProxy
-                ? "全局代理开启中，规则暂不生效"
-                : fallbackDirect
-                  ? `${activeRules} 条启用 · 未命中直接使用本地网络`
-                  : `${activeRules} 条启用 · 未命中使用默认出口`}
-            </small>
+            <span className="tiny-index">分流模式</span>
+            <RoutingPolicySwitch
+              value={routingPolicy}
+              onChange={onSetRoutingPolicy}
+              disabled={busy !== null}
+            />
           </div>
 
         </aside>

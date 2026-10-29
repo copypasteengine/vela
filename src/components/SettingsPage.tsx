@@ -169,17 +169,17 @@ export default function SettingsPage({
         <div>
           <span className="tiny-index">06 / 系统</span>
           <h1>设置</h1>
-          <p>运行状态、接管方式、DNS 与必要的诊断信息。</p>
         </div>
         <div className="page-actions">
           <button
-            className="button ghost"
+            className="icon-button"
             type="button"
             disabled={busy === "helper-check"}
             onClick={onCheckHelper}
+            title="检查助手状态"
+            aria-label="检查助手状态"
           >
             {busy === "helper-check" ? <Spinner /> : <RefreshCw size={16} />}
-            检查助手状态
           </button>
         </div>
       </header>

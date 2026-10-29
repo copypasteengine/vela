@@ -11,8 +11,8 @@ use crate::manual::parsed_from_manual;
 use crate::mihomo_api::{self, ControllerInfo};
 use crate::models::{
     ActionResult, ConnectionMode, ConnectionState, ConnectionsSnapshot, DefaultFallback,
-    LiveConnectionView, ManagedNode, ManualNodeInput, RegionPinInput, RouteRule, RuleInput,
-    RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState, SelectRegionInput,
+    LiveConnectionView, ManagedNode, ManualNodeInput, RegionPinInput, RouteRule, RoutingPolicy,
+    RuleInput, RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState, SelectRegionInput,
     StrategyExitSnapshot, StrategyExitView, SubscriptionInput, SubscriptionSource, TargetKind,
     ThemePreference,
 };
@@ -704,7 +704,7 @@ impl AppInner {
         }
         self.persist().await?;
         let _ = self.try_apply_connection_changes().await;
-        self.start_scan().await?;
+        self.start_scan(None).await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(if import_rules && imported_rule_count == 0 {
@@ -818,7 +818,7 @@ impl AppInner {
         }
         self.persist().await?;
         let _ = self.try_apply_connection_changes().await;
-        self.start_scan().await?;
+        self.start_scan(None).await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some("订阅已更新，正在重新检测节点".into()),
@@ -978,7 +978,7 @@ impl AppInner {
             data.normalize();
         }
         self.persist().await?;
-        self.start_scan().await?;
+        self.start_scan(None).await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some("节点已添加，正在检测真实出口".into()),
@@ -1006,7 +1006,7 @@ impl AppInner {
             bail!("没有添加任何节点");
         }
         self.persist().await?;
-        self.start_scan().await?;
+        self.start_scan(None).await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(format!("已添加 {added} 个节点，正在检测真实出口")),
@@ -1103,36 +1103,38 @@ impl AppInner {
         })
     }
 
-    pub async fn set_fallback(self: &Arc<Self>, fallback: DefaultFallback) -> Result<ActionResult> {
+    pub async fn set_routing_policy(
+        self: &Arc<Self>,
+        policy: RoutingPolicy,
+    ) -> Result<ActionResult> {
         {
             let mut data = self.data.write().await;
-            data.fallback = fallback;
+            match policy {
+                RoutingPolicy::Direct => {
+                    data.global_proxy = false;
+                    data.fallback = DefaultFallback::Direct;
+                }
+                RoutingPolicy::Proxy => {
+                    data.global_proxy = false;
+                    data.fallback = DefaultFallback::Proxy;
+                }
+                RoutingPolicy::Global => {
+                    data.global_proxy = true;
+                }
+            }
         }
         self.persist().await?;
         self.apply_connection_changes().await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(
-                match fallback {
-                    DefaultFallback::Direct => "未命中规则时使用本地直连",
-                    DefaultFallback::Proxy => "未命中规则时使用默认代理出口",
+                match policy {
+                    RoutingPolicy::Direct => "未命中规则时使用本地直连",
+                    RoutingPolicy::Proxy => "未命中规则时使用默认代理出口",
+                    RoutingPolicy::Global => "全局代理已开启，规则暂时停用",
                 }
                 .into(),
             ),
-        })
-    }
-
-    pub async fn set_global_proxy(self: &Arc<Self>, enabled: bool) -> Result<ActionResult> {
-        self.data.write().await.global_proxy = enabled;
-        self.persist().await?;
-        self.apply_connection_changes().await?;
-        Ok(ActionResult {
-            snapshot: self.snapshot().await,
-            message: Some(if enabled {
-                "全局代理已开启，规则暂时停用".into()
-            } else {
-                "已恢复规则分流".into()
-            }),
         })
     }
 
@@ -1406,7 +1408,7 @@ impl AppInner {
         })
     }
 
-    pub async fn start_scan(self: &Arc<Self>) -> Result<()> {
+    pub async fn start_scan(self: &Arc<Self>, node_ids: Option<Vec<String>>) -> Result<()> {
         if self.core_install_running.load(Ordering::SeqCst) {
             bail!("内核更新中，请完成后再检测节点");
         }
@@ -1421,7 +1423,26 @@ impl AppInner {
             scan.message = Some("找不到内置 Mihomo 内核".into());
             return Ok(());
         }
-        let total = self.data.read().await.nodes.len();
+        let target_ids = {
+            let data = self.data.read().await;
+            match node_ids {
+                Some(ids) => {
+                    let requested = ids.into_iter().collect::<HashSet<_>>();
+                    let existing = data
+                        .nodes
+                        .iter()
+                        .filter(|node| requested.contains(&node.id))
+                        .map(|node| node.id.clone())
+                        .collect::<Vec<_>>();
+                    if existing.is_empty() {
+                        bail!("没有找到要核验的节点");
+                    }
+                    existing
+                }
+                None => data.nodes.iter().map(|node| node.id.clone()).collect(),
+            }
+        };
+        let total = target_ids.len();
         if total == 0 {
             return Ok(());
         }
@@ -1451,13 +1472,13 @@ impl AppInner {
         self.scan_cancel.store(false, Ordering::SeqCst);
         let inner = Arc::clone(self);
         tokio::spawn(async move {
-            inner.run_scan().await;
+            inner.run_scan(target_ids).await;
         });
         Ok(())
     }
 
-    async fn run_scan(self: Arc<Self>) {
-        let result = self.run_scan_inner().await;
+    async fn run_scan(self: Arc<Self>, node_ids: Vec<String>) {
+        let result = self.run_scan_inner(&node_ids).await;
         let message = match result {
             Ok(message) => message,
             Err(error) if error.to_string() == "已取消" => "检测已取消".into(),
@@ -1499,7 +1520,7 @@ impl AppInner {
         }
     }
 
-    async fn run_scan_inner(self: &Arc<Self>) -> Result<String> {
+    async fn run_scan_inner(self: &Arc<Self>, node_ids: &[String]) -> Result<String> {
         let core_path = self
             .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
@@ -1514,9 +1535,11 @@ impl AppInner {
         let probe = ProbeCore::start(&core_path, &self.runtime_dir, &config, ports)
             .await
             .context("启动节点探测内核失败")?;
+        let requested = node_ids.iter().map(String::as_str).collect::<HashSet<_>>();
         let nodes: Vec<(String, String)> = state
             .nodes
             .iter()
+            .filter(|node| requested.contains(node.id.as_str()))
             .map(|node| (node.id.clone(), node.name.clone()))
             .collect();
         {

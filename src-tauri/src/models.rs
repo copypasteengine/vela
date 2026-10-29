@@ -222,6 +222,14 @@ pub enum DefaultFallback {
     Proxy,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutingPolicy {
+    Direct,
+    Proxy,
+    Global,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ConnectionMode {
