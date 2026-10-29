@@ -27,7 +27,6 @@ import {
   countryName,
   cx,
   formatRelative,
-  selectedNode,
   selectedRegion,
 } from "../utils";
 import { ConfirmDialog, Spinner, Switch } from "./ui";
@@ -75,7 +74,6 @@ export default function SettingsPage({
   const [confirmQuit, setConfirmQuit] = useState(false);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
   const [launchBusy, setLaunchBusy] = useState<"autostart" | "silent" | null>(null);
-  const node = selectedNode(snapshot);
   const region = selectedRegion(snapshot);
   const helperReady = snapshot.connection.helperInstalled;
   const connected = snapshot.connection.connected;
@@ -210,7 +208,7 @@ export default function SettingsPage({
           <div className="launch-option">
             <div>
               <span>登录时自动启动</span>
-              <small>登录系统后自动在后台运行 SwanRoute。</small>
+              <small>登录系统后自动在后台运行 PinRoute。</small>
             </div>
             <Switch
               checked={launchSettings?.autostartEnabled ?? false}
@@ -577,9 +575,9 @@ export default function SettingsPage({
               <span>默认代理出口</span>
               <strong>
                 {region
-                  ? `${countryMark(region.code)} ${countryName(region.code)} · 地区自动${snapshot.connection.exitIp ? ` · ${snapshot.connection.exitIp}` : ""}`
-                  : node
-                  ? `${countryMark(node.geo?.countryCode)} ${node.name}${node.geo ? ` · ${countryName(node.geo.countryCode)}` : ""}`
+                  ? `${countryMark(region.code)} ${countryName(region.code)} · ${
+                      region.pinnedNodeName ? `固定 ${region.pinnedNodeName}` : "地区自动"
+                    }${snapshot.connection.exitIp ? ` · ${snapshot.connection.exitIp}` : ""}`
                   : "未选择"}
               </strong>
             </div>
@@ -629,7 +627,7 @@ export default function SettingsPage({
       <div className="about-line">
         <span className="brand-mini">
           <span />
-          SwanRoute
+          PinRoute
         </span>
         <span>v{snapshot.version}</span>
         <span className="dot-separator" />
@@ -670,7 +668,7 @@ export default function SettingsPage({
 
       {confirmQuit && (
         <ConfirmDialog
-          title="退出 SwanRoute？"
+          title="退出 PinRoute？"
           description="应用会停止代理、恢复系统网络设置，并退出系统托盘。"
           confirmLabel="退出应用"
           danger

@@ -142,7 +142,7 @@ fn verify_enabled(port: u16) -> Result<()> {
     ] {
         let host = gsettings(&["get", schema, "host"])?;
         if host.trim().trim_matches('\'') != PROXY_HOST {
-            bail!("{schema} 没有指向 SwanRoute");
+            bail!("{schema} 没有指向 PinRoute");
         }
         let current_port = gsettings(&["get", schema, "port"])?;
         if current_port.trim().parse::<u16>().ok() != Some(port) {

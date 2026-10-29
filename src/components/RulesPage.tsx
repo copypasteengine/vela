@@ -19,8 +19,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  DefaultFallback,
   MatchType,
-  RouteMode,
   RouteRule,
   RuleInput,
   RuleListItem,
@@ -37,7 +37,6 @@ import {
   countryMark,
   formatRelative,
   matchTypeLabels,
-  selectedNode,
   selectedRegion,
   targetLabel,
 } from "../utils";
@@ -70,7 +69,8 @@ type EnabledFilter = "all" | "enabled" | "disabled";
 export default function RulesPage({
   snapshot,
   busy,
-  onSetMode,
+  onSetFallback,
+  onSetGlobalProxy,
   onSaveRule,
   onDeleteRule,
   onReorderRule,
@@ -78,7 +78,8 @@ export default function RulesPage({
 }: {
   snapshot: Snapshot;
   busy: string | null;
-  onSetMode: (mode: RouteMode) => void;
+  onSetFallback: (fallback: DefaultFallback) => void;
+  onSetGlobalProxy: (enabled: boolean) => void;
   onSaveRule: (ruleId: string | null, input: RuleInput) => Promise<boolean>;
   onDeleteRule: (ruleId: string) => Promise<boolean>;
   onReorderRule: (ruleId: string, direction: number) => Promise<boolean>;
@@ -97,15 +98,15 @@ export default function RulesPage({
   const [strategyExits, setStrategyExits] = useState<StrategyExitSnapshot | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
   const requestSequence = useRef(0);
-  const fixed = selectedNode(snapshot);
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
-  const ruleDirect = snapshot.mode === "ruleDirect";
+  const globalProxy = snapshot.globalProxy;
+  const fallbackDirect = snapshot.fallback === "direct";
   const activeRules = snapshot.enabledRuleCount;
   const visibleRules = rulePage?.items || [];
   const strategyKey = [
-    snapshot.mode,
-    snapshot.selectedNodeId,
+    snapshot.fallback,
+    snapshot.globalProxy,
     snapshot.selectedRegion,
     ...snapshot.regions.map((region) => `${region.code}:${region.pinnedNodeId || ""}`),
     ...visibleRules.map(
@@ -238,7 +239,7 @@ export default function RulesPage({
       <div className="rules-console">
         <aside className="default-route">
           <div className="default-heading">
-            <span className="tiny-index">{ruleDirect ? "代理出口" : "默认路径"}</span>
+            <span className="tiny-index">默认出口</span>
             <button type="button" onClick={onNavigateNodes}>更换 <ArrowRight size={14} /></button>
           </div>
 
@@ -255,21 +256,12 @@ export default function RulesPage({
                 </small>
               </span>
             </button>
-          ) : fixed ? (
-            <button className="default-exit" type="button" onClick={onNavigateNodes}>
-              <span className="default-code">{fixed.geo?.countryCode || "—"}</span>
-              <span className="default-flag">FIXED</span>
-              <span className="default-name">
-                <strong>{fixed.name}</strong>
-                <small>固定节点 · 不自动切换</small>
-              </span>
-            </button>
           ) : (
             <button className="default-exit empty" type="button" onClick={onNavigateNodes}>
               <Globe2 size={21} />
               <span className="default-name">
-                <strong>{ruleDirect ? "选择代理出口" : "选择默认出口"}</strong>
-                <small>地区自动或固定节点</small>
+                <strong>选择默认出口</strong>
+                <small>选择一个地区，可再锁定地区内线路</small>
               </span>
               <CornerDownRight size={15} />
             </button>
@@ -295,35 +287,51 @@ export default function RulesPage({
             </div>
           </div>
 
-          <div className="mode-choice">
-            <span className="tiny-index">路由模式</span>
-            <button
-              type="button"
-              className={cx(ruleDirect && "active")}
-              onClick={() => onSetMode("ruleDirect")}
-              disabled={busy !== null}
-            >
-              <span>规则直连</span>
-              <small>{activeRules} 条启用 · 未命中直连</small>
-            </button>
-            <button
-              type="button"
-              className={cx(snapshot.mode === "rules" && "active")}
-              onClick={() => onSetMode("rules")}
-              disabled={busy !== null}
-            >
-              <span>规则 + 默认</span>
-              <small>{activeRules} 条启用 · 未命中走默认</small>
-            </button>
-            <button
-              type="button"
-              className={cx(snapshot.mode === "global" && "active")}
-              onClick={() => onSetMode("global")}
-              disabled={busy !== null}
-            >
-              <span>全局代理</span>
-              <small>忽略全部规则</small>
-            </button>
+          <div className="rule-policy">
+            <span className="tiny-index">分流策略</span>
+            <div className="rule-policy-row">
+              <div>
+                <span>未命中规则</span>
+                <small>没有规则匹配时采用的出口</small>
+              </div>
+              <div className="segmented compact-mode" aria-label="未命中规则时的出口">
+                <button
+                  type="button"
+                  className={cx(!globalProxy && fallbackDirect && "active")}
+                  onClick={() => onSetFallback("direct")}
+                  disabled={busy !== null || globalProxy}
+                >
+                  直连
+                </button>
+                <button
+                  type="button"
+                  className={cx(!globalProxy && !fallbackDirect && "active")}
+                  onClick={() => onSetFallback("proxy")}
+                  disabled={busy !== null || globalProxy}
+                >
+                  代理出口
+                </button>
+              </div>
+            </div>
+            <div className="rule-policy-row">
+              <div>
+                <span>全局代理</span>
+                <small>忽略全部规则，所有流量走默认出口</small>
+              </div>
+              <Switch
+                checked={globalProxy}
+                onChange={onSetGlobalProxy}
+                disabled={busy !== null}
+                label="全局代理"
+              />
+            </div>
+            <small className="rule-policy-note">
+              {globalProxy
+                ? "全局代理开启中，规则暂不生效"
+                : fallbackDirect
+                  ? `${activeRules} 条启用 · 未命中直接使用本地网络`
+                  : `${activeRules} 条启用 · 未命中使用默认出口`}
+            </small>
           </div>
 
         </aside>
@@ -444,7 +452,7 @@ export default function RulesPage({
             </div>
           )}
 
-          {snapshot.mode === "global" && snapshot.ruleCount > 0 && (
+          {globalProxy && snapshot.ruleCount > 0 && (
             <div className="inline-notice">
               <TriangleAlert size={15} />
               当前为全局代理模式，以下规则不会参与分流。
@@ -486,7 +494,7 @@ export default function RulesPage({
             <div
               className={cx(
                 "rule-list scrollable",
-                snapshot.mode === "global" && "muted",
+                globalProxy && "muted",
               )}
             >
               {rulePage.items.map((rule) => (
@@ -494,7 +502,7 @@ export default function RulesPage({
                   key={rule.id}
                   rule={rule}
                   snapshot={snapshot}
-                  disabled={snapshot.mode === "global"}
+                  disabled={globalProxy}
                   busy={busy}
                   runtime={runtimeByRule.get(rule.id)}
                   connected={snapshot.connection.connected}
@@ -543,7 +551,7 @@ export default function RulesPage({
         <ConfirmDialog
           title="删除这条规则？"
           description={
-            ruleDirect
+            fallbackDirect
               ? `删除后，匹配 ${deleting.value} 的流量将回落为直连。`
               : `删除后，匹配 ${deleting.value} 的流量将回落到默认出口。`
           }
@@ -712,7 +720,7 @@ function RuleModal({
   const [value, setValue] = useState(existing?.value ?? "");
   const [targetKind, setTargetKind] = useState<TargetKind>(
     existing?.target.kind ??
-      (snapshot.selectedRegion || snapshot.selectedNodeId
+      (snapshot.selectedRegion
         ? "default"
         : regions.length
           ? "region"
@@ -769,7 +777,7 @@ function RuleModal({
   return (
     <Modal
       title={existing ? "编辑分流规则" : "添加分流规则"}
-      description="规则从上到下匹配；地区目标默认自动选快，地区内固定节点后也会跟随锁定。"
+      description="规则从上到下匹配；地区默认自动选快，节点页锁定线路后规则也会跟随。"
       onClose={onClose}
       footer={
         <>
@@ -825,13 +833,15 @@ function RuleModal({
             >
               按地区
             </button>
-            <button
-              type="button"
-              className={cx(targetKind === "node" && "active")}
-              onClick={() => setTargetKind("node")}
-            >
-              固定节点
-            </button>
+            {existing?.target.kind === "node" && (
+              <button
+                type="button"
+                className={cx(targetKind === "node" && "active")}
+                onClick={() => setTargetKind("node")}
+              >
+                指定节点
+              </button>
+            )}
             <button
               type="button"
               className={cx(targetKind === "direct" && "active")}
@@ -849,7 +859,7 @@ function RuleModal({
           </div>
           {targetKind === "default" && (
             <small>
-              跟随首屏选择的代理出口；之后更换地区或固定节点，这条规则会自动跟随。
+              跟随首屏选择的默认地区；地区锁定线路后也会同步使用固定线路。
             </small>
           )}
         </div>
@@ -902,7 +912,7 @@ function RuleModal({
                 }))}
               />
             )}
-            <small>固定节点不会自动测速切换；适合明确需要某台服务器的场景。</small>
+            <small>旧版指定节点规则继续保留；新建规则请使用地区，并在节点页锁定线路。</small>
           </div>
         )}
 
@@ -958,7 +968,7 @@ function ruleRuntimeCaption(
   if (runtime.error) return runtime.error;
   if (!runtime.activeNode) return "内核尚未选出节点";
   if (rule.target.kind === "node") {
-    return `固定节点 · 最近核验 ${runtime.lastVerifiedIp || "IP 待核验"}`;
+    return `指定节点 · 最近核验 ${runtime.lastVerifiedIp || "IP 待核验"}`;
   }
   return `${runtime.activeNode} · ${runtime.lastVerifiedIp || "最近核验 IP 待更新"}`;
 }

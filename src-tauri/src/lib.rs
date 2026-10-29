@@ -86,8 +86,8 @@ pub fn run() {
             commands::add_manual_node,
             commands::add_manual_links,
             commands::delete_manual_node,
-            commands::select_node,
-            commands::set_route_mode,
+            commands::set_fallback,
+            commands::set_global_proxy,
             commands::select_region,
             commands::set_region_pin,
             commands::save_rule,
@@ -115,7 +115,7 @@ pub fn run() {
             commands::helper_logs,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building SwanRoute")
+        .expect("error while building PinRoute")
         .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => crate::tray::show_main_window(app_handle),

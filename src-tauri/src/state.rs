@@ -232,6 +232,9 @@ impl AppInner {
                     .geo
                     .as_ref()
                     .map(|geo| geo.country_code.to_ascii_uppercase());
+                let region_pinned = country_code.as_ref().is_some_and(|code| {
+                    data.region_pins.get(code).is_some_and(|id| id == &node.id)
+                });
                 NodeView {
                     id: node.id.clone(),
                     name: node.name.clone(),
@@ -249,10 +252,9 @@ impl AppInner {
                     latency_ms: node.latency_ms,
                     checked_at: node.checked_at,
                     probe_error: node.probe_error.clone(),
-                    selected: data.selected_node_id.as_deref() == Some(node.id.as_str()),
-                    region_pinned: country_code.is_some_and(|code| {
-                        data.region_pins.get(&code).is_some_and(|id| id == &node.id)
-                    }),
+                    selected: region_pinned
+                        && country_code.as_deref() == data.selected_region.as_deref(),
+                    region_pinned,
                 }
             })
             .collect::<Vec<_>>();
@@ -345,9 +347,9 @@ impl AppInner {
             enabled_rule_count,
             local_rule_count: rule_count.saturating_sub(subscription_rule_count),
             subscription_rule_count,
-            selected_node_id: data.selected_node_id.clone(),
             selected_region: data.selected_region.clone(),
-            mode: data.mode,
+            fallback: data.fallback,
+            global_proxy: data.global_proxy,
             connection_mode: data.connection_mode,
             allow_lan: data.allow_lan,
             lan_endpoint,

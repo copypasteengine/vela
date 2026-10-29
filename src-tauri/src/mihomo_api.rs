@@ -159,7 +159,7 @@ pub fn client() -> Result<reqwest::Client> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(4))
-        .user_agent("SwanRoute/0.1")
+        .user_agent("PinRoute/0.1")
         .build()?;
     let _ = CONTROLLER_CLIENT.set(client.clone());
     Ok(CONTROLLER_CLIENT.get().cloned().unwrap_or(client))
@@ -228,7 +228,7 @@ pub async fn stream_traffic(
     let client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
-        .user_agent("SwanRoute/0.1")
+        .user_agent("PinRoute/0.1")
         .build()?;
     let response = client
         .get(format!("http://127.0.0.1:{}/traffic", controller.port))

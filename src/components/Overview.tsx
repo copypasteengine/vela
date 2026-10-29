@@ -2,6 +2,7 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Globe2,
   Monitor,
   Moon,
   Pin,
@@ -11,7 +12,7 @@ import {
 } from "lucide-react";
 import type {
   ConnectionMode,
-  RouteMode,
+  DefaultFallback,
   Snapshot,
   ThemePreference,
 } from "../types";
@@ -22,7 +23,6 @@ import {
   formatRate,
   formatRelative,
   latencyLabel,
-  selectedNode,
   selectedRegion,
 } from "../utils";
 import type { Page } from "./CommandBar";
@@ -34,7 +34,8 @@ export default function Overview({
   onNavigate,
   onScan,
   onCancelScan,
-  onSetMode,
+  onSetFallback,
+  onSetGlobalProxy,
   onSetConnectionMode,
   onSetTheme,
   onSelectRegion,
@@ -46,19 +47,20 @@ export default function Overview({
   onNavigate: (page: Page) => void;
   onScan: () => void;
   onCancelScan: () => void;
-  onSetMode: (mode: RouteMode) => void;
+  onSetFallback: (fallback: DefaultFallback) => void;
+  onSetGlobalProxy: (enabled: boolean) => void;
   onSetConnectionMode: (mode: ConnectionMode) => void;
   onSetTheme: (theme: ThemePreference) => Promise<boolean>;
   onSelectRegion: (code: string) => void;
   onRefreshDirectExit: () => void;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
-  const fixed = selectedNode(snapshot);
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
-  const code = region?.code || fixed?.geo?.countryCode || "";
+  const code = region?.code || "";
   const connected = snapshot.connection.connected;
-  const ruleDirect = snapshot.mode === "ruleDirect";
+  const globalProxy = snapshot.globalProxy;
+  const fallbackDirect = snapshot.fallback === "direct" && !globalProxy;
   const directExit = snapshot.directExit;
   const currentCode = connected
     ? code || snapshot.connection.exitCountry || directExit?.countryCode || ""
@@ -74,7 +76,7 @@ export default function Overview({
   const pinnedNode = region?.pinnedNodeId
     ? snapshot.nodes.find((node) => node.id === region.pinnedNodeId)
     : undefined;
-  const routeNode = region ? pinnedNode || fastestNode : fixed;
+  const routeNode = pinnedNode || fastestNode;
   const starting = snapshot.connection.starting || busy === "connect";
   const disconnecting = connected && busy === "disconnect";
   const proxyExitIp =
@@ -102,11 +104,13 @@ export default function Overview({
     : disconnecting
       ? "正在断开并恢复系统设置"
       : connected
-        ? ruleDirect
-          ? "仅规则流量经过代理"
-          : snapshot.connectionMode === "tun"
-            ? "TUN 正在接管流量"
-            : "系统代理已接管"
+        ? globalProxy
+          ? "全局流量经过代理"
+          : fallbackDirect
+            ? "仅规则流量经过代理"
+            : snapshot.connectionMode === "tun"
+              ? "TUN 正在接管流量"
+              : "系统代理已接管"
         : scanning
           ? `正在测速 ${snapshot.scan.done}/${snapshot.scan.total}`
           : "当前为直连状态";
@@ -115,58 +119,60 @@ export default function Overview({
     : disconnecting
       ? "正在停止内核、关闭代理并清理路由"
       : connected
-        ? ruleDirect
-          ? "未命中规则直接使用本地网络"
-          : snapshot.connectionMode === "tun"
-            ? "所有流量经过虚拟网卡"
-            : "遵循系统代理的应用经过当前出口"
+        ? globalProxy
+          ? "全部分流规则已暂停"
+          : fallbackDirect
+            ? "未命中规则直接使用本地网络"
+            : snapshot.connectionMode === "tun"
+              ? "所有流量经过虚拟网卡"
+              : "遵循系统代理的应用经过当前出口"
         : "连接后按所选方式接管";
   const exitModeLabel = starting
     ? "正在连接"
     : disconnecting
       ? "正在断开"
       : connected
-        ? ruleDirect
-          ? "规则代理出口"
-          : region
+        ? globalProxy
+          ? "全局代理出口"
+          : fallbackDirect
+            ? "规则代理出口"
+            : region
             ? regionPinned
               ? "地区固定出口"
               : "地区自动出口"
-            : fixed
-              ? "固定节点出口"
-              : "出口未指定"
+            : "代理出口未选择"
         : "当前直连";
   const exitState = starting
     ? "CONNECTING"
     : disconnecting
       ? "DISCONNECTING"
       : connected
-        ? ruleDirect
-          ? "RULES"
-          : regionPinned
-            ? "LOCKED"
-            : "LIVE"
+        ? globalProxy
+          ? "GLOBAL"
+          : fallbackDirect
+            ? "RULES"
+            : regionPinned
+              ? "LOCKED"
+              : "LIVE"
         : "DIRECT";
   const exitDescription = starting
     ? "正在建立连接并核验真实出口"
     : disconnecting
       ? "正在停止接管，完成后恢复直连"
       : connected
-        ? ruleDirect
-          ? region
+        ? globalProxy
+          ? "全部流量使用此地区出口；规则暂时停用"
+          : fallbackDirect
+            ? region
             ? regionPinned
               ? "仅命中规则的流量走这条固定线路；未命中流量直连"
               : "仅命中规则的流量按地区自动出口；未命中流量直连"
-            : fixed
-              ? "仅命中规则的流量走固定节点；未命中流量直连"
               : "规则流量按各自目标；未命中流量直连"
-          : region
-            ? regionPinned
-              ? "锁定这条地区线路，不随测速结果切换"
-              : "同地区自动测速，节点故障自动切换"
-            : fixed
-              ? "锁定线路，不随测速结果改变"
-              : "从下方选择地区或到节点页固定线路"
+            : region
+              ? regionPinned
+                ? "未命中规则使用此固定线路，不随测速切换"
+                : "未命中规则使用同地区自动测速，节点故障自动切换"
+              : "请选择一个代理地区"
         : directExit
           ? [directExit.city, directExit.region, currentName]
               .filter(Boolean)
@@ -190,6 +196,42 @@ export default function Overview({
 
   return (
     <div className="page overview-page">
+      <header className="page-heading overview-heading">
+        <div>
+          <span className="tiny-index">01 / 出口</span>
+          <h1>出口</h1>
+          <p>当前线路、分流策略与实时流量都在这一屏完成。</p>
+        </div>
+        <div className="page-actions">
+          <button
+            className="button ghost theme-cycle"
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void onSetTheme(nextTheme)}
+            title={`外观：${themeLabel}，点击切换为${nextThemeLabel}`}
+            aria-label={`外观：${themeLabel}，切换为${nextThemeLabel}`}
+          >
+            <ThemeIcon size={16} />
+            {themeLabel}
+          </button>
+          {scanning ? (
+            <button className="button ghost" type="button" onClick={onCancelScan}>
+              <X size={16} /> 停止测速
+            </button>
+          ) : (
+            <button
+              className="button ghost"
+              type="button"
+              onClick={onScan}
+              disabled={snapshot.nodes.length === 0 || busy !== null || starting || disconnecting}
+              title="重新核验所有节点的真实出口"
+            >
+              <RefreshCw size={16} /> 重新测速
+            </button>
+          )}
+        </div>
+      </header>
+
       <div className="overview-toolbar">
         <div className="live-status">
           <span
@@ -239,65 +281,54 @@ export default function Overview({
             </div>
           </div>
           <div className="connection-mode-control">
-            <span>分流</span>
-            <div className="segmented compact-mode" aria-label="路由模式">
+            <span>未命中</span>
+            <div className="segmented compact-mode" aria-label="未命中规则时的出口">
               <button
                 type="button"
-                className={cx(snapshot.mode === "ruleDirect" && "active")}
-                onClick={() => onSetMode("ruleDirect")}
-                disabled={busy !== null || starting || disconnecting || scanning}
-                title="只有命中规则的流量走代理，其余直接使用本地网络"
+                className={cx(snapshot.fallback === "direct" && "active")}
+                onClick={() => onSetFallback("direct")}
+                disabled={
+                  globalProxy ||
+                  busy !== null ||
+                  starting ||
+                  disconnecting ||
+                  scanning
+                }
+                title="未命中任何规则时使用本地网络直连"
               >
-                规则直连
+                直连
               </button>
               <button
                 type="button"
-                className={cx(snapshot.mode === "rules" && "active")}
-                onClick={() => onSetMode("rules")}
-                disabled={busy !== null || starting || disconnecting || scanning}
-                title="未命中规则的流量使用首屏代理出口"
+                className={cx(snapshot.fallback === "proxy" && "active")}
+                onClick={() => onSetFallback("proxy")}
+                disabled={
+                  globalProxy ||
+                  busy !== null ||
+                  starting ||
+                  disconnecting ||
+                  scanning
+                }
+                title="未命中任何规则时使用所选地区代理出口"
               >
-                规则+默认
-              </button>
-              <button
-                type="button"
-                className={cx(snapshot.mode === "global" && "active")}
-                onClick={() => onSetMode("global")}
-                disabled={busy !== null || starting || disconnecting || scanning}
-              >
-                全局
+                代理
               </button>
             </div>
           </div>
-          <div className="toolbar-utility">
-            <button
-              className="icon-button small toolbar-icon"
-              type="button"
-              disabled={busy !== null}
-              onClick={() => void onSetTheme(nextTheme)}
-              title={`外观：${themeLabel}，点击切换为${nextThemeLabel}`}
-              aria-label={`外观：${themeLabel}，切换为${nextThemeLabel}`}
-            >
-              <ThemeIcon size={15} />
-            </button>
-            {scanning ? (
-              <button className="quiet-button" type="button" onClick={onCancelScan}>
-                <X size={15} /> 停止
-              </button>
-            ) : (
-              <button
-                className="quiet-button"
-                type="button"
-                onClick={onScan}
-                disabled={
-                  snapshot.nodes.length === 0 || busy !== null || starting || disconnecting
-                }
-                title="重新核验所有节点的真实出口"
-              >
-                <RefreshCw size={15} /> 测速
-              </button>
-            )}
-          </div>
+          <button
+            className={cx("global-proxy-button", globalProxy && "active")}
+            type="button"
+            disabled={busy !== null || starting || disconnecting || scanning}
+            onClick={() => onSetGlobalProxy(!globalProxy)}
+            title={
+              globalProxy
+                ? "关闭全局代理，恢复规则分流"
+                : "忽略全部分流规则，所有流量使用所选代理地区"
+            }
+          >
+            <Globe2 size={14} />
+            全局
+          </button>
         </div>
       </div>
 
@@ -322,7 +353,7 @@ export default function Overview({
             <div className="readout">
               <span>
                 {connected
-                  ? ruleDirect
+                  ? fallbackDirect
                     ? "规则代理 IP"
                     : "真实出口 IP"
                   : "直连出口 IP"}
@@ -347,7 +378,7 @@ export default function Overview({
               </strong>
               <small>
                 {connected
-                  ? ruleDirect
+                  ? fallbackDirect
                     ? routeNode?.checkedAt
                       ? `${formatRelative(routeNode.checkedAt)}核验`
                       : "节点最近核验"
@@ -369,7 +400,7 @@ export default function Overview({
                 <small>内核实时统计</small>
               </div>
             )}
-            {connected && ruleDirect && (
+            {connected && fallbackDirect && (
               <div className="readout">
                 <span>未命中流量</span>
                 <strong className="mono">{directExit?.ip || "—"}</strong>
@@ -395,15 +426,13 @@ export default function Overview({
       <section className="region-rail">
         <div className="rail-heading">
           <div>
-            <span>{ruleDirect ? "代理出口" : "出口地区"}</span>
-            <strong>
-              {ruleDirect ? "用于默认出口规则与全局代理" : "选地区，不选单点"}
-            </strong>
+            <span>代理地区</span>
+            <strong>地区自动选快，也可在节点页锁定线路</strong>
           </div>
           <button className="rail-rules-link" type="button" onClick={() => onNavigate("rules")}>
-            {snapshot.mode === "global"
-              ? "全局出口模式"
-              : ruleDirect
+            {globalProxy
+              ? "全局代理 · 规则暂停"
+              : fallbackDirect
                 ? activeRules
                   ? `${activeRules} 条规则走代理`
                   : "当前全部直连"
@@ -423,12 +452,11 @@ export default function Overview({
             )
             .map((item) => {
               const selecting = busy === `region:${item.code}`;
-              const fixedRegion = !region && fixed?.geo?.countryCode === item.code;
               const pinnedRegion = Boolean(item.pinnedNodeId);
               return (
                 <button
                   type="button"
-                  className={cx("region-ticket", item.selected && "active", fixedRegion && "fixed-related")}
+                  className={cx("region-ticket", item.selected && "active")}
                   key={item.code}
                   onClick={() => onSelectRegion(item.code)}
                   disabled={selecting}
@@ -451,10 +479,6 @@ export default function Overview({
                       </>
                     ) : item.selected ? (
                       <Check size={14} />
-                    ) : fixedRegion ? (
-                      <>
-                        <Pin size={12} /> 固定
-                      </>
                     ) : (
                       "自动"
                     )}
@@ -487,7 +511,7 @@ function FirstFlight({ onNavigate }: { onNavigate: (page: Page) => void }) {
         <span className="tiny-index">第一次启动</span>
         <h1>先接入一条线路，<br />再让它自己挑最快。</h1>
         <p>
-          导入订阅或添加节点后，SwanRoute 会验证每个节点的真实出口。
+          导入订阅或添加节点后，PinRoute 会验证每个节点的真实出口。
           你只需要选择国家，最快节点与故障转移交给内核处理。
         </p>
         <div className="first-actions">

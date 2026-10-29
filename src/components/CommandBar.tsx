@@ -9,7 +9,7 @@ import {
   Waypoints,
 } from "lucide-react";
 import type { Snapshot } from "../types";
-import { countryMark, countryName, cx, selectedNode, selectedRegion } from "../utils";
+import { countryMark, countryName, cx, selectedRegion } from "../utils";
 
 export type Page =
   | "overview"
@@ -43,12 +43,12 @@ export default function CommandBar({
   onConnect: () => void;
   onDisconnect: () => void;
 }) {
-  const fixed = selectedNode(snapshot);
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
-  const code = region?.code || fixed?.geo?.countryCode;
+  const code = region?.code;
   const connected = snapshot.connection.connected;
-  const ruleDirect = snapshot.mode === "ruleDirect";
+  const globalProxy = snapshot.globalProxy;
+  const fallbackDirect = snapshot.fallback === "direct" && !globalProxy;
   const starting = snapshot.connection.starting;
   const scanning = snapshot.scan.running;
   const modeLabel = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
@@ -57,43 +57,45 @@ export default function CommandBar({
   const controlBusy = connecting || disconnecting;
   const routeTitle = region
     ? `${countryName(region.code)} · ${regionPinned ? "固定" : "自动"}`
-    : fixed
-      ? `${countryName(fixed.geo?.countryCode)} · 固定`
-      : "尚未指定出口";
+    : "尚未选择地区";
   const routeDetail = disconnecting
     ? "正在停止内核并恢复系统设置"
     : connecting
       ? `正在启动${modeLabel}`
-      : ruleDirect
+      : globalProxy
         ? connected
-          ? "未命中规则直连 · 规则出口见连接页"
+          ? "全局流量经过所选代理地区"
+          : "开启后将忽略全部分流规则"
+        : fallbackDirect
+        ? connected
+          ? "未命中规则直连 · 规则按目标转发"
           : region
             ? regionPinned
               ? `${region.pinnedNodeName || "当前线路"} · 不自动切换`
-              : `${region.nodeCount} 个节点 · 供默认出口规则使用`
-            : fixed?.name || "在地区或节点页选择"
+              : `${region.nodeCount} 个节点 · 供规则目标使用`
+            : "在地区列表选择代理出口"
         : region
           ? connected && snapshot.connection.exitIp
             ? `当前出口：${snapshot.connection.exitIp}`
             : regionPinned
               ? `${region.pinnedNodeName || "当前线路"} · 固定线路`
               : `${region.nodeCount} 个节点自动比速`
-          : fixed?.name || "在地区或节点页选择";
+          : "在地区列表选择代理出口";
   const routeState = disconnecting
     ? "断开中"
     : connecting
       ? "连接中"
       : connected
-        ? ruleDirect
-          ? "规则"
-          : region
+        ? globalProxy
+          ? "全局"
+          : fallbackDirect
+            ? "规则"
+            : region
             ? regionPinned
               ? "固定"
               : "自动"
-            : fixed
-              ? "固定"
-              : "待设置"
-        : region || fixed
+            : "待设置"
+        : region
           ? "直连"
           : "待设置";
 
@@ -127,7 +129,7 @@ export default function CommandBar({
         type="button"
         className="command-route"
         onClick={() => onNavigate("nodes")}
-        title="切换出口地区或固定节点"
+        title="切换默认代理地区"
       >
         <span className={cx("route-flag", code && "known")}>
           {countryMark(code)}
@@ -141,15 +143,15 @@ export default function CommandBar({
             "route-mode",
             controlBusy
               ? "connecting"
-              : !connected && (region || fixed)
+              : !connected && region
                 ? "direct"
-                : region
+                : globalProxy
+                  ? "fixed"
+                  : region
                   ? regionPinned
                     ? "fixed"
                     : "auto"
-                  : fixed
-                    ? "fixed"
-                    : "empty",
+                  : "empty",
           )}
         >
           {routeState}

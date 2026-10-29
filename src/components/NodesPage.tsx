@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import {
   Check,
   Gauge,
-  MapPin,
   Pin,
   RefreshCw,
   Search,
@@ -25,7 +24,6 @@ import { Spinner } from "./ui";
 export default function NodesPage({
   snapshot,
   busy,
-  onSelect,
   onSelectRegion,
   onSetRegionPin,
   onScan,
@@ -34,7 +32,6 @@ export default function NodesPage({
 }: {
   snapshot: Snapshot;
   busy: string | null;
-  onSelect: (nodeId: string) => void;
   onSelectRegion: (code: string) => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onScan: () => void;
@@ -94,13 +91,12 @@ export default function NodesPage({
       .map(([code, nodes]) => ({
         code,
         region: regions.find((region) => region.code === code),
-        nodes: nodes.sort((left, right) => {
-          if (left.selected !== right.selected) return left.selected ? -1 : 1;
-          return (
+        nodes: nodes.sort(
+          (left, right) =>
             (left.latencyMs ?? Number.MAX_SAFE_INTEGER) -
-            (right.latencyMs ?? Number.MAX_SAFE_INTEGER)
-          );
-        }),
+              (right.latencyMs ?? Number.MAX_SAFE_INTEGER) ||
+            left.name.localeCompare(right.name, "zh-CN"),
+        ),
       }));
   }, [filtered, regions]);
 
@@ -254,7 +250,7 @@ export default function NodesPage({
                       {selectingRegion || togglingRegionPin ? (
                         <Spinner size={14} />
                       ) : selected && pinned ? (
-                        <MapPin size={14} />
+                        <Pin size={14} />
                       ) : selected ? (
                         <Check size={15} />
                       ) : (
@@ -281,7 +277,6 @@ export default function NodesPage({
                       busy={busy}
                       scanning={scanning}
                       connected={connected}
-                      onSelect={onSelect}
                       onSetRegionPin={onSetRegionPin}
                     />
                   ))}
@@ -302,7 +297,6 @@ function NodeRow({
   busy,
   scanning,
   connected,
-  onSelect,
   onSetRegionPin,
 }: {
   node: NodeView;
@@ -311,16 +305,13 @@ function NodeRow({
   busy: string | null;
   scanning: boolean;
   connected: boolean;
-  onSelect: (nodeId: string) => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
 }) {
-  const selecting = busy === `select:${node.id}`;
   const pinningRegion = busy === `pin:${regionCode}:${node.id || "auto"}`;
-  const canSelect = Boolean(node.geo);
   const isFastest = node.id === fastestNodeId;
 
   return (
-    <div className={cx("node-row", node.selected && "fixed")}>
+    <div className={cx("node-row", node.regionPinned && "region-pinned")}>
       <span className="node-line" />
       <div className="node-identity">
         <strong>{node.name}</strong>
@@ -342,38 +333,16 @@ function NodeRow({
         <span>{formatRelative(node.checkedAt)}</span>
       </div>
       <div className="node-mode">
-        {node.selected ? (
-          <span className="fixed-tag"><Pin size={12} /> {connected ? "固定中" : "已固定"}</span>
-        ) : (
-          <button
-            type="button"
-            className="fix-node"
-            disabled={!canSelect || selecting || scanning}
-            onClick={() => onSelect(node.id)}
-            title={
-              scanning
-                ? "测速结束后可固定节点"
-                : !canSelect
-                  ? "检测出真实归属地后才能固定"
-                  : "把默认出口固定到这个节点"
-            }
-          >
-            {selecting ? <Spinner size={14} /> : <Pin size={14} />}
-            固定节点
-          </button>
-        )}
         {regionCode !== "unscanned" && (
           <button
             type="button"
-            className={cx("region-pin-button", node.regionPinned && "active")}
+            className={cx("node-pin-action", node.regionPinned && "active")}
             disabled={pinningRegion || scanning}
-            onClick={() =>
-              onSetRegionPin(regionCode, node.regionPinned ? null : node.id)
-            }
+            onClick={() => onSetRegionPin(regionCode, node.regionPinned ? null : node.id)}
             title={
               node.regionPinned
-                ? "取消这个地区的固定线路，恢复自动选择"
-                : `把 ${regionCode} 地区固定到这条线路；规则指向该地区时也不再切换`
+                ? `${regionCode} 地区已固定到这条线路，点击恢复自动`
+                : `将 ${regionCode} 地区的自动选择锁定到这条线路`
             }
             aria-label={
               node.regionPinned
@@ -381,10 +350,11 @@ function NodeRow({
                 : `将 ${node.name} 固定为 ${regionCode} 地区线路`
             }
           >
-            {pinningRegion ? <Spinner size={13} /> : <MapPin size={13} />}
+            {pinningRegion ? <Spinner size={13} /> : <Pin size={13} />}
+            {node.regionPinned ? (connected ? "固定中" : "已固定") : "固定"}
           </button>
         )}
-        {isFastest && !node.selected && <span className="fastest-mark">最快</span>}
+        {isFastest && <span className="fastest-mark">最快</span>}
       </div>
     </div>
   );

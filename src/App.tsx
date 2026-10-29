@@ -11,8 +11,8 @@ import { api } from "./api";
 import type {
   ActionResult,
   ConnectionMode,
+  DefaultFallback,
   ManualNodeInput,
-  RouteMode,
   RuleInput,
   Snapshot,
   SubscriptionInput,
@@ -205,25 +205,23 @@ export default function App() {
     }
   }, [refresh, showToast]);
 
-  const setMode = useCallback(
-    async (mode: RouteMode) => {
-      if (!snapshot || snapshot.mode === mode) return;
+  const setFallback = useCallback(
+    async (fallback: DefaultFallback) => {
+      if (!snapshot || snapshot.fallback === fallback) return;
       if (snapshot.connection.connected) {
-        showToast("正在应用路由模式…", "neutral");
+        showToast("正在应用分流设置…", "neutral");
       }
-      const ok = await runAction("mode", () => api.setRouteMode(mode), { silent: true });
-      if (ok) {
-        showToast(
-          mode === "global"
-            ? "已切换为全局代理"
-            : mode === "ruleDirect"
-              ? "已切换为规则直连，未命中规则将直接使用本地网络"
-              : "已切换为规则 + 默认，未命中规则将使用默认出口",
-          "success",
-        );
-      }
+      await runAction("fallback", () => api.setFallback(fallback));
     },
     [runAction, showToast, snapshot],
+  );
+
+  const setGlobalProxy = useCallback(
+    async (enabled: boolean) => {
+      if (!snapshot || snapshot.globalProxy === enabled) return;
+      await runAction("global-proxy", () => api.setGlobalProxy(enabled));
+    },
+    [runAction, snapshot],
   );
 
   const setConnectionMode = useCallback(
@@ -287,13 +285,6 @@ export default function App() {
       setBusy(null);
     }
   }, [showToast]);
-
-  const selectNode = useCallback(
-    async (nodeId: string) => {
-      await runAction(`select:${nodeId}`, () => api.selectNode(nodeId));
-    },
-    [runAction],
-  );
 
   const selectRegion = useCallback(
     async (code: string) => {
@@ -408,7 +399,7 @@ export default function App() {
       <div className="splash">
         <div className="splash-orbit" aria-hidden="true"><span /></div>
         <span className="splash-code">SR / 01</span>
-        <h1>SwanRoute</h1>
+        <h1>PinRoute</h1>
         <p>正在读取本地路由配置</p>
         <span className="splash-loader" />
         {startupError && <div className="splash-error">{startupError}</div>}
@@ -424,7 +415,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-topbar" onMouseDown={beginWindowDrag}>
-        <div className="app-title">SwanRoute</div>
+        <div className="app-title">PinRoute</div>
         <div className="topbar-readouts">
           <span className={cx("topbar-chip", snapshot.coreAvailable && "ready")}>
             <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
@@ -480,7 +471,8 @@ export default function App() {
                 onNavigate={setPage}
                 onScan={scan}
                 onCancelScan={cancelScan}
-                onSetMode={setMode}
+                onSetFallback={setFallback}
+                onSetGlobalProxy={setGlobalProxy}
                 onSelectRegion={selectRegion}
                 onSetConnectionMode={setConnectionMode}
                 onSetTheme={setTheme}
@@ -492,7 +484,6 @@ export default function App() {
               <NodesPage
                 snapshot={snapshot}
                 busy={busy}
-                onSelect={selectNode}
                 onSelectRegion={selectRegion}
                 onSetRegionPin={setRegionPin}
                 onScan={scan}
@@ -505,7 +496,8 @@ export default function App() {
               <RulesPage
                 snapshot={snapshot}
                 busy={busy}
-                onSetMode={setMode}
+                onSetFallback={setFallback}
+                onSetGlobalProxy={setGlobalProxy}
                 onSaveRule={saveRule}
                 onDeleteRule={deleteRule}
                 onReorderRule={reorderRule}
@@ -569,7 +561,7 @@ export default function App() {
       {permissionPrompt && (
         <Modal
           title="需要安装 TUN 助手"
-          description="只有 TUN 模式需要管理员权限创建虚拟网卡。SwanRoute 会安装一个只用于启动和停止 Mihomo 的本地助手。"
+          description="只有 TUN 模式需要管理员权限创建虚拟网卡。PinRoute 会安装一个只用于启动和停止 Mihomo 的本地助手。"
           onClose={() => setPermissionPrompt(false)}
           footer={
             <>

@@ -1,4 +1,4 @@
-use crate::models::{AppSnapshot, RouteMode};
+use crate::models::{AppSnapshot, DefaultFallback};
 use crate::state::AppState;
 use anyhow::Result;
 use std::time::Duration;
@@ -19,14 +19,14 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     let status = MenuItem::with_id(
         app,
         "status",
-        "SwanRoute · 正在读取状态",
+        "PinRoute · 正在读取状态",
         false,
         None::<&str>,
     )?;
     let detail = MenuItem::with_id(app, "detail", "直连", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "连接", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 SwanRoute", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 PinRoute", true, None::<&str>)?;
     let separator_one = PredefinedMenuItem::separator(app)?;
     let separator_two = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
@@ -45,7 +45,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .tooltip("SwanRoute");
+        .tooltip("PinRoute");
     #[cfg(target_os = "macos")]
     {
         builder = builder.icon(tray_template_icon()).icon_as_template(true);
@@ -155,7 +155,7 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
     };
     if connection.starting {
         return TrayText {
-            status: "SwanRoute · 正在连接".into(),
+            status: "PinRoute · 正在连接".into(),
             detail: "正在核验出口".into(),
             toggle: "正在连接".into(),
             enabled: false,
@@ -172,9 +172,9 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
         );
         return TrayText {
             status: if connection.error.is_some() {
-                "SwanRoute · 连接异常".into()
+                "PinRoute · 连接异常".into()
             } else {
-                "SwanRoute · 已连接".into()
+                "PinRoute · 已连接".into()
             },
             detail,
             toggle: "断开连接".into(),
@@ -182,7 +182,7 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
         };
     }
     TrayText {
-        status: "SwanRoute · 已断开".into(),
+        status: "PinRoute · 已断开".into(),
         detail: format!("直连 · {} · 托盘常驻", transport),
         toggle: if snapshot.scan.running {
             "正在测速".into()
@@ -194,7 +194,7 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
 }
 
 fn active_route(snapshot: &AppSnapshot) -> String {
-    if snapshot.mode == RouteMode::RuleDirect {
+    if snapshot.fallback == DefaultFallback::Direct && !snapshot.global_proxy {
         return snapshot
             .direct_exit
             .as_ref()
@@ -215,14 +215,6 @@ fn selected_route(snapshot: &AppSnapshot) -> Option<String> {
         .selected_region
         .as_deref()
         .map(str::to_ascii_uppercase)
-        .or_else(|| {
-            snapshot
-                .selected_node_id
-                .as_deref()
-                .and_then(|id| snapshot.nodes.iter().find(|node| node.id == id))
-                .and_then(|node| node.geo.as_ref())
-                .map(|geo| geo.country_code.to_ascii_uppercase())
-        })
 }
 
 fn format_rate(value: Option<u64>) -> String {

@@ -94,7 +94,7 @@ export default function SubscriptionsPage({
       <div className="subscription-schema-note">
         <Info size={14} />
         <span>
-          订阅会被解析为 SwanRoute 本地节点与规则，再按当前设置生成 Mihomo
+          订阅会被解析为 PinRoute 本地节点与规则，再按当前设置生成 Mihomo
           配置；原始 YAML 不会直接作为内核配置运行，避免界面设置被覆盖。
         </span>
       </div>

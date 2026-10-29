@@ -1,6 +1,6 @@
 use crate::models::{
-    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, LaunchSettings,
-    ManualNodeInput, RegionPinInput, RouteMode, RuleInput, RulePage, RuleQuery, SelectNodeInput,
+    ActionResult, AppSnapshot, ConnectionMode, ConnectionsSnapshot, DefaultFallback,
+    LaunchSettings, ManualNodeInput, RegionPinInput, RuleInput, RulePage, RuleQuery,
     SelectRegionInput, StrategyExitSnapshot, SubscriptionInput, ThemePreference,
 };
 use crate::state::AppState;
@@ -150,19 +150,19 @@ pub async fn delete_manual_node(
 }
 
 #[tauri::command]
-pub async fn select_node(
+pub async fn set_fallback(
     state: State<'_, AppState>,
-    input: SelectNodeInput,
+    fallback: DefaultFallback,
 ) -> CommandResult<ActionResult> {
-    state.inner.select_node(input).await.map_err(err)
+    state.inner.set_fallback(fallback).await.map_err(err)
 }
 
 #[tauri::command]
-pub async fn set_route_mode(
+pub async fn set_global_proxy(
     state: State<'_, AppState>,
-    mode: RouteMode,
+    enabled: bool,
 ) -> CommandResult<ActionResult> {
-    state.inner.set_mode(mode).await.map_err(err)
+    state.inner.set_global_proxy(enabled).await.map_err(err)
 }
 
 #[tauri::command]

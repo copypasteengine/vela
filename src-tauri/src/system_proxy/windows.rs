@@ -132,7 +132,7 @@ fn verify_enabled(port: u16) -> Result<()> {
     let server = query_value("ProxyServer")?.map(|value| value.data);
     let expected = format!("{PROXY_HOST}:{port}");
     if !server.is_some_and(|value| value.contains(&expected)) {
-        bail!("Windows 系统代理没有指向 SwanRoute");
+        bail!("Windows 系统代理没有指向 PinRoute");
     }
     if query_value("AutoConfigURL")?.is_some() {
         bail!("Windows 自动代理配置没有被关闭");

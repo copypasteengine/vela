@@ -12,10 +12,14 @@ pub struct StoredState {
     pub subscriptions: Vec<SubscriptionSource>,
     pub nodes: Vec<ManagedNode>,
     pub rules: Vec<RouteRule>,
-    pub selected_node_id: Option<String>,
     pub selected_region: Option<String>,
     pub region_pins: BTreeMap<String, String>,
-    pub mode: RouteMode,
+    pub fallback: DefaultFallback,
+    pub global_proxy: bool,
+    #[serde(default, rename = "selectedNodeId", skip_serializing)]
+    pub legacy_selected_node_id: Option<String>,
+    #[serde(default, rename = "mode", skip_serializing)]
+    pub legacy_mode: Option<LegacyRouteMode>,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,
     pub dns_enhanced: bool,
@@ -33,10 +37,12 @@ impl Default for StoredState {
             subscriptions: Vec::new(),
             nodes: Vec::new(),
             rules: Vec::new(),
-            selected_node_id: None,
             selected_region: None,
             region_pins: BTreeMap::new(),
-            mode: RouteMode::default(),
+            fallback: DefaultFallback::default(),
+            global_proxy: false,
+            legacy_selected_node_id: None,
+            legacy_mode: None,
             connection_mode: ConnectionMode::default(),
             allow_lan: false,
             dns_enhanced: true,
@@ -57,6 +63,30 @@ impl StoredState {
         self.nodes.retain(|node| !node.name.trim().is_empty());
         let node_ids: std::collections::HashSet<&str> =
             self.nodes.iter().map(|node| node.id.as_str()).collect();
+        if let Some(node_id) = self.legacy_selected_node_id.take() {
+            if let Some(geo) = self
+                .nodes
+                .iter()
+                .find(|node| node.id == node_id)
+                .and_then(|node| node.geo.as_ref())
+            {
+                let code = geo.country_code.to_ascii_uppercase();
+                if self.selected_region.is_none() {
+                    self.selected_region = Some(code.clone());
+                }
+                self.region_pins.entry(code).or_insert(node_id);
+            }
+        }
+        if let Some(mode) = self.legacy_mode.take() {
+            match mode {
+                LegacyRouteMode::Rules => self.fallback = DefaultFallback::Proxy,
+                LegacyRouteMode::RuleDirect => self.fallback = DefaultFallback::Direct,
+                LegacyRouteMode::Global => {
+                    self.global_proxy = true;
+                    self.fallback = DefaultFallback::Direct;
+                }
+            }
+        }
         let pins = std::mem::take(&mut self.region_pins);
         self.region_pins = pins
             .into_iter()
@@ -69,16 +99,7 @@ impl StoredState {
                     .then_some((code, node_id))
             })
             .collect();
-        if self
-            .selected_node_id
-            .as_deref()
-            .is_some_and(|id| !node_ids.contains(id))
-        {
-            self.selected_node_id = None;
-        }
-        if self.selected_node_id.is_some() {
-            self.selected_region = None;
-        } else if let Some(code) = self.selected_region.clone() {
+        if let Some(code) = self.selected_region.clone() {
             let code = code.trim().to_ascii_uppercase();
             let available = self.nodes.iter().any(|node| {
                 node.geo
@@ -186,11 +207,19 @@ pub struct GeoInfo {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub enum RouteMode {
+pub enum LegacyRouteMode {
     Rules,
     #[default]
     RuleDirect,
     Global,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DefaultFallback {
+    #[default]
+    Direct,
+    Proxy,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -569,9 +598,9 @@ pub struct AppSnapshot {
     pub enabled_rule_count: usize,
     pub local_rule_count: usize,
     pub subscription_rule_count: usize,
-    pub selected_node_id: Option<String>,
     pub selected_region: Option<String>,
-    pub mode: RouteMode,
+    pub fallback: DefaultFallback,
+    pub global_proxy: bool,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,
     pub lan_endpoint: Option<String>,
@@ -649,12 +678,6 @@ pub struct ActionResult {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SelectNodeInput {
-    pub node_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SelectRegionInput {
     pub code: String,
 }
@@ -671,7 +694,7 @@ mod tests {
     use super::{GeoInfo, ManagedNode, MatchType, RouteRule, RuleTarget, StoredState, TargetKind};
 
     #[test]
-    fn legacy_state_without_selected_region_loads() {
+    fn legacy_node_selection_migrates_to_region_pin() {
         let raw = r#"{
           "version": 1,
           "subscriptions": [],
@@ -691,7 +714,13 @@ mod tests {
               "cipher": "aes-128-gcm",
               "password": "test"
             },
-            "geo": null,
+            "geo": {
+              "ip": "203.0.113.10",
+              "countryCode": "US",
+              "country": "United States",
+              "source": "legacy",
+              "checkedAt": "2026-01-01T00:00:00Z"
+            },
             "latencyMs": null,
             "checkedAt": null
           }],
@@ -702,7 +731,10 @@ mod tests {
         }"#;
 
         let mut state: StoredState = serde_json::from_str(raw).unwrap();
-        assert_eq!(state.selected_node_id.as_deref(), Some("legacy-node"));
+        assert_eq!(
+            state.legacy_selected_node_id.as_deref(),
+            Some("legacy-node")
+        );
         assert!(state.selected_region.is_none());
         assert_eq!(state.connection_mode, super::ConnectionMode::SystemProxy);
         assert!(!state.allow_lan);
@@ -710,8 +742,13 @@ mod tests {
         assert!(state.silent_start);
 
         state.normalize();
-        assert_eq!(state.selected_node_id.as_deref(), Some("legacy-node"));
-        assert!(state.selected_region.is_none());
+        assert!(state.legacy_selected_node_id.is_none());
+        assert_eq!(state.selected_region.as_deref(), Some("US"));
+        assert_eq!(
+            state.region_pins.get("US").map(String::as_str),
+            Some("legacy-node")
+        );
+        assert_eq!(state.fallback, super::DefaultFallback::Proxy);
     }
 
     #[test]

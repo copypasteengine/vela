@@ -1,18 +1,34 @@
-<!-- Optical small-size adaptation of "Swan breeze" by Lorc, CC BY 3.0. -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <clipPath id="tile"><rect x="44" y="44" width="936" height="936" rx="226"/></clipPath>
-    <linearGradient id="bg" x1="150" y1="80" x2="880" y2="950" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#1C2B42"/><stop offset=".55" stop-color="#0E1928"/><stop offset="1" stop-color="#07101B"/>
+    <clipPath id="tile">
+      <rect x="44" y="44" width="936" height="936" rx="226"/>
+    </clipPath>
+    <linearGradient id="bg" x1="160" y1="90" x2="870" y2="960" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#17251D"/>
+      <stop offset=".58" stop-color="#0B1510"/>
+      <stop offset="1" stop-color="#070D0A"/>
     </linearGradient>
-    <linearGradient id="gold" x1="300" y1="230" x2="780" y2="790" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFF0BF"/><stop offset=".38" stop-color="#E9C272"/><stop offset="1" stop-color="#F0D795"/>
+    <linearGradient id="metal" x1="230" y1="700" x2="770" y2="220" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C9973F"/>
+      <stop offset=".42" stop-color="#F2D28A"/>
+      <stop offset=".72" stop-color="#FFF0BD"/>
+      <stop offset="1" stop-color="#D9AA55"/>
     </linearGradient>
   </defs>
   <g clip-path="url(#tile)">
     <rect x="44" y="44" width="936" height="936" fill="url(#bg)"/>
-    <g transform="translate(98 56) scale(1.74)">
-      <path fill="url(#gold)" d="M117.848 64.37c-4.216-.027-8.49.18-12.8.634c-55.17 5.8-95.806 49.862-90.71 98.35c.106 1.01.203 2.193.334 3.183c.927-1.65 1.642-3.144 2.717-4.79c25.247-38.602 83.043-59.15 129.063-45.745c46.02 13.403 62.854 55.91 37.608 94.516c-2.82 4.32-6.102 8.118-9.68 11.962c26.987-18.47 43.175-48.472 39.847-80.138c-4.7-44.703-46.632-77.64-96.38-77.97zm375.004 33.525c-42.71 89.996-101.97 173.25-167.03 230.687c-44.41 39.21-113.416 70.452-164.107 39.715c-30.767-18.66-42.313-70.813-15.77-116.22c-53.058 22.698-93.682 100.59-64.242 161.773c45.65 94.867 165.072 93.635 286.17 42.048c55.41-23.603 89.392-40.718 124.98-65.41v-33.066c-61.925 43.79-116.094 73.34-196.953 96.22c78.083-36.174 130.285-70.63 196.952-124.476V274.81c-67.75 72.44-145.933 116.294-223.89 154.854c80.25-47.795 155.855-110.53 223.89-186.113v-44.224c-42.886 57.34-97.62 102.83-150.82 149.85c54.818-60.357 107.696-122.268 150.82-191.983z"/>
-    </g>
+    <path
+      d="M170 808c82-24 160-79 226-159c86-104 123-191 197-239c24-16 49-26 73-31"
+      fill="none"
+      stroke="url(#metal)"
+      stroke-width="82"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M693 142c-125 0-226 98-226 219c0 136 110 245 226 379c116-134 226-243 226-379c0-121-101-219-226-219z"
+      fill="url(#metal)"
+    />
+    <circle cx="693" cy="361" r="82" fill="#0B1510"/>
   </g>
 </svg>

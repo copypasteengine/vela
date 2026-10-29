@@ -1,4 +1,4 @@
-use crate::models::{ManagedNode, MatchType, RouteMode, StoredState, TargetKind};
+use crate::models::{DefaultFallback, ManagedNode, MatchType, StoredState, TargetKind};
 use anyhow::{Result, anyhow, bail};
 use serde_yaml::{Mapping, Value};
 
@@ -10,25 +10,9 @@ pub struct RuntimeConfig {
     pub controller_secret: String,
 }
 
-pub enum ExitSelection {
-    Region {
-        code: String,
-        nodes: Vec<ManagedNode>,
-    },
-    Node(ManagedNode),
-}
-
-impl ExitSelection {
-    pub fn country_code(&self) -> String {
-        match self {
-            Self::Region { code, .. } => code.clone(),
-            Self::Node(node) => node
-                .geo
-                .as_ref()
-                .map(|geo| geo.country_code.to_ascii_uppercase())
-                .unwrap_or_default(),
-        }
-    }
+pub struct ExitSelection {
+    pub code: String,
+    pub nodes: Vec<ManagedNode>,
 }
 
 pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
@@ -63,22 +47,15 @@ pub fn pinned_node_for_region(state: &StoredState, code: &str) -> Option<Managed
 }
 
 pub fn selected_exit(state: &StoredState) -> Result<ExitSelection> {
-    if let Some(node_id) = state.selected_node_id.as_deref() {
-        let node = state
-            .node(node_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("当前固定的节点不存在，请重新选择"))?;
-        return Ok(ExitSelection::Node(node));
-    }
     if let Some(code) = state.selected_region.as_deref() {
         let code = code.trim().to_ascii_uppercase();
         let nodes = nodes_for_region(state, &code);
         if nodes.is_empty() {
             bail!("{code} 地区暂无已检测节点，请重新检测或选择其它地区");
         }
-        return Ok(ExitSelection::Region { code, nodes });
+        return Ok(ExitSelection { code, nodes });
     }
-    bail!("请先选择一个地区或固定节点")
+    bail!("请先选择一个地区")
 }
 
 pub fn build_runtime_config(
@@ -114,7 +91,7 @@ fn build_runtime_config_inner(
         bail!("没有可用节点，请先导入订阅或手动添加节点");
     }
     let selection = selected_exit(state)?;
-    let expected_country = selection.country_code();
+    let expected_country = selection.code.clone();
     if expected_country.is_empty() {
         bail!("当前固定节点还没有检测真实归属地，请先检测节点");
     }
@@ -141,16 +118,13 @@ fn build_runtime_config_inner(
     insert_str(&mut root, "secret", &controller_secret);
     let mut groups = Vec::new();
 
-    groups.push(match &selection {
-        ExitSelection::Region { code, nodes } => match pinned_node_for_region(state, code) {
-            Some(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
-            None => url_test_group("PIN-CURRENT", &node_names(nodes)),
-        },
-        ExitSelection::Node(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
+    groups.push(match pinned_node_for_region(state, &selection.code) {
+        Some(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
+        None => url_test_group("PIN-CURRENT", &node_names(&selection.nodes)),
     });
 
     let mut rules = Vec::new();
-    if state.mode != RouteMode::Global {
+    if !state.global_proxy {
         for rule in rules_local_first(state)
             .into_iter()
             .filter(|rule| rule.enabled)
@@ -226,7 +200,7 @@ fn build_runtime_config_inner(
         }
     }
     rules.push(Value::String(
-        if state.mode == RouteMode::RuleDirect {
+        if state.fallback == DefaultFallback::Direct {
             "MATCH,DIRECT"
         } else {
             "MATCH,PIN-CURRENT"
@@ -299,24 +273,15 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
         bail!("没有可用节点，请先导入订阅或手动添加节点");
     }
     let selection = selected_exit(state)?;
-    match &selection {
-        ExitSelection::Region { code, nodes } => {
-            if nodes.is_empty() {
-                bail!("{code} 地区暂无可用节点，请重新检测节点");
-            }
-            if let Some(node) = pinned_node_for_region(state, code) {
-                if node.geo.is_none() {
-                    bail!("{code} 地区固定节点还没有检测真实归属地");
-                }
-            }
-        }
-        ExitSelection::Node(node) => {
-            if node.geo.is_none() {
-                bail!("当前固定节点还没有检测真实归属地，请先检测节点");
-            }
+    if selection.nodes.is_empty() {
+        bail!("{} 地区暂无可用节点，请重新检测节点", selection.code);
+    }
+    if let Some(node) = pinned_node_for_region(state, &selection.code) {
+        if node.geo.is_none() {
+            bail!("{} 地区固定节点还没有检测真实归属地", selection.code);
         }
     }
-    if state.mode != RouteMode::Global {
+    if !state.global_proxy {
         for rule in rules_local_first(state)
             .into_iter()
             .filter(|rule| rule.enabled)
@@ -555,7 +520,7 @@ mod tests {
             node("de1", "Frankfurt", "DE", 60),
         ];
         state.selected_region = Some("US".into());
-        state.mode = RouteMode::Rules;
+        state.fallback = DefaultFallback::Proxy;
         state
     }
 
@@ -584,19 +549,6 @@ mod tests {
             .iter()
             .map(|value| value.as_str().unwrap())
             .collect()
-    }
-
-    #[test]
-    fn fixed_node_uses_single_candidate_select_group() {
-        let mut state = state_with_nodes();
-        state.selected_region = None;
-        state.selected_node_id = Some("jp1".into());
-        let config = build_runtime_config(&state, 17890, true).unwrap();
-        let document = parsed(&config);
-        assert!(config.yaml.contains("tun:"));
-        assert!(config.yaml.contains("auto-route: true"));
-        assert_eq!(group_type(&document, "PIN-CURRENT"), "select");
-        assert_eq!(group_proxies(&document, "PIN-CURRENT"), vec!["Tokyo"]);
     }
 
     #[test]
@@ -664,7 +616,7 @@ mod tests {
     #[test]
     fn rule_direct_mode_falls_back_to_direct() {
         let mut state = state_with_nodes();
-        state.mode = RouteMode::RuleDirect;
+        state.fallback = DefaultFallback::Direct;
         state.rules.push(crate::models::RouteRule {
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
@@ -684,9 +636,32 @@ mod tests {
     }
 
     #[test]
+    fn global_proxy_ignores_rule_dispatch() {
+        let mut state = state_with_nodes();
+        state.global_proxy = true;
+        state.rules.push(crate::models::RouteRule {
+            id: "r1".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "example.com".into(),
+            target: RuleTarget::region("DE"),
+            enabled: true,
+            subscription_id: None,
+        });
+        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let document = parsed(&config);
+        let rules = document["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(rules, vec!["MATCH,PIN-CURRENT"]);
+    }
+
+    #[test]
     fn default_target_rule_uses_selected_proxy_group() {
         let mut state = state_with_nodes();
-        state.mode = RouteMode::RuleDirect;
+        state.fallback = DefaultFallback::Direct;
         state.rules.push(crate::models::RouteRule {
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
@@ -710,7 +685,7 @@ mod tests {
     #[test]
     fn local_rules_precede_subscription_rules() {
         let mut state = state_with_nodes();
-        state.mode = RouteMode::RuleDirect;
+        state.fallback = DefaultFallback::Direct;
         state.rules.push(crate::models::RouteRule {
             id: "subscription-rule".into(),
             match_type: MatchType::DomainSuffix,

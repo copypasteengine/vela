@@ -3,10 +3,10 @@ import type {
   ActionResult,
   ConnectionMode,
   ConnectionsSnapshot,
+  DefaultFallback,
   LaunchSettings,
   ManualNodeInput,
   RegionView,
-  RouteMode,
   RuleInput,
   RulePage,
   RuleQuery,
@@ -45,14 +45,14 @@ export const api = {
     invoke<ActionResult>("add_manual_links", { links, name: name || null }),
   deleteManualNode: (nodeId: string) =>
     invoke<ActionResult>("delete_manual_node", { nodeId }),
-  selectNode: (nodeId: string | null) =>
-    invoke<ActionResult>("select_node", { input: { nodeId } }),
   selectRegion: (code: string) =>
     invoke<ActionResult>("select_region", { input: { code } }),
   setRegionPin: (region: string, nodeId: string | null) =>
     invoke<ActionResult>("set_region_pin", { input: { region, nodeId } }),
-  setRouteMode: (mode: RouteMode) =>
-    invoke<ActionResult>("set_route_mode", { mode }),
+  setFallback: (fallback: DefaultFallback) =>
+    invoke<ActionResult>("set_fallback", { fallback }),
+  setGlobalProxy: (enabled: boolean) =>
+    invoke<ActionResult>("set_global_proxy", { enabled }),
   setConnectionMode: (mode: ConnectionMode) =>
     invoke<ActionResult>("set_connection_mode", { mode }),
   setAllowLan: (allow: boolean) =>

@@ -88,7 +88,7 @@ for (const path of [
 
 updateCargoLock("Cargo.lock", ["pinroute", "pinroute-helper", "pinroute-ipc"]);
 
-console.log(`SwanRoute version set to ${version}${buildNumber ? ` (build ${buildNumber})` : ""}.`);
+console.log(`PinRoute version set to ${version}${buildNumber ? ` (build ${buildNumber})` : ""}.`);
 for (const path of sortedRelativePaths()) {
   console.log(`  ${path}`);
 }

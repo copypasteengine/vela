@@ -29,6 +29,8 @@
   --radius: 12px;
   --radius-lg: 20px;
   --mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+  --page-gutter: 40px;
+  --content-width: 1120px;
 }
 
 * {
@@ -160,7 +162,7 @@ button:disabled {
   justify-content: flex-end;
   height: 58px;
   flex: 0 0 58px;
-  padding: 0 28px;
+  padding: 0 var(--page-gutter);
   user-select: none;
 }
 
@@ -211,18 +213,18 @@ button:disabled {
 /* Shared page frame */
 .page {
   width: 100%;
-  max-width: 1380px;
+  max-width: 1200px;
   min-height: 100%;
   margin: 0 auto;
-  padding: 32px 46px 126px;
+  padding: 20px var(--page-gutter) 112px;
 }
 
 .page-heading {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 28px;
-  margin-bottom: 34px;
+  gap: 24px;
+  margin-bottom: 22px;
 }
 
 .page-heading > div:first-child {
@@ -231,11 +233,11 @@ button:disabled {
 
 .page-heading h1,
 .page-header h1 {
-  margin: 7px 0 7px;
-  font-size: clamp(38px, 4.7vw, 58px);
-  font-weight: 560;
-  line-height: 0.98;
-  letter-spacing: -0.055em;
+  margin: 5px 0 4px;
+  font-size: clamp(30px, 3.4vw, 40px);
+  font-weight: 550;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
 }
 
 .page-heading p,
@@ -243,7 +245,7 @@ button:disabled {
   max-width: 660px;
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .tiny-index {
@@ -597,7 +599,7 @@ button:disabled {
   left: 50%;
   display: flex;
   align-items: center;
-  width: min(1160px, calc(100vw - 40px));
+  width: min(var(--content-width), calc(100vw - var(--page-gutter) - var(--page-gutter)));
   min-height: 66px;
   padding: 7px;
   gap: 10px;
@@ -857,8 +859,8 @@ button:disabled {
 
 /* Overview */
 .overview-page {
-  padding-top: 12px;
-  padding-bottom: 104px;
+  padding-top: 20px;
+  padding-bottom: 112px;
 }
 
 .overview-toolbar {
@@ -943,19 +945,6 @@ button:disabled {
 .compact-mode button {
   min-width: 44px;
   padding-inline: 9px;
-}
-
-.toolbar-utility {
-  display: flex;
-  align-items: center;
-  padding-left: 9px;
-  gap: 3px;
-  border-left: 1px solid var(--line);
-}
-
-.toolbar-icon {
-  width: 30px;
-  height: 30px;
 }
 
 .scan-line {
@@ -1836,7 +1825,7 @@ button:disabled {
 
 /* Nodes */
 .nodes-page {
-  padding-top: 30px;
+  padding-top: 20px;
 }
 
 .scan-strip {
@@ -2108,7 +2097,7 @@ button:disabled {
   background: rgba(255, 255, 255, 0.017);
 }
 
-.node-row.fixed {
+.node-row.region-pinned {
   background: rgba(201, 245, 109, 0.045);
 }
 
@@ -2121,7 +2110,7 @@ button:disabled {
   background: var(--line);
 }
 
-.node-row.fixed .node-line {
+.node-row.region-pinned .node-line {
   background: var(--acid);
   box-shadow: 0 0 8px rgba(201, 245, 109, 0.34);
 }
@@ -2212,6 +2201,33 @@ button:disabled {
   gap: 5px;
 }
 
+.node-pin-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 8px;
+  gap: 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.018);
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 150ms ease;
+}
+
+.node-pin-action:hover:not(:disabled) {
+  border-color: var(--acid-line);
+  color: var(--acid);
+}
+
+.node-pin-action.active {
+  border-color: var(--acid-line);
+  background: var(--acid-soft);
+  color: var(--acid);
+}
+
 .fix-node {
   display: inline-flex;
   align-items: center;
@@ -2295,11 +2311,11 @@ button.node-book-empty {
 
 /* Rules */
 .rules-page {
-  padding-bottom: 76px;
+  padding-bottom: 112px;
 }
 
 .rules-page .page-heading {
-  margin-bottom: 18px;
+  margin-bottom: 22px;
 }
 
 .rules-page .default-note {
@@ -2512,6 +2528,53 @@ button.node-book-empty {
 
 .mode-choice button.active small {
   color: rgba(201, 245, 109, 0.55);
+}
+
+.rule-policy {
+  display: flex;
+  flex-direction: column;
+  margin-top: 22px;
+  gap: 0;
+}
+
+.rule-policy > .tiny-index {
+  margin-bottom: 8px;
+  color: var(--faint);
+}
+
+.rule-policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 8px 0;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.rule-policy-row > div:first-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rule-policy-row span {
+  color: var(--text-soft);
+  font-size: 10px;
+}
+
+.rule-policy-row small {
+  color: var(--faint);
+  font-size: 8px;
+  line-height: 1.45;
+}
+
+.rule-policy-note {
+  margin-top: 7px;
+  color: var(--faint);
+  font-size: 8px;
+  line-height: 1.55;
 }
 
 .default-note {
@@ -2904,13 +2967,13 @@ button.node-book-empty {
 
 /* Live connections */
 .connections-page {
-  padding-top: 24px;
-  padding-bottom: 92px;
+  padding-top: 20px;
+  padding-bottom: 112px;
 }
 
 .connections-page .page-heading {
   align-items: flex-end;
-  margin-bottom: 20px;
+  margin-bottom: 22px;
 }
 
 .connection-live-state {
@@ -4880,6 +4943,33 @@ button.node-book-empty {
   letter-spacing: 0.06em;
 }
 
+.global-proxy-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: 150ms ease;
+}
+
+.global-proxy-button:hover:not(:disabled) {
+  border-color: var(--acid-line);
+  color: var(--acid);
+}
+
+.global-proxy-button.active {
+  border-color: var(--acid);
+  background: var(--acid-soft);
+  color: var(--acid);
+}
+
 .connection-mode-control .segmented button {
   min-width: 52px;
   padding-inline: 9px;
@@ -5018,8 +5108,8 @@ button.node-book-empty {
 }
 
 .overview-page {
-  padding-top: 8px;
-  padding-bottom: 92px;
+  padding-top: 20px;
+  padding-bottom: 112px;
 }
 
 .overview-toolbar {
@@ -5346,8 +5436,12 @@ button.node-book-empty {
 
 /* Narrow desktop */
 @media (max-width: 1120px) {
+  :root {
+    --page-gutter: 34px;
+  }
+
   .page {
-    padding-inline: 34px;
+    padding-inline: var(--page-gutter);
   }
 
   .exit-stage {
@@ -5385,8 +5479,12 @@ button.node-book-empty {
 }
 
 @media (max-width: 1020px) {
+  :root {
+    --page-gutter: 30px;
+  }
+
   .app-topbar {
-    padding-right: 20px;
+    padding-inline: var(--page-gutter);
   }
 
   .topbar-version,
@@ -5395,7 +5493,7 @@ button.node-book-empty {
   }
 
   .page {
-    padding-inline: 30px;
+    padding-inline: var(--page-gutter);
   }
 
   .exit-stage {

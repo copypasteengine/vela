@@ -1,4 +1,4 @@
-export type RouteMode = "rules" | "ruleDirect" | "global";
+export type DefaultFallback = "direct" | "proxy";
 export type ConnectionMode = "systemProxy" | "tun";
 export type ThemePreference = "system" | "dark" | "light";
 export type MatchType =
@@ -234,9 +234,9 @@ export interface Snapshot {
   enabledRuleCount: number;
   localRuleCount: number;
   subscriptionRuleCount: number;
-  selectedNodeId?: string | null;
   selectedRegion?: string | null;
-  mode: RouteMode;
+  fallback: DefaultFallback;
+  globalProxy: boolean;
   connectionMode: ConnectionMode;
   allowLan: boolean;
   lanEndpoint?: string | null;

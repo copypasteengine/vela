@@ -89,6 +89,7 @@
     .subscription-schema-note,
     .region-pin-button,
     .fix-node,
+    .node-pin-action,
     .permission-note
   ) {
   background: rgba(255, 255, 255, 0.52);

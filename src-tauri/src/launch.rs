@@ -35,7 +35,7 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<()> {
-    let executable = std::env::current_exe().context("无法确定 SwanRoute 可执行文件路径")?;
+    let executable = std::env::current_exe().context("无法确定 PinRoute 可执行文件路径")?;
     #[cfg(target_os = "macos")]
     {
         set_macos_autostart(&executable, enabled)
@@ -203,7 +203,7 @@ fn set_linux_autostart(executable: &std::path::Path, enabled: bool) -> Result<()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=SwanRoute\nExec=\"{executable}\" {AUTOSTART_ARG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=PinRoute\nExec=\"{executable}\" {AUTOSTART_ARG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     );
     std::fs::write(&path, entry)?;
     Ok(())

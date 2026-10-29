@@ -141,10 +141,6 @@ export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {
   }
 }
 
-export function selectedNode(snapshot: Snapshot): NodeView | undefined {
-  return snapshot.nodes.find((node) => node.id === snapshot.selectedNodeId);
-}
-
 export function selectedRegion(snapshot: Snapshot) {
   return snapshot.regions.find((region) => region.code === snapshot.selectedRegion);
 }

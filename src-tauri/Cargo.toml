@@ -1,8 +1,8 @@
 [package]
 name = "pinroute"
 version = "0.1.0"
-description = "SwanRoute - personal exit routing proxy client"
-authors = ["SwanRoute"]
+description = "PinRoute - personal exit routing proxy client"
+authors = ["PinRoute"]
 edition = "2024"
 rust-version = "1.90"
 
