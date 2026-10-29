@@ -76,6 +76,7 @@ export default function SettingsPage({
   const [launchBusy, setLaunchBusy] = useState<"autostart" | "silent" | null>(null);
   const region = selectedRegion(snapshot);
   const helperReady = snapshot.connection.helperInstalled;
+  const helperOutdated = snapshot.connection.helperOutdated;
   const connected = snapshot.connection.connected;
   const core = snapshot.core;
 
@@ -250,14 +251,20 @@ export default function SettingsPage({
               <h2>TUN 特权助手</h2>
               <p>仅 TUN 模式需要；只负责启动和停止内置 Mihomo。</p>
             </div>
-            <span className={cx("status-badge", helperReady ? "ready" : "idle")}>
-              {helperReady ? "已安装" : "未安装"}
+            <span className={cx("status-badge", helperReady && !helperOutdated ? "ready" : "idle")}>
+              {helperOutdated ? "可更新" : helperReady ? "已安装" : "未安装"}
             </span>
           </div>
           <div className="settings-rows">
             <div>
               <span>助手状态</span>
-              <strong>{helperReady ? `v${snapshot.connection.helperVersion || "—"} 运行正常` : "首次连接时安装"}</strong>
+              <strong>
+                {helperReady
+                  ? helperOutdated
+                    ? `v${snapshot.connection.helperVersion || "—"} · 连接 TUN 时自动更新`
+                    : `v${snapshot.connection.helperVersion || "—"} 运行正常`
+                  : "首次连接时安装"}
+              </strong>
             </div>
             <div>
               <span>接管方式</span>
@@ -275,7 +282,7 @@ export default function SettingsPage({
             </div>
             <div>
               <span>授权方式</span>
-              <strong>系统管理员授权，仅首次安装</strong>
+              <strong>系统管理员授权，助手更新时再次确认</strong>
             </div>
           </div>
           <div className="settings-actions">
@@ -286,7 +293,7 @@ export default function SettingsPage({
               onClick={onInstallHelper}
             >
               {busy === "helper" ? <Spinner /> : <ShieldCheck size={15} />}
-              {helperReady ? "重新安装助手" : "安装 TUN 助手"}
+              {helperOutdated ? "更新 TUN 助手" : helperReady ? "重新安装助手" : "安装 TUN 助手"}
             </button>
             {helperReady && (
               <button

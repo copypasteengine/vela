@@ -1768,6 +1768,7 @@ impl AppInner {
             {
                 let mut connection = self.connection.lock().await;
                 connection.helper_installed = true;
+                connection.helper_outdated = false;
                 connection.helper_version = Some(helper_status.version.clone());
             }
             let response = helper::request_async(
@@ -1899,11 +1900,13 @@ impl AppInner {
         {
             let mut connection = self.connection.lock().await;
             let installed = connection.helper_installed;
+            let outdated = connection.helper_outdated;
             let version = connection.helper_version.clone();
             *connection = ConnectionState {
                 connected: false,
                 starting: false,
                 helper_installed: installed,
+                helper_outdated: outdated,
                 helper_version: version,
                 core_pid: None,
                 proxy_port: None,
@@ -1991,11 +1994,13 @@ impl AppInner {
             let mut connection = self.connection.lock().await;
             match response {
                 Ok(status) => {
-                    connection.helper_installed = status.version == pinroute_ipc::HELPER_VERSION;
+                    connection.helper_installed = true;
+                    connection.helper_outdated = status.version != pinroute_ipc::HELPER_VERSION;
                     connection.helper_version = Some(status.version);
                 }
                 Err(_) => {
                     connection.helper_installed = false;
+                    connection.helper_outdated = false;
                     connection.helper_version = None;
                 }
             }
@@ -2017,6 +2022,7 @@ impl AppInner {
         {
             let mut connection = self.connection.lock().await;
             connection.helper_installed = true;
+            connection.helper_outdated = false;
             connection.helper_version = Some(status.version);
             connection.error = None;
         }
@@ -2034,6 +2040,7 @@ impl AppInner {
         {
             let mut connection = self.connection.lock().await;
             connection.helper_installed = false;
+            connection.helper_outdated = false;
             connection.helper_version = None;
         }
         Ok(ActionResult {
@@ -2343,11 +2350,13 @@ impl AppInner {
         let cleanup_error = self.cleanup_runtime().await.err();
         let mut connection = self.connection.lock().await;
         let installed = connection.helper_installed;
+        let outdated = connection.helper_outdated;
         let version = connection.helper_version.clone();
         *connection = ConnectionState {
             connected: false,
             starting: false,
             helper_installed: installed,
+            helper_outdated: outdated,
             helper_version: version,
             core_pid: None,
             proxy_port: None,

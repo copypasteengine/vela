@@ -380,8 +380,13 @@ export default function App() {
     try {
       const result = await api.checkHelper();
       setSnapshot(result.snapshot);
+      const helperOutdated = result.snapshot.connection.helperOutdated;
       showToast(
-        result.snapshot.connection.helperInstalled ? "TUN 助手运行正常" : "未安装 TUN 助手",
+        helperOutdated
+          ? "TUN 助手可更新，连接时将自动升级"
+          : result.snapshot.connection.helperInstalled
+            ? "TUN 助手运行正常"
+            : "未安装 TUN 助手",
         result.snapshot.connection.helperInstalled ? "success" : "neutral",
       );
       return true;
@@ -439,8 +444,8 @@ export default function App() {
             <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
           </span>
           {snapshot.connection.helperInstalled && (
-            <span className="topbar-chip ready">
-              <i /> TUN 就绪
+            <span className={cx("topbar-chip", !snapshot.connection.helperOutdated && "ready")}>
+              <i /> {snapshot.connection.helperOutdated ? "TUN 可升级" : "TUN 就绪"}
             </span>
           )}
           {snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled && (

@@ -449,6 +449,7 @@ pub struct ConnectionState {
     pub connected: bool,
     pub starting: bool,
     pub helper_installed: bool,
+    pub helper_outdated: bool,
     pub helper_version: Option<String>,
     pub core_pid: Option<u32>,
     pub proxy_port: Option<u16>,

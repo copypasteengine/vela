@@ -196,6 +196,7 @@ export interface ConnectionState {
   connected: boolean;
   starting: boolean;
   helperInstalled: boolean;
+  helperOutdated: boolean;
   helperVersion?: string | null;
   corePid?: number | null;
   proxyPort?: number | null;
