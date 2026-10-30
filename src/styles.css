@@ -2135,7 +2135,7 @@ button:disabled {
   grid-template-columns: minmax(190px, 1.25fr) minmax(180px, 1.08fr) minmax(115px, 0.72fr) 80px 112px;
   align-items: center;
   min-height: 59px;
-  margin-left: -16px;
+  margin: 0;
   padding: 7px 6px 7px 30px;
   gap: 16px;
   border-top: 1px solid rgba(var(--text-rgb), 0.055);

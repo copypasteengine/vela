@@ -125,7 +125,7 @@ export default function SubscriptionsPage({
           <div className="ledger-heading">
             <div>
               <h2>订阅源</h2>
-              <p>刷新订阅以同步线路与规则。</p>
+              <p>刷新节点；规则仅在开启导入后同步。</p>
             </div>
             <span className="ledger-count">
               {snapshot.subscriptions.length} 条
@@ -202,6 +202,7 @@ export default function SubscriptionsPage({
                         disabled={controlsDisabled}
                         label={`${source.name} 订阅规则导入`}
                       />
+                      <small>{source.importRules ? "更新订阅时同步导入规则" : "关闭时只更新节点，不导入规则"}</small>
                     </div>
                     {source.lastError && (
                       <p className="source-error">{source.lastError}</p>

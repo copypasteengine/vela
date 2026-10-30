@@ -20,7 +20,7 @@ use crate::nodes::{apply_geo, build_manual_node, build_subscription_nodes, stabl
 use crate::state::AppInner;
 use crate::subscription::{
     ParsedSubscription, ParsedSubscriptionRule, fetch_subscription, parse_share_links,
-    parse_subscription_bundle,
+    parse_subscription_bundle, read_subscription_bundle,
 };
 use crate::system_proxy;
 use anyhow::{Context, Result, anyhow, bail};
@@ -912,42 +912,22 @@ impl AppInner {
         })
     }
 
-    async fn read_subscription_bundle(
+    async fn record_subscription_refresh_error(
         &self,
-        source: &SubscriptionSource,
-    ) -> Result<(ParsedSubscription, Option<crate::models::SubscriptionUsage>)> {
-        let result = async {
-            let (content, usage) = if let Some(content) = source.content.clone() {
-                (content, source.usage.clone())
-            } else if let Some(url) = source.url.as_deref() {
-                let fetched = fetch_subscription(url)
-                    .await
-                    .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
-                (fetched.content, fetched.usage)
-            } else {
-                bail!("订阅没有可用的下载地址");
-            };
-            let parsed = parse_subscription_bundle(&content)?;
-            if parsed.proxies.len() > 2000 {
-                bail!("订阅包含超过 2000 个节点，已拒绝导入");
-            }
-            Ok((parsed, usage))
+        subscription_id: &str,
+        error: &anyhow::Error,
+    ) -> Result<()> {
+        if let Some(item) = self
+            .data
+            .write()
+            .await
+            .subscriptions
+            .iter_mut()
+            .find(|item| item.id == subscription_id)
+        {
+            item.last_error = Some(error.to_string());
         }
-        .await;
-        if let Err(error) = &result {
-            if let Some(item) = self
-                .data
-                .write()
-                .await
-                .subscriptions
-                .iter_mut()
-                .find(|item| item.id == source.id)
-            {
-                item.last_error = Some(error.to_string());
-            }
-            self.persist().await?;
-        }
-        result
+        self.persist().await
     }
 
     pub async fn refresh_subscription(
@@ -963,7 +943,14 @@ impl AppInner {
                 .cloned()
                 .ok_or_else(|| anyhow!("订阅不存在"))?
         };
-        let (parsed, usage) = self.read_subscription_bundle(&source).await?;
+        let (parsed, usage) = match read_subscription_bundle(&source).await {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                self.record_subscription_refresh_error(&subscription_id, &error)
+                    .await?;
+                return Err(error);
+            }
+        };
         let candidates = {
             let data = self.data.read().await;
             let previous = data
@@ -981,17 +968,8 @@ impl AppInner {
             build_subscription_nodes(&subscription_id, &previous, &others, parsed.proxies.clone())
         };
         if let Err(error) = self.validate_imported_nodes(&candidates).await {
-            if let Some(item) = self
-                .data
-                .write()
-                .await
-                .subscriptions
-                .iter_mut()
-                .find(|item| item.id == subscription_id)
-            {
-                item.last_error = Some(error.to_string());
-            }
-            self.persist().await?;
+            self.record_subscription_refresh_error(&subscription_id, &error)
+                .await?;
             return Err(error);
         }
         let node_ids = candidates.iter().map(|node| node.id.clone()).collect();
@@ -1064,17 +1042,8 @@ impl AppInner {
             })
             .await;
         if let Err(error) = update {
-            if let Some(item) = self
-                .data
-                .write()
-                .await
-                .subscriptions
-                .iter_mut()
-                .find(|item| item.id == subscription_id)
-            {
-                item.last_error = Some(error.to_string());
-            }
-            self.persist().await?;
+            self.record_subscription_refresh_error(&subscription_id, &error)
+                .await?;
             return Err(error);
         }
         if source.enabled {
@@ -1189,7 +1158,9 @@ impl AppInner {
         }
         let mut usage = None;
         let parsed = if enabled {
-            let (parsed, fetched_usage) = self.read_subscription_bundle(&source).await?;
+            let (parsed, fetched_usage) = read_subscription_bundle(&source)
+                .await
+                .map_err(|error| anyhow!("启用订阅规则失败：{error}；订阅规则仍保持关闭"))?;
             usage = fetched_usage;
             Some(parsed)
         } else {
@@ -1223,7 +1194,6 @@ impl AppInner {
                 item.import_rules = enabled;
                 item.rule_count = count;
                 item.rule_import_note = note.clone();
-                item.last_error = None;
                 if enabled {
                     item.usage = usage;
                 }

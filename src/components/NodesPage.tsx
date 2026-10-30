@@ -269,26 +269,24 @@ export default function NodesPage({
                       {group.code === "unscanned" ? <small>核验后归入真实地区</small> : group.region?.pinnedNodeName && <small className="pinned-region-node"><Pin size={11} />{group.region.pinnedNodeName}</small>}
                     </span>
                   </button>
-                  {group.code !== "unscanned" && (
-                    <div className="region-actions">
-                      <button
-                        type="button"
-                        className="icon-button small region-icon-button"
-                        disabled={controlsDisabled || !group.nodes.some((node) => node.available)}
-                        onClick={() =>
-                          onVerifyNodes(group.nodes.filter((node) => node.available).map((node) => node.id))
-                        }
-                        title={`核验 ${countryName(group.code)} 地区全部节点`}
-                        aria-label={`核验 ${countryName(group.code)} 地区全部节点`}
-                      >
-                        {verifyingRegion ? (
-                          <Spinner size={14} />
-                        ) : (
-                          <RefreshCw size={14} />
-                        )}
-                      </button>
-                    </div>
-                  )}
+                  <div className="region-actions">
+                    <button
+                      type="button"
+                      className="icon-button small region-icon-button"
+                      disabled={controlsDisabled || !group.nodes.some((node) => node.available)}
+                      onClick={() =>
+                        onVerifyNodes(group.nodes.filter((node) => node.available).map((node) => node.id))
+                      }
+                      title={group.code === "unscanned" ? "重新检测等待识别的节点" : `核验 ${label} 地区全部节点`}
+                      aria-label={group.code === "unscanned" ? "重新检测等待识别的节点" : `核验 ${label} 地区全部节点`}
+                    >
+                      {verifyingRegion ? (
+                        <Spinner size={14} />
+                      ) : (
+                        <RefreshCw size={14} />
+                      )}
+                    </button>
+                  </div>
                 </header>
 
                 {open && <div className="node-rows" id={`node-group-${group.code}`}>

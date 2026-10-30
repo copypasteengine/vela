@@ -1,4 +1,4 @@
-use crate::models::{MatchType, RuleTarget, SubscriptionUsage, TargetKind};
+use crate::models::{MatchType, RuleTarget, SubscriptionSource, SubscriptionUsage, TargetKind};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -50,6 +50,28 @@ pub struct FetchedSubscription {
     pub content: String,
     pub host: String,
     pub usage: Option<SubscriptionUsage>,
+}
+
+// Reading is shared by node refresh and rule import. Only the caller that
+// actually refreshes nodes may persist a subscription update error.
+pub async fn read_subscription_bundle(
+    source: &SubscriptionSource,
+) -> Result<(ParsedSubscription, Option<SubscriptionUsage>)> {
+    let (content, usage) = if let Some(content) = source.content.clone() {
+        (content, source.usage.clone())
+    } else if let Some(url) = source.url.as_deref() {
+        let fetched = fetch_subscription(url)
+            .await
+            .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
+        (fetched.content, fetched.usage)
+    } else {
+        bail!("订阅没有可用的下载地址");
+    };
+    let parsed = parse_subscription_bundle(&content)?;
+    if parsed.proxies.len() > 2000 {
+        bail!("订阅包含超过 2000 个节点，已拒绝导入");
+    }
+    Ok((parsed, usage))
 }
 
 pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription> {
@@ -210,7 +232,7 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
 
     if looks_like_share_links(trimmed) {
         return Ok(ParsedSubscription {
-            proxies: parse_share_links(trimmed)?,
+            proxies: parse_subscription_share_links(trimmed)?,
             rules: Vec::new(),
             skipped_unsupported: 0,
             skipped_catch_all: 0,
@@ -229,7 +251,7 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
         }
         if looks_like_share_links(&decoded) {
             return Ok(ParsedSubscription {
-                proxies: parse_share_links(&decoded)?,
+                proxies: parse_subscription_share_links(&decoded)?,
                 rules: Vec::new(),
                 skipped_unsupported: 0,
                 skipped_catch_all: 0,
@@ -270,6 +292,32 @@ fn looks_like_share_links(text: &str) -> bool {
         .iter()
         .any(|prefix| lower.starts_with(prefix))
     })
+}
+
+fn parse_subscription_share_links(text: &str) -> Result<Vec<ParsedProxy>> {
+    let mut header = true;
+    let lines = text
+        .lines()
+        .map(|raw| {
+            let line = raw.trim();
+            // Some Shadowsocks text feeds put subscription metadata before the
+            // links. Keep blank lines so errors still refer to the original row.
+            if header
+                && (line.starts_with("REMARKS=")
+                    || line
+                        .strip_prefix("MAX=")
+                        .is_some_and(|value| value.parse::<u32>().is_ok()))
+            {
+                return "";
+            }
+            if !line.is_empty() && !line.starts_with('#') && !line.starts_with("//") {
+                header = false;
+            }
+            raw
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    parse_share_links(&lines)
 }
 
 fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
@@ -1262,6 +1310,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_rule_read_does_not_poison_a_later_node_refresh() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/subscription", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for content in [
+                "temporarily unavailable",
+                "proxies:\n  - {name: Retry, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\nrules:\n  - DOMAIN,example.org,DIRECT\n",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let _ = stream.read(&mut [0u8; 4096]);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",
+                    content.len()
+                )
+                .unwrap();
+            }
+        });
+        let source = SubscriptionSource {
+            enabled: true,
+            id: "retry-source".into(),
+            name: "Retry".into(),
+            url: Some(url),
+            content: None,
+            created_at: Utc::now(),
+            updated_at: None,
+            node_count: 0,
+            last_error: None,
+            import_rules: false,
+            rule_count: 0,
+            rule_import_note: None,
+            usage: None,
+        };
+        assert!(read_subscription_bundle(&source).await.is_err());
+        let (parsed, _) = read_subscription_bundle(&source).await.unwrap();
+        assert_eq!(parsed.proxies.len(), 1);
+        assert_eq!(parsed.rules.len(), 1);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn subscription_download_rejects_oversized_headers_before_reading_the_body() {
         let url = serve_once(
             b"HTTP/1.1 200 OK\r\nContent-Length: 12582913\r\nConnection: close\r\n\r\n".to_vec(),
@@ -1378,6 +1471,35 @@ proxies:
         let encoded = STANDARD.encode(yaml);
         let nodes = parse_subscription(&encoded).unwrap();
         assert_eq!(nodes.len(), 1);
+    }
+
+    #[test]
+    fn subscription_metadata_headers_do_not_relax_manual_link_validation() {
+        let link = "ss://YWVzLTEyOC1nY206c2VjcmV0@example.com:443#Example";
+        let text = format!("REMARKS=Example%20feed\nMAX=10\n{link}\n");
+        for input in [
+            text.clone(),
+            STANDARD.encode(&text),
+            URL_SAFE_NO_PAD.encode(&text),
+        ] {
+            let parsed = parse_subscription_bundle(&input).unwrap();
+            assert_eq!(parsed.proxies.len(), 1);
+            assert_eq!(parsed.proxies[0].name, "Example");
+            assert!(parsed.rules.is_empty());
+        }
+        assert!(parse_share_links(&text).is_err());
+        for text in [
+            format!("unknown metadata\n{link}"),
+            format!("MAX=invalid\n{link}"),
+            format!("{link}\nREMARKS=late"),
+            "REMARKS=empty feed\nMAX=0".into(),
+        ] {
+            assert!(parse_subscription_bundle(&text).is_err());
+        }
+        let error = parse_subscription_bundle(&format!("REMARKS=Feed\n{link}\ninvalid"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("第 3 行"), "{error}");
     }
 
     #[test]
