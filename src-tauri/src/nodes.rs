@@ -6,6 +6,38 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
+pub fn validate_dependencies<'a>(
+    nodes: impl IntoIterator<Item = &'a ManagedNode>,
+) -> anyhow::Result<()> {
+    let nodes = nodes
+        .into_iter()
+        .map(|node| (node.name.as_str(), node))
+        .collect::<HashMap<_, _>>();
+    for name in nodes.keys() {
+        let mut visited = HashSet::new();
+        let mut current = *name;
+        while let Some(node) = nodes.get(current) {
+            anyhow::ensure!(visited.insert(current), "前置代理存在循环：{name}");
+            let Some(target) = node.proxy["dialer-proxy"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            else {
+                break;
+            };
+            if target == "DIRECT" {
+                break;
+            }
+            anyhow::ensure!(
+                nodes.contains_key(target),
+                "节点「{}」的前置代理「{target}」不存在或来源已停用",
+                node.name
+            );
+            current = target;
+        }
+    }
+    Ok(())
+}
+
 pub fn build_subscription_nodes(
     subscription_id: &str,
     previous: &[ManagedNode],
@@ -43,7 +75,9 @@ pub fn build_subscription_nodes(
         let desired_name = clean_name(&parsed_node.name, &parsed_node.server);
         let name = unique_name(&desired_name, &mut used_names);
         let proxy = rename_proxy(parsed_node.proxy, &name);
-        let (geo, latency_ms, checked_at) = prior
+        let verified =
+            prior.filter(|node| connection_signature(&node.proxy) == connection_signature(&proxy));
+        let (geo, latency_ms, checked_at) = verified
             .map(|node| (node.geo.clone(), node.latency_ms, node.checked_at))
             .unwrap_or((None, None, None));
         nodes.push(ManagedNode {
@@ -58,7 +92,7 @@ pub fn build_subscription_nodes(
             geo,
             latency_ms,
             checked_at,
-            probe_error: prior.and_then(|node| node.probe_error.clone()),
+            probe_error: verified.and_then(|node| node.probe_error.clone()),
         });
     }
     nodes
@@ -219,5 +253,43 @@ mod tests {
                 .and_then(Value::as_str),
             Some(node.name.as_str())
         );
+    }
+}
+
+// Stable identity survives refresh; verification belongs to the exact dial configuration.
+pub fn connection_signature(proxy: &Value) -> String {
+    let mut value = serde_json::to_value(proxy).unwrap_or_default();
+    if let Some(map) = value.as_object_mut() {
+        map.remove("name");
+    }
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&value).unwrap_or_default())
+    )
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+    #[test]
+    fn missing_and_circular_dialers_are_rejected_before_runtime_application() {
+        let first = crate::test_support::config().nodes.remove(0);
+        let mut second = first.clone();
+        second.id = "second".into();
+        second.name = "Second".into();
+        second.proxy["name"] = "Second".into();
+        let mut first = first;
+        first.proxy["dialer-proxy"] = "Second".into();
+        validate_dependencies([&first, &second]).unwrap();
+        assert!(validate_dependencies([&first]).is_err());
+        second.proxy["dialer-proxy"] = first.name.clone().into();
+        assert!(
+            validate_dependencies([&first, &second])
+                .unwrap_err()
+                .to_string()
+                .contains("循环")
+        );
+        second.proxy["dialer-proxy"] = "DIRECT".into();
+        validate_dependencies([&first, &second]).unwrap();
     }
 }

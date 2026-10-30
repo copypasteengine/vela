@@ -9,16 +9,16 @@
   --bg-soft: #151a15;
   --surface: rgba(21, 26, 21, 0.82);
   --surface-solid: #151a15;
-  --line: rgba(231, 242, 222, 0.1);
-  --line-strong: rgba(231, 242, 222, 0.18);
+  --line: rgba(var(--text-rgb), 0.1);
+  --line-strong: rgba(var(--text-rgb), 0.18);
   --text: #edf1e8;
   --text-soft: #d2dacb;
   --muted: #9ba598;
   --faint: #737d71;
   --acid: #c9f56d;
   --acid-bright: #dcff91;
-  --acid-soft: rgba(201, 245, 109, 0.12);
-  --acid-line: rgba(201, 245, 109, 0.32);
+  --acid-soft: rgba(var(--accent-rgb), 0.12);
+  --acid-line: rgba(var(--accent-rgb), 0.32);
   --on-acid: #11160e;
   --on-acid-muted: rgba(12, 17, 9, 0.55);
   --orange: #ffad68;
@@ -60,8 +60,8 @@ body::before {
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(circle at 17% 9%, rgba(201, 245, 109, 0.055), transparent 29%),
-    radial-gradient(circle at 82% 82%, rgba(139, 201, 255, 0.035), transparent 34%),
+    radial-gradient(circle at 17% 9%, rgba(var(--accent-rgb), 0.055), transparent 29%),
+    radial-gradient(circle at 82% 82%, rgba(var(--blue-rgb), 0.035), transparent 34%),
     linear-gradient(rgba(255, 255, 255, 0.014) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255, 255, 255, 0.014) 1px, transparent 1px);
   background-size: auto, auto, 56px 56px, 56px 56px;
@@ -182,7 +182,7 @@ button:disabled {
   align-items: center;
   gap: 14px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -201,13 +201,13 @@ button:disabled {
 
 .topbar-chip.ready i {
   background: var(--acid);
-  box-shadow: 0 0 8px rgba(201, 245, 109, 0.65);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.65);
 }
 
 .topbar-version {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 /* Shared page frame */
@@ -254,7 +254,7 @@ button:disabled {
   gap: 8px;
   color: var(--acid);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.1em;
 }
@@ -305,7 +305,7 @@ button:disabled {
 }
 
 .button:hover:not(:disabled) {
-  border-color: rgba(231, 242, 222, 0.3);
+  border-color: rgba(var(--text-rgb), 0.3);
   color: var(--text);
   background: rgba(255, 255, 255, 0.035);
 }
@@ -340,7 +340,7 @@ button:disabled {
   min-height: 30px;
   padding: 0 10px;
   border-radius: 7px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .button.danger {
@@ -362,7 +362,7 @@ button:disabled {
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   transition: 150ms ease;
 }
@@ -381,7 +381,7 @@ button:disabled {
   border: 0;
   background: transparent;
   color: var(--acid);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -452,13 +452,13 @@ button:disabled {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   transition: 150ms ease;
 }
 
 .segmented button.active {
-  background: rgba(201, 245, 109, 0.13);
+  background: rgba(var(--accent-rgb), 0.13);
   color: var(--acid);
 }
 
@@ -474,7 +474,7 @@ button:disabled {
   height: 100vh;
   overflow: hidden;
   background:
-    radial-gradient(circle at 50% 42%, rgba(201, 245, 109, 0.075), transparent 28%),
+    radial-gradient(circle at 50% 42%, rgba(var(--accent-rgb), 0.075), transparent 28%),
     var(--bg);
 }
 
@@ -482,7 +482,7 @@ button:disabled {
   position: absolute;
   width: 390px;
   height: 390px;
-  border: 1px solid rgba(201, 245, 109, 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.12);
   border-radius: 50%;
 }
 
@@ -490,7 +490,7 @@ button:disabled {
 .splash-orbit::after {
   content: "";
   position: absolute;
-  border: 1px solid rgba(201, 245, 109, 0.075);
+  border: 1px solid rgba(var(--accent-rgb), 0.075);
   border-radius: 50%;
 }
 
@@ -511,7 +511,7 @@ button:disabled {
   margin: -4px;
   border-radius: 50%;
   background: var(--acid);
-  box-shadow: 0 0 24px 5px rgba(201, 245, 109, 0.45);
+  box-shadow: 0 0 24px 5px rgba(var(--accent-rgb), 0.45);
   transform-origin: 0 0;
   animation: orbit 4.5s linear infinite;
 }
@@ -529,7 +529,7 @@ button:disabled {
   position: relative;
   color: var(--acid);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.15em;
 }
 
@@ -634,7 +634,7 @@ button:disabled {
   border-radius: 11px;
   background: transparent;
   color: #6f796d;
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
   transition: 160ms ease;
 }
@@ -645,7 +645,7 @@ button:disabled {
 }
 
 .command-nav-item.active {
-  background: rgba(201, 245, 109, 0.105);
+  background: rgba(var(--accent-rgb), 0.105);
   color: var(--acid);
 }
 
@@ -670,7 +670,7 @@ button:disabled {
   background: rgba(255, 255, 255, 0.06);
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: 12px;
   font-style: normal;
   line-height: 14px;
   text-align: center;
@@ -711,7 +711,7 @@ button:disabled {
 }
 
 .route-flag.known {
-  border-color: rgba(201, 245, 109, 0.2);
+  border-color: rgba(var(--accent-rgb), 0.2);
   background: var(--acid-soft);
 }
 
@@ -734,7 +734,7 @@ button:disabled {
 .route-copy small {
   overflow: hidden;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -746,7 +746,7 @@ button:disabled {
   border-radius: 5px;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
   letter-spacing: 0.05em;
 }
 
@@ -795,7 +795,7 @@ button:disabled {
 
 .connect-control:hover:not(:disabled) {
   background: var(--acid-bright);
-  box-shadow: 0 0 26px rgba(201, 245, 109, 0.16);
+  box-shadow: 0 0 26px rgba(var(--accent-rgb), 0.16);
 }
 
 .connect-control:active:not(:disabled) {
@@ -803,13 +803,13 @@ button:disabled {
 }
 
 .connect-control.connected {
-  border-color: rgba(201, 245, 109, 0.32);
-  background: rgba(201, 245, 109, 0.08);
+  border-color: rgba(var(--accent-rgb), 0.32);
+  background: rgba(var(--accent-rgb), 0.08);
   color: var(--acid);
 }
 
 .connect-control.connected:hover:not(:disabled) {
-  background: rgba(201, 245, 109, 0.13);
+  background: rgba(var(--accent-rgb), 0.13);
   box-shadow: none;
 }
 
@@ -835,7 +835,7 @@ button:disabled {
 }
 
 .connect-control.connected .connect-icon {
-  background: rgba(201, 245, 109, 0.1);
+  background: rgba(var(--accent-rgb), 0.1);
 }
 
 .connect-control > span:last-child {
@@ -850,11 +850,11 @@ button:disabled {
 
 .connect-control small {
   color: var(--on-acid-muted);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .connect-control.connected small {
-  color: rgba(201, 245, 109, 0.55);
+  color: rgba(var(--accent-rgb), 0.55);
 }
 
 /* Overview */
@@ -878,12 +878,12 @@ button:disabled {
   min-width: 0;
   gap: 9px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .live-status strong {
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
 }
 
@@ -902,7 +902,7 @@ button:disabled {
 
 .pulse-dot.online {
   background: var(--acid);
-  box-shadow: 0 0 0 4px rgba(201, 245, 109, 0.08);
+  box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.08);
 }
 
 .pulse-dot.online::after {
@@ -961,7 +961,7 @@ button:disabled {
   bottom: 0;
   height: 1px;
   background: var(--acid);
-  box-shadow: 0 0 10px rgba(201, 245, 109, 0.5);
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.5);
   transition: width 300ms ease;
 }
 
@@ -972,7 +972,7 @@ button:disabled {
   overflow: hidden;
   max-width: 350px;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -987,7 +987,7 @@ button:disabled {
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   background:
-    linear-gradient(110deg, rgba(201, 245, 109, 0.025), transparent 36%),
+    linear-gradient(110deg, rgba(var(--accent-rgb), 0.025), transparent 36%),
     linear-gradient(180deg, rgba(255, 255, 255, 0.016), transparent 72%);
 }
 
@@ -1009,7 +1009,7 @@ button:disabled {
   position: absolute;
   top: 50%;
   left: 50%;
-  border: 1px solid rgba(201, 245, 109, 0.12);
+  border: 1px solid rgba(var(--accent-rgb), 0.12);
   border-radius: 50%;
   transform: translate(-50%, -50%);
 }
@@ -1037,8 +1037,8 @@ button:disabled {
     from 0deg,
     transparent 0deg,
     transparent 295deg,
-    rgba(201, 245, 109, 0.02) 315deg,
-    rgba(201, 245, 109, 0.14) 359deg,
+    rgba(var(--accent-rgb), 0.02) 315deg,
+    rgba(var(--accent-rgb), 0.14) 359deg,
     transparent 360deg
   );
   animation: radar 11s linear infinite;
@@ -1066,7 +1066,7 @@ button:disabled {
   gap: 10px;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
   letter-spacing: 0.1em;
 }
 
@@ -1095,7 +1095,7 @@ button:disabled {
   font-weight: 590;
   line-height: 0.72;
   letter-spacing: -0.105em;
-  text-shadow: 0 0 60px rgba(201, 245, 109, 0.12);
+  text-shadow: 0 0 60px rgba(var(--accent-rgb), 0.12);
 }
 
 .exit-identity h1.empty .country-code {
@@ -1121,7 +1121,7 @@ button:disabled {
   color: var(--muted);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
     "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 1.55;
   letter-spacing: 0;
@@ -1163,7 +1163,7 @@ button:disabled {
 
 .readout > span {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   letter-spacing: 0.06em;
 }
 
@@ -1183,7 +1183,7 @@ button:disabled {
 
 .readout strong.mono {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .readout strong.good {
@@ -1211,7 +1211,7 @@ button:disabled {
   overflow: hidden;
   max-width: 100%;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1223,7 +1223,7 @@ button:disabled {
 .readout .traffic-rates {
   gap: 8px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -1268,7 +1268,7 @@ button:disabled {
 
 .exit-cluster > header span {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .exit-cluster > header strong {
@@ -1285,7 +1285,7 @@ button:disabled {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -1308,7 +1308,7 @@ button:disabled {
   min-height: 43px;
   padding: 0 7px 0 0;
   gap: 8px;
-  border-bottom: 1px solid rgba(231, 242, 222, 0.055);
+  border-bottom: 1px solid rgba(var(--text-rgb), 0.055);
 }
 
 .cluster-node:last-child {
@@ -1318,15 +1318,15 @@ button:disabled {
 .cluster-node.fastest {
   margin: 3px -7px;
   padding: 0 12px;
-  border: 1px solid rgba(201, 245, 109, 0.15);
+  border: 1px solid rgba(var(--accent-rgb), 0.15);
   border-radius: 8px;
-  background: rgba(201, 245, 109, 0.055);
+  background: rgba(var(--accent-rgb), 0.055);
 }
 
 .cluster-rank {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .cluster-signal {
@@ -1338,7 +1338,7 @@ button:disabled {
 
 .cluster-node.fastest .cluster-signal {
   background: var(--acid);
-  box-shadow: 0 0 8px rgba(201, 245, 109, 0.7);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.7);
 }
 
 .cluster-node > div {
@@ -1350,7 +1350,7 @@ button:disabled {
 .cluster-node strong {
   overflow: hidden;
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1359,14 +1359,14 @@ button:disabled {
 .cluster-node small {
   overflow: hidden;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .cluster-latency {
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .cluster-latency.good {
@@ -1408,18 +1408,18 @@ button:disabled {
   justify-content: space-between;
   min-height: 32px;
   gap: 16px;
-  border-bottom: 1px solid rgba(231, 242, 222, 0.055);
+  border-bottom: 1px solid rgba(var(--text-rgb), 0.055);
 }
 
 .fixed-facts span {
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .fixed-facts strong {
   overflow: hidden;
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1446,13 +1446,13 @@ button:disabled {
 
 .fixed-auto-hint strong {
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
 }
 
 .fixed-auto-hint small {
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .fixed-auto-hint > svg:last-child {
@@ -1490,7 +1490,7 @@ button:disabled {
 .cluster-fixed-node small {
   overflow: hidden;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1504,7 +1504,7 @@ button:disabled {
   border-radius: 9px;
   background: transparent;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
 }
@@ -1520,7 +1520,7 @@ button:disabled {
   gap: 6px;
   border-top: 1px solid var(--line);
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .cluster-note svg {
@@ -1547,7 +1547,7 @@ button:disabled {
 
 .rail-heading span {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .rail-heading strong {
@@ -1559,7 +1559,7 @@ button:disabled {
 .rail-heading p {
   margin: 0;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .region-list {
@@ -1594,7 +1594,7 @@ button:disabled {
 
 .region-ticket.active {
   border-color: var(--acid-line);
-  background: rgba(201, 245, 109, 0.075);
+  background: rgba(var(--accent-rgb), 0.075);
 }
 
 .region-ticket.fixed-related {
@@ -1623,7 +1623,7 @@ button:disabled {
 .ticket-copy strong {
   overflow: hidden;
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1632,7 +1632,7 @@ button:disabled {
 .ticket-copy small {
   overflow: hidden;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1647,7 +1647,7 @@ button:disabled {
   border-radius: 5px;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .region-ticket.active .ticket-state {
@@ -1715,14 +1715,14 @@ button:disabled {
 
 .route-summary strong {
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
 }
 
 .route-summary small {
   overflow: hidden;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1747,7 +1747,7 @@ button:disabled {
   position: absolute;
   top: 35px;
   right: 20px;
-  color: rgba(201, 245, 109, 0.035);
+  color: rgba(var(--accent-rgb), 0.035);
   font-family: var(--mono);
   font-size: clamp(190px, 29vw, 410px);
   font-weight: 700;
@@ -1809,7 +1809,7 @@ button:disabled {
 .first-steps span {
   color: var(--acid);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .first-steps strong {
@@ -1820,7 +1820,7 @@ button:disabled {
 
 .first-steps small {
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 /* Nodes */
@@ -1837,9 +1837,9 @@ button:disabled {
   padding: 8px 14px;
   gap: 11px;
   overflow: hidden;
-  border: 1px solid rgba(201, 245, 109, 0.14);
+  border: 1px solid rgba(var(--accent-rgb), 0.14);
   border-radius: 9px;
-  background: rgba(201, 245, 109, 0.045);
+  background: rgba(var(--accent-rgb), 0.045);
   color: var(--acid);
 }
 
@@ -1852,7 +1852,7 @@ button:disabled {
 .scan-strip strong {
   overflow: hidden;
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1860,14 +1860,14 @@ button:disabled {
 
 .scan-strip span {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .scan-count {
   margin-left: auto;
   color: var(--acid);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .scan-progress {
@@ -1953,7 +1953,7 @@ button:disabled {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -1972,7 +1972,7 @@ button:disabled {
 .filter-pill span,
 .filter-pill em {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   font-style: normal;
 }
 
@@ -1994,7 +1994,7 @@ button:disabled {
   left: -15px;
   width: 1px;
   background: var(--acid);
-  box-shadow: 0 0 14px rgba(201, 245, 109, 0.3);
+  box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.3);
 }
 
 .region-row-head {
@@ -2027,7 +2027,7 @@ button:disabled {
 .region-row-title h2 span {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
   font-weight: 400;
 }
 
@@ -2035,7 +2035,7 @@ button:disabled {
   display: block;
   margin-top: 2px;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .region-auto {
@@ -2048,7 +2048,7 @@ button:disabled {
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
   transition: 150ms ease;
 }
@@ -2122,7 +2122,7 @@ button:disabled {
   border: 1px solid currentColor;
   border-radius: 3px;
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: 12px;
 }
 
 .node-rows {
@@ -2138,7 +2138,7 @@ button:disabled {
   margin-left: -16px;
   padding: 7px 6px 7px 30px;
   gap: 16px;
-  border-top: 1px solid rgba(231, 242, 222, 0.055);
+  border-top: 1px solid rgba(var(--text-rgb), 0.055);
   transition: background 140ms ease;
 }
 
@@ -2147,7 +2147,7 @@ button:disabled {
 }
 
 .node-row.region-pinned {
-  background: rgba(201, 245, 109, 0.045);
+  background: rgba(var(--accent-rgb), 0.045);
 }
 
 .node-line {
@@ -2161,7 +2161,7 @@ button:disabled {
 
 .node-row.region-pinned .node-line {
   background: var(--acid);
-  box-shadow: 0 0 8px rgba(201, 245, 109, 0.34);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.34);
 }
 
 .node-identity,
@@ -2177,7 +2177,7 @@ button:disabled {
 .node-identity strong {
   overflow: hidden;
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2189,7 +2189,7 @@ button:disabled {
 .node-delay span {
   overflow: hidden;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2199,14 +2199,14 @@ button:disabled {
   padding: 1px 4px;
   border: 1px solid var(--line);
   border-radius: 3px;
-  font-size: 7px;
+  font-size: 12px;
   font-style: normal;
 }
 
 .node-place strong {
   overflow: hidden;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 450;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2215,7 +2215,7 @@ button:disabled {
 .node-network span {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .node-delay {
@@ -2226,7 +2226,7 @@ button:disabled {
 .node-delay strong {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -2287,7 +2287,7 @@ button:disabled {
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.018);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
   transition: 150ms ease;
@@ -2314,7 +2314,7 @@ button:disabled {
   border-radius: 6px;
   background: transparent;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
   opacity: 0.58;
@@ -2342,14 +2342,14 @@ button:disabled {
   border-radius: 5px;
   background: var(--acid-soft);
   color: var(--acid);
-  font-size: 8px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
 .fastest-mark {
   color: var(--acid);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: 12px;
   letter-spacing: 0.08em;
 }
 
@@ -2382,7 +2382,7 @@ button.node-book-empty {
 }
 
 .node-book-empty span {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 /* Rules */
@@ -2427,7 +2427,7 @@ button.node-book-empty {
   border: 0;
   background: transparent;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -2446,7 +2446,7 @@ button.node-book-empty {
   border: 1px solid var(--line);
   border-radius: 12px;
   background:
-    radial-gradient(circle at 75% 30%, rgba(201, 245, 109, 0.075), transparent 50%),
+    radial-gradient(circle at 75% 30%, rgba(var(--accent-rgb), 0.075), transparent 50%),
     rgba(255, 255, 255, 0.018);
   color: var(--text);
   cursor: pointer;
@@ -2489,7 +2489,7 @@ button.node-book-empty {
 
 .default-name small {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .default-exit.empty {
@@ -2527,7 +2527,7 @@ button.node-book-empty {
   flex: 0 0 auto;
   border-radius: 50%;
   background: var(--acid);
-  box-shadow: 0 0 0 3px rgba(201, 245, 109, 0.08);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.08);
 }
 
 .default-runtime.offline .runtime-marker {
@@ -2551,13 +2551,13 @@ button.node-book-empty {
 
 .default-runtime strong {
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 550;
 }
 
 .default-runtime small {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .mode-choice {
@@ -2582,7 +2582,7 @@ button.node-book-empty {
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -2599,11 +2599,11 @@ button.node-book-empty {
 
 .mode-choice small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .mode-choice button.active small {
-  color: rgba(201, 245, 109, 0.55);
+  color: rgba(var(--accent-rgb), 0.55);
 }
 
 .rule-policy {
@@ -2646,19 +2646,19 @@ button.node-book-empty {
 
 .rule-policy-row span {
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .rule-policy-row small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
 .rule-policy-note {
   margin-top: 7px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -2667,7 +2667,7 @@ button.node-book-empty {
   padding-top: 17px;
   border-top: 1px solid var(--line);
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.7;
 }
 
@@ -2698,7 +2698,7 @@ button.node-book-empty {
 
 .rule-stream-head > span {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .rule-filter-bar {
@@ -2733,7 +2733,7 @@ button.node-book-empty {
   outline: 0;
   background: transparent;
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .rule-search input::placeholder {
@@ -2757,7 +2757,7 @@ button.node-book-empty {
   outline: 0;
   background-color: rgba(255, 255, 255, 0.018);
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -2769,7 +2769,7 @@ button.node-book-empty {
   min-height: 32px;
   padding: 5px 8px;
   border-radius: 7px;
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .rule-filter-control .ui-select-trigger svg {
@@ -2786,7 +2786,7 @@ button.node-book-empty {
   border: 0;
   background: transparent;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -2801,12 +2801,12 @@ button.node-book-empty {
   min-height: 20px;
   margin-bottom: 5px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .rule-filter-summary small {
   color: var(--acid);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .rule-summary-actions {
@@ -2815,7 +2815,7 @@ button.node-book-empty {
   gap: 6px;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .rule-summary-actions button {
@@ -2846,7 +2846,7 @@ button.node-book-empty {
   border-left: 1px solid var(--red);
   background: var(--red-soft);
   color: var(--red);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .inline-notice {
@@ -2858,7 +2858,7 @@ button.node-book-empty {
   border-left: 1px solid var(--orange);
   background: rgba(255, 173, 104, 0.055);
   color: var(--orange);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .rule-list {
@@ -2897,7 +2897,7 @@ button.node-book-empty {
 .rule-number {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .rule-match {
@@ -2913,7 +2913,7 @@ button.node-book-empty {
   min-width: 0;
   gap: 6px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .subscription-rule-tag {
@@ -2923,7 +2923,7 @@ button.node-book-empty {
   max-width: 125px;
   gap: 3px;
   color: var(--blue);
-  font-size: 7px;
+  font-size: 12px;
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2972,7 +2972,7 @@ button.node-book-empty {
 .rule-target strong {
   overflow: hidden;
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2980,7 +2980,7 @@ button.node-book-empty {
 
 .rule-target small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .rule-target .rule-runtime {
@@ -3043,7 +3043,7 @@ button.node-book-empty {
 
 .rule-empty p {
   margin: 0 0 10px;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .rule-empty.filtered {
@@ -3074,7 +3074,7 @@ button.node-book-empty {
   align-items: center;
   gap: 7px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connection-live-badge i {
@@ -3090,7 +3090,7 @@ button.node-book-empty {
 
 .connection-live-badge.active i {
   background: var(--acid);
-  box-shadow: 0 0 0 3px rgba(201, 245, 109, 0.08);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.08);
 }
 
 .connection-live-badge.error {
@@ -3104,7 +3104,7 @@ button.node-book-empty {
 
 .connection-live-state small {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .connection-toolbar {
@@ -3142,7 +3142,7 @@ button.node-book-empty {
   outline: 0;
   background: transparent;
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connection-search input::placeholder {
@@ -3168,7 +3168,7 @@ button.node-book-empty {
   border-radius: 5px;
   background: transparent;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -3184,7 +3184,7 @@ button.node-book-empty {
 .connection-filter em {
   color: currentColor;
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
   font-style: normal;
   opacity: 0.65;
 }
@@ -3199,13 +3199,13 @@ button.node-book-empty {
 
 .connection-session span {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .connection-session strong {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -3222,7 +3222,7 @@ button.node-book-empty {
   border-left: 1px solid var(--orange);
   background: rgba(255, 173, 104, 0.055);
   color: var(--orange);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .connection-register {
@@ -3243,7 +3243,7 @@ button.node-book-empty {
   min-height: 34px;
   padding: 0 10px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   letter-spacing: 0.04em;
 }
 
@@ -3260,7 +3260,7 @@ button.node-book-empty {
 }
 
 .connection-entry.expanded {
-  background: rgba(201, 245, 109, 0.018);
+  background: rgba(var(--accent-rgb), 0.018);
 }
 
 .connection-row {
@@ -3311,14 +3311,14 @@ button.node-book-empty {
   background: rgba(255, 255, 255, 0.025);
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .exit-mark {
   width: 31px;
   height: 22px;
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .connection-exit.proxy .exit-mark {
@@ -3329,8 +3329,8 @@ button.node-book-empty {
 
 .connection-exit.direct .exit-mark {
   color: var(--blue);
-  border-color: rgba(139, 201, 255, 0.25);
-  background: rgba(139, 201, 255, 0.07);
+  border-color: rgba(var(--blue-rgb), 0.25);
+  background: rgba(var(--blue-rgb), 0.07);
 }
 
 .connection-exit.reject .exit-mark {
@@ -3348,13 +3348,13 @@ button.node-book-empty {
 
 .connection-row strong {
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 520;
 }
 
 .connection-row small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .connection-exit strong {
@@ -3370,7 +3370,7 @@ button.node-book-empty {
 }
 
 .connection-traffic strong {
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 500;
 }
 
@@ -3399,14 +3399,14 @@ button.node-book-empty {
 
 .connection-chain span {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .connection-chain strong {
   overflow: hidden;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3427,14 +3427,14 @@ button.node-book-empty {
 
 .connection-fact small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .connection-fact strong {
   overflow: hidden;
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3447,7 +3447,7 @@ button.node-book-empty {
   gap: 7px;
   border-top: 1px solid var(--line);
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .connection-detail-note svg {
@@ -3491,13 +3491,13 @@ button.node-book-empty {
 .connection-loading span {
   margin: 0;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .connection-limit {
   margin: 9px 0 0;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   text-align: right;
 }
 
@@ -3533,7 +3533,7 @@ button.node-book-empty {
 .switch.on span {
   left: 15px;
   background: var(--acid);
-  box-shadow: 0 0 8px rgba(201, 245, 109, 0.5);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.5);
 }
 
 /* Subscriptions */
@@ -3574,7 +3574,7 @@ button.node-book-empty {
 .ledger-count {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .ledger-empty {
@@ -3606,13 +3606,13 @@ button.node-book-empty {
 
 .ledger-empty strong {
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
 }
 
 .ledger-empty small {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .source-list {
@@ -3637,7 +3637,7 @@ button.node-book-empty {
 .source-index {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .source-icon {
@@ -3678,7 +3678,7 @@ button.node-book-empty {
   flex: 0 0 auto;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .error-badge {
@@ -3689,14 +3689,14 @@ button.node-book-empty {
   border-radius: 4px;
   background: var(--red-soft);
   color: var(--red);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .source-url {
   overflow: hidden;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3705,7 +3705,7 @@ button.node-book-empty {
   display: flex;
   gap: 13px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .source-traffic {
@@ -3726,18 +3726,18 @@ button.node-book-empty {
 
 .source-traffic-head {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .source-traffic-head strong {
   color: var(--text-soft);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 560;
 }
 
 .source-traffic-head small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .source-traffic-track {
@@ -3772,19 +3772,19 @@ button.node-book-empty {
 
 .source-traffic-meta {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .source-error {
   margin: 3px 0 0;
   color: var(--red);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .source-rule-note {
   margin: 4px 0 0;
   color: var(--blue);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -3794,7 +3794,7 @@ button.node-book-empty {
   margin-top: 5px;
   gap: 7px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .source-rule-switch .switch {
@@ -3849,7 +3849,7 @@ button.node-book-empty {
 .manual-location strong {
   overflow: hidden;
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 520;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3859,7 +3859,7 @@ button.node-book-empty {
 .manual-location span {
   overflow: hidden;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3879,7 +3879,7 @@ button.node-book-empty {
   border: 1px solid var(--acid-line);
   border-radius: 4px;
   color: var(--acid);
-  font-size: 8px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -3894,7 +3894,7 @@ button.node-book-empty {
   border: 1px solid var(--line);
   border-radius: 12px;
   background:
-    linear-gradient(90deg, rgba(201, 245, 109, 0.025), transparent 46%),
+    linear-gradient(90deg, rgba(var(--accent-rgb), 0.025), transparent 46%),
     rgba(255, 255, 255, 0.012);
 }
 
@@ -3915,7 +3915,7 @@ button.node-book-empty {
 .launch-strip-copy p {
   margin: 0;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -3942,12 +3942,12 @@ button.node-book-empty {
 
 .launch-option span {
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .launch-option small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -4009,7 +4009,7 @@ button.node-book-empty {
 .settings-card-head p {
   margin: 0;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .status-badge {
@@ -4019,7 +4019,7 @@ button.node-book-empty {
   border-radius: 4px;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 7px;
+  font-size: 12px;
 }
 
 .status-badge.ready {
@@ -4045,18 +4045,18 @@ button.node-book-empty {
   justify-content: space-between;
   min-height: 36px;
   gap: 20px;
-  border-bottom: 1px solid rgba(231, 242, 222, 0.055);
+  border-bottom: 1px solid rgba(var(--text-rgb), 0.055);
 }
 
 .settings-rows span {
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .settings-rows strong {
   overflow: hidden;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 450;
   text-align: right;
   text-overflow: ellipsis;
@@ -4079,7 +4079,7 @@ button.node-book-empty {
   display: flex;
   min-height: 58px;
   padding: 10px 0;
-  border-bottom: 1px solid rgba(231, 242, 222, 0.055);
+  border-bottom: 1px solid rgba(var(--text-rgb), 0.055);
 }
 
 .network-switches .inline-field > div {
@@ -4092,7 +4092,7 @@ button.node-book-empty {
   margin-top: 10px;
   gap: 6px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .network-note svg {
@@ -4115,7 +4115,7 @@ button.node-book-empty {
   overflow: hidden;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4134,7 +4134,7 @@ button.node-book-empty {
   background: rgba(0, 0, 0, 0.22);
   color: #9eaa97;
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
 }
@@ -4149,7 +4149,7 @@ button.node-book-empty {
   border: 1px dashed var(--line);
   border-radius: 7px;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .settings-error-banner {
@@ -4170,12 +4170,12 @@ button.node-book-empty {
 }
 
 .settings-error-banner strong {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 550;
 }
 
 .settings-error-banner span {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .about-line {
@@ -4185,7 +4185,7 @@ button.node-book-empty {
   gap: 12px;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .about-line > span {
@@ -4197,7 +4197,7 @@ button.node-book-empty {
 .brand-mini {
   color: var(--muted);
   font-family: inherit;
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .brand-mini > span {
@@ -4242,7 +4242,7 @@ button.node-book-empty {
   background: rgba(23, 28, 22, 0.96);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   transform: translateX(-50%);
 }
 
@@ -4338,7 +4338,7 @@ button.node-book-empty {
   max-width: 520px;
   margin: 5px 0 0;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -4349,7 +4349,7 @@ button.node-book-empty {
 .eyebrow {
   color: var(--acid);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
   letter-spacing: 0.12em;
 }
 
@@ -4394,20 +4394,20 @@ button.node-book-empty {
 .field > span,
 .inline-field > div > span {
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 520;
 }
 
 .field > span em {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   font-style: normal;
 }
 
 .field small,
 .inline-field small {
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
@@ -4422,7 +4422,7 @@ button.node-book-empty {
   outline: 0;
   background: rgba(255, 255, 255, 0.025);
   color: var(--text);
-  font-size: 11px;
+  font-size: 12px;
   transition:
     border-color 150ms ease,
     background 150ms ease;
@@ -4432,7 +4432,7 @@ button.node-book-empty {
   min-height: 120px;
   resize: vertical;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -4440,7 +4440,7 @@ button.node-book-empty {
 .field select:focus,
 .field textarea:focus {
   border-color: var(--acid-line);
-  background: rgba(201, 245, 109, 0.025);
+  background: rgba(var(--accent-rgb), 0.025);
 }
 
 .field input::placeholder,
@@ -4483,7 +4483,7 @@ button.node-book-empty {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -4515,7 +4515,7 @@ button.node-book-empty {
   border-left: 1px solid var(--red);
   background: var(--red-soft);
   color: var(--red);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .format-note {
@@ -4527,12 +4527,12 @@ button.node-book-empty {
   border: 1px dashed var(--line);
   border-radius: 7px;
   color: var(--faint);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .format-note strong {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 550;
 }
 
@@ -4544,7 +4544,7 @@ button.node-book-empty {
   border-left: 1px solid var(--orange);
   background: rgba(255, 173, 104, 0.065);
   color: var(--orange);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .inline-field {
@@ -4570,7 +4570,7 @@ button.node-book-empty {
 .advanced-fields summary {
   padding: 10px 12px;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   cursor: pointer;
   list-style: none;
 }
@@ -4617,13 +4617,13 @@ button.node-book-empty {
 
 .permission-row strong {
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 550;
 }
 
 .permission-row span {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .permission-note {
@@ -4631,7 +4631,7 @@ button.node-book-empty {
   border-left: 1px solid var(--line-strong);
   background: rgba(255, 255, 255, 0.02);
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 /* Toast and latency */
@@ -4651,7 +4651,7 @@ button.node-book-empty {
   background: rgba(20, 25, 20, 0.96);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   transform: translateX(-50%);
   animation: toast-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
@@ -4696,7 +4696,7 @@ button.node-book-empty {
 .latency-pill {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .latency-pill.good {
@@ -4717,11 +4717,11 @@ button.node-book-empty {
 
 .command-nav-item {
   color: #8b9688;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .command-nav-item em {
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .route-flag,
@@ -4732,7 +4732,7 @@ button.node-book-empty {
 .region-sequence {
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.05em;
 }
@@ -4750,11 +4750,11 @@ button.node-book-empty {
 
 .route-copy small,
 .connect-control small {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .route-mode {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .exit-kicker,
@@ -4768,11 +4768,11 @@ button.node-book-empty {
 .rail-heading span,
 .rail-heading p,
 .route-summary small {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .country-name small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .readout strong.mono {
@@ -4781,11 +4781,11 @@ button.node-book-empty {
 
 .exit-cluster > header button,
 .cluster-latency {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .cluster-rank {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .cluster-node strong {
@@ -4809,11 +4809,11 @@ button.node-book-empty {
 }
 
 .ticket-copy small {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .ticket-state {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .route-summary strong {
@@ -4822,12 +4822,12 @@ button.node-book-empty {
 
 .filter-pill,
 .region-auto {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .filter-pill span,
 .filter-pill em {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .region-sequence {
@@ -4845,7 +4845,7 @@ button.node-book-empty {
 
 .region-row-title h2 span,
 .region-row-title small {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .node-row {
@@ -4860,36 +4860,36 @@ button.node-book-empty {
 .node-place span,
 .node-network small,
 .node-delay span {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .node-identity em {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .node-place strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .node-network span,
 .node-delay strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .fix-node {
   border-color: var(--line-strong);
   background: rgba(255, 255, 255, 0.018);
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   opacity: 0.9;
 }
 
 .fixed-tag {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .fastest-mark {
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .default-heading button,
@@ -4905,11 +4905,11 @@ button.node-book-empty {
 .data-path-box code,
 .logs-empty,
 .settings-error-banner span {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .mode-choice button {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .default-note,
@@ -4921,7 +4921,7 @@ button.node-book-empty {
 .selected-label,
 .status-badge,
 .about-line {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .source-title-line > strong,
@@ -4931,13 +4931,13 @@ button.node-book-empty {
 }
 
 .rule-number {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .rule-target strong,
 .manual-name strong,
 .manual-location strong {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .default-flag {
@@ -4953,7 +4953,7 @@ button.node-book-empty {
   border-radius: 5px;
   background: var(--acid-soft);
   color: var(--acid);
-  font-size: 8px;
+  font-size: 12px;
   letter-spacing: 0.08em;
 }
 
@@ -4963,7 +4963,7 @@ button.node-book-empty {
   border: 1px solid var(--line-strong);
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.035);
-  font-size: 9px;
+  font-size: 12px;
   text-align: center;
 }
 
@@ -4973,7 +4973,7 @@ button.node-book-empty {
   border: 1px solid var(--line-strong);
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.035);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .settings-card-head p {
@@ -4981,12 +4981,12 @@ button.node-book-empty {
 }
 
 .data-path-box code {
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .log-view,
 .logs-empty {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .modal-header p,
@@ -4998,7 +4998,7 @@ button.node-book-empty {
 
 .field > span,
 .inline-field > div > span {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .field small,
@@ -5007,12 +5007,12 @@ button.node-book-empty {
 .advanced-fields summary,
 .permission-row span,
 .permission-note {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .toast,
 .latency-pill {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .connection-mode-control {
@@ -5024,7 +5024,7 @@ button.node-book-empty {
 .connection-mode-control > span {
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 12px;
   letter-spacing: 0.06em;
 }
 
@@ -5038,7 +5038,7 @@ button.node-book-empty {
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
   transition: 150ms ease;
@@ -5089,7 +5089,7 @@ button.node-book-empty {
 .ui-select-trigger:hover:not(:disabled),
 .ui-select-trigger.open {
   border-color: var(--acid-line);
-  background: rgba(201, 245, 109, 0.025);
+  background: rgba(var(--accent-rgb), 0.025);
 }
 
 .ui-select-trigger > span {
@@ -5188,7 +5188,7 @@ button.node-book-empty {
   border-left: 1px solid var(--orange);
   background: rgba(255, 173, 104, 0.06);
   color: var(--orange);
-  font-size: 10px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -5316,7 +5316,7 @@ button.node-book-empty {
   border: 0;
   background: transparent;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -5375,7 +5375,7 @@ button.node-book-empty {
   margin-bottom: 14px;
   gap: 6px;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
 }
 
 .subscription-schema-note svg {
@@ -5404,7 +5404,7 @@ button.node-book-empty {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -5451,7 +5451,7 @@ button.node-book-empty {
   border: 1px dashed var(--line);
   border-radius: 7px;
   color: var(--faint);
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -5471,7 +5471,7 @@ button.node-book-empty {
 
 .core-manual-note strong {
   color: var(--text-soft);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 550;
 }
 
@@ -5491,7 +5491,7 @@ button.node-book-empty {
   gap: 10px;
   color: var(--faint);
   font-family: var(--mono);
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .core-path-line > span {

@@ -3,11 +3,12 @@ use pinroute_ipc::HELPER_LABEL;
 use pinroute_ipc::{
     HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
 };
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,8 +16,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(50);
 
+#[cfg(windows)]
+mod windows_daemon;
+
 struct Inner {
     child: Option<Child>,
+    log_pumps: Option<pinroute_runtime::logs::LogPumps>,
     pid: Option<u32>,
     started: Option<Instant>,
     started_at: Option<String>,
@@ -28,6 +33,7 @@ struct State {
     inner: Mutex<Inner>,
     paths: Paths,
     token: String,
+    log: Mutex<pinroute_runtime::logs::RotatingLog>,
 }
 
 #[derive(Clone)]
@@ -42,7 +48,7 @@ fn main() {
     let result = match mode {
         "--install" => install(&args),
         "--uninstall" => uninstall(&args),
-        "--serve" => serve(),
+        "--serve" => run_service(),
         "--version" => {
             println!("pinroute-helper {HELPER_VERSION}");
             Ok(())
@@ -57,8 +63,29 @@ fn main() {
     };
 
     if let Err(error) = result {
+        record_error(&error);
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+fn record_error(error: &str) {
+    if let Ok(mut log) = pinroute_runtime::logs::RotatingLog::open(
+        &paths().data_dir.join("helper.log"),
+        pinroute_runtime::logs::DEFAULT_POLICY,
+    ) {
+        let _ = log.append(format!("[{}] {error}\n", unix_timestamp()).as_bytes());
+    }
+}
+
+fn run_service() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows_daemon::run()
+    }
+    #[cfg(not(windows))]
+    {
+        serve_with_shutdown(Arc::new(AtomicBool::new(false)))
     }
 }
 
@@ -117,6 +144,12 @@ fn install(args: &[String]) -> Result<(), String> {
     fs::create_dir_all(&paths.install_dir).map_err(io_error)?;
     fs::create_dir_all(&paths.data_dir).map_err(io_error)?;
     restrict_dir(&paths.data_dir);
+    let _ = fs::remove_file(paths.data_dir.join("service.log"));
+    #[cfg(target_os = "macos")]
+    {
+        set_root_owned(&paths.install_dir)?;
+        set_root_owned(&paths.data_dir)?;
+    }
 
     let current = std::env::current_exe().map_err(io_error)?;
     let helper_dest = paths.install_dir.join(exe_name("pinroute-helper"));
@@ -128,16 +161,27 @@ fn install(args: &[String]) -> Result<(), String> {
     let core_dest = paths.install_dir.join(exe_name("mihomo"));
     copy_file_retry(&core, &core_dest)?;
     set_executable(&core_dest)?;
+    #[cfg(target_os = "macos")]
+    {
+        set_root_owned(&helper_dest)?;
+        set_root_owned(&core_dest)?;
+    }
     if let Some(version) = inspect_core_version(&core_dest) {
         fs::write(paths.data_dir.join("core.version"), version).map_err(io_error)?;
         restrict_file(&paths.data_dir.join("core.version"))?;
     }
 
-    if let Some(parent) = core.parent() {
-        let wintun = parent.join("wintun.dll");
-        if wintun.is_file() {
-            copy_file_retry(&wintun, &paths.install_dir.join("wintun.dll"))?;
-        }
+    #[cfg(windows)]
+    {
+        let candidates = [core.parent(), current.parent()]
+            .into_iter()
+            .flatten()
+            .map(|dir| dir.join("wintun.dll"));
+        let wintun = candidates
+            .into_iter()
+            .find(|path| path.is_file())
+            .ok_or("缺少 wintun.dll，无法安装 TUN 助手；请重新安装完整应用")?;
+        copy_file_retry(&wintun, &paths.install_dir.join("wintun.dll"))?;
     }
 
     fs::write(paths.data_dir.join("helper.token"), token).map_err(io_error)?;
@@ -175,7 +219,7 @@ fn uninstall(_args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn serve() -> Result<(), String> {
+fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
     let paths = paths();
     let token = fs::read_to_string(paths.data_dir.join("helper.token"))
         .map_err(|error| format!("cannot read helper token: {error}"))?
@@ -185,16 +229,28 @@ fn serve() -> Result<(), String> {
         return Err("invalid helper token".into());
     }
     cleanup_stale_process(&paths);
+    let _ = pinroute_runtime::logs::cleanup(
+        &paths.data_dir.join("core.log"),
+        pinroute_runtime::logs::DEFAULT_POLICY,
+    );
 
     let state = Arc::new(State {
         inner: Mutex::new(Inner {
             child: None,
+            log_pumps: None,
             pid: None,
             started: None,
             started_at: None,
             last_heartbeat: Instant::now(),
             last_error: None,
         }),
+        log: Mutex::new(
+            pinroute_runtime::logs::RotatingLog::open(
+                &paths.data_dir.join("helper.log"),
+                pinroute_runtime::logs::DEFAULT_POLICY,
+            )
+            .map_err(io_error)?,
+        ),
         paths,
         token,
     });
@@ -237,9 +293,10 @@ fn serve() -> Result<(), String> {
     let listener = TcpListener::bind(HELPER_ADDRESS)
         .map_err(|error| format!("cannot listen on {HELPER_ADDRESS}: {error}"))?;
     helper_log(&state, "helper service listening");
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
+    listener.set_nonblocking(true).map_err(io_error)?;
+    while !stopping.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
                 let state = Arc::clone(&state);
                 thread::spawn(move || {
                     if let Err(error) = handle_client(stream, &state) {
@@ -247,9 +304,16 @@ fn serve() -> Result<(), String> {
                     }
                 });
             }
-            Err(error) => helper_log(&state, &format!("accept failed: {error}")),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50))
+            }
+            Err(error) => {
+                helper_log(&state, &format!("accept failed: {error}"));
+                thread::sleep(Duration::from_millis(100));
+            }
         }
     }
+    stop_child(&state);
     Ok(())
 }
 
@@ -281,6 +345,15 @@ fn handle_client(mut stream: TcpStream, state: &State) -> Result<(), String> {
 
 fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
     match command {
+        HelperCommand::GeoIpChunk {
+            data,
+            offset,
+            final_chunk,
+            sha256,
+        } => match install_geo_chunk(state, &data, offset, final_chunk, &sha256) {
+            Ok(()) => HelperResponse::ok(None),
+            Err(e) => HelperResponse::error(e),
+        },
         HelperCommand::Ping => HelperResponse::ok(Some(status(state))),
         HelperCommand::Heartbeat => {
             state.inner.lock().unwrap().last_heartbeat = Instant::now();
@@ -332,7 +405,10 @@ fn status(state: &State) -> HelperStatus {
 }
 
 fn inspect_core_version(path: &Path) -> Option<String> {
-    let output = Command::new(path).arg("-v").output().ok()?;
+    let output = pinroute_runtime::background_command(path)
+        .arg("-v")
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -359,14 +435,12 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
     if !core.is_file() {
         return Err(format!("mihomo is missing at {}", core.display()));
     }
-    let log = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(state.paths.data_dir.join("core.log"))
-        .map_err(io_error)?;
-    let stderr = log.try_clone().map_err(io_error)?;
-    let mut command = Command::new(&core);
+    let log = pinroute_runtime::logs::RotatingLog::open(
+        &state.paths.data_dir.join("core.log"),
+        pinroute_runtime::logs::DEFAULT_POLICY,
+    )
+    .map_err(io_error)?;
+    let mut command = pinroute_runtime::background_command(&core);
     command
         .arg("-d")
         .arg(&state.paths.data_dir)
@@ -374,15 +448,17 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
         .arg(&config_path)
         .current_dir(&state.paths.data_dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(log))
-        .stderr(Stdio::from(stderr));
-    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start mihomo: {error}"))?;
+    let log_pumps = pinroute_runtime::logs::capture_child(&mut child, log);
     let pid = child.id();
     {
         let mut inner = state.inner.lock().unwrap();
         inner.child = Some(child);
+        inner.log_pumps = Some(log_pumps);
         inner.pid = Some(pid);
         inner.started = Some(Instant::now());
         inner.started_at = Some(unix_timestamp());
@@ -408,18 +484,18 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
 }
 
 fn stop_child(state: &State) {
-    let mut child = {
+    let (mut child, pumps) = {
         let mut inner = state.inner.lock().unwrap();
         let child = inner.child.take();
         inner.pid = None;
         inner.started = None;
         inner.started_at = None;
-        child
+        (child, inner.log_pumps.take())
     };
     if let Some(mut child) = child.take() {
         #[cfg(unix)]
         {
-            let _ = Command::new("kill")
+            let _ = pinroute_runtime::background_command("kill")
                 .arg("-TERM")
                 .arg(child.id().to_string())
                 .status();
@@ -437,6 +513,9 @@ fn stop_child(state: &State) {
             }
         }
     }
+    if let Some(pumps) = pumps {
+        pumps.finish();
+    }
     let _ = fs::remove_file(state.paths.data_dir.join("core.pid"));
     helper_log(state, "mihomo stopped");
 }
@@ -450,17 +529,17 @@ fn cleanup_stale_process(paths: &Paths) {
         let _ = fs::remove_file(pid_file);
         return;
     };
-    if process_looks_like_core(pid) {
+    if process_looks_like_core(pid, paths) {
         #[cfg(unix)]
         {
-            let _ = Command::new("kill")
+            let _ = pinroute_runtime::background_command("kill")
                 .arg("-TERM")
                 .arg(pid.to_string())
                 .status();
         }
         #[cfg(windows)]
         {
-            let _ = Command::new("taskkill")
+            let _ = pinroute_runtime::background_command("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .status();
         }
@@ -469,23 +548,54 @@ fn cleanup_stale_process(paths: &Paths) {
 }
 
 #[cfg(unix)]
-fn process_looks_like_core(pid: u32) -> bool {
-    Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
+fn process_looks_like_core(pid: u32, paths: &Paths) -> bool {
+    pinroute_runtime::background_command("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
         .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).contains("mihomo"))
+        .map(|output| {
+            let text = String::from_utf8_lossy(&output.stdout);
+            text.contains(
+                paths
+                    .install_dir
+                    .join(exe_name("mihomo"))
+                    .to_string_lossy()
+                    .as_ref(),
+            ) && text.contains(
+                paths
+                    .data_dir
+                    .join("config.yaml")
+                    .to_string_lossy()
+                    .as_ref(),
+            )
+        })
         .unwrap_or(false)
 }
 
 #[cfg(windows)]
-fn process_looks_like_core(pid: u32) -> bool {
-    Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}")])
+fn process_looks_like_core(pid: u32, paths: &Paths) -> bool {
+    let script = format!(
+        "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); [Console]::Write($p.CommandLine) }}"
+    );
+    pinroute_runtime::background_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .to_lowercase()
-                .contains("mihomo")
+            let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+            output.status.success()
+                && text.contains(
+                    &paths
+                        .install_dir
+                        .join(exe_name("mihomo"))
+                        .to_string_lossy()
+                        .to_lowercase(),
+                )
+                && text.contains(
+                    &paths
+                        .data_dir
+                        .join("config.yaml")
+                        .to_string_lossy()
+                        .to_lowercase(),
+                )
         })
         .unwrap_or(false)
 }
@@ -497,28 +607,13 @@ fn write_response(stream: &mut TcpStream, response: HelperResponse) -> Result<()
 }
 
 fn read_tail(path: &Path, count: usize) -> Vec<String> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
-    let lines: Vec<String> = BufReader::new(file).lines().map_while(Result::ok).collect();
-    lines
-        .into_iter()
-        .rev()
-        .take(count)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect()
+    pinroute_runtime::logs::tail(path, count)
 }
 
 fn helper_log(state: &State, message: &str) {
     let line = format!("[{}] {message}\n", unix_timestamp());
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(state.paths.data_dir.join("helper.log"))
-    {
-        let _ = file.write_all(line.as_bytes());
+    if let Ok(mut log) = state.log.lock() {
+        let _ = log.append(line.as_bytes());
     }
 }
 
@@ -533,7 +628,10 @@ fn unix_timestamp() -> String {
 fn require_root() -> Result<(), String> {
     #[cfg(unix)]
     {
-        let output = Command::new("id").arg("-u").output().map_err(io_error)?;
+        let output = pinroute_runtime::background_command("id")
+            .arg("-u")
+            .output()
+            .map_err(io_error)?;
         let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if uid != "0" {
             return Err("administrator privileges are required".into());
@@ -541,8 +639,8 @@ fn require_root() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let output = Command::new("net")
-            .arg("session")
+        let output = pinroute_runtime::background_command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", "if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 0 } else { exit 1 }"])
             .output()
             .map_err(io_error)?;
         if !output.status.success() {
@@ -640,7 +738,7 @@ fn io_error(error: std::io::Error) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn install_macos_service(paths: &Paths, helper: &Path) -> Result<(), String> {
+fn install_macos_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
     let plist_path = PathBuf::from(format!("/Library/LaunchDaemons/{HELPER_LABEL}.plist"));
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -668,21 +766,21 @@ fn install_macos_service(paths: &Paths, helper: &Path) -> Result<(), String> {
 </plist>
 "#,
         helper = xml_escape(&helper.to_string_lossy()),
-        log = xml_escape(&paths.data_dir.join("service.log").to_string_lossy())
+        log = "/dev/null"
     );
     fs::write(&plist_path, plist).map_err(io_error)?;
     set_root_owned(&plist_path)?;
-    let _ = Command::new("launchctl")
+    let _ = pinroute_runtime::background_command("launchctl")
         .args(["bootout", "system", plist_path.to_string_lossy().as_ref()])
         .status();
-    let bootstrap = Command::new("launchctl")
+    let bootstrap = pinroute_runtime::background_command("launchctl")
         .args(["bootstrap", "system", plist_path.to_string_lossy().as_ref()])
         .status()
         .map_err(io_error)?;
     if !bootstrap.success() {
         return Err("launchctl could not start the helper service".into());
     }
-    let _ = Command::new("launchctl")
+    let _ = pinroute_runtime::background_command("launchctl")
         .args(["kickstart", "-k", &format!("system/{HELPER_LABEL}")])
         .status();
     Ok(())
@@ -691,7 +789,7 @@ fn install_macos_service(paths: &Paths, helper: &Path) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 fn uninstall_macos_service() -> Result<(), String> {
     let plist_path = format!("/Library/LaunchDaemons/{HELPER_LABEL}.plist");
-    let _ = Command::new("launchctl")
+    let _ = pinroute_runtime::background_command("launchctl")
         .args(["bootout", "system", &plist_path])
         .status();
     let _ = fs::remove_file(plist_path);
@@ -700,7 +798,7 @@ fn uninstall_macos_service() -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn set_root_owned(path: &Path) -> Result<(), String> {
-    let output = Command::new("chown")
+    let output = pinroute_runtime::background_command("chown")
         .args(["root:wheel", path.to_string_lossy().as_ref()])
         .output()
         .map_err(io_error)?;
@@ -721,84 +819,35 @@ fn xml_escape(value: &str) -> String {
 
 #[cfg(target_os = "windows")]
 fn stop_windows_service_for_upgrade() -> Result<(), String> {
-    let output = Command::new("sc")
-        .args(["query", "PinRouteHelper"])
-        .output()
-        .map_err(io_error)?;
-    if !output.status.success() {
-        return Ok(());
-    }
-    let _ = Command::new("sc").args(["stop", "PinRouteHelper"]).status();
-    for _ in 0..25 {
-        let delete = Command::new("sc")
-            .args(["delete", "PinRouteHelper"])
-            .status()
-            .map_err(io_error)?;
-        if delete.success() {
-            thread::sleep(Duration::from_millis(400));
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-    Err("could not stop the running PinRoute helper service".into())
+    windows_daemon::uninstall()
 }
 
 #[cfg(target_os = "windows")]
 fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
-    let bin_path = format!("\"{}\" --serve", helper.display());
-    let status = Command::new("sc")
-        .args([
-            "create",
-            "PinRouteHelper",
-            "binPath=",
-            &bin_path,
-            "start=",
-            "auto",
-            "DisplayName=",
-            "PinRoute Helper",
-        ])
-        .status()
-        .map_err(io_error)?;
-    if !status.success() {
-        return Err("could not create PinRoute helper service".into());
-    }
-    let _ = Command::new("sc")
-        .args([
-            "failure",
-            "PinRouteHelper",
-            "reset=",
-            "86400",
-            "actions=",
-            "restart/5000",
-        ])
-        .status();
-    let _ = Command::new("sc")
-        .args(["start", "PinRouteHelper"])
-        .status();
     if let Ok(account) = std::env::var("USERNAME") {
-        let _ = Command::new("icacls")
+        let status = pinroute_runtime::background_command("icacls")
             .args([
                 paths.data_dir.to_string_lossy().as_ref(),
                 "/inheritance:r",
                 "/grant:r",
                 &format!("{account}:(OI)(CI)R"),
                 "/grant:r",
-                "SYSTEM:(OI)(CI)F",
+                "*S-1-5-18:(OI)(CI)F",
                 "/grant:r",
-                "Administrators:(OI)(CI)F",
+                "*S-1-5-32-544:(OI)(CI)F",
             ])
-            .status();
+            .status()
+            .map_err(io_error)?;
+        if !status.success() {
+            return Err("无法设置助手数据目录权限".into());
+        }
     }
-    Ok(())
+    windows_daemon::install(helper)
 }
 
 #[cfg(target_os = "windows")]
 fn uninstall_windows_service() -> Result<(), String> {
-    let _ = Command::new("sc").args(["stop", "PinRouteHelper"]).status();
-    let _ = Command::new("sc")
-        .args(["delete", "PinRouteHelper"])
-        .status();
-    Ok(())
+    windows_daemon::uninstall()
 }
 
 #[cfg(target_os = "linux")]
@@ -821,18 +870,18 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
         helper.display()
     );
     fs::write(&unit_path, unit).map_err(io_error)?;
-    Command::new("systemctl")
+    pinroute_runtime::background_command("systemctl")
         .args(["daemon-reload"])
         .status()
         .map_err(io_error)?;
-    let enabled = Command::new("systemctl")
+    let enabled = pinroute_runtime::background_command("systemctl")
         .args(["enable", "pinroute-helper.service"])
         .status()
         .map_err(io_error)?;
     if !enabled.success() {
         return Err("systemctl could not enable the PinRoute helper service".into());
     }
-    let started = Command::new("systemctl")
+    let started = pinroute_runtime::background_command("systemctl")
         .args(["restart", "pinroute-helper.service"])
         .status()
         .map_err(io_error)?;
@@ -844,20 +893,146 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn stop_linux_service_for_upgrade() {
-    let _ = Command::new("systemctl")
+    let _ = pinroute_runtime::background_command("systemctl")
         .args(["stop", "pinroute-helper.service"])
         .status();
 }
 
 #[cfg(target_os = "linux")]
 fn uninstall_linux_service() -> Result<(), String> {
-    let _ = Command::new("systemctl")
+    let _ = pinroute_runtime::background_command("systemctl")
         .args(["stop", "pinroute-helper.service"])
         .status();
-    let _ = Command::new("systemctl")
+    let _ = pinroute_runtime::background_command("systemctl")
         .args(["disable", "pinroute-helper.service"])
         .status();
     let _ = fs::remove_file("/etc/systemd/system/pinroute-helper.service");
-    let _ = Command::new("systemctl").args(["daemon-reload"]).status();
+    let _ = pinroute_runtime::background_command("systemctl")
+        .args(["daemon-reload"])
+        .status();
     Ok(())
+}
+
+// Authenticated chunks can only replace this one managed resource, never an arbitrary root path.
+fn install_geo_chunk(
+    state: &State,
+    data: &str,
+    offset: u64,
+    final_chunk: bool,
+    sha256: &str,
+) -> Result<(), String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let _guard = state.inner.lock().unwrap();
+    if data.len() > 1024 * 1024 || offset > 128 * 1024 * 1024 {
+        return Err("GeoIP chunk exceeds limit".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| "Invalid GeoIP encoding")?;
+    let temp = state.paths.data_dir.join("Country.mmdb.pending");
+    let mut options = OpenOptions::new();
+    options.write(true).create(true);
+    if offset == 0 {
+        options.truncate(true);
+    } else {
+        options.append(true);
+    }
+    // Root-owned directory; reject any externally substituted link.
+    if fs::symlink_metadata(&temp).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("Invalid GeoIP target".into());
+    }
+    let mut file = options.open(&temp).map_err(io_error)?;
+    restrict_file(&temp)?;
+    if file.metadata().map_err(io_error)?.len() != offset {
+        return Err("Unexpected GeoIP offset".into());
+    }
+    if offset + bytes.len() as u64 > 128 * 1024 * 1024 {
+        return Err("GeoIP file exceeds limit".into());
+    }
+    file.write_all(&bytes).map_err(io_error)?;
+    if final_chunk {
+        file.sync_all().map_err(io_error)?;
+        drop(file);
+        let data = fs::read(&temp).map_err(io_error)?;
+        if format!("{:x}", Sha256::digest(&data)) != sha256 {
+            let _ = fs::remove_file(&temp);
+            return Err("GeoIP digest mismatch".into());
+        }
+        maxminddb::Reader::from_source(data).map_err(|_| "Invalid MMDB database")?;
+        fs::rename(&temp, state.paths.data_dir.join("Country.mmdb")).map_err(io_error)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod resource_tests {
+    use super::*;
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    fn test_state() -> State {
+        let dir = std::env::temp_dir().join(format!(
+            "pinroute-helper-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        State {
+            log: Mutex::new(
+                pinroute_runtime::logs::RotatingLog::open(
+                    &dir.join("helper.log"),
+                    pinroute_runtime::logs::DEFAULT_POLICY,
+                )
+                .unwrap(),
+            ),
+            paths: Paths {
+                install_dir: dir.clone(),
+                data_dir: dir,
+            },
+            token: "test".into(),
+            inner: Mutex::new(Inner {
+                child: None,
+                log_pumps: None,
+                pid: None,
+                started: None,
+                started_at: None,
+                last_heartbeat: Instant::now(),
+                last_error: None,
+            }),
+        }
+    }
+    #[test]
+    fn rejected_geo_chunks_never_replace_the_installed_resource() {
+        let state = test_state();
+        let path = state.paths.data_dir.join("Country.mmdb");
+        fs::write(&path, b"old-resource").unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(b"not-a-database");
+        assert!(install_geo_chunk(&state, &data, 12, false, "bad").is_err());
+        assert!(install_geo_chunk(&state, &data, 0, true, "bad").is_err());
+        let digest = format!("{:x}", Sha256::digest(b"not-a-database"));
+        assert!(install_geo_chunk(&state, &data, 0, true, &digest).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old-resource");
+        assert!(install_geo_chunk(&state, "not-base64", 0, true, &digest).is_err());
+        let dir = state.paths.data_dir.clone();
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn geo_transfer_rejects_a_substituted_symlink() {
+        let state = test_state();
+        let original = state.paths.data_dir.join("protected");
+        fs::write(&original, b"protected").unwrap();
+        std::os::unix::fs::symlink(&original, state.paths.data_dir.join("Country.mmdb.pending"))
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(b"new");
+        assert!(install_geo_chunk(&state, &data, 0, false, "").is_err());
+        assert_eq!(fs::read(original).unwrap(), b"protected");
+        let dir = state.paths.data_dir.clone();
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

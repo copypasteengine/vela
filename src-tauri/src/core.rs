@@ -4,7 +4,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::time::{Instant, sleep};
 
 pub struct ProbeCore {
@@ -15,6 +15,7 @@ pub struct ProbeCore {
     log_path: PathBuf,
     config_path: PathBuf,
     api: reqwest::Client,
+    log_pumps: Vec<tokio::task::JoinHandle<()>>,
 }
 
 struct ProbeFilesGuard {
@@ -36,6 +37,195 @@ pub struct ProbePorts {
     pub proxy_port: u16,
     pub controller_port: u16,
     pub secret: String,
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core"]
+    async fn rejects_invalid_node_credentials_before_they_can_poison_a_running_config() {
+        let binary_name = if cfg!(windows) {
+            "mihomo.exe"
+        } else {
+            "mihomo"
+        };
+        let core = std::env::var_os("PINROUTE_TEST_CORE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/bin")
+                    .join(binary_name)
+            });
+        let directory =
+            std::env::temp_dir().join(format!("pinroute-validate-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        crate::storage::restrict_dir(&directory).unwrap();
+        let input = serde_json::json!({
+            "name": "validation-node", "protocol": "shadowsocks", "server": "127.0.0.1",
+            "port": 443, "cipher": "aes-128-gcm", "password": "test-password",
+        });
+        let make_yaml = |input| {
+            let parsed =
+                crate::manual::parsed_from_manual(serde_json::from_value(input).unwrap()).unwrap();
+            let state = crate::models::StoredState {
+                nodes: vec![crate::nodes::build_manual_node(parsed, &[], None)],
+                ..crate::models::StoredState::default()
+            };
+            crate::config::build_probe_config(
+                &state,
+                17899,
+                17900,
+                "test-controller-secret",
+                &directory,
+            )
+            .unwrap()
+        };
+        validate_config(&core, &directory, &make_yaml(input.clone()))
+            .await
+            .unwrap();
+        let mut invalid = input;
+        invalid["cipher"] = "2022-blake3-aes-128-gcm".into();
+        invalid["password"] = "short-key".into();
+        let result = validate_config(&core, &directory, &make_yaml(invalid)).await;
+        let leftovers = std::fs::read_dir(&directory)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("validate-"))
+            .count();
+        std::fs::remove_dir_all(directory).unwrap();
+        assert_eq!(leftovers, 0);
+        assert!(result.unwrap_err().to_string().contains("节点配置无效"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core"]
+    async fn manual_and_share_link_transports_are_accepted_by_mihomo() {
+        let core = std::env::var_os("PINROUTE_TEST_CORE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/bin")
+                    .join(crate::core_manager::binary_name())
+            });
+        let directory =
+            std::env::temp_dir().join(format!("pinroute-transports-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        crate::storage::restrict_dir(&directory).unwrap();
+        let mut nodes = Vec::new();
+        for protocol in [
+            "shadowsocks",
+            "trojan",
+            "vmess",
+            "vless",
+            "hysteria2",
+            "tuic",
+        ] {
+            let networks: &[&str] = if matches!(protocol, "vmess" | "vless") {
+                &["tcp", "ws", "grpc", "h2", "http"]
+            } else {
+                &["tcp"]
+            };
+            for network in networks {
+                let input = serde_json::json!({
+                    "name": format!("manual-{protocol}-{network}"),
+                    "protocol": protocol,
+                    "server": "127.0.0.1",
+                    "port": 443,
+                    "password": "test-password",
+                    "uuid": "bb584f40-c0fb-4f5f-ae37-785d8e180a6c",
+                    "cipher": if protocol == "vmess" { "auto" } else { "aes-128-gcm" },
+                    "tls": true,
+                    "sni": "audit.example",
+                    "network": network,
+                    "host": "audit.example",
+                    "path": "/audit"
+                });
+                let parsed =
+                    crate::manual::parsed_from_manual(serde_json::from_value(input).unwrap())
+                        .unwrap();
+                nodes.push(crate::nodes::build_manual_node(parsed, &nodes, None));
+            }
+        }
+        let vmess = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            r#"{"ps":"link-vmess-h2","add":"127.0.0.1","port":443,"id":"bb584f40-c0fb-4f5f-ae37-785d8e180a6c","net":"h2","host":"audit.example","path":"/audit","tls":"tls","sni":"audit.example"}"#,
+        );
+        let links = format!(
+            "vmess://{vmess}\nvless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@127.0.0.1:443?type=h2&path=/audit&host=audit.example&security=tls&sni=audit.example#link-vless-h2\ntrojan://test-password@127.0.0.1:443?sni=audit.example#link-trojan"
+        );
+        for parsed in crate::subscription::parse_share_links(&links).unwrap() {
+            nodes.push(crate::nodes::build_manual_node(parsed, &nodes, None));
+        }
+        let state = crate::models::StoredState {
+            nodes,
+            ..crate::models::StoredState::default()
+        };
+        let yaml =
+            crate::config::build_probe_config(&state, 17899, 17900, "test-secret", &directory)
+                .unwrap();
+        let result = validate_config(&core, &directory, &yaml).await;
+        std::fs::remove_dir_all(directory).unwrap();
+        result.unwrap();
+    }
+}
+
+struct ValidationFile(PathBuf);
+
+impl Drop for ValidationFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub async fn validate_config(core_path: &Path, runtime_dir: &Path, yaml: &str) -> Result<()> {
+    tokio::fs::create_dir_all(runtime_dir).await?;
+    let file = ValidationFile(runtime_dir.join(format!("validate-{}.yaml", uuid::Uuid::new_v4())));
+    tokio::fs::write(&file.0, yaml).await?;
+    crate::storage::restrict_file(&file.0)?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        crate::process::command(core_path)
+            .args(["-t", "-d"])
+            .arg(runtime_dir)
+            .arg("-f")
+            .arg(&file.0)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("节点配置校验超时，请重试")?
+    .context("无法启动内核校验节点配置")?;
+    if !output.status.success() {
+        let logs = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let detail = logs
+            .lines()
+            .filter(|line| line.contains("error") || line.contains("failed"))
+            .filter(|line| !line.starts_with("configuration file "))
+            .map(|line| {
+                line.split_once(" msg=")
+                    .and_then(|(_, message)| serde_json::from_str::<String>(message).ok())
+                    .unwrap_or_else(|| line.trim().to_string())
+            })
+            .take(3)
+            .collect::<Vec<_>>()
+            .join("\n");
+        bail!(
+            "节点配置无效：{}",
+            if detail.is_empty() {
+                "内核未接受该配置"
+            } else {
+                &detail
+            }
+        );
+    }
+    Ok(())
 }
 
 impl ProbePorts {
@@ -71,21 +261,31 @@ impl ProbeCore {
             keep: false,
         };
         tokio::fs::write(&config_path, yaml).await?;
-        let log = std::fs::File::create(&log_path)?;
-        let stderr = log.try_clone()?;
-        let child = Command::new(core_path)
+        let log = pinroute_runtime::logs::RotatingLog::open(
+            &log_path,
+            pinroute_runtime::logs::PROBE_POLICY,
+        )?;
+        let mut child = crate::process::command(core_path)
             .arg("-d")
             .arg(runtime_dir)
             .arg("-f")
             .arg(&config_path)
             .current_dir(runtime_dir)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .with_context(|| format!("无法启动 Mihomo 内核：{}", core_path.display()))?;
 
+        let log = std::sync::Arc::new(std::sync::Mutex::new(log));
+        let mut log_pumps = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            log_pumps.push(pump_probe_log(stdout, log.clone()));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            log_pumps.push(pump_probe_log(stderr, log));
+        }
         let api = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(6))
@@ -98,6 +298,7 @@ impl ProbeCore {
             log_path,
             config_path,
             api,
+            log_pumps,
         };
         match probe.wait_ready().await {
             Ok(()) => {
@@ -214,6 +415,9 @@ impl ProbeCore {
     pub async fn stop(mut self) {
         let _ = self.child.kill().await;
         let _ = self.child.wait().await;
+        for pump in self.log_pumps.drain(..) {
+            let _ = pump.await;
+        }
         let _ = tokio::fs::remove_file(&self.config_path).await;
         let _ = tokio::fs::remove_file(&self.log_path).await;
     }
@@ -222,7 +426,28 @@ impl ProbeCore {
 impl Drop for ProbeCore {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
+        for pump in &self.log_pumps {
+            pump.abort();
+        }
     }
+}
+
+fn pump_probe_log(
+    mut input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    log: std::sync::Arc<std::sync::Mutex<pinroute_runtime::logs::RotatingLog>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut bytes = [0; 8192];
+        while let Ok(count) = input.read(&mut bytes).await {
+            if count == 0 {
+                break;
+            }
+            if let Ok(mut log) = log.lock() {
+                let _ = log.append(&bytes[..count]);
+            }
+        }
+    })
 }
 
 fn free_port() -> Result<u16> {
@@ -230,15 +455,26 @@ fn free_port() -> Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-pub fn runtime_proxy_port(allow_lan: bool) -> Result<u16> {
-    if allow_lan {
-        if let Ok(listener) = std::net::TcpListener::bind(("0.0.0.0", 17890)) {
-            let port = listener.local_addr()?.port();
-            drop(listener);
-            return Ok(port);
+pub fn runtime_proxy_port(allow_lan: bool, port: u16) -> Result<u16> {
+    anyhow::ensure!(port != 0, "代理端口需为 1–65535 的整数");
+    let host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
+    check_proxy_port(host, port)?;
+    Ok(port)
+}
+
+pub fn check_proxy_port(host: &str, port: u16) -> Result<()> {
+    let explain = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::AddrInUse => {
+            anyhow!("代理端口 {port} 已被占用，请在设置 → 网络与资源中选择其他端口")
         }
-    }
-    free_port()
+        std::io::ErrorKind::PermissionDenied => {
+            anyhow!("当前系统不允许使用端口 {port}，请选择其他端口")
+        }
+        _ => anyhow!("代理端口 {port} 不可用：{error}"),
+    };
+    let _tcp = std::net::TcpListener::bind((host, port)).map_err(explain)?;
+    let _udp = std::net::UdpSocket::bind((host, port)).map_err(explain)?;
+    Ok(())
 }
 
 pub fn allocate_local_port(excluded: u16) -> Result<u16> {
@@ -250,6 +486,51 @@ pub fn lan_ipv4() -> Option<String> {
     socket.connect("1.1.1.1:80").ok()?;
     let address = socket.local_addr().ok()?.ip();
     (!address.is_loopback() && !address.is_unspecified()).then(|| address.to_string())
+}
+
+pub fn check_lan_expansion(port: u16) -> Result<()> {
+    let interfaces = if_addrs::get_if_addrs().context("无法检查局域网接口，请稍后重试")?;
+    let mut checked = std::collections::HashSet::new();
+    for interface in interfaces {
+        if let std::net::IpAddr::V4(address) = interface.ip() {
+            if !address.is_loopback() && checked.insert(address) {
+                check_proxy_port(&address.to_string(), port)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn verify_proxy_listener(port: u16, allow_lan: bool) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut hosts = vec!["127.0.0.1".to_owned()];
+    if allow_lan {
+        if let Some(address) = lan_ipv4() {
+            hosts.push(address);
+        }
+    }
+    for host in hosts {
+        let mut ready = false;
+        for _ in 0..10 {
+            let check = async {
+                let mut stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+                stream.write_all(&[5, 1, 0]).await?;
+                let mut response = [0; 2];
+                stream.read_exact(&mut response).await?;
+                Ok::<_, std::io::Error>(response == [5, 0])
+            };
+            if matches!(
+                tokio::time::timeout(Duration::from_millis(350), check).await,
+                Ok(Ok(true))
+            ) {
+                ready = true;
+                break;
+            }
+            sleep(Duration::from_millis(80)).await;
+        }
+        anyhow::ensure!(ready, "代理监听未在 {host}:{port} 生效，原设置已保留");
+    }
+    Ok(())
 }
 
 fn free_port_excluding(excluded: u16) -> Result<u16> {

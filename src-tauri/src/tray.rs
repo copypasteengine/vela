@@ -23,7 +23,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
         false,
         None::<&str>,
     )?;
-    let detail = MenuItem::with_id(app, "detail", "直连", false, None::<&str>)?;
+    let detail = MenuItem::with_id(app, "detail", "未连接", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "连接", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 PinRoute", true, None::<&str>)?;
@@ -183,7 +183,7 @@ fn tray_text(snapshot: &AppSnapshot) -> TrayText {
     }
     TrayText {
         status: "PinRoute · 已断开".into(),
-        detail: format!("直连 · {} · 托盘常驻", transport),
+        detail: format!("系统网络 · {}待启用 · 托盘常驻", transport),
         toggle: if snapshot.scan.running {
             "正在测速".into()
         } else {

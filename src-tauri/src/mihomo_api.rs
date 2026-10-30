@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -20,6 +20,11 @@ pub struct TrafficSample {
     pub down: u64,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct MemorySample {
+    pub inuse: u64,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionsResponse {
@@ -29,6 +34,12 @@ pub struct ConnectionsResponse {
     pub upload_total: u64,
     #[serde(default, deserialize_with = "vec_or_null")]
     pub connections: Vec<RawConnection>,
+}
+
+pub enum ControllerEvent {
+    Traffic(TrafficSample),
+    Memory(MemorySample),
+    Connections(ConnectionsResponse),
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -181,20 +192,28 @@ pub async fn proxies(
     response.json().await.context("内核代理状态返回无效 JSON")
 }
 
-pub async fn connections(
+pub async fn close_connection(
     client: &reqwest::Client,
     controller: &ControllerInfo,
-) -> Result<ConnectionsResponse> {
+    id: &str,
+) -> Result<()> {
+    anyhow::ensure!(uuid::Uuid::parse_str(id).is_ok(), "连接标识无效");
     let response = client
-        .get(format!("http://127.0.0.1:{}/connections", controller.port))
+        .delete(format!(
+            "http://127.0.0.1:{}/connections/{id}",
+            controller.port
+        ))
         .bearer_auth(&controller.secret)
+        .timeout(Duration::from_secs(5))
         .send()
         .await
-        .context("内核连接表请求失败")?;
-    if !response.status().is_success() {
-        bail!("内核连接表返回 HTTP {}", response.status());
-    }
-    response.json().await.context("内核连接表返回无效 JSON")
+        .context("结束连接请求失败")?;
+    anyhow::ensure!(
+        response.status().is_success() || response.status() == reqwest::StatusCode::NOT_FOUND,
+        "结束连接失败：HTTP {}",
+        response.status()
+    );
+    Ok(())
 }
 
 pub async fn reload_config(
@@ -223,26 +242,64 @@ pub async fn reload_config(
 
 pub async fn stream_traffic(
     controller: ControllerInfo,
-    sender: Sender<TrafficSample>,
+    sender: Sender<ControllerEvent>,
+) -> Result<()> {
+    stream_stats(
+        controller,
+        sender,
+        "traffic",
+        "流量",
+        ControllerEvent::Traffic,
+    )
+    .await
+}
+
+pub async fn stream_memory(
+    controller: ControllerInfo,
+    sender: Sender<ControllerEvent>,
+) -> Result<()> {
+    stream_stats(
+        controller,
+        sender,
+        "memory",
+        "内存",
+        ControllerEvent::Memory,
+    )
+    .await
+}
+
+async fn stream_stats<T: DeserializeOwned>(
+    controller: ControllerInfo,
+    sender: Sender<ControllerEvent>,
+    endpoint: &str,
+    label: &str,
+    event: impl Fn(T) -> ControllerEvent,
 ) -> Result<()> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
         .user_agent("PinRoute/0.1")
         .build()?;
-    let response = client
-        .get(format!("http://127.0.0.1:{}/traffic", controller.port))
-        .bearer_auth(&controller.secret)
-        .send()
-        .await
-        .context("无法连接内核流量接口")?;
+    let response = tokio::time::timeout(
+        Duration::from_secs(3),
+        client
+            .get(format!("http://127.0.0.1:{}/{endpoint}", controller.port))
+            .bearer_auth(&controller.secret)
+            .send(),
+    )
+    .await
+    .with_context(|| format!("连接内核{label}接口超时"))?
+    .with_context(|| format!("无法连接内核{label}接口"))?;
     if !response.status().is_success() {
-        bail!("内核流量接口返回 HTTP {}", response.status());
+        bail!("内核{label}接口返回 HTTP {}", response.status());
     }
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("读取内核流量失败")?;
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(4), stream.next())
+        .await
+        .with_context(|| format!("内核{label}推送超时"))?
+    {
+        let chunk = chunk.with_context(|| format!("读取内核{label}失败"))?;
         buffer.extend_from_slice(&chunk);
         while let Some(index) = buffer.iter().position(|byte| *byte == b'\n') {
             let line = buffer.drain(..=index).collect::<Vec<_>>();
@@ -250,14 +307,61 @@ pub async fn stream_traffic(
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let sample: TrafficSample = serde_json::from_slice(line)
-                .map_err(|error| anyhow!("解析内核流量数据失败：{error}"))?;
-            if sender.send(sample).await.is_err() {
+            let sample: T = serde_json::from_slice(line)
+                .map_err(|error| anyhow!("解析内核{label}数据失败：{error}"))?;
+            if sender.send(event(sample)).await.is_err() {
                 return Ok(());
             }
         }
         if buffer.len() > 1024 * 1024 {
             buffer.clear();
+        }
+    }
+    Ok(())
+}
+
+pub async fn stream_connections(
+    controller: ControllerInfo,
+    sender: Sender<ControllerEvent>,
+) -> Result<()> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
+
+    let mut request = format!(
+        "ws://127.0.0.1:{}/connections?interval=1000",
+        controller.port
+    )
+    .into_client_request()?;
+    request.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", controller.secret))?,
+    );
+    let (mut socket, _) = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .context("连接内核连接推送超时")?
+    .context("无法连接内核连接推送")?;
+    while let Some(message) = tokio::time::timeout(Duration::from_secs(4), socket.next())
+        .await
+        .context("内核连接推送超时")?
+    {
+        let message = message.context("读取内核连接推送失败")?;
+        if message.is_close() {
+            break;
+        }
+        if !message.is_text() && !message.is_binary() {
+            continue;
+        }
+        let snapshot =
+            serde_json::from_slice(&message.into_data()).context("解析内核连接推送失败")?;
+        if sender
+            .send(ControllerEvent::Connections(snapshot))
+            .await
+            .is_err()
+        {
+            break;
         }
     }
     Ok(())
@@ -353,5 +457,64 @@ mod tests {
         )
         .unwrap();
         assert!(snapshot.group_exit("NODE-rule").is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a prepared Mihomo binary; run npm run prepare:sidecars first"]
+    async fn bundled_core_pushes_traffic_connections_and_memory() {
+        use super::{
+            ControllerEvent, ControllerInfo, stream_connections, stream_memory, stream_traffic,
+        };
+        use crate::local_core::{LocalCore, ensure_port_ready};
+        use std::path::PathBuf;
+        use std::time::Duration;
+
+        let binary = std::env::var_os("PINROUTE_TEST_CORE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/bin/mihomo")
+            });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let directory =
+            std::env::temp_dir().join(format!("pinroute-stream-test-{}", uuid::Uuid::new_v4()));
+        let config = format!(
+            "mixed-port: 0\nexternal-controller: 127.0.0.1:{port}\nsecret: test-stream-auth\nmode: rule\nlog-level: silent\ndns:\n  enable: false\nrules:\n  - MATCH,DIRECT\n"
+        );
+        let core = LocalCore::start(&binary, &directory, &config).unwrap();
+        ensure_port_ready(core.pid(), port).unwrap();
+        let controller = ControllerInfo {
+            port,
+            secret: "test-stream-auth".into(),
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        let traffic = stream_traffic(controller.clone(), sender.clone());
+        let memory = stream_memory(controller.clone(), sender.clone());
+        let connections = stream_connections(controller, sender);
+        tokio::pin!(traffic, memory, connections);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let (mut traffic_count, mut memory_count, mut connection_count) = (0, 0, 0);
+            loop {
+                tokio::select! {
+                    result = &mut traffic => panic!("traffic stream ended early: {result:?}"),
+                    result = &mut memory => panic!("memory stream ended early: {result:?}"),
+                    result = &mut connections => panic!("connections stream ended early: {result:?}"),
+                    event = receiver.recv() => match event.unwrap() {
+                        ControllerEvent::Traffic(_) => traffic_count += 1,
+                        ControllerEvent::Memory(sample) => {
+                            if sample.inuse > 0 { memory_count += 1; }
+                        }
+                        ControllerEvent::Connections(snapshot) => {
+                            assert!(snapshot.connections.is_empty());
+                            connection_count += 1;
+                        }
+                    },
+                }
+                if traffic_count >= 2 && memory_count >= 2 && connection_count >= 2 { break; }
+            }
+        }).await.expect("continuous pushes should arrive without repeated requests");
+        core.stop().unwrap();
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

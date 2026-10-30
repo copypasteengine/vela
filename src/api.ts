@@ -1,10 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ActionResult,
+  RestorePreview, SnapshotView, SyncProvider, SyncPreferences, SyncStatus,
+  GeoPreferences,
+  GeoStatus,
+  NodeConfig,
   ConnectionMode,
   ConnectionsSnapshot,
   DefaultFallback,
   LaunchSettings,
+  KernelStatus,
   ManualNodeInput,
   RegionView,
   RuleInput,
@@ -18,11 +23,33 @@ import type {
 } from "./types";
 
 export const api = {
+  setSubscriptionEnabled: (subscriptionId: string, enabled: boolean, pauseProxy = false) => invoke<ActionResult>("set_subscription_enabled", { subscriptionId, enabled, pauseProxy }),
+  nodeConfig: (nodeId: string) => invoke<NodeConfig>("get_node_config", { nodeId }),
+  saveNodeConfig: (nodeId: string | null, value: NodeConfig) => invoke<ActionResult>("save_node_config", { nodeId, value }),
+  openGeoDir: () => invoke<void>("open_geo_dir"),
+  discardRestore: (token: string) => invoke<void>("discard_restore", { token }),
+  geoStatus: () => invoke<GeoStatus>("get_geo_status"),
+  setGeoPreferences: (preferences: GeoPreferences) => invoke<ActionResult>("set_geo_preferences", { preferences }),
+  downloadGeo: () => invoke<GeoStatus>("download_geo"),
+  cancelGeo: () => invoke<void>("cancel_geo"),
+  importGeo: () => invoke<GeoStatus>("import_geo"),
+  exportBackup: (password: string, includeDevice: boolean, includeFiles: boolean) => invoke<string | null>("export_backup", { password, includeDevice, includeFiles }),
+  previewBackup: (password: string) => invoke<RestorePreview | null>("preview_backup", { password }),
+  applyRestore: (token: string) => invoke<ActionResult>("apply_restore", { token }),
+  snapshots: () => invoke<SnapshotView[]>("get_snapshots"),
+  previewSnapshot: (name: string) => invoke<RestorePreview>("preview_snapshot", { name }),
+  syncStatus: () => invoke<SyncStatus>("get_sync_status"),
+  configureSync: (preferences: SyncPreferences, webdavPassword?: string, encryptionPassword?: string) => invoke<SyncStatus>("configure_sync", { input: { preferences, webdavPassword: webdavPassword || null, encryptionPassword: encryptionPassword || null } }),
+  pickIcloudDir: () => invoke<string | null>("pick_icloud_dir"),
+  checkSync: (provider: SyncProvider) => invoke<SyncStatus>("check_sync", { provider }),
+  syncNow: (provider: SyncProvider, resolution?: "local" | "remote", revision?: string) => invoke<SyncStatus>("sync_now", { provider, resolution: resolution ?? null, revision: revision ?? null }),
   snapshot: () => invoke<Snapshot>("get_snapshot"),
   strategyExits: (ruleIds?: string[]) =>
     invoke<StrategyExitSnapshot>("get_strategy_exits", { ruleIds: ruleIds ?? null }),
   rules: (query: RuleQuery) => invoke<RulePage>("get_rules", { query }),
   connections: () => invoke<ConnectionsSnapshot>("get_connections"),
+  closeConnection: (id: string, session: string) => invoke<void>("close_connection", { id, session }),
+  kernelStatus: () => invoke<KernelStatus>("get_kernel_status"),
   launchSettings: () => invoke<LaunchSettings>("get_launch_settings"),
   setAutostart: (enabled: boolean) =>
     invoke<LaunchSettings>("set_autostart", { enabled }),
@@ -58,6 +85,7 @@ export const api = {
     invoke<ActionResult>("set_connection_mode", { mode }),
   setAllowLan: (allow: boolean) =>
     invoke<ActionResult>("set_allow_lan", { allow }),
+  setProxyPort: (port: number) => invoke<ActionResult>("set_proxy_port", { port }),
   setDnsEnhanced: (enabled: boolean) =>
     invoke<ActionResult>("set_dns_enhanced", { enabled }),
   setIpv6Enabled: (enabled: boolean) =>
@@ -86,7 +114,7 @@ export const api = {
   connect: () => invoke<ActionResult>("connect"),
   disconnect: () => invoke<ActionResult>("disconnect"),
   checkHelper: () => invoke<ActionResult>("check_helper"),
-  refreshDirectExit: () => invoke<Snapshot>("refresh_direct_exit"),
+  refreshNetworkExit: () => invoke<Snapshot>("refresh_network_exit"),
   installHelper: () => invoke<ActionResult>("install_helper"),
   uninstallHelper: () => invoke<ActionResult>("uninstall_helper"),
   helperLogs: () => invoke<string[]>("helper_logs"),

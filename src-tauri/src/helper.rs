@@ -6,7 +6,6 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tokio::process::Command;
 use tokio::time::{Instant, sleep};
 
 pub fn helper_request(
@@ -71,24 +70,35 @@ pub async fn ping(token: &str) -> Result<HelperStatus> {
         .ok_or_else(|| anyhow!("特权助手没有返回状态"))
 }
 
+pub fn needs_update(status: &HelperStatus, expected_core: Option<&str>) -> bool {
+    status.version != HELPER_VERSION
+        || expected_core.is_some_and(|expected| status.core_version.as_deref() != Some(expected))
+}
+
 pub async fn ensure_installed(
     resource_dir: &Path,
     core: &Path,
     token: &str,
 ) -> Result<HelperStatus> {
-    let expected_core = crate::core_manager::inspect_core(core);
+    let expected_core = crate::core_manager::inspect_core(core)
+        .ok_or_else(|| anyhow!("选中的 Mihomo 内核无法运行"))?;
     if let Ok(status) = ping(token).await {
-        if status.version == HELPER_VERSION && status.core_version == expected_core {
+        if !needs_update(&status, Some(&expected_core)) {
             return Ok(status);
         }
     }
-    install(resource_dir, core, token).await?;
-    wait_until_ready(token).await
+    reinstall(resource_dir, core, token).await
 }
 
 pub async fn reinstall(resource_dir: &Path, core: &Path, token: &str) -> Result<HelperStatus> {
+    let expected_core = crate::core_manager::inspect_core(core)
+        .ok_or_else(|| anyhow!("选中的 Mihomo 内核无法运行"))?;
     install(resource_dir, core, token).await?;
-    wait_until_ready(token).await
+    let status = wait_until_ready(token).await?;
+    if needs_update(&status, Some(&expected_core)) {
+        bail!("TUN 助手更新后版本仍不匹配，请重新安装助手");
+    }
+    Ok(status)
 }
 
 pub async fn install(resource_dir: &Path, selected_core: &Path, token: &str) -> Result<()> {
@@ -219,7 +229,7 @@ async fn run_macos_install(helper: &Path, core: &Path, token: &str) -> Result<()
 
 #[cfg(target_os = "macos")]
 async fn run_authorized_command(script: &str) -> Result<std::process::Output> {
-    let mut command = Command::new("/usr/bin/osascript");
+    let mut command = crate::process::command("/usr/bin/osascript");
     command.arg("-e").arg(script).kill_on_drop(true);
     match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
         Ok(result) => result.context("无法发起管理员授权"),
@@ -266,11 +276,11 @@ async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<
     let script = format!(
         "$p = Start-Process -FilePath {} -ArgumentList @('--install','--core',{},'--token',{}) -Verb RunAs -Wait -PassThru\nif ($p.ExitCode -ne 0) {{ exit $p.ExitCode }}\n",
         ps_quote(&helper.to_string_lossy()),
-        ps_quote(&core.to_string_lossy()),
+        ps_quote(&format!("\"{}\"", core.display())),
         ps_quote(token)
     );
     tokio::fs::write(&script_path, script).await?;
-    let output = Command::new("powershell.exe")
+    let output = crate::process::command("powershell.exe")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -279,9 +289,9 @@ async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<
             script_path.to_string_lossy().as_ref(),
         ])
         .output()
-        .await
-        .context("无法发起管理员授权")?;
+        .await;
     let _ = tokio::fs::remove_file(&script_path).await;
+    let output = output.context("无法发起管理员授权")?;
     if !output.status.success() {
         bail!(
             "安装特权助手失败或用户取消了授权：{}",
@@ -302,7 +312,7 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
         uuid::Uuid::new_v4().simple()
     ));
     tokio::fs::write(&script_path, script).await?;
-    let output = Command::new("powershell.exe")
+    let output = crate::process::command("powershell.exe")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
@@ -313,10 +323,9 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
         .output()
         .await;
     let _ = tokio::fs::remove_file(&script_path).await;
-    if let Ok(output) = output {
-        if !output.status.success() {
-            bail!("卸载特权助手失败");
-        }
+    let output = output.context("无法发起卸载管理员授权")?;
+    if !output.status.success() {
+        bail!("卸载特权助手失败或用户取消了授权");
     }
     Ok(())
 }
@@ -334,7 +343,7 @@ async fn run_linux_uninstall(helper: &Path) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 async fn run_linux_authorized(helper: &Path, arguments: &[&str]) -> Result<()> {
-    let mut command = Command::new("pkexec");
+    let mut command = crate::process::command("pkexec");
     command.arg(helper).args(arguments).kill_on_drop(true);
     let output = match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
         Ok(result) => {
@@ -359,4 +368,40 @@ async fn run_linux_authorized(helper: &Path, arguments: &[&str]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn current_status() -> HelperStatus {
+        HelperStatus {
+            version: HELPER_VERSION.into(),
+            core_version: Some("Mihomo v1.19.33 darwin arm64".into()),
+            ..HelperStatus::default()
+        }
+    }
+
+    #[test]
+    fn matching_helper_and_core_are_current() {
+        let status = current_status();
+        assert!(!needs_update(&status, status.core_version.as_deref()));
+        assert!(!needs_update(&status, None));
+    }
+
+    #[test]
+    fn changed_or_unreported_core_needs_sync() {
+        let mut status = current_status();
+        assert!(needs_update(&status, Some("Mihomo v1.19.34 darwin arm64")));
+        status.core_version = None;
+        assert!(needs_update(&status, Some("Mihomo v1.19.33 darwin arm64")));
+    }
+
+    #[test]
+    fn old_helper_needs_update_even_with_matching_core() {
+        let mut status = current_status();
+        status.version = "outdated".into();
+        assert!(needs_update(&status, status.core_version.as_deref()));
+        assert!(needs_update(&status, None));
+    }
 }

@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const BACKUP_FILE: &str = "system-proxy-backup-windows.json";
 const PROXY_HOST: &str = "127.0.0.1";
@@ -84,7 +83,7 @@ fn write_backup(data_dir: &Path, backup: &WindowsProxyBackup) -> Result<()> {
 }
 
 fn query_value(name: &str) -> Result<Option<RegistryValue>> {
-    let output = Command::new("reg")
+    let output = pinroute_runtime::background_command("reg")
         .args(["query", SETTINGS_KEY, "/v", name])
         .output()
         .context("无法读取 Windows 系统代理设置")?;
@@ -186,7 +185,7 @@ fn set_string(name: &str, value: &str) -> Result<()> {
 }
 
 fn set_raw(name: &str, kind: &str, value: &str) -> Result<()> {
-    let status = Command::new("reg")
+    let status = pinroute_runtime::background_command("reg")
         .args([
             "add",
             SETTINGS_KEY,
@@ -207,7 +206,7 @@ fn set_raw(name: &str, kind: &str, value: &str) -> Result<()> {
 }
 
 fn delete_value(name: &str) -> Result<()> {
-    let status = Command::new("reg")
+    let status = pinroute_runtime::background_command("reg")
         .args(["delete", SETTINGS_KEY, "/v", name, "/f"])
         .status()
         .context("无法删除 Windows 系统代理设置")?;
@@ -238,7 +237,7 @@ public static class PinRouteWinInet {
 [PinRouteWinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
 [PinRouteWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 "#;
-    let _ = Command::new("powershell.exe")
+    let _ = pinroute_runtime::background_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .status();
 }

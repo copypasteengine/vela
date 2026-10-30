@@ -1,4 +1,5 @@
 mod app;
+mod backup;
 mod commands;
 mod config;
 mod core;
@@ -6,17 +7,26 @@ mod core_manager;
 #[cfg(target_os = "macos")]
 mod dock_icon;
 mod geo;
+mod geodata;
 mod helper;
 mod launch;
 mod local_core;
 mod manual;
 mod mihomo_api;
 mod models;
+mod node_files;
 mod nodes;
+mod process;
+#[cfg(test)]
+mod protocol_tests;
 mod state;
 mod storage;
 mod subscription;
+mod sync;
 mod system_proxy;
+mod telemetry;
+#[cfg(test)]
+mod test_support;
 mod tray;
 
 use pinroute_ipc::HelperCommand;
@@ -41,6 +51,8 @@ pub fn run() {
             let inner = state.inner.clone();
             inner.start_direct_exit_monitor();
             inner.start_core_update_monitor();
+            inner.start_geo_monitor();
+            inner.start_sync_monitor();
             app.manage(state);
             #[cfg(target_os = "macos")]
             crate::dock_icon::apply();
@@ -71,10 +83,32 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::set_subscription_enabled,
+            commands::get_node_config,
+            commands::save_node_config,
+            commands::get_geo_status,
+            commands::open_geo_dir,
+            commands::discard_restore,
+            commands::set_geo_preferences,
+            commands::download_geo,
+            commands::cancel_geo,
+            commands::import_geo,
+            commands::export_backup,
+            commands::preview_backup,
+            commands::apply_restore,
+            commands::get_snapshots,
+            commands::preview_snapshot,
+            commands::get_sync_status,
+            commands::configure_sync,
+            commands::pick_icloud_dir,
+            commands::check_sync,
+            commands::sync_now,
             commands::get_snapshot,
             commands::get_strategy_exits,
             commands::get_rules,
             commands::get_connections,
+            commands::close_connection,
+            commands::get_kernel_status,
             commands::get_launch_settings,
             commands::set_autostart,
             commands::set_silent_start,
@@ -95,6 +129,7 @@ pub fn run() {
             commands::reorder_rule,
             commands::set_connection_mode,
             commands::set_allow_lan,
+            commands::set_proxy_port,
             commands::set_dns_enhanced,
             commands::set_ipv6_enabled,
             commands::set_theme,
@@ -104,7 +139,7 @@ pub fn run() {
             commands::set_core_update_preferences,
             commands::open_core_dir,
             commands::open_core_releases,
-            commands::refresh_direct_exit,
+            commands::refresh_network_exit,
             commands::start_scan,
             commands::cancel_scan,
             commands::connect,

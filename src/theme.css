@@ -1,243 +1,69 @@
+/* PinRoute semantic theme. Product decisions: design-system/pinroute/MASTER.md. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0e0c;
+  --bg-raised: #111511;
+  --bg-soft: #1b211b;
+  --surface: #141914;
+  --surface-solid: #141914;
+  --surface-glass: rgba(17, 22, 17, .92);
+  --text: #edf1e8;
+  --text-soft: #d2dacb;
+  --muted: #a5afa0;
+  --faint: #9aa594;
+  --line: #2c352a;
+  --line-strong: #505e49;
+  --acid: #c9f56d;
+  --acid-bright: #dcff91;
+  --acid-soft: #29351c;
+  --acid-line: #6c873d;
+  --on-acid: #11160e;
+  --on-acid-muted: #344821;
+  --blue: #8bc9ff;
+  --success: #6ed6a3;
+  --success-soft: #17392f;
+  --orange: #efbc73;
+  --red: #ff9a9a;
+  --red-soft: #432932;
+  --accent-rgb: 201, 245, 109;
+  --blue-rgb: 139, 201, 255;
+  --text-rgb: 237, 241, 232;
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --page-gutter: 40px;
+  --motion-fast: 140ms;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+}
+
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #f4f2eb;
   --bg-raised: #fdfbf5;
   --bg-soft: #eae8df;
-  --surface: rgba(253, 251, 245, 0.86);
+  --surface: #fdfbf5;
   --surface-solid: #fdfbf5;
-  --line: rgba(33, 46, 26, 0.12);
-  --line-strong: rgba(33, 46, 26, 0.22);
+  --surface-glass: rgba(253, 251, 245, .94);
   --text: #1d2619;
   --text-soft: #34412e;
-  --muted: #616d5b;
-  --faint: #889181;
+  --muted: #58634f;
+  --faint: #606c58;
+  --line: #dcded1;
+  --line-strong: #a3ad95;
   --acid: #4e710f;
   --acid-bright: #3d5b0a;
-  --acid-soft: rgba(78, 113, 15, 0.1);
-  --acid-line: rgba(78, 113, 15, 0.3);
+  --acid-soft: #e9eedb;
+  --acid-line: #a2b579;
   --on-acid: #f8fbef;
-  --on-acid-muted: rgba(248, 251, 239, 0.72);
-  --orange: #975817;
-  --red: #b23a35;
-  --red-soft: rgba(178, 58, 53, 0.09);
+  --on-acid-muted: #e5edda;
   --blue: #2c6c93;
-}
-
-:root[data-theme="light"] body::before {
-  background:
-    radial-gradient(circle at 17% 9%, rgba(78, 113, 15, 0.055), transparent 29%),
-    radial-gradient(circle at 82% 82%, rgba(44, 108, 147, 0.04), transparent 34%),
-    linear-gradient(rgba(43, 60, 33, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(43, 60, 33, 0.035) 1px, transparent 1px);
-  background-size: auto, auto, 56px 56px, 56px 56px;
-}
-
-:root[data-theme="light"] ::-webkit-scrollbar-thumb {
-  background: rgba(33, 46, 26, 0.18);
-  border: 3px solid transparent;
-  background-clip: padding-box;
-}
-
-:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(33, 46, 26, 0.3);
-  border: 3px solid transparent;
-  background-clip: padding-box;
-}
-
-:root[data-theme="light"] .command-bar {
-  border-color: rgba(33, 46, 26, 0.16);
-  background: rgba(253, 251, 245, 0.92);
-  box-shadow:
-    0 20px 52px rgba(50, 56, 43, 0.16),
-    inset 0 1px rgba(255, 255, 255, 0.7);
-}
-
-:root[data-theme="light"] .command-nav-item {
-  color: #687361;
-}
-
-:root[data-theme="light"] .command-nav-item em {
-  background: rgba(33, 46, 26, 0.06);
-}
-
-:root[data-theme="light"] :is(
-    .button:hover:not(:disabled),
-    .quiet-button:hover:not(:disabled),
-    .icon-button:hover:not(:disabled),
-    .command-nav-item:hover,
-    .command-route:hover,
-    .node-row:hover,
-    .rule-row:hover,
-    .source-row:hover,
-    .connection-row:hover,
-    .route-summary:hover:not(:disabled)
-  ) {
-  border-color: var(--line-strong);
-  background: rgba(41, 56, 31, 0.045);
-}
-
-:root[data-theme="light"] :is(
-    .segmented,
-    .theme-choice,
-    .target-tabs,
-    .rule-search,
-    .connection-search,
-    .ui-select-trigger,
-    .field input,
-    .field select,
-    .field textarea,
-    .node-icon-action,
-    .permission-note
-  ) {
-  background: rgba(255, 255, 255, 0.52);
-}
-
-:root[data-theme="light"] :is(
-    .field input:focus,
-    .field select:focus,
-    .field textarea:focus,
-    .ui-select-trigger:hover:not(:disabled),
-    .ui-select-trigger.open
-  ) {
-  background: rgba(255, 255, 255, 0.82);
-}
-
-:root[data-theme="light"] :is(
-    .region-ticket,
-    .default-exit,
-    .default-runtime,
-    .scan-strip,
-    .launch-strip
-  ) {
-  background-color: rgba(255, 255, 255, 0.45);
-}
-
-:root[data-theme="light"] :is(
-    .route-flag,
-    .ticket-flag,
-    .manual-flag,
-    .target-flag,
-    .region-sequence,
-    .source-icon,
-    .summary-icon
-  ) {
-  background-color: rgba(33, 46, 26, 0.04);
-}
-
-:root[data-theme="light"] :is(
-    .node-row,
-    .cluster-node,
-    .fixed-facts > div,
-    .settings-rows > div,
-    .network-switches .inline-field
-  ) {
-  border-color: var(--line);
-}
-
-:root[data-theme="light"] .exit-stage {
-  background:
-    linear-gradient(110deg, rgba(78, 113, 15, 0.035), transparent 36%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.38), transparent 72%);
-}
-
-:root[data-theme="light"] .exit-cluster {
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.36), transparent 70%);
-}
-
-:root[data-theme="light"] .default-exit {
-  background:
-    radial-gradient(circle at 75% 30%, rgba(78, 113, 15, 0.08), transparent 50%),
-    rgba(255, 255, 255, 0.52);
-}
-
-:root[data-theme="light"] .scan-strip {
-  border-color: var(--acid-line);
-  background: rgba(78, 113, 15, 0.055);
-}
-
-:root[data-theme="light"] .launch-strip {
-  background:
-    linear-gradient(90deg, rgba(78, 113, 15, 0.04), transparent 46%),
-    rgba(255, 255, 255, 0.45);
-}
-
-:root[data-theme="light"] .connect-control.connected {
-  border-color: var(--acid-line);
-  background: var(--acid-soft);
-}
-
-:root[data-theme="light"] .connect-control.connected small {
-  color: rgba(78, 113, 15, 0.72);
-}
-
-:root[data-theme="light"] .connect-control.connected .connect-icon {
-  background: rgba(78, 113, 15, 0.1);
-}
-
-:root[data-theme="light"] .filter-pill.active {
-  background: rgba(41, 56, 31, 0.06);
-}
-
-:root[data-theme="light"] .switch {
-  background: rgba(33, 46, 26, 0.08);
-}
-
-:root[data-theme="light"] .modal-backdrop {
-  background: rgba(37, 43, 32, 0.32);
-}
-
-:root[data-theme="light"] .modal {
-  background: #fdfbf5;
-  box-shadow: 0 28px 80px rgba(43, 49, 38, 0.2);
-}
-
-:root[data-theme="light"] .modal-footer {
-  background: rgba(33, 46, 26, 0.035);
-}
-
-:root[data-theme="light"] .app-banner {
-  background: rgba(253, 251, 245, 0.97);
-  box-shadow: 0 12px 30px rgba(43, 49, 38, 0.14);
-}
-
-:root[data-theme="light"] .toast {
-  background: rgba(253, 251, 245, 0.97);
-  box-shadow: 0 18px 46px rgba(43, 49, 38, 0.16);
-}
-
-:root[data-theme="light"] .ui-select-menu {
-  background: rgba(253, 251, 245, 0.98);
-  box-shadow:
-    0 20px 50px rgba(43, 49, 38, 0.16),
-    inset 0 1px rgba(255, 255, 255, 0.7);
-}
-
-:root[data-theme="light"] .ui-select-option:hover:not(:disabled),
-:root[data-theme="light"] .ui-select-option.active {
-  background: rgba(33, 46, 26, 0.055);
-}
-
-:root[data-theme="light"] .field select option {
-  background: #fdfbf5;
-  color: var(--text);
-}
-
-:root[data-theme="light"] .log-view {
-  background: #eae8df;
-  color: #51604b;
-}
-
-:root[data-theme="light"] .splash {
-  background:
-    radial-gradient(circle at 50% 42%, rgba(78, 113, 15, 0.08), transparent 28%),
-    var(--bg);
-}
-
-:root[data-theme="light"] .first-number {
-  color: rgba(78, 113, 15, 0.055);
-}
-
-:root[data-theme="light"] .fixed-tag,
-:root[data-theme="light"] .selected-label {
-  background: rgba(78, 113, 15, 0.08);
+  --success: #16734b;
+  --success-soft: #e8f5ee;
+  --orange: #8b5b14;
+  --red: #bc3545;
+  --red-soft: #fcecf0;
+  --accent-rgb: 78, 113, 15;
+  --blue-rgb: 44, 108, 147;
+  --text-rgb: 29, 38, 25;
 }

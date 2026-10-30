@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -10,9 +11,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import type {
   ActionResult,
+  ActionErrorHandler,
   ConnectionMode,
   DefaultFallback,
-  ManualNodeInput,
+  NodeConfig,
   RoutingPolicy,
   RuleInput,
   Snapshot,
@@ -28,6 +30,7 @@ import SubscriptionsPage from "./components/SubscriptionsPage";
 import SettingsPage from "./components/SettingsPage";
 import { Modal, Toast } from "./components/ui";
 import { cx } from "./utils";
+import { useKernelLive } from "./useKernelLive";
 
 type ToastState = {
   id: number;
@@ -41,16 +44,27 @@ type AsyncVoidResult = Promise<void>;
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [page, setPage] = useState<Page>("overview");
+  const [regionsOpen, setRegionsOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [startupError, setStartupError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [permissionPrompt, setPermissionPrompt] = useState(false);
   const pageScrollRef = useRef<HTMLDivElement>(null);
+  const scrollPositions = useRef<Partial<Record<Page, number>>>({});
   const scanWasRunning = useRef(false);
+  const actionInFlight = useRef(false);
+  const live = useKernelLive(
+    snapshot?.connection.connected ?? false,
+    snapshot?.connection.startedAt,
+  );
 
   useEffect(() => {
-    pageScrollRef.current?.scrollTo({ top: 0 });
+    setRegionsOpen(false);
+  }, [page]);
+
+  useLayoutEffect(() => {
+    pageScrollRef.current?.scrollTo({ top: scrollPositions.current[page] || 0 });
   }, [page]);
 
   useEffect(() => {
@@ -58,7 +72,11 @@ export default function App() {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const applyTheme = () => {
       const resolved =
-        preference === "system" ? (media.matches ? "dark" : "light") : preference;
+        preference === "system"
+          ? media.matches
+            ? "dark"
+            : "light"
+          : preference;
       document.documentElement.dataset.theme = resolved;
       document.documentElement.style.colorScheme = resolved;
       document
@@ -88,9 +106,9 @@ export default function App() {
         ? "neutral"
         : message.includes("检测失败")
           ? "error"
-        : message.includes("检测完成") && message.includes("失败 0 个")
-          ? "success"
-          : "neutral";
+          : message.includes("检测完成") && message.includes("失败 0 个")
+            ? "success"
+            : "neutral";
       showToast(message, tone);
     }
     scanWasRunning.current = running;
@@ -138,20 +156,25 @@ export default function App() {
     async (
       label: string,
       action: () => AsyncActionResult,
-      options?: { silent?: boolean; onError?: boolean },
+      options?: { silent?: boolean; onError?: ActionErrorHandler },
     ): Promise<boolean> => {
+      if (actionInFlight.current) return false;
+      actionInFlight.current = true;
       setBusy(label);
       try {
         const result = await action();
         setSnapshot(result.snapshot);
-        if (result.message && !options?.silent) showToast(result.message, "success");
+        if (result.message && !options?.silent)
+          showToast(result.message, "success");
         return true;
       } catch (error) {
         const message = humanError(error);
+        options?.onError?.(message);
         showToast(message, "error");
         await refresh();
         return false;
       } finally {
+        actionInFlight.current = false;
         setBusy(null);
       }
     },
@@ -168,7 +191,10 @@ export default function App() {
 
   const requestConnect = useCallback(() => {
     if (!snapshot) return;
-    if (snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled) {
+    if (
+      snapshot.connectionMode === "tun" &&
+      !snapshot.connection.helperInstalled
+    ) {
       setPermissionPrompt(true);
       return;
     }
@@ -180,28 +206,23 @@ export default function App() {
     await refresh();
   }, [refresh, runAction]);
 
-  const runScan = useCallback(async (nodeIds?: string[]): Promise<boolean> => {
-    setBusy("scan");
-    try {
-      const next = await api.startScan(nodeIds);
-      setSnapshot(next);
-      if (next.scan.running) {
-        showToast(
-          nodeIds?.length
-            ? `已开始核验 ${nodeIds.length} 个节点`
-            : "已开始核验全部节点",
-          "neutral",
-        );
-      }
-      else if (next.scan.message) showToast(next.scan.message, "error");
-      return true;
-    } catch (error) {
-      showToast(humanError(error), "error");
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  }, [showToast]);
+  const runScan = useCallback(
+    async (nodeIds?: string[]): Promise<boolean> => {
+      return runAction("scan", async () => {
+        const next = await api.startScan(nodeIds);
+        if (next.scan.running) {
+          showToast(
+            nodeIds?.length
+              ? `已开始核验 ${nodeIds.length} 个节点`
+              : "已开始核验全部节点",
+            "neutral",
+          );
+        } else if (next.scan.message) showToast(next.scan.message, "error");
+        return { snapshot: next, message: null };
+      });
+    },
+    [runAction, showToast],
+  );
   const scanAll = useCallback(() => runScan(), [runScan]);
   const verifyNodes = useCallback(
     (nodeIds: string[]) => runScan(nodeIds),
@@ -220,10 +241,10 @@ export default function App() {
 
   const setRoutingPolicy = useCallback(
     async (policy: RoutingPolicy) => {
-      const current: RoutingPolicy = snapshot?.globalProxy
-        ? "global"
-        : snapshot?.directOnly
-          ? "direct"
+      const current: RoutingPolicy = snapshot?.directOnly
+        ? "direct"
+        : snapshot?.globalProxy
+          ? "global"
           : "split";
       if (!snapshot || current === policy) return;
       if (snapshot.connection.connected) {
@@ -291,22 +312,16 @@ export default function App() {
     [runAction],
   );
 
-  const refreshDirectExit = useCallback(async () => {
-    setBusy("direct-exit");
-    try {
-      const next = await api.refreshDirectExit();
-      setSnapshot(next);
-      showToast("直连出口已刷新", "success");
-    } catch (error) {
-      showToast(humanError(error), "error");
-    } finally {
-      setBusy(null);
-    }
-  }, [showToast]);
+  const refreshNetworkExit = useCallback(async () => {
+    await runAction("network-exit", async () => ({
+      snapshot: await api.refreshNetworkExit(),
+      message: "当前网络出口已刷新",
+    }));
+  }, [runAction]);
 
   const selectRegion = useCallback(
     async (code: string) => {
-      await runAction(`region:${code}`, () => api.selectRegion(code));
+      return runAction(`region:${code}`, () => api.selectRegion(code));
     },
     [runAction],
   );
@@ -321,16 +336,18 @@ export default function App() {
   );
 
   const addSubscription = useCallback(
-    async (input: SubscriptionInput) =>
-      runAction("subscription", () => api.addSubscription(input)),
+    async (input: SubscriptionInput, onError?: ActionErrorHandler) =>
+      runAction("subscription", () => api.addSubscription(input), { onError }),
     [runAction],
   );
   const refreshSubscription = useCallback(
-    async (id: string) => runAction(`refresh:${id}`, () => api.refreshSubscription(id)),
+    async (id: string) =>
+      runAction(`refresh:${id}`, () => api.refreshSubscription(id)),
     [runAction],
   );
   const deleteSubscription = useCallback(
-    async (id: string) => runAction("delete", () => api.deleteSubscription(id)),
+    async (id: string, onError?: ActionErrorHandler) =>
+      runAction("delete", () => api.deleteSubscription(id), { onError }),
     [runAction],
   );
   const setSubscriptionRuleImport = useCallback(
@@ -340,22 +357,24 @@ export default function App() {
       ),
     [runAction],
   );
-  const addManualNode = useCallback(
-    async (input: ManualNodeInput) => runAction("manual", () => api.addManualNode(input)),
-    [runAction],
-  );
+  const setSubscriptionEnabled = useCallback(async (id: string, enabled: boolean, pauseProxy = false) => runAction(`source:${id}`, () => api.setSubscriptionEnabled(id, enabled, pauseProxy)), [runAction]);
+  const saveNodeConfig = useCallback(async (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => runAction("manual", () => api.saveNodeConfig(id, value), { onError }), [runAction]);
   const addManualLinks = useCallback(
-    async (links: string, name?: string) =>
-      runAction("manual", () => api.addManualLinks(links, name)),
+    async (links: string, name?: string, onError?: ActionErrorHandler) =>
+      runAction("manual", () => api.addManualLinks(links, name), { onError }),
     [runAction],
   );
   const deleteManualNode = useCallback(
-    async (id: string) => runAction("delete", () => api.deleteManualNode(id)),
+    async (id: string, onError?: ActionErrorHandler) =>
+      runAction("delete", () => api.deleteManualNode(id), { onError }),
     [runAction],
   );
   const saveRule = useCallback(
-    async (ruleId: string | null, input: RuleInput) =>
-      runAction("rule", () => api.saveRule(ruleId, input)),
+    async (
+      ruleId: string | null,
+      input: RuleInput,
+      onError?: ActionErrorHandler,
+    ) => runAction("rule", () => api.saveRule(ruleId, input), { onError }),
     [runAction],
   );
   const deleteRule = useCallback(
@@ -364,7 +383,9 @@ export default function App() {
   );
   const reorderRule = useCallback(
     async (ruleId: string, direction: number) =>
-      runAction("rule", () => api.reorderRule(ruleId, direction), { silent: true }),
+      runAction("rule", () => api.reorderRule(ruleId, direction), {
+        silent: true,
+      }),
     [runAction],
   );
   const installHelper = useCallback(async () => {
@@ -376,28 +397,24 @@ export default function App() {
     [runAction],
   );
   const checkHelper = useCallback(async () => {
-    setBusy("helper-check");
-    try {
-      const result = await api.checkHelper();
-      setSnapshot(result.snapshot);
-      const helperOutdated = result.snapshot.connection.helperOutdated;
-      showToast(
-        helperOutdated
-          ? "TUN 助手可更新，连接时将自动升级"
-          : result.snapshot.connection.helperInstalled
-            ? "TUN 助手运行正常"
-            : "未安装 TUN 助手",
-        result.snapshot.connection.helperInstalled ? "success" : "neutral",
-      );
-      return true;
-    } catch (error) {
-      showToast(humanError(error), "error");
-      await refresh();
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  }, [refresh, showToast]);
+    return runAction(
+      "helper-check",
+      async () => {
+        const result = await api.checkHelper();
+        const helperOutdated = result.snapshot.connection.helperOutdated;
+        showToast(
+          helperOutdated
+            ? "TUN 助手可更新，连接时将自动升级"
+            : result.snapshot.connection.helperInstalled
+              ? "TUN 助手运行正常"
+              : "未安装 TUN 助手",
+          result.snapshot.connection.helperInstalled ? "success" : "neutral",
+        );
+        return result;
+      },
+      { silent: true },
+    );
+  }, [runAction, showToast]);
   const loadLogs = useCallback(async () => {
     try {
       return await api.helperLogs();
@@ -414,14 +431,18 @@ export default function App() {
       return;
     }
     event.preventDefault();
-    void getCurrentWindow().startDragging().catch(() => {});
+    void getCurrentWindow()
+      .startDragging()
+      .catch(() => {});
   }, []);
 
   if (!snapshot) {
     return (
       <div className="splash">
-        <div className="splash-orbit" aria-hidden="true"><span /></div>
-        <span className="splash-code">SR / 01</span>
+        <div className="splash-orbit" aria-hidden="true">
+          <span />
+        </div>
+        <span className="splash-code">PR / 01</span>
         <h1>PinRoute</h1>
         <p>正在读取本地路由配置</p>
         <span className="splash-loader" />
@@ -434,36 +455,57 @@ export default function App() {
     snapshot.connection.error && snapshot.connection.error !== dismissedError
       ? snapshot.connection.error
       : null;
+  const overviewShowsNotice =
+    page === "overview" &&
+    (snapshot.nodes.length > 0 ||
+      snapshot.directOnly ||
+      snapshot.connection.connected);
 
   return (
     <div className="app-shell">
       <header className="app-topbar" onMouseDown={beginWindowDrag}>
         <div className="app-title">PinRoute</div>
         <div className="topbar-readouts">
-          <span className={cx("topbar-chip", snapshot.coreAvailable && "ready")}>
+          <span
+            className={cx("topbar-chip", snapshot.coreAvailable && "ready")}
+          >
             <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
           </span>
           {snapshot.connection.helperInstalled && (
-            <span className={cx("topbar-chip", !snapshot.connection.helperOutdated && "ready")}>
-              <i /> {snapshot.connection.helperOutdated ? "TUN 可升级" : "TUN 就绪"}
+            <span
+              className={cx(
+                "topbar-chip",
+                !snapshot.connection.helperOutdated && "ready",
+              )}
+            >
+              <i />{" "}
+              {snapshot.connection.helperOutdated ? "TUN 可升级" : "TUN 就绪"}
             </span>
           )}
-          {snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled && (
-            <span className="topbar-chip">
-              <i /> TUN 待授权
-            </span>
-          )}
-          {snapshot.connection.connected && snapshot.allowLan && snapshot.lanEndpoint && (
-            <span className="topbar-chip ready" title={snapshot.lanEndpoint}>
-              <i /> 局域网共享
-            </span>
-          )}
+          {snapshot.connectionMode === "tun" &&
+            !snapshot.connection.helperInstalled && (
+              <span className="topbar-chip">
+                <i /> TUN 待授权
+              </span>
+            )}
+          {snapshot.connection.connected &&
+            snapshot.allowLan &&
+            snapshot.lanEndpoint && (
+              <span className="topbar-chip ready" title={snapshot.lanEndpoint}>
+                <i /> 局域网共享
+              </span>
+            )}
           <span className="topbar-version">v{snapshot.version}</span>
         </div>
       </header>
 
-      <main className="app-main">
-        {(connectionError || startupError) && (
+      <main
+        className="app-main"
+        data-page={page}
+        id="main-content"
+        tabIndex={-1}
+      >
+        {!overviewShowsNotice && (connectionError || startupError) && (
           <div className="app-banner error">
             <AlertTriangle size={16} />
             <span>{connectionError || startupError}</span>
@@ -479,52 +521,56 @@ export default function App() {
             </button>
           </div>
         )}
-        {snapshot.connection.warning && (
+        {!overviewShowsNotice && snapshot.connection.warning && (
           <div className="app-banner warning">
             <AlertTriangle size={16} />
             <span>{snapshot.connection.warning}</span>
           </div>
         )}
-        <div className="page-scroll" ref={pageScrollRef}>
+        <div className="page-scroll" ref={pageScrollRef} onScroll={(event) => { scrollPositions.current[page] = event.currentTarget.scrollTop; }}>
           <div key={page} className="page-transition">
             {page === "overview" && (
               <Overview
                 snapshot={snapshot}
+                live={live}
                 busy={busy}
                 onNavigate={setPage}
-                onScan={scanAll}
-                onCancelScan={cancelScan}
                 onSetRoutingPolicy={setRoutingPolicy}
-                onSelectRegion={selectRegion}
                 onSetConnectionMode={setConnectionMode}
                 onSetTheme={setTheme}
-                onRefreshDirectExit={refreshDirectExit}
+                onRefreshNetworkExit={refreshNetworkExit}
                 onToast={showToast}
+                notice={
+                  connectionError || startupError || snapshot.connection.warning
+                }
+                noticeTone={
+                  connectionError || startupError ? "error" : "warning"
+                }
               />
             )}
             {page === "nodes" && (
               <NodesPage
                 snapshot={snapshot}
                 busy={busy}
-                onSelectRegion={selectRegion}
                 onSetRegionPin={setRegionPin}
                 onScan={scanAll}
                 onVerifyNodes={verifyNodes}
                 onCancelScan={cancelScan}
+                onSaveNodeConfig={saveNodeConfig}
                 onNavigateSubscriptions={() => setPage("subscriptions")}
               />
             )}
-            {page === "connections" && <ConnectionsPage snapshot={snapshot} />}
+            {page === "connections" && (
+              <ConnectionsPage snapshot={snapshot} live={live} />
+            )}
             {page === "rules" && (
               <RulesPage
                 snapshot={snapshot}
                 busy={busy}
-                onSetRoutingPolicy={setRoutingPolicy}
                 onSetFallback={setFallback}
                 onSaveRule={saveRule}
                 onDeleteRule={deleteRule}
                 onReorderRule={reorderRule}
-                onNavigateNodes={() => setPage("nodes")}
               />
             )}
             {page === "subscriptions" && (
@@ -535,7 +581,8 @@ export default function App() {
                 onRefreshSubscription={refreshSubscription}
                 onDeleteSubscription={deleteSubscription}
                 onSetSubscriptionRuleImport={setSubscriptionRuleImport}
-                onAddManualNode={addManualNode}
+                onSetSubscriptionEnabled={setSubscriptionEnabled}
+                onSaveNodeConfig={saveNodeConfig}
                 onAddManualLinks={addManualLinks}
                 onDeleteManualNode={deleteManualNode}
               />
@@ -544,6 +591,7 @@ export default function App() {
               <SettingsPage
                 snapshot={snapshot}
                 busy={busy}
+                onAction={runAction}
                 onInstallHelper={installHelper}
                 onUninstallHelper={uninstallHelper}
                 onLoadLogs={loadLogs}
@@ -551,7 +599,6 @@ export default function App() {
                 onSetAllowLan={setAllowLan}
                 onSetDnsEnhanced={setDnsEnhanced}
                 onSetIpv6Enabled={setIpv6Enabled}
-                onSetTheme={setTheme}
                 onCheckCoreUpdate={checkCoreUpdate}
                 onInstallCoreUpdate={installCoreUpdate}
                 onRecheckCore={recheckCore}
@@ -570,6 +617,9 @@ export default function App() {
         onNavigate={setPage}
         onConnect={requestConnect}
         onDisconnect={disconnect}
+        regionsOpen={regionsOpen}
+        onRegionsOpenChange={setRegionsOpen}
+        onSelectRegion={selectRegion}
       />
 
       {toast && (
@@ -614,7 +664,9 @@ export default function App() {
               <Power size={17} />
               <div>
                 <strong>只安装一次</strong>
-                <span>系统会弹出一次管理员授权，后续切换节点不会重复询问。</span>
+                <span>
+                  系统会弹出一次管理员授权，后续切换节点不会重复询问。
+                </span>
               </div>
             </div>
             <div className="permission-row">
@@ -630,7 +682,6 @@ export default function App() {
           </div>
         </Modal>
       )}
-
     </div>
   );
 }

@@ -2,8 +2,8 @@ use crate::core_manager::{self, CoreResolution};
 use crate::local_core::LocalCore;
 use crate::mihomo_api::ControllerInfo;
 use crate::models::{
-    AppSnapshot, ConnectionState, CoreStatus, GeoInfo, NodeView, RegionView, ScanState,
-    StoredState, SubscriptionTrafficView, SubscriptionView,
+    AppSnapshot, ConnectionState, CoreStatus, GeoInfo, KernelStatus, NodeView, RegionView,
+    ScanState, StoredState, SubscriptionTrafficView, SubscriptionView,
 };
 use crate::storage;
 use anyhow::{Context, Result};
@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{Mutex, RwLock};
 
@@ -20,6 +20,7 @@ pub struct AppState {
 }
 
 pub struct AppInner {
+    pub app_handle: AppHandle,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
     pub runtime_dir: PathBuf,
@@ -27,8 +28,18 @@ pub struct AppInner {
     pub scan: Mutex<ScanState>,
     pub connection: Mutex<ConnectionState>,
     pub config_apply: Mutex<()>,
+    pub storage_write: Mutex<()>,
+    pub geo_status: Mutex<crate::geodata::GeoStatus>,
+    pub geo_cancel: AtomicBool,
+    pub pending_restore: Mutex<Option<crate::backup::PendingRestore>>,
+    pub sync_settings: Mutex<crate::sync::SyncSettings>,
+    pub sync_status: Mutex<crate::sync::SyncStatus>,
+    pub sync_operation: Mutex<()>,
+    pub sync_notify: tokio::sync::Notify,
     pub local_core: std::sync::Mutex<Option<LocalCore>>,
     pub runtime_controller: std::sync::Mutex<Option<ControllerInfo>>,
+    pub controller_monitor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub kernel_status: std::sync::Mutex<KernelStatus>,
     pub direct_exit: std::sync::Mutex<Option<GeoInfo>>,
     pub helper_token: String,
     pub core: std::sync::RwLock<CoreRuntime>,
@@ -36,8 +47,9 @@ pub struct AppInner {
     pub core_check_running: AtomicBool,
     pub core_install_running: AtomicBool,
     pub scan_cancel: AtomicBool,
-    pub heartbeat_running: AtomicBool,
-    pub exit_check_running: AtomicBool,
+    pub heartbeat_revision: AtomicU64,
+    pub exit_check_lock: Mutex<()>,
+    pub exit_check_revision: AtomicU64,
     pub scan_resume_connection: AtomicBool,
     pub runtime_proxy_port: AtomicU16,
 }
@@ -61,12 +73,20 @@ impl AppState {
         let runtime_dir = data_dir.join("runtime");
         std::fs::create_dir_all(&runtime_dir)?;
         storage::restrict_dir(&runtime_dir)?;
+        let _ = pinroute_runtime::logs::cleanup(
+            &runtime_dir.join("local-core.log"),
+            pinroute_runtime::logs::DEFAULT_POLICY,
+        );
         clear_stale_probe_files(&runtime_dir);
         crate::local_core::cleanup_stale(&runtime_dir);
         let mut startup_warning = crate::system_proxy::restore(&data_dir)
             .err()
             .map(|error| format!("启动时清理系统代理失败：{error}"));
         let data = tauri::async_runtime::block_on(storage::load_state(&data_dir))?;
+        let recovering = data_dir.join("recovery-notice.txt").exists();
+        if let Ok(notice) = std::fs::read_to_string(data_dir.join("recovery-notice.txt")) {
+            startup_warning = Some(notice);
+        }
         let helper_token =
             tauri::async_runtime::block_on(storage::load_or_create_token(&data_dir))?;
         let core_resolution = core_manager::resolve_core(&data_dir, &resource_dir);
@@ -79,9 +99,25 @@ impl AppState {
         if core_resolution.path.is_none() {
             tracing_note("Mihomo core not found in app resources");
         }
+        let mut sync_settings = AppInner::load_sync(&data_dir);
+        if recovering {
+            if let Err(error) = tauri::async_runtime::block_on(crate::sync::pause_after_recovery(
+                &data_dir,
+                &mut sync_settings,
+            )) {
+                let detail = format!(
+                    "自动同步已暂停；暂停设置尚未保存，下次启动将继续保护恢复配置：{error}"
+                );
+                startup_warning = Some(match startup_warning {
+                    Some(existing) => format!("{existing}；{detail}"),
+                    None => detail,
+                });
+            }
+        }
         let core_user_dir = core_manager::user_core_dir(&data_dir);
         Ok(Self {
             inner: Arc::new(AppInner {
+                app_handle: app.clone(),
                 data_dir,
                 resource_dir,
                 runtime_dir,
@@ -92,8 +128,18 @@ impl AppState {
                     ..ConnectionState::default()
                 }),
                 config_apply: Mutex::new(()),
+                storage_write: Mutex::new(()),
+                geo_status: Mutex::new(Default::default()),
+                geo_cancel: AtomicBool::new(false),
+                pending_restore: Mutex::new(None),
+                sync_settings: Mutex::new(sync_settings),
+                sync_status: Mutex::new(Default::default()),
+                sync_operation: Mutex::new(()),
+                sync_notify: tokio::sync::Notify::new(),
                 local_core: std::sync::Mutex::new(None),
                 runtime_controller: std::sync::Mutex::new(None),
+                controller_monitor: std::sync::Mutex::new(None),
+                kernel_status: std::sync::Mutex::new(KernelStatus::default()),
                 direct_exit: std::sync::Mutex::new(None),
                 helper_token,
                 core: std::sync::RwLock::new(CoreRuntime {
@@ -108,8 +154,9 @@ impl AppState {
                 core_check_running: AtomicBool::new(false),
                 core_install_running: AtomicBool::new(false),
                 scan_cancel: AtomicBool::new(false),
-                heartbeat_running: AtomicBool::new(false),
-                exit_check_running: AtomicBool::new(false),
+                heartbeat_revision: AtomicU64::new(0),
+                exit_check_lock: Mutex::new(()),
+                exit_check_revision: AtomicU64::new(0),
                 scan_resume_connection: AtomicBool::new(false),
                 runtime_proxy_port: AtomicU16::new(0),
             }),
@@ -144,7 +191,9 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("probe-") && (name.ends_with(".yaml") || name.ends_with(".log")) {
+        if (name.starts_with("probe-") || name.starts_with("validate-"))
+            && (name.ends_with(".yaml") || name.ends_with(".log"))
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -152,8 +201,11 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
 
 impl AppInner {
     pub async fn persist(&self) -> Result<()> {
+        let _write = self.storage_write.lock().await;
         let state = self.data.read().await.clone();
-        storage::save_state(&self.data_dir, &state).await
+        storage::save_state(&self.data_dir, &state).await?;
+        self.sync_notify.notify_one();
+        Ok(())
     }
 
     pub async fn snapshot(&self) -> AppSnapshot {
@@ -236,6 +288,7 @@ impl AppInner {
                     data.region_pins.get(code).is_some_and(|id| id == &node.id)
                 });
                 NodeView {
+                    available: data.node_available(node),
                     id: node.id.clone(),
                     name: node.name.clone(),
                     protocol: node.protocol.clone(),
@@ -260,7 +313,7 @@ impl AppInner {
             .collect::<Vec<_>>();
 
         let mut region_nodes: BTreeMap<String, Vec<&crate::models::ManagedNode>> = BTreeMap::new();
-        for node in &data.nodes {
+        for node in data.nodes.iter().filter(|node| data.node_available(node)) {
             if let Some(geo) = &node.geo {
                 region_nodes
                     .entry(geo.country_code.to_ascii_uppercase())
@@ -309,6 +362,7 @@ impl AppInner {
                     }
                 });
                 SubscriptionView {
+                    enabled: source.enabled,
                     id: source.id.clone(),
                     name: source.name.clone(),
                     url: source.url.clone(),
@@ -329,7 +383,12 @@ impl AppInner {
             .collect::<Vec<_>>();
 
         let rule_count = data.rules.len();
-        let enabled_rule_count = data.rules.iter().filter(|rule| rule.enabled).count();
+        let paused = self.runtime_rule_pause_reasons(data);
+        let enabled_rule_count = data
+            .rules
+            .iter()
+            .filter(|rule| !paused.contains_key(&rule.id))
+            .count();
         let subscription_rule_count = data
             .rules
             .iter()
@@ -353,6 +412,7 @@ impl AppInner {
             global_proxy: data.global_proxy,
             connection_mode: data.connection_mode,
             allow_lan: data.allow_lan,
+            proxy_port: data.proxy_port,
             lan_endpoint,
             scan,
             connection,

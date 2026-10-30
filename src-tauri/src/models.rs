@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use std::collections::BTreeMap;
 
-pub const DATA_VERSION: u32 = 1;
+pub const DATA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -23,12 +23,14 @@ pub struct StoredState {
     pub legacy_mode: Option<LegacyRouteMode>,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,
+    pub proxy_port: u16,
     pub dns_enhanced: bool,
     pub ipv6_enabled: bool,
     pub silent_start: bool,
     pub theme: ThemePreference,
     pub core_auto_check: bool,
     pub core_auto_update: bool,
+    pub geoip: crate::geodata::GeoPreferences,
 }
 
 impl Default for StoredState {
@@ -47,21 +49,21 @@ impl Default for StoredState {
             legacy_mode: None,
             connection_mode: ConnectionMode::default(),
             allow_lan: false,
+            proxy_port: 7890,
             dns_enhanced: true,
             ipv6_enabled: false,
             silent_start: true,
             theme: ThemePreference::default(),
             core_auto_check: true,
             core_auto_update: false,
+            geoip: Default::default(),
         }
     }
 }
 
 impl StoredState {
     pub fn normalize(&mut self) {
-        if self.version == 0 {
-            self.version = DATA_VERSION;
-        }
+        self.version = DATA_VERSION;
         self.nodes.retain(|node| !node.name.trim().is_empty());
         let node_ids: std::collections::HashSet<&str> =
             self.nodes.iter().map(|node| node.id.as_str()).collect();
@@ -95,24 +97,16 @@ impl StoredState {
             .filter_map(|(code, node_id)| {
                 let code = code.trim().to_ascii_uppercase();
                 let node = self.nodes.iter().find(|node| node.id == node_id)?;
-                let geo = node.geo.as_ref()?;
-                geo.country_code
-                    .eq_ignore_ascii_case(&code)
+                node.geo
+                    .as_ref()
+                    .is_none_or(|geo| geo.country_code.eq_ignore_ascii_case(&code))
                     .then_some((code, node_id))
             })
             .collect();
         if let Some(code) = self.selected_region.clone() {
             let code = code.trim().to_ascii_uppercase();
-            let available = self.nodes.iter().any(|node| {
-                node.geo
-                    .as_ref()
-                    .is_some_and(|geo| geo.country_code.eq_ignore_ascii_case(&code))
-            });
-            if !available {
-                self.selected_region = None;
-            } else {
-                self.selected_region = Some(code);
-            }
+            self.selected_region =
+                (code.len() == 2 && code.bytes().all(|c| c.is_ascii_alphabetic())).then_some(code);
         }
         let subscription_ids = self
             .subscriptions
@@ -133,18 +127,124 @@ impl StoredState {
                         .as_deref()
                         .is_some_and(|id| node_ids.contains(id)))
         });
-        self.rules
-            .sort_by_key(|rule| rule.subscription_id.is_some());
+        let source_order = self
+            .subscriptions
+            .iter()
+            .enumerate()
+            .map(|(index, source)| (source.id.as_str(), index + 1))
+            .collect::<std::collections::HashMap<_, _>>();
+        self.rules.sort_by_key(|rule| {
+            rule.subscription_id
+                .as_deref()
+                .map_or(0, |id| source_order.get(id).copied().unwrap_or(usize::MAX))
+        });
     }
 
+    pub fn source_enabled(&self, id: Option<&str>) -> bool {
+        id.is_none_or(|id| {
+            self.subscriptions
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|s| s.enabled)
+        })
+    }
+    pub fn node_available(&self, node: &ManagedNode) -> bool {
+        self.source_enabled(node.subscription_id.as_deref())
+    }
+    fn base_rule_pause_reason(&self, rule: &RouteRule) -> Option<String> {
+        if !rule.enabled {
+            Some("规则已停用".into())
+        } else if !self.source_enabled(rule.subscription_id.as_deref()) {
+            Some("来源已停用".into())
+        } else if self.direct_only {
+            Some("直连模式下暂停".into())
+        } else if self.global_proxy {
+            Some("全局模式下暂停".into())
+        } else if rule.match_type == MatchType::GeoIp && !self.geoip.enabled {
+            Some("GeoIP 已关闭".into())
+        } else if rule.target.kind == TargetKind::Node
+            && rule
+                .target
+                .value
+                .as_deref()
+                .and_then(|id| self.node(id))
+                .is_some_and(|n| !self.node_available(n))
+        {
+            Some("目标节点来源已停用".into())
+        } else {
+            None
+        }
+    }
+    pub fn ordered_rules(&self) -> Vec<&RouteRule> {
+        let source_order = self
+            .subscriptions
+            .iter()
+            .enumerate()
+            .map(|(index, source)| (source.id.as_str(), index + 1))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut rules = self.rules.iter().collect::<Vec<_>>();
+        rules.sort_by_key(|rule| {
+            rule.subscription_id
+                .as_deref()
+                .map_or(0, |id| source_order.get(id).copied().unwrap_or(usize::MAX))
+        });
+        rules
+    }
+    /// Resolve once per config/snapshot, never scan all earlier rules per row.
+    pub fn rule_pause_reasons(&self) -> std::collections::HashMap<String, String> {
+        let mut paused = std::collections::HashMap::new();
+        let mut first = std::collections::HashMap::<String, (usize, &RouteRule)>::new();
+        for (index, rule) in self.ordered_rules().into_iter().enumerate() {
+            if let Some(reason) = self.base_rule_pause_reason(rule) {
+                paused.insert(rule.id.clone(), reason);
+                continue;
+            }
+            let key = rule_condition_key(rule.match_type, &rule.value);
+            if let Some((priority, winner)) = first.get(&key) {
+                let source = winner
+                    .subscription_id
+                    .as_deref()
+                    .and_then(|id| self.subscriptions.iter().find(|s| s.id == id))
+                    .map_or("本地规则", |s| s.name.as_str());
+                let kind = if winner.target.kind == rule.target.kind
+                    && winner.target.value == rule.target.value
+                {
+                    "条件重复，沿用"
+                } else {
+                    "目标冲突，优先采用"
+                };
+                paused.insert(
+                    rule.id.clone(),
+                    format!("{kind}第 {priority} 条（{source}）"),
+                );
+            } else {
+                first.insert(key, (index + 1, rule));
+            }
+        }
+        paused
+    }
+    #[cfg(test)]
+    pub fn rule_pause_reason(&self, rule: &RouteRule) -> Option<String> {
+        self.rule_pause_reasons().remove(&rule.id)
+    }
+    #[cfg(test)]
+    pub fn rule_effective(&self, rule: &RouteRule) -> bool {
+        self.rule_pause_reason(rule).is_none()
+    }
     pub fn node(&self, id: &str) -> Option<&ManagedNode> {
         self.nodes.iter().find(|node| node.id == id)
     }
 }
 
+pub fn default_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionSource {
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     pub id: String,
     pub name: String,
     pub url: Option<String>,
@@ -273,6 +373,25 @@ impl MatchType {
             Self::GeoIp => "GEOIP",
         }
     }
+}
+
+pub fn rule_condition_key(match_type: MatchType, value: &str) -> String {
+    let trimmed = value.trim();
+    let normalized = match match_type {
+        MatchType::Domain | MatchType::DomainSuffix => trimmed
+            .trim_start_matches("+.")
+            .trim_start_matches("*.")
+            .trim_end_matches('.')
+            .to_ascii_lowercase(),
+        MatchType::DomainKeyword => trimmed.to_ascii_lowercase(),
+        MatchType::GeoIp => trimmed.to_ascii_uppercase(),
+        MatchType::IpCidr | MatchType::IpCidr6 => trimmed
+            .parse::<ipnet::IpNet>()
+            .map(|net| net.trunc().to_string())
+            .unwrap_or_else(|_| trimmed.into()),
+        MatchType::DomainRegex => trimmed.into(),
+    };
+    format!("{}|{normalized}", match_type.clash_name())
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -456,6 +575,9 @@ pub struct ConnectionState {
     pub started_at: Option<DateTime<Utc>>,
     pub exit_ip: Option<String>,
     pub exit_country: Option<String>,
+    pub exit_geo: Option<GeoInfo>,
+    pub exit_checking: bool,
+    pub exit_error: Option<String>,
     pub upload_bps: Option<u64>,
     pub download_bps: Option<u64>,
     pub traffic_checked_at: Option<DateTime<Utc>>,
@@ -466,6 +588,7 @@ pub struct ConnectionState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeView {
+    pub available: bool,
     pub id: String,
     pub name: String,
     pub protocol: String,
@@ -485,6 +608,7 @@ pub struct NodeView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionView {
+    pub enabled: bool,
     pub id: String,
     pub name: String,
     pub url: Option<String>,
@@ -573,10 +697,28 @@ pub struct LiveConnectionView {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionsSnapshot {
     pub connected: bool,
+    pub session_id: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
     pub upload_total: u64,
     pub download_total: u64,
+    pub memory_bytes: Option<u64>,
     pub connections: Vec<LiveConnectionView>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelTraffic {
+    pub session_id: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub upload_bps: u64,
+    pub download_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelStatus {
+    pub traffic: Option<KernelTraffic>,
+    pub connections: Option<ConnectionsSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -615,6 +757,7 @@ pub struct AppSnapshot {
     pub global_proxy: bool,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,
+    pub proxy_port: u16,
     pub lan_endpoint: Option<String>,
     pub scan: ScanState,
     pub connection: ConnectionState,
@@ -664,6 +807,8 @@ pub struct RuleListItem {
     pub rule: RouteRule,
     pub priority: usize,
     pub source_name: Option<String>,
+    pub effective: bool,
+    pub pause_reason: Option<String>,
     pub can_move_up: bool,
     pub can_move_down: bool,
 }
@@ -704,6 +849,77 @@ pub struct RegionPinInput {
 #[cfg(test)]
 mod tests {
     use super::{GeoInfo, ManagedNode, MatchType, RouteRule, RuleTarget, StoredState, TargetKind};
+
+    #[test]
+    fn duplicate_rules_keep_source_priority_across_refresh_and_disabled_winners() {
+        let mut state = StoredState::default();
+        for id in ["source-a", "source-b"] {
+            state.subscriptions.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "name": id, "createdAt": chrono::Utc::now(), "nodeCount": 0
+                }))
+                .unwrap(),
+            );
+        }
+        let rule = |id: &str, source: Option<&str>, target| RouteRule {
+            id: id.into(),
+            match_type: MatchType::DomainSuffix,
+            value: "Example.COM".into(),
+            target: RuleTarget {
+                kind: target,
+                value: None,
+            },
+            enabled: true,
+            subscription_id: source.map(String::from),
+        };
+        // Refreshes replace a source's records at the end of the stored vector.
+        state.rules = vec![
+            rule("b", Some("source-b"), TargetKind::Reject),
+            rule("a", Some("source-a"), TargetKind::Direct),
+        ];
+        state.normalize();
+        assert_eq!(state.rules[0].id, "a");
+        let paused = state.rule_pause_reasons();
+        assert!(!paused.contains_key("a"));
+        assert!(paused["b"].contains("目标冲突") && paused["b"].contains("source-a"));
+        state.subscriptions[0].enabled = false;
+        assert!(!state.rule_pause_reasons().contains_key("b"));
+        state.subscriptions[0].enabled = true;
+        state.rules[0].enabled = false;
+        assert!(!state.rule_pause_reasons().contains_key("b"));
+        state.rules[0].enabled = true;
+        state.rules.push(rule("local", None, TargetKind::Direct));
+        state.normalize();
+        let paused = state.rule_pause_reasons();
+        assert!(!paused.contains_key("local"));
+        assert!(paused["a"].contains("条件重复") && paused["b"].contains("目标冲突"));
+        // Stored records are retained so disabling/removing the winner can
+        // restore the next source without importing anything again.
+        assert_eq!(state.rules.len(), 3);
+        state.rules.remove(0);
+        assert!(!state.rule_pause_reasons().contains_key("a"));
+    }
+
+    #[test]
+    fn condition_keys_normalize_domains_and_networks_but_preserve_regex_case() {
+        use super::rule_condition_key as key;
+        assert_eq!(
+            key(MatchType::DomainSuffix, "+.Example.COM."),
+            key(MatchType::DomainSuffix, "example.com")
+        );
+        assert_eq!(
+            key(MatchType::IpCidr, "192.0.2.5/24"),
+            key(MatchType::IpCidr, "192.0.2.0/24")
+        );
+        assert_ne!(
+            key(MatchType::DomainRegex, "^Example"),
+            key(MatchType::DomainRegex, "^example")
+        );
+        assert_ne!(
+            key(MatchType::Domain, "example.com"),
+            key(MatchType::DomainSuffix, "example.com")
+        );
+    }
 
     #[test]
     fn legacy_node_selection_migrates_to_region_pin() {

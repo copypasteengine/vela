@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/ipc", "helper", "src-tauri"]
+members = ["crates/ipc", "crates/runtime", "helper", "src-tauri"]
 resolver = "2"
 
 [profile.release]

@@ -22,7 +22,7 @@ pub fn parsed_from_manual(input: ManualNodeInput) -> Result<ParsedProxy> {
     insert_str(&mut proxy, "name", &name);
     insert_str(&mut proxy, "server", &server);
     insert_num(&mut proxy, "port", input.port as u64);
-    let protocol = match input.protocol {
+    match input.protocol {
         ManualProtocol::Shadowsocks => {
             let cipher = input.cipher.as_deref().unwrap_or("aes-128-gcm").trim();
             let password = input.password.as_deref().unwrap_or_default();
@@ -92,6 +92,9 @@ pub fn parsed_from_manual(input: ManualNodeInput) -> Result<ParsedProxy> {
             if uuid.is_empty() || password.is_empty() {
                 bail!("TUIC 需要 UUID 和密码");
             }
+            if uuid::Uuid::parse_str(uuid).is_err() {
+                bail!("TUIC UUID 格式无效，请输入有效 UUID");
+            }
             insert_str(&mut proxy, "type", "tuic");
             insert_str(&mut proxy, "uuid", uuid);
             insert_str(&mut proxy, "password", password);
@@ -100,13 +103,7 @@ pub fn parsed_from_manual(input: ManualNodeInput) -> Result<ParsedProxy> {
             "tuic"
         }
     };
-    Ok(ParsedProxy {
-        name,
-        protocol: protocol.to_string(),
-        server,
-        port: input.port,
-        proxy: Value::Mapping(proxy),
-    })
+    parsed_from_config(Value::Mapping(proxy))
 }
 
 fn apply_tls(proxy: &mut Mapping, input: &ManualNodeInput, enabled: bool) {
@@ -123,7 +120,11 @@ fn apply_sni(proxy: &mut Mapping, input: &ManualNodeInput) {
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        insert_str(proxy, "sni", sni);
+        let key = match input.protocol {
+            ManualProtocol::Vmess | ManualProtocol::Vless => "servername",
+            _ => "sni",
+        };
+        insert_str(proxy, key, sni);
     }
 }
 
@@ -155,14 +156,11 @@ fn apply_network(proxy: &mut Mapping, input: &ManualNodeInput) {
             );
             proxy.insert(Value::String("grpc-opts".into()), Value::Mapping(opts));
         }
-        "h2" | "http" => {
+        "h2" => {
             insert_str(proxy, "network", "h2");
             let mut opts = Mapping::new();
             let path = input.path.as_deref().unwrap_or("/");
-            opts.insert(
-                Value::String("path".into()),
-                Value::Sequence(vec![Value::String(path.into())]),
-            );
+            insert_str(&mut opts, "path", path);
             if let Some(host) = input.host.as_deref().filter(|value| !value.is_empty()) {
                 opts.insert(
                     Value::String("host".into()),
@@ -170,6 +168,24 @@ fn apply_network(proxy: &mut Mapping, input: &ManualNodeInput) {
                 );
             }
             proxy.insert(Value::String("h2-opts".into()), Value::Mapping(opts));
+        }
+        "http" => {
+            insert_str(proxy, "network", "http");
+            let mut opts = Mapping::new();
+            let path = input.path.as_deref().unwrap_or("/");
+            opts.insert(
+                Value::String("path".into()),
+                Value::Sequence(vec![Value::String(path.into())]),
+            );
+            if let Some(host) = input.host.as_deref().filter(|value| !value.is_empty()) {
+                let mut headers = Mapping::new();
+                headers.insert(
+                    Value::String("Host".into()),
+                    Value::Sequence(vec![Value::String(host.into())]),
+                );
+                opts.insert(Value::String("headers".into()), Value::Mapping(headers));
+            }
+            proxy.insert(Value::String("http-opts".into()), Value::Mapping(opts));
         }
         _ => {}
     }
@@ -188,4 +204,155 @@ fn insert_num(mapping: &mut Mapping, key: &str, value: impl Into<u64>) {
         Value::String(key.into()),
         Value::Number(serde_yaml::Number::from(value.into())),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn malformed_tuic_uuids_are_rejected_in_both_import_paths() {
+        let mut input = serde_json::json!({
+            "protocol": "tuic", "server": "127.0.0.1", "port": 443,
+            "uuid": "not-a-uuid", "password": "test-password"
+        });
+        let error = super::parsed_from_manual(serde_json::from_value(input.clone()).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("TUIC UUID"), "{error}");
+        let error = crate::subscription::parse_share_links(
+            "tuic://not-a-uuid:test-password@127.0.0.1:443#Invalid",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("第 1 行") && error.contains("TUIC UUID"),
+            "{error}"
+        );
+        input["uuid"] = "bb584f40-c0fb-4f5f-ae37-785d8e180a6c".into();
+        assert!(super::parsed_from_manual(serde_json::from_value(input).unwrap()).is_ok());
+    }
+}
+
+/// Accept one complete outbound object; global application/controller settings are not node data.
+pub fn parsed_from_config(mut value: Value) -> Result<ParsedProxy> {
+    let map = value
+        .as_mapping()
+        .ok_or_else(|| anyhow::anyhow!("请输入单节点 YAML 对象"))?;
+    for key in [
+        "proxies",
+        "rules",
+        "proxy-groups",
+        "external-controller",
+        "secret",
+        "listeners",
+        "tun",
+        "dns",
+        "script",
+    ] {
+        if map.contains_key(Value::String(key.into())) {
+            bail!("单节点配置不能包含全局字段：{key}");
+        }
+    }
+    let string = |key: &str| {
+        map.get(Value::String(key.into()))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+    };
+    let protocol = string("type").to_ascii_lowercase();
+    // The form covers 12 protocols. Other Mihomo protocols retain their complete
+    // YAML and are validated by the same core before saving/importing.
+    if protocol.is_empty() {
+        bail!("节点协议 type 不能为空");
+    }
+    let server = string("server").to_owned();
+    if server.is_empty() || server.chars().any(char::is_whitespace) {
+        bail!("服务器地址不能为空或包含空白");
+    }
+    let port = map
+        .get(Value::String("port".into()))
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.trim().parse().ok())
+        })
+        .filter(|p| *p > 0 && *p <= 65535)
+        .ok_or_else(|| anyhow::anyhow!("端口需为 1–65535 的整数"))? as u16;
+    for key in match protocol.as_str() {
+        "ss" | "ssr" => vec!["cipher", "password"],
+        "vmess" | "vless" => vec!["uuid"],
+        "trojan" | "hysteria2" | "anytls" => vec!["password"],
+        "snell" => vec!["psk"],
+        _ => vec![],
+    } {
+        if string(key).is_empty() {
+            bail!("{protocol} 的 {key} 不能为空");
+        }
+    }
+    if matches!(protocol.as_str(), "vmess" | "vless")
+        || (protocol == "tuic" && string("token").is_empty())
+    {
+        if uuid::Uuid::parse_str(string("uuid")).is_err() {
+            bail!("UUID 格式无效");
+        }
+    }
+    if protocol == "tuic" && string("token").is_empty() && string("password").is_empty() {
+        bail!("TUIC 需要 token 或 UUID 与密码");
+    }
+    let tls = map
+        .get(Value::String("tls".into()))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !string("flow").is_empty() && (protocol != "vless" || !tls) {
+        bail!("flow 仅适用于启用 TLS 的 VLESS");
+    }
+    if map
+        .get(Value::String("reality-opts".into()))
+        .is_some_and(|v| v.as_mapping().is_some_and(|m| !m.is_empty()))
+        && !tls
+        && matches!(protocol.as_str(), "vmess" | "vless")
+    {
+        bail!("Reality 需要开启 TLS");
+    }
+    let name = if string("name").is_empty() {
+        format!("{server}:{port}")
+    } else {
+        string("name").to_owned()
+    };
+    value["type"] = Value::String(protocol.clone());
+    value["server"] = Value::String(server.clone());
+    value["port"] = Value::Number(port.into());
+    value["name"] = Value::String(name.clone());
+    Ok(ParsedProxy {
+        name,
+        protocol,
+        server,
+        port,
+        proxy: value,
+    })
+}
+
+#[cfg(test)]
+mod complete_config_tests {
+    use super::*;
+    #[test]
+    fn complete_node_model_retains_advanced_and_unrecognized_fields() {
+        let value: Value = serde_yaml::from_str("name: complex\ntype: vless\nserver: example.com\nport: 443\nuuid: bb584f40-c0fb-4f5f-ae37-785d8e180a6c\ntls: true\nflow: xtls-rprx-vision\nreality-opts:\n  public-key: test-key\n  short-id: abcd\nws-opts:\n  path: /proxy\n  headers:\n    Host: example.net\nfuture-server-option:\n  nested: [1, 2, 3]\n").unwrap();
+        let parsed = parsed_from_config(value.clone()).unwrap();
+        assert_eq!(parsed.proxy, value);
+        let mut bad = value.clone();
+        bad["tls"] = false.into();
+        assert!(parsed_from_config(bad).is_err());
+        let mut bad = value.clone();
+        bad["external-controller"] = "0.0.0.0:9090".into();
+        assert!(parsed_from_config(bad).is_err());
+        let mut bad = value.clone();
+        bad["uuid"] = "bad".into();
+        assert!(parsed_from_config(bad).is_err());
+        let mut changed = value;
+        changed["reality-opts"]["short-id"] = "ef01".into();
+        assert_ne!(
+            crate::nodes::connection_signature(&parsed.proxy),
+            crate::nodes::connection_signature(&changed)
+        );
+    }
 }

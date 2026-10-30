@@ -9,7 +9,7 @@ use tauri::{AppHandle, State};
 type CommandResult<T> = Result<T, String>;
 
 fn err(error: impl std::fmt::Display) -> String {
-    error.to_string()
+    format!("{error:#}")
 }
 
 #[tauri::command]
@@ -33,6 +33,20 @@ pub async fn get_rules(state: State<'_, AppState>, query: RuleQuery) -> CommandR
 #[tauri::command]
 pub async fn get_connections(state: State<'_, AppState>) -> CommandResult<ConnectionsSnapshot> {
     state.inner.connections().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn close_connection(
+    state: State<'_, AppState>,
+    id: String,
+    session: chrono::DateTime<chrono::Utc>,
+) -> CommandResult<()> {
+    state.inner.close_connection(id, session).await.map_err(err)
+}
+
+#[tauri::command]
+pub fn get_kernel_status(state: State<'_, AppState>) -> crate::models::KernelStatus {
+    state.inner.kernel_status.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -195,6 +209,11 @@ pub async fn set_ipv6_enabled(
 }
 
 #[tauri::command]
+pub async fn set_proxy_port(state: State<'_, AppState>, port: u16) -> CommandResult<ActionResult> {
+    state.inner.set_proxy_port(port).await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn set_theme(
     state: State<'_, AppState>,
     theme: ThemePreference,
@@ -241,8 +260,8 @@ pub fn open_core_releases(state: State<'_, AppState>) -> CommandResult<()> {
 }
 
 #[tauri::command]
-pub async fn refresh_direct_exit(state: State<'_, AppState>) -> CommandResult<AppSnapshot> {
-    state.inner.refresh_direct_exit().await.map_err(err)?;
+pub async fn refresh_network_exit(state: State<'_, AppState>) -> CommandResult<AppSnapshot> {
+    state.inner.refresh_network_exit().await.map_err(err)?;
     Ok(state.inner.snapshot().await)
 }
 
@@ -334,4 +353,163 @@ pub async fn uninstall_helper(state: State<'_, AppState>) -> CommandResult<Actio
 #[tauri::command]
 pub async fn helper_logs(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
     state.inner.helper_logs().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_subscription_enabled(
+    state: State<'_, AppState>,
+    subscription_id: String,
+    enabled: bool,
+    pause_proxy: Option<bool>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_subscription_enabled(subscription_id, enabled, pause_proxy.unwrap_or(false))
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn get_node_config(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> CommandResult<serde_yaml::Value> {
+    state.inner.get_node_config(node_id).await.map_err(err)
+}
+#[tauri::command]
+pub async fn save_node_config(
+    state: State<'_, AppState>,
+    node_id: Option<String>,
+    value: serde_yaml::Value,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .save_node_config(node_id, value)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn get_geo_status(
+    state: State<'_, AppState>,
+) -> CommandResult<crate::geodata::GeoStatus> {
+    Ok(state.inner.geo_status().await)
+}
+#[tauri::command]
+pub async fn set_geo_preferences(
+    state: State<'_, AppState>,
+    preferences: crate::geodata::GeoPreferences,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_geo_preferences(preferences)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn download_geo(state: State<'_, AppState>) -> CommandResult<crate::geodata::GeoStatus> {
+    state.inner.start_geo_download().await.map_err(err)
+}
+#[tauri::command]
+pub fn cancel_geo(state: State<'_, AppState>) {
+    state
+        .inner
+        .geo_cancel
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+#[tauri::command]
+pub async fn import_geo(state: State<'_, AppState>) -> CommandResult<crate::geodata::GeoStatus> {
+    state.inner.import_geo().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn export_backup(
+    state: State<'_, AppState>,
+    password: String,
+    include_device: bool,
+    include_files: bool,
+) -> CommandResult<Option<String>> {
+    state
+        .inner
+        .export_backup(password, include_device, include_files)
+        .await
+        .map_err(err)
+}
+#[tauri::command]
+pub async fn preview_backup(
+    state: State<'_, AppState>,
+    password: String,
+) -> CommandResult<Option<crate::backup::RestorePreview>> {
+    state.inner.preview_backup(password).await.map_err(err)
+}
+#[tauri::command]
+pub async fn apply_restore(
+    state: State<'_, AppState>,
+    token: String,
+) -> CommandResult<ActionResult> {
+    state.inner.apply_restore(token).await.map_err(err)
+}
+#[tauri::command]
+pub async fn get_snapshots(
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<crate::backup::SnapshotView>> {
+    state.inner.snapshots().await.map_err(err)
+}
+#[tauri::command]
+pub async fn preview_snapshot(
+    state: State<'_, AppState>,
+    name: String,
+) -> CommandResult<crate::backup::RestorePreview> {
+    state.inner.preview_snapshot(name).await.map_err(err)
+}
+#[tauri::command]
+pub async fn get_sync_status(state: State<'_, AppState>) -> CommandResult<crate::sync::SyncStatus> {
+    Ok(state.inner.sync_status().await)
+}
+#[tauri::command]
+pub async fn configure_sync(
+    state: State<'_, AppState>,
+    input: crate::sync::SyncInput,
+) -> CommandResult<crate::sync::SyncStatus> {
+    state.inner.configure_sync(input).await.map_err(err)
+}
+#[tauri::command]
+pub async fn pick_icloud_dir(state: State<'_, AppState>) -> CommandResult<Option<String>> {
+    state.inner.pick_icloud_dir().await.map_err(err)
+}
+#[tauri::command]
+pub async fn check_sync(
+    state: State<'_, AppState>,
+    provider: crate::sync::Provider,
+) -> CommandResult<crate::sync::SyncStatus> {
+    state.inner.check_sync(provider).await.map_err(err)
+}
+#[tauri::command]
+pub async fn sync_now(
+    state: State<'_, AppState>,
+    provider: crate::sync::Provider,
+    resolution: Option<String>,
+    revision: Option<String>,
+) -> CommandResult<crate::sync::SyncStatus> {
+    state
+        .inner
+        .sync_now(provider, resolution, revision)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn open_geo_dir(state: State<'_, AppState>) -> CommandResult<()> {
+    let directory = state.inner.data_dir.join("resources");
+    tokio::fs::create_dir_all(&directory).await.map_err(err)?;
+    crate::core_manager::open_path(&directory).map_err(err)
+}
+#[tauri::command]
+pub async fn discard_restore(state: State<'_, AppState>, token: String) -> CommandResult<()> {
+    let mut pending = state.inner.pending_restore.lock().await;
+    if pending
+        .as_ref()
+        .is_some_and(|p| p.token == token && p.cloud.is_none())
+    {
+        *pending = None;
+    }
+    Ok(())
 }

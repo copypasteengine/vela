@@ -31,15 +31,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "dmg",
-      "app",
-      "nsis",
-      "deb",
-      "appimage"
-    ],
+    "targets": ["dmg", "app", "nsis", "deb", "appimage"],
     "resources": {
       "resources/bin/*": "bin/",
+      "../docs/licenses/*": "licenses/",
       "icons/icon.icns": "PinRoute.icns"
     },
     "icon": [

@@ -62,21 +62,39 @@ pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription> {
         .user_agent(USER_AGENT)
         .timeout(std::time::Duration::from_secs(35))
         .build()?;
-    let response = client
+    let mut response = client
         .get(parsed.as_str())
         .header("Accept", "*/*")
         .send()
         .await
-        .context("无法下载订阅")?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                anyhow!("订阅下载超时，请检查网络或稍后重试")
+            } else if error.is_connect() {
+                anyhow!("无法连接订阅服务器，请检查链接或网络")
+            } else {
+                anyhow!("无法下载订阅：{error}")
+            }
+        })?;
     if !response.status().is_success() {
         bail!("订阅服务器返回 HTTP {}", response.status());
     }
     let usage = parse_response_usage(response.headers());
-    let bytes = response.bytes().await.context("读取订阅内容失败")?;
-    if bytes.len() > 12 * 1024 * 1024 {
+    const MAX_BYTES: usize = 12 * 1024 * 1024;
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_BYTES as u64)
+    {
         bail!("订阅内容超过 12 MB，已拒绝导入");
     }
-    let text = String::from_utf8(bytes.to_vec()).context("订阅不是有效的 UTF-8 文本")?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("读取订阅内容失败")? {
+        if chunk.len() > MAX_BYTES - bytes.len() {
+            bail!("订阅内容超过 12 MB，已拒绝导入");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let text = String::from_utf8(bytes).context("订阅不是有效的 UTF-8 文本")?;
     if text.trim_start().starts_with("<") && text.to_ascii_lowercase().contains("<html") {
         bail!("订阅返回的是网页而不是节点配置，请检查链接或订阅格式");
     }
@@ -181,6 +199,9 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
         bail!("内容是一个网页，不是订阅配置");
     }
 
+    if is_clash_config(trimmed) {
+        return parse_clash_bundle(trimmed);
+    }
     if let Ok(bundle) = parse_clash_bundle(trimmed) {
         if !bundle.proxies.is_empty() {
             return Ok(bundle);
@@ -198,6 +219,9 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
     }
 
     if let Some(decoded) = decode_base64_text(trimmed) {
+        if is_clash_config(&decoded) {
+            return parse_clash_bundle(&decoded);
+        }
         if let Ok(bundle) = parse_clash_bundle(&decoded) {
             if !bundle.proxies.is_empty() {
                 return Ok(bundle);
@@ -240,6 +264,8 @@ fn looks_like_share_links(text: &str) -> bool {
             "socks://",
             "snell://",
             "anytls://",
+            "http://",
+            "https://",
         ]
         .iter()
         .any(|prefix| lower.starts_with(prefix))
@@ -269,10 +295,11 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         _ => (Vec::new(), Vec::new()),
     };
     let mut nodes = Vec::new();
-    for item in items {
-        if let Some(node) = parsed_from_clash_proxy(item) {
-            nodes.push(node);
-        }
+    for (index, item) in items.into_iter().enumerate() {
+        nodes.push(
+            crate::manual::parsed_from_config(item)
+                .with_context(|| format!("第 {} 个节点配置无效", index + 1))?,
+        );
     }
     let mut parsed = ParsedSubscription {
         proxies: nodes,
@@ -290,9 +317,8 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         match parse_subscription_rule(&raw) {
             ParsedRuleOutcome::Rule(rule) => {
                 let key = format!(
-                    "{}|{}|{:?}",
-                    rule.match_type.clash_name(),
-                    rule.value.to_ascii_lowercase(),
+                    "{}|{:?}",
+                    crate::models::rule_condition_key(rule.match_type, &rule.value),
                     rule.target.kind
                 );
                 if seen.insert(key) {
@@ -392,24 +418,12 @@ fn map_imported_target(raw: &str) -> RuleTarget {
     }
 }
 
-fn parsed_from_clash_proxy(value: Value) -> Option<ParsedProxy> {
-    let Value::Mapping(mapping) = value else {
-        return None;
-    };
-    let name = map_string(&mapping, "name")?;
-    let protocol = map_string(&mapping, "type")?.to_ascii_lowercase();
-    let server = map_string(&mapping, "server")?;
-    let port = map_port(&mapping, "port")?;
-    if server.is_empty() {
-        return None;
+fn is_clash_config(text: &str) -> bool {
+    match serde_yaml::from_str::<Value>(text) {
+        Ok(Value::Mapping(map)) => map.contains_key(Value::String("proxies".into())),
+        Ok(Value::Sequence(_)) => true,
+        _ => false,
     }
-    Some(ParsedProxy {
-        name,
-        protocol,
-        server,
-        port,
-        proxy: Value::Mapping(mapping),
-    })
 }
 
 pub fn parse_share_links(text: &str) -> Result<Vec<ParsedProxy>> {
@@ -420,12 +434,18 @@ pub fn parse_share_links(text: &str) -> Result<Vec<ParsedProxy>> {
             continue;
         }
         match parse_share_link(line) {
-            Ok(Some(node)) => nodes.push(node),
-            Ok(None) => {}
+            Ok(Some(node)) => nodes.push(
+                crate::manual::parsed_from_config(node.proxy)
+                    .with_context(|| format!("第 {} 行节点参数无效，未导入任何节点", index + 1))?,
+            ),
+            Ok(None) => {
+                return Err(anyhow!(
+                    "第 {} 行：未识别的分享格式，未导入任何节点",
+                    index + 1
+                ));
+            }
             Err(error) => {
-                if nodes.is_empty() {
-                    return Err(anyhow!("第 {} 行：{error}", index + 1));
-                }
+                return Err(anyhow!("第 {} 行：{error}", index + 1));
             }
         }
     }
@@ -711,6 +731,7 @@ fn parse_url_proxy(line: &str, protocol: &str) -> Result<ParsedProxy> {
                 bail!("Trojan 缺少密码");
             }
             insert_str(&mut proxy, "password", &username);
+            insert_bool(&mut proxy, "udp", true);
         }
         _ => {}
     }
@@ -722,7 +743,15 @@ fn parse_url_proxy(line: &str, protocol: &str) -> Result<ParsedProxy> {
         .or_else(|| query.get("peer"))
         .filter(|value| !value.is_empty())
     {
-        insert_str(&mut proxy, "servername", sni);
+        insert_str(
+            &mut proxy,
+            if protocol == "trojan" {
+                "sni"
+            } else {
+                "servername"
+            },
+            sni,
+        );
     }
     if query
         .get("allowInsecure")
@@ -870,6 +899,9 @@ fn parse_tuic(line: &str) -> Result<ParsedProxy> {
     if uuid.is_empty() || password.is_empty() {
         bail!("TUIC 缺少 UUID 或密码");
     }
+    if uuid::Uuid::parse_str(&uuid).is_err() {
+        bail!("TUIC UUID 格式无效，请输入有效 UUID");
+    }
     let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
     let name = fragment_name(&url);
     let mut proxy = base_proxy("tuic", &name, &server, port);
@@ -965,7 +997,9 @@ fn parse_socks_like(line: &str, protocol: &str) -> Result<ParsedProxy> {
         .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
         .trim_matches(['[', ']'])
         .to_string();
-    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| anyhow!("节点缺少端口"))?;
     let username = decode_component(url.username()).unwrap_or_default();
     let password = url
         .password()
@@ -982,6 +1016,8 @@ fn parse_socks_like(line: &str, protocol: &str) -> Result<ParsedProxy> {
     if protocol == "http" && url.scheme() == "https" {
         insert_bool(&mut proxy, "tls", true);
     }
+    let query = url.query_pairs().into_owned().collect();
+    apply_tls_query(&mut proxy, &query);
     finish(name, protocol, server, port, proxy)
 }
 
@@ -996,6 +1032,8 @@ fn apply_tls_query(proxy: &mut Mapping, query: &HashMap<String, String>) {
     if query
         .get("insecure")
         .or_else(|| query.get("allowInsecure"))
+        .or_else(|| query.get("allow_insecure"))
+        .or_else(|| query.get("skip-cert-verify"))
         .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
     {
         insert_bool(proxy, "skip-cert-verify", true);
@@ -1017,14 +1055,14 @@ fn apply_network(
     tls: bool,
 ) {
     let network = network.to_ascii_lowercase();
-    match network.as_str() {
-        "" | "tcp" => {
-            if !header_type.is_empty() && header_type != "none" {
-                let mut opts = Mapping::new();
-                insert_str(&mut opts, "header", &header_type.to_ascii_lowercase());
-                proxy.insert(Value::String("http-opts".into()), Value::Mapping(opts));
-            }
-        }
+    let network =
+        if matches!(network.as_str(), "" | "tcp") && header_type.eq_ignore_ascii_case("http") {
+            "http"
+        } else {
+            network.as_str()
+        };
+    match network {
+        "" | "tcp" => {}
         "ws" => {
             insert_str(proxy, "network", "ws");
             let mut opts = Mapping::new();
@@ -1042,18 +1080,34 @@ fn apply_network(
             insert_str(&mut opts, "grpc-service-name", path);
             proxy.insert(Value::String("grpc-opts".into()), Value::Mapping(opts));
         }
-        "h2" | "http" => {
+        "h2" => {
             insert_str(proxy, "network", "h2");
             let mut opts = Mapping::new();
-            if !path.is_empty() {
-                let paths = Value::Sequence(vec![Value::String(path.into())]);
-                opts.insert(Value::String("path".into()), paths);
-            }
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
             if !host.is_empty() {
                 let hosts = Value::Sequence(vec![Value::String(host.into())]);
                 opts.insert(Value::String("host".into()), hosts);
             }
             proxy.insert(Value::String("h2-opts".into()), Value::Mapping(opts));
+        }
+        "http" => {
+            insert_str(proxy, "network", "http");
+            let mut opts = Mapping::new();
+            opts.insert(
+                Value::String("path".into()),
+                Value::Sequence(vec![Value::String(
+                    if path.is_empty() { "/" } else { path }.into(),
+                )]),
+            );
+            if !host.is_empty() {
+                let mut headers = Mapping::new();
+                headers.insert(
+                    Value::String("Host".into()),
+                    Value::Sequence(vec![Value::String(host.into())]),
+                );
+                opts.insert(Value::String("headers".into()), Value::Mapping(headers));
+            }
+            proxy.insert(Value::String("http-opts".into()), Value::Mapping(opts));
         }
         "httpupgrade" => {
             insert_str(proxy, "network", "httpupgrade");
@@ -1125,23 +1179,6 @@ fn insert_alpn(mapping: &mut Mapping, value: &str) {
     }
 }
 
-fn map_string(mapping: &Mapping, key: &str) -> Option<String> {
-    mapping
-        .get(Value::String(key.into()))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-
-fn map_port(mapping: &Mapping, key: &str) -> Option<u16> {
-    let value = mapping.get(Value::String(key.into()))?;
-    if let Some(port) = value.as_u64() {
-        return u16::try_from(port).ok();
-    }
-    value.as_str()?.trim().parse().ok()
-}
-
 fn split_fragment(value: &str) -> (&str, &str) {
     value.split_once('#').unwrap_or((value, ""))
 }
@@ -1209,6 +1246,45 @@ fn decode_base64_text(value: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn serve_once(response: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(&response);
+        });
+        format!("http://{address}/subscription")
+    }
+
+    #[tokio::test]
+    async fn subscription_download_rejects_oversized_headers_before_reading_the_body() {
+        let url = serve_once(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 12582913\r\nConnection: close\r\n\r\n".to_vec(),
+        );
+        let error = fetch_subscription(&url).await.err().unwrap().to_string();
+        assert!(error.contains("12 MB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn subscription_download_limits_chunked_responses() {
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for _ in 0..13 {
+            response.extend_from_slice(b"100000\r\n");
+            response.resize(response.len() + 1024 * 1024, b'x');
+            response.extend_from_slice(b"\r\n");
+        }
+        response.extend_from_slice(b"0\r\n\r\n");
+        let url = serve_once(response);
+        let error = fetch_subscription(&url).await.err().unwrap().to_string();
+        assert!(error.contains("12 MB"), "{error}");
+    }
+
     #[test]
     fn parses_clash_yaml() {
         let text = r#"
@@ -1246,6 +1322,33 @@ proxies:
         let node = parse_share_link(&link).unwrap().unwrap();
         assert_eq!(node.name, "日本 01");
         assert_eq!(node.port, 8388);
+    }
+
+    #[test]
+    fn malformed_share_links_reject_the_batch_regardless_of_order() {
+        let valid = format!(
+            "ss://{}@example.com:8388#Valid",
+            STANDARD.encode("aes-128-gcm:password")
+        );
+        let invalid = "vmess://NOT-BASE64";
+        assert!(
+            parse_share_links(&format!("{valid}\n{invalid}"))
+                .unwrap_err()
+                .to_string()
+                .contains("第 2 行")
+        );
+        assert!(
+            parse_share_links(&format!("{invalid}\n{valid}"))
+                .unwrap_err()
+                .to_string()
+                .contains("第 1 行")
+        );
+        assert_eq!(
+            parse_share_links(&format!("# a comment\n\n{valid}"))
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -1333,5 +1436,13 @@ rules:
         assert_eq!(bundle.rules[0].match_type, MatchType::DomainSuffix);
         assert_eq!(bundle.rules[0].target.kind, TargetKind::Default);
         assert_eq!(bundle.rules[1].target.kind, TargetKind::Direct);
+    }
+
+    #[test]
+    fn imported_duplicates_preserve_case_sensitive_regex_and_conflicting_targets() {
+        let text = "proxies: []\nrules:\n  - DOMAIN-SUFFIX,Example.COM,DIRECT\n  - DOMAIN-SUFFIX,example.com,DIRECT\n  - DOMAIN-SUFFIX,example.com,REJECT\n  - DOMAIN-REGEX,^Example,DIRECT\n  - DOMAIN-REGEX,^example,DIRECT\n";
+        let bundle = parse_subscription_bundle(text).unwrap();
+        assert_eq!(bundle.duplicate_rules, 1);
+        assert_eq!(bundle.rules.len(), 4);
     }
 }

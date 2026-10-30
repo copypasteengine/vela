@@ -1,14 +1,8 @@
-import { useMemo, useState } from "react";
-import {
-  Check,
-  Gauge,
-  Pin,
-  RefreshCw,
-  Search,
-  Server,
-  X,
-} from "lucide-react";
-import type { NodeView, Snapshot } from "../types";
+import { usePageState } from "../usePageState";
+import PageHeader from "./PageHeader";
+import { lazy, Suspense, useMemo, useState } from "react";
+import { ChevronRight, Copy, Pencil, Pin, RefreshCw, Search, Server, X } from "lucide-react";
+import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
 import {
   countryName,
   cx,
@@ -21,35 +15,48 @@ import {
 } from "../utils";
 import { Spinner } from "./ui";
 
+const NodeEditor = lazy(() => import("./NodeEditor"));
+
 export default function NodesPage({
   snapshot,
   busy,
-  onSelectRegion,
   onSetRegionPin,
   onScan,
   onVerifyNodes,
   onCancelScan,
   onNavigateSubscriptions,
+  onSaveNodeConfig,
 }: {
   snapshot: Snapshot;
   busy: string | null;
-  onSelectRegion: (code: string) => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onScan: () => void;
   onVerifyNodes: (nodeIds: string[]) => void;
   onCancelScan: () => void;
   onNavigateSubscriptions: () => void;
+  onSaveNodeConfig: (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<string>("all");
+  const [query, setQuery] = usePageState("nodes.query", "");
+  const [filter, setFilter] = usePageState<string>("nodes.filter", "all");
+  const [expanded, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
+  const chooseFilter = (code: string) => {
+    setFilter(code);
+    if (code !== "all") setExpanded((current) => ({ ...current, [code]: true }));
+  };
+  const [editor, setEditor] = useState<{ id: string; copy: boolean } | null>(null);
   const scanning = snapshot.scan.running;
+  const controlsDisabled =
+    busy !== null || scanning || snapshot.connection.starting;
   const regions = useMemo(
     () =>
       [...snapshot.regions].sort(
         (left, right) =>
           (left.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) -
             (right.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) ||
-          countryName(left.code).localeCompare(countryName(right.code), "zh-CN"),
+          countryName(left.code).localeCompare(
+            countryName(right.code),
+            "zh-CN",
+          ),
       ),
     [snapshot.regions],
   );
@@ -58,11 +65,21 @@ export default function NodesPage({
     const normalized = query.trim().toLowerCase();
     return snapshot.nodes.filter((node) => {
       if (filter === "unscanned" && node.geo) return false;
-      if (filter !== "all" && filter !== "unscanned" && node.geo?.countryCode !== filter) {
+      if (
+        filter !== "all" &&
+        filter !== "unscanned" &&
+        node.geo?.countryCode !== filter
+      ) {
         return false;
       }
       if (!normalized) return true;
-      return [node.name, node.server, node.geo?.ip, node.geo?.city, node.geo?.country]
+      return [
+        node.name,
+        node.server,
+        node.geo?.ip,
+        node.geo?.city,
+        node.geo?.country,
+      ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(normalized));
     });
@@ -83,7 +100,8 @@ export default function NodesPage({
         if (left === "unscanned") return 1;
         if (right === "unscanned") return -1;
         const leftLatency = leftGroup?.bestLatencyMs ?? Number.MAX_SAFE_INTEGER;
-        const rightLatency = rightGroup?.bestLatencyMs ?? Number.MAX_SAFE_INTEGER;
+        const rightLatency =
+          rightGroup?.bestLatencyMs ?? Number.MAX_SAFE_INTEGER;
         return (
           leftLatency - rightLatency ||
           countryName(left).localeCompare(countryName(right), "zh-CN")
@@ -103,36 +121,33 @@ export default function NodesPage({
 
   return (
     <div className="page nodes-page">
-      <header className="page-heading">
-        <div>
-          <span className="tiny-index">02 / 线路库</span>
-          <h1>节点</h1>
-        </div>
-        <div className="page-actions">
-          {scanning ? (
-            <button
-              className="icon-button"
-              type="button"
-              onClick={onCancelScan}
-              title="停止核验"
-              aria-label="停止核验"
-            >
-              <X size={16} />
-            </button>
-          ) : (
-            <button
-              className="icon-button"
-              type="button"
-              onClick={onScan}
-              disabled={snapshot.nodes.length === 0}
-              title="核验全部节点"
-              aria-label="核验全部节点"
-            >
-              <RefreshCw size={16} />
-            </button>
-          )}
-        </div>
-      </header>
+      <PageHeader
+        title="节点"
+        description="管理线路、核验真实出口与固定地区节点。"
+      >
+        {scanning ? (
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onCancelScan}
+            title="停止核验"
+            aria-label="停止核验"
+          >
+            <X size={16} />
+          </button>
+        ) : (
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onScan}
+            disabled={controlsDisabled || !snapshot.nodes.some((node) => node.available)}
+            title="核验全部节点"
+            aria-label="核验全部节点"
+          >
+            <RefreshCw size={16} />
+          </button>
+        )}
+      </PageHeader>
 
       {scanning && (
         <div className="scan-strip">
@@ -141,7 +156,9 @@ export default function NodesPage({
             <strong>{snapshot.scan.current || snapshot.scan.message}</strong>
             <span>正在使用节点自身线路验证真实出口</span>
           </div>
-          <div className="scan-count">{snapshot.scan.done}/{snapshot.scan.total}</div>
+          <div className="scan-count">
+            {snapshot.scan.done}/{snapshot.scan.total}
+          </div>
           <div className="scan-progress">
             <span
               style={{
@@ -162,38 +179,52 @@ export default function NodesPage({
             aria-label="搜索节点"
           />
           {query && (
-            <button type="button" onClick={() => setQuery("")} aria-label="清除搜索">
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="清除搜索"
+            >
               <X size={14} />
             </button>
           )}
         </label>
-        <div className="node-filters" aria-label="按地区筛选">
+        <span className="node-filter-count">
+          {filtered.length} / {snapshot.nodes.length} 个节点
+        </span>
+        <div
+          className="filter-chips node-filters"
+          role="group"
+          aria-label="按地区筛选"
+        >
           <button
             type="button"
-            className={cx("filter-pill", filter === "all" && "active")}
-            onClick={() => setFilter("all")}
+            aria-pressed={filter === "all"}
+            className={cx("filter-chip", filter === "all" && "active")}
+            onClick={() => chooseFilter("all")}
           >
-            全部 <span>{snapshot.nodes.length}</span>
+            全部<span>{snapshot.nodes.length}</span>
           </button>
           {regions.map((region) => (
             <button
               type="button"
               key={region.code}
-              className={cx("filter-pill", filter === region.code && "active")}
-              onClick={() => setFilter(region.code)}
+              aria-pressed={filter === region.code}
+              className={cx("filter-chip", filter === region.code && "active")}
+              onClick={() => chooseFilter(region.code)}
             >
-              <span>{countryMark(region.code)}</span>
               {countryName(region.code)}
-              <em>{region.nodeCount}</em>
+              <span>{region.nodeCount}</span>
             </button>
           ))}
           {snapshot.nodes.some((node) => !node.geo) && (
             <button
               type="button"
-              className={cx("filter-pill", filter === "unscanned" && "active")}
-              onClick={() => setFilter("unscanned")}
+              aria-pressed={filter === "unscanned"}
+              className={cx("filter-chip", filter === "unscanned" && "active")}
+              onClick={() => chooseFilter("unscanned")}
             >
-              未识别 <span>{snapshot.nodes.filter((node) => !node.geo).length}</span>
+              未识别
+              <span>{snapshot.nodes.filter((node) => !node.geo).length}</span>
             </button>
           )}
         </div>
@@ -201,7 +232,11 @@ export default function NodesPage({
 
       <div className="node-book">
         {snapshot.nodes.length === 0 ? (
-          <button className="node-book-empty" type="button" onClick={onNavigateSubscriptions}>
+          <button
+            className="node-book-empty"
+            type="button"
+            onClick={onNavigateSubscriptions}
+          >
             <Server size={26} />
             <strong>还没有线路</strong>
             <span>导入订阅，或者手动添加第一个节点。</span>
@@ -214,87 +249,79 @@ export default function NodesPage({
           </div>
         ) : (
           grouped.map((group) => {
-            const selected = Boolean(group.region?.selected);
-            const selectingRegion = busy === `region:${group.code}`;
+            const open = Boolean(expanded[group.code]);
+            const label = group.code === "unscanned" ? "等待识别" : countryName(group.code);
             const verifyingRegion =
-              scanning && group.nodes.some((node) => node.name === snapshot.scan.current);
+              scanning &&
+              group.nodes.some((node) => node.name === snapshot.scan.current);
             return (
-              <section className={cx("node-region", selected && "active-region")} key={group.code}>
+              <section
+                className={cx("node-region", open && "expanded")}
+                key={group.code}
+              >
                 <header className="region-row-head">
-                  <span className="region-sequence">
-                    {countryMark(group.code)}
-                  </span>
-                  <div className="region-row-title">
-                    <h2>
-                      {group.code === "unscanned" ? "等待识别" : countryName(group.code)}
-                      <span>{group.nodes.length} 条</span>
-                    </h2>
-                    <small>
-                      {group.code === "unscanned"
-                        ? "完成测速后会归入真实地区"
-                        : group.region?.pinnedNodeName && (
-                            <span className="pinned-region-node">
-                              {group.region.pinnedNodeName}
-                              <Pin size={10} fill="currentColor" />
-                            </span>
-                          )}
-                    </small>
-                  </div>
+                  <button type="button" className="region-group-toggle"
+                    aria-expanded={open} aria-controls={`node-group-${group.code}`}
+                    aria-label={`${open ? "折叠" : "展开"}${label}节点`}
+                    onClick={() => setExpanded((current) => ({ ...current, [group.code]: !open }))}>
+                    <ChevronRight className="region-group-chevron" size={16} aria-hidden="true" />
+                    <span className="region-sequence">{countryMark(group.code)}</span>
+                    <span className="region-row-title"><strong>{label}<span>{group.nodes.length} 条</span></strong>
+                      {group.code === "unscanned" ? <small>核验后归入真实地区</small> : group.region?.pinnedNodeName && <small className="pinned-region-node"><Pin size={11} />{group.region.pinnedNodeName}</small>}
+                    </span>
+                  </button>
                   {group.code !== "unscanned" && (
                     <div className="region-actions">
                       <button
                         type="button"
                         className="icon-button small region-icon-button"
-                        disabled={scanning}
-                        onClick={() => onVerifyNodes(group.nodes.map((node) => node.id))}
+                        disabled={controlsDisabled || !group.nodes.some((node) => node.available)}
+                        onClick={() =>
+                          onVerifyNodes(group.nodes.filter((node) => node.available).map((node) => node.id))
+                        }
                         title={`核验 ${countryName(group.code)} 地区全部节点`}
                         aria-label={`核验 ${countryName(group.code)} 地区全部节点`}
                       >
-                        {verifyingRegion ? <Spinner size={14} /> : <RefreshCw size={14} />}
-                      </button>
-                      <button
-                        type="button"
-                        className={cx("region-select-button", selected && "active")}
-                        disabled={selectingRegion || scanning}
-                        title={selected ? "当前默认出口地区" : "设为默认出口地区"}
-                        aria-label={
-                          selected
-                            ? "当前默认出口地区"
-                            : `选择 ${countryName(group.code)} 为默认出口`
-                        }
-                        onClick={() => onSelectRegion(group.code)}
-                      >
-                        {selectingRegion ? (
+                        {verifyingRegion ? (
                           <Spinner size={14} />
-                        ) : selected ? (
-                          <Check size={14} />
                         ) : (
-                          <Gauge size={14} />
+                          <RefreshCw size={14} />
                         )}
                       </button>
                     </div>
                   )}
                 </header>
 
-                <div className="node-rows">
+                {open && <div className="node-rows" id={`node-group-${group.code}`}>
+                  <div className="node-column-head" aria-hidden="true"><span>节点 / 来源</span><span>真实归属地 / 最近核验 IP</span><span className="node-network-column">网络</span><span>延迟 / 核验</span><span>操作</span></div>
                   {group.nodes.map((node) => (
                     <NodeRow
                       key={node.id}
                       node={node}
                       regionCode={group.code}
                       busy={busy}
-                      scanning={scanning}
-                      verifying={scanning && snapshot.scan.current === node.name}
+                      disabled={controlsDisabled}
+                      verifying={
+                        scanning && snapshot.scan.current === node.name
+                      }
+                      onEdit={(copy) => setEditor({ id: node.id, copy })}
                       onSetRegionPin={onSetRegionPin}
                       onVerifyNodes={onVerifyNodes}
                     />
                   ))}
-                </div>
+                </div>}
               </section>
             );
           })
         )}
       </div>
+      {editor && <Suspense fallback={<span role="status">正在打开节点编辑器…</span>}>
+        <NodeEditor nodeId={editor.id} copy={editor.copy} busy={busy === "manual"} onClose={() => setEditor(null)} onSave={async (value, onError) => {
+          const ok = await onSaveNodeConfig(editor.copy ? null : editor.id, value, onError);
+          if (ok) setEditor(null);
+          return ok;
+        }} />
+      </Suspense>}
     </div>
   );
 }
@@ -303,34 +330,42 @@ function NodeRow({
   node,
   regionCode,
   busy,
-  scanning,
+  disabled,
   verifying,
+  onEdit,
   onSetRegionPin,
   onVerifyNodes,
 }: {
   node: NodeView;
   regionCode: string;
   busy: string | null;
-  scanning: boolean;
+  disabled: boolean;
   verifying: boolean;
+  onEdit: (copy: boolean) => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onVerifyNodes: (nodeIds: string[]) => void;
 }) {
-  const pinningRegion = busy === `pin:${regionCode}:${node.id || "auto"}`;
+  const pinningRegion =
+    busy === `pin:${regionCode}:${node.regionPinned ? "auto" : node.id}`;
 
   return (
-    <div className={cx("node-row", node.regionPinned && "region-pinned")}>
+    <div className={cx("node-row", node.regionPinned && "region-pinned", !node.available && "source-paused")}>
       <span className="node-line" />
       <div className="node-identity">
-        <strong>{node.name}</strong>
+        <strong title={node.name}>{node.name}</strong>
         <span>
           {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
           {node.manual && <em>手动</em>}
+          {!node.available && <em>来源已停用</em>}
         </span>
       </div>
       <div className="node-place">
-        <strong>{node.geo ? locationLine(node) : "等待检测"}</strong>
-        <span>{node.geo?.ip || node.probeError || "尚未验证真实出口"}</span>
+        <strong title={node.geo ? locationLine(node) : undefined}>
+          {node.geo ? locationLine(node) : node.probeError ? "核验失败" : "等待检测"}
+        </strong>
+        <span title={node.probeError || undefined}>
+          {node.geo?.ip || node.probeError || "尚未验证真实出口"}
+        </span>
       </div>
       <div className="node-network">
         <span>{node.geo?.asn ? `AS${node.geo.asn}` : "—"}</span>
@@ -341,10 +376,14 @@ function NodeRow({
         <span>{formatRelative(node.checkedAt)}</span>
       </div>
       <div className="node-mode">
+        <button type="button" className="node-icon-action" disabled={disabled} onClick={() => onEdit(!node.manual)} title={node.manual ? "编辑完整参数" : "复制为手动节点"} aria-label={`${node.manual ? "编辑" : "复制为手动节点"} ${node.name}`}>
+          {node.manual ? <Pencil size={13} /> : <Copy size={13} />}
+        </button>
+        {node.manual && <button type="button" className="node-icon-action" disabled={disabled} onClick={() => onEdit(true)} title="复制为新节点" aria-label={`复制 ${node.name}`}><Copy size={13} /></button>}
         <button
           type="button"
           className="node-icon-action"
-          disabled={scanning}
+          disabled={disabled || !node.available}
           onClick={() => onVerifyNodes([node.id])}
           title="核验此节点"
           aria-label={`核验节点 ${node.name}`}
@@ -355,8 +394,10 @@ function NodeRow({
           <button
             type="button"
             className={cx("node-icon-action", node.regionPinned && "active")}
-            disabled={pinningRegion || scanning}
-            onClick={() => onSetRegionPin(regionCode, node.regionPinned ? null : node.id)}
+            disabled={disabled || (!node.available && !node.regionPinned)}
+            onClick={() =>
+              onSetRegionPin(regionCode, node.regionPinned ? null : node.id)
+            }
             title={
               node.regionPinned
                 ? `${regionCode} 地区已固定到这条线路，点击恢复自动`

@@ -66,6 +66,7 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libssl-dev \
+            libdbus-1-dev \
             libwebkit2gtk-4.1-dev \
             libxdo-dev \
             patchelf \
@@ -97,7 +98,7 @@ jobs:
         run: npm run prepare:sidecars
 
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked -- --include-ignored
 
       - name: Build application
         run: npm run tauri:build -- --bundles "${{ matrix.bundles }}"

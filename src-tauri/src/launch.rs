@@ -1,10 +1,9 @@
 use anyhow::{Context, Result};
 #[cfg(not(target_os = "windows"))]
 use std::path::PathBuf;
-#[cfg(target_os = "windows")]
-use std::process::Command;
 
 const AUTOSTART_ARG: &str = "--autostart";
+#[cfg(target_os = "macos")]
 const LABEL: &str = "app.pinroute.client";
 
 pub fn launched_by_autostart() -> bool {
@@ -18,7 +17,7 @@ pub fn is_autostart_enabled() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new("reg")
+        pinroute_runtime::background_command("reg")
             .args([
                 "query",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -152,7 +151,7 @@ fn xml_escape(value: &str) -> String {
 fn set_windows_autostart(executable: &std::path::Path, enabled: bool) -> Result<()> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let status = if enabled {
-        Command::new("reg")
+        pinroute_runtime::background_command("reg")
             .args([
                 "add",
                 key,
@@ -166,7 +165,7 @@ fn set_windows_autostart(executable: &std::path::Path, enabled: bool) -> Result<
             ])
             .status()?
     } else {
-        Command::new("reg")
+        pinroute_runtime::background_command("reg")
             .args(["delete", key, "/v", "PinRoute", "/f"])
             .status()?
     };
@@ -178,11 +177,12 @@ fn set_windows_autostart(executable: &std::path::Path, enabled: bool) -> Result<
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn linux_desktop_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("无法确定用户目录")?;
-    Ok(PathBuf::from(home)
-        .join(".config")
-        .join("autostart")
-        .join("pinroute.desktop"))
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .context("无法确定用户配置目录")?;
+    Ok(config.join("autostart").join("pinroute.desktop"))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -201,7 +201,10 @@ fn set_linux_autostart(executable: &std::path::Path, enabled: bool) -> Result<()
     let executable = executable
         .to_string_lossy()
         .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+        .replace('"', "\\\"")
+        .replace('`', "\\`")
+        .replace('$', "\\$")
+        .replace('%', "%%");
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=PinRoute\nExec=\"{executable}\" {AUTOSTART_ARG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     );

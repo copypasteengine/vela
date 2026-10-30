@@ -1,3 +1,7 @@
+import { usePageState } from "../usePageState";
+import DataSettings from "./DataSettings";
+import GeoSettings from "./GeoSettings";
+import PageHeader from "./PageHeader";
 import { useEffect, useState } from "react";
 import {
   Check,
@@ -10,24 +14,18 @@ import {
   Globe2,
   HardDrive,
   LogOut,
-  Monitor,
-  Moon,
   RefreshCw,
   Rocket,
   ShieldCheck,
   ShieldOff,
-  Sun,
   TriangleAlert,
   Wifi,
 } from "lucide-react";
 import { api } from "../api";
-import type { LaunchSettings, Snapshot, ThemePreference } from "../types";
+import type { ActionResult, LaunchSettings, Snapshot } from "../types";
 import {
-  countryMark,
-  countryName,
   cx,
   formatRelative,
-  selectedRegion,
 } from "../utils";
 import { ConfirmDialog, Spinner, Switch } from "./ui";
 
@@ -41,12 +39,12 @@ export default function SettingsPage({
   onSetAllowLan,
   onSetDnsEnhanced,
   onSetIpv6Enabled,
-  onSetTheme,
   onCheckCoreUpdate,
   onInstallCoreUpdate,
   onRecheckCore,
   onSetCoreUpdatePreferences,
   onToast,
+  onAction,
 }: {
   snapshot: Snapshot;
   busy: string | null;
@@ -57,7 +55,6 @@ export default function SettingsPage({
   onSetAllowLan: (allow: boolean) => Promise<boolean>;
   onSetDnsEnhanced: (enabled: boolean) => Promise<boolean>;
   onSetIpv6Enabled: (enabled: boolean) => Promise<boolean>;
-  onSetTheme: (theme: ThemePreference) => Promise<boolean>;
   onCheckCoreUpdate: () => Promise<boolean>;
   onInstallCoreUpdate: () => Promise<boolean>;
   onRecheckCore: () => Promise<boolean>;
@@ -66,19 +63,41 @@ export default function SettingsPage({
     autoUpdate: boolean,
   ) => Promise<boolean>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+  onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
+  const [section, setSection] = usePageState("settings.section", "general");
   const [logs, setLogs] = useState<string[] | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [portDraft, setPortDraft] = useState(String(snapshot.proxyPort));
+  const [portError, setPortError] = useState<string | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
-  const [confirmLan, setConfirmLan] = useState(false);
   const [confirmQuit, setConfirmQuit] = useState(false);
-  const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
-  const [launchBusy, setLaunchBusy] = useState<"autostart" | "silent" | null>(null);
-  const region = selectedRegion(snapshot);
+  const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(
+    null,
+  );
+  const [launchBusy, setLaunchBusy] = useState<"autostart" | "silent" | null>(
+    null,
+  );
   const helperReady = snapshot.connection.helperInstalled;
   const helperOutdated = snapshot.connection.helperOutdated;
   const connected = snapshot.connection.connected;
+  const controlsDisabled =
+    busy !== null || snapshot.connection.starting || snapshot.scan.running;
   const core = snapshot.core;
+
+  useEffect(() => { setPortDraft(String(snapshot.proxyPort)); }, [snapshot.proxyPort]);
+  const saveProxyPort = async () => {
+    const port = Number(portDraft);
+    if (!/^\d+$/.test(portDraft) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      setPortError("端口需为 1–65535 的整数");
+      return;
+    }
+    setPortError(null);
+    await onAction("proxy-port", async () => {
+      try { return await api.setProxyPort(port); }
+      catch (error) { setPortError(humanError(error)); throw error; }
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -100,7 +119,10 @@ export default function SettingsPage({
     try {
       const settings = await api.setAutostart(enabled);
       setLaunchSettings(settings);
-      onToast(enabled ? "已设置为登录时自动启动" : "已关闭登录时自动启动", "success");
+      onToast(
+        enabled ? "已设置为登录时自动启动" : "已关闭登录时自动启动",
+        "success",
+      );
     } catch (error) {
       onToast(humanError(error), "error");
     } finally {
@@ -113,7 +135,10 @@ export default function SettingsPage({
     try {
       const settings = await api.setSilentStart(enabled);
       setLaunchSettings(settings);
-      onToast(enabled ? "自动启动时将隐藏主窗口" : "自动启动时将显示主窗口", "success");
+      onToast(
+        enabled ? "自动启动时将隐藏主窗口" : "自动启动时将显示主窗口",
+        "success",
+      );
     } catch (error) {
       onToast(humanError(error), "error");
     } finally {
@@ -166,24 +191,18 @@ export default function SettingsPage({
 
   return (
     <div className="page settings-page">
-      <header className="page-heading">
-        <div>
-          <span className="tiny-index">06 / 系统</span>
-          <h1>设置</h1>
-        </div>
-        <div className="page-actions">
-          <button
-            className="icon-button"
-            type="button"
-            disabled={busy === "helper-check"}
-            onClick={onCheckHelper}
-            title="检查助手状态"
-            aria-label="检查助手状态"
-          >
-            {busy === "helper-check" ? <Spinner /> : <RefreshCw size={16} />}
-          </button>
-        </div>
-      </header>
+      <PageHeader title="设置" description="配置接管、内核与应用偏好。">
+        <button
+          className="icon-button"
+          type="button"
+          disabled={busy !== null}
+          onClick={onCheckHelper}
+          title="检查助手状态"
+          aria-label="检查助手状态"
+        >
+          {busy === "helper-check" ? <Spinner /> : <RefreshCw size={16} />}
+        </button>
+      </PageHeader>
 
       {snapshot.connection.error && (
         <div className="settings-error-banner">
@@ -195,7 +214,8 @@ export default function SettingsPage({
         </div>
       )}
 
-      <section className="launch-strip">
+      <div className="settings-tabs segmented" role="group" aria-label="设置分类">{[{ id: "general", name: "通用" }, { id: "network", name: "网络与资源" }, { id: "data", name: "数据与同步" }, { id: "diagnostics", name: "诊断" }].map((item) => <button type="button" key={item.id} aria-pressed={section === item.id} className={cx(section === item.id && "active")} onClick={() => setSection(item.id)}>{item.name}</button>)}</div>
+      <section className="launch-strip" hidden={section !== "general"}>
         <div className="launch-strip-copy">
           <span className="settings-icon ready">
             <Rocket size={19} />
@@ -242,16 +262,32 @@ export default function SettingsPage({
       </section>
 
       <div className="settings-board">
-        <section className="setting-section">
+        {section === "network" && <GeoSettings busy={controlsDisabled} onAction={onAction} onToast={onToast} />}
+        {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} />}
+        <section className="setting-section" hidden={section !== "network"}>
           <div className="settings-card-head">
-            <span className={cx("settings-icon", helperReady && "ready")}>
-              {helperReady ? <ShieldCheck size={19} /> : <ShieldOff size={19} />}
+            <span
+              className={cx(
+                "settings-icon",
+                helperReady && !helperOutdated && "ready",
+              )}
+            >
+              {helperReady ? (
+                <ShieldCheck size={19} />
+              ) : (
+                <ShieldOff size={19} />
+              )}
             </span>
             <div>
               <h2>TUN 特权助手</h2>
-              <p>仅 TUN 模式需要；只负责启动和停止内置 Mihomo。</p>
+              <p>仅 TUN 模式需要，负责管理该模式使用的 Mihomo 内核。</p>
             </div>
-            <span className={cx("status-badge", helperReady && !helperOutdated ? "ready" : "idle")}>
+            <span
+              className={cx(
+                "status-badge",
+                helperReady && !helperOutdated ? "ready" : "idle",
+              )}
+            >
               {helperOutdated ? "可更新" : helperReady ? "已安装" : "未安装"}
             </span>
           </div>
@@ -268,7 +304,11 @@ export default function SettingsPage({
             </div>
             <div>
               <span>接管方式</span>
-              <strong>{snapshot.connectionMode === "tun" ? "TUN 虚拟网卡" : "系统代理"}</strong>
+              <strong>
+                {snapshot.connectionMode === "tun"
+                  ? "TUN 虚拟网卡"
+                  : "系统代理"}
+              </strong>
             </div>
             <div>
               <span>当前状态</span>
@@ -277,7 +317,7 @@ export default function SettingsPage({
                   ? snapshot.connectionMode === "tun"
                     ? "TUN 已接管系统流量"
                     : "系统代理已生效"
-                  : "直连"}
+                  : "未连接"}
               </strong>
             </div>
             <div>
@@ -289,17 +329,21 @@ export default function SettingsPage({
             <button
               className="button subtle"
               type="button"
-              disabled={busy === "helper" || connected}
+              disabled={controlsDisabled || connected}
               onClick={onInstallHelper}
             >
               {busy === "helper" ? <Spinner /> : <ShieldCheck size={15} />}
-              {helperOutdated ? "更新 TUN 助手" : helperReady ? "重新安装助手" : "安装 TUN 助手"}
+              {helperOutdated
+                ? "更新 TUN 助手"
+                : helperReady
+                  ? "重新安装助手"
+                  : "安装 TUN 助手"}
             </button>
             {helperReady && (
               <button
                 className="text-button danger-text"
                 type="button"
-                disabled={busy === "helper" || connected}
+                disabled={controlsDisabled || connected}
                 onClick={() => setConfirmUninstall(true)}
               >
                 卸载助手
@@ -308,9 +352,11 @@ export default function SettingsPage({
           </div>
         </section>
 
-        <section className="setting-section network-card">
+        <section className="setting-section network-card" hidden={section !== "network"}>
           <div className="settings-card-head">
-            <span className={cx("settings-icon", snapshot.dnsEnhanced && "ready")}>
+            <span
+              className={cx("settings-icon", snapshot.dnsEnhanced && "ready")}
+            >
               <Globe2 size={19} />
             </span>
             <div>
@@ -323,13 +369,14 @@ export default function SettingsPage({
               <div>
                 <span>智能 DNS 解析</span>
                 <small>
-                  开启后使用加密 DNS，代理域名尽量交给远端解析；关闭后完全跟随系统 DNS。
+                  开启后使用加密
+                  DNS，代理域名尽量交给远端解析；关闭后完全跟随系统 DNS。
                 </small>
               </div>
               <Switch
                 checked={snapshot.dnsEnhanced}
                 onChange={onSetDnsEnhanced}
-                disabled={busy === "dns"}
+                disabled={controlsDisabled}
                 label="智能 DNS 解析"
               />
             </div>
@@ -337,13 +384,14 @@ export default function SettingsPage({
               <div>
                 <span>启用 IPv6</span>
                 <small>
-                  默认关闭，防止 IPv6 流量绕过代理。只有节点和本地网络都支持时再开启。
+                  默认关闭，防止 IPv6
+                  流量绕过代理。只有节点和本地网络都支持时再开启。
                 </small>
               </div>
               <Switch
                 checked={snapshot.ipv6Enabled}
                 onChange={onSetIpv6Enabled}
-                disabled={busy === "ipv6"}
+                disabled={controlsDisabled}
                 label="启用 IPv6"
               />
             </div>
@@ -354,19 +402,21 @@ export default function SettingsPage({
           </div>
         </section>
 
-        <section className="setting-section lan-card">
+        <section className="setting-section lan-card" hidden={section !== "network"}>
           <div className="settings-card-head">
             <span className={cx("settings-icon", snapshot.allowLan && "ready")}>
               <Wifi size={19} />
             </span>
             <div>
               <h2>局域网共享</h2>
-              <p>允许同一网络内的手机或电脑把这台设备当作 HTTP / SOCKS 代理。</p>
+              <p>
+                允许同一网络内的手机或电脑把这台设备当作 HTTP / SOCKS 代理。
+              </p>
             </div>
             <Switch
               checked={snapshot.allowLan}
-              onChange={(value) => (value ? setConfirmLan(true) : void onSetAllowLan(false))}
-              disabled={busy === "lan"}
+              onChange={(value) => void onSetAllowLan(value)}
+              disabled={controlsDisabled}
               label="局域网共享"
             />
           </div>
@@ -384,7 +434,12 @@ export default function SettingsPage({
                     : "连接后显示"
                   : "127.0.0.1（本机）"}
                 {snapshot.allowLan && snapshot.lanEndpoint && (
-                  <button className="icon-button small" type="button" onClick={copyLanEndpoint} aria-label="复制局域网代理地址">
+                  <button
+                    className="icon-button small"
+                    type="button"
+                    onClick={copyLanEndpoint}
+                    aria-label="复制局域网代理地址"
+                  >
                     <Copy size={13} />
                   </button>
                 )}
@@ -392,9 +447,16 @@ export default function SettingsPage({
             </div>
             <div>
               <span>协议</span>
-              <strong>HTTP / HTTPS / SOCKS5</strong>
+              <strong>HTTP / HTTPS CONNECT / SOCKS5</strong>
             </div>
           </div>
+          <div className="proxy-port-setting">
+            <label className="field"><span>混合代理端口</span><input type="number" min="1" max="65535" step="1" aria-label="混合代理端口" aria-invalid={Boolean(portError)} aria-describedby="proxy-port-note" value={portDraft} onChange={(event) => { setPortDraft(event.target.value); setPortError(null); }} disabled={controlsDisabled} /></label>
+            <button type="button" className="button subtle" disabled={controlsDisabled || portDraft === String(snapshot.proxyPort)} onClick={() => void saveProxyPort()}>保存端口</button>
+          </div>
+          <p className="settings-explanation" id="proxy-port-note">三种协议共用此端口，默认 7890；被占用时会提示，不自动改用其他端口。{connected ? `当前监听 ${snapshot.connection.proxyPort}，修改后重新连接生效。` : "下次连接使用已保存端口。"}</p>
+          {connected && snapshot.connection.proxyPort !== snapshot.proxyPort && <p className="form-note">已保存端口 {snapshot.proxyPort}，重新连接后生效。</p>}
+          {portError && <p className="form-error" role="alert">{portError}</p>}
           {snapshot.allowLan && (
             <div className="lan-warning">
               <TriangleAlert size={14} />
@@ -403,51 +465,7 @@ export default function SettingsPage({
           )}
         </section>
 
-        <section className="setting-section appearance-card">
-          <div className="settings-card-head">
-            <span className="settings-icon ready">
-              {snapshot.theme === "light" ? (
-                <Sun size={19} />
-              ) : snapshot.theme === "dark" ? (
-                <Moon size={19} />
-              ) : (
-                <Monitor size={19} />
-              )}
-            </span>
-            <div>
-              <h2>外观</h2>
-              <p>跟随系统最省心，也可以固定为浅色或深色。</p>
-            </div>
-          </div>
-          <div className="theme-choice" aria-label="外观主题">
-            {(
-              [
-                ["system", Monitor, "跟随系统"],
-                ["dark", Moon, "深色"],
-                ["light", Sun, "浅色"],
-              ] as const
-            ).map(([value, Icon, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={cx(snapshot.theme === value && "active")}
-                disabled={busy === "theme"}
-                onClick={() => {
-                  if (snapshot.theme !== value) void onSetTheme(value);
-                }}
-              >
-                <Icon size={14} />
-                {label}
-              </button>
-            ))}
-          </div>
-          <div className="network-note">
-            <Sun size={13} />
-            切换会立即生效，并同步系统窗口标题栏。
-          </div>
-        </section>
-
-        <section className="setting-section">
+        <section className="setting-section" hidden={section !== "network"}>
           <div className="settings-card-head">
             <span className="settings-icon ready">
               <Cpu size={19} />
@@ -456,18 +474,28 @@ export default function SettingsPage({
               <h2>Mihomo 内核</h2>
               <p>优先使用你的自定义内核；更新和替换都不需要重新安装应用。</p>
             </div>
-            <span className={cx("status-badge", core.available ? "ready" : "error")}>
-              {core.available ? (core.updateAvailable ? "可更新" : "就绪") : "缺失"}
+            <span
+              className={cx("status-badge", core.available ? "ready" : "error")}
+            >
+              {core.available
+                ? core.updateAvailable
+                  ? "可更新"
+                  : "就绪"
+                : "缺失"}
             </span>
           </div>
           <div className="settings-rows">
             <div>
               <span>当前版本</span>
-              <strong className="truncate">{core.version || "未检测到可运行内核"}</strong>
+              <strong className="truncate">
+                {core.version || "未检测到可运行内核"}
+              </strong>
             </div>
             <div>
               <span>内核来源</span>
-              <strong>{core.source === "user" ? "自定义目录" : "随应用内置"}</strong>
+              <strong>
+                {core.source === "user" ? "自定义目录" : "随应用内置"}
+              </strong>
             </div>
             <div>
               <span>最新版本</span>
@@ -481,23 +509,37 @@ export default function SettingsPage({
             <button
               className="button subtle tiny"
               type="button"
-              disabled={busy === "core-check" || busy === "core-update"}
+              disabled={busy !== null}
               onClick={onCheckCoreUpdate}
             >
-              {busy === "core-check" ? <Spinner size={14} /> : <RefreshCw size={14} />}
+              {busy === "core-check" ? (
+                <Spinner size={14} />
+              ) : (
+                <RefreshCw size={14} />
+              )}
               检查更新
             </button>
             <button
               className="button subtle tiny"
               type="button"
-              disabled={busy === "core-check" || busy === "core-update" || connected}
+              disabled={controlsDisabled || connected}
               onClick={onInstallCoreUpdate}
-              title={connected ? "请先断开连接再更新内核" : "下载并替换当前内核"}
+              title={
+                connected ? "请先断开连接再更新内核" : "下载并替换当前内核"
+              }
             >
-              {busy === "core-update" ? <Spinner size={14} /> : <Download size={14} />}
+              {busy === "core-update" ? (
+                <Spinner size={14} />
+              ) : (
+                <Download size={14} />
+              )}
               {core.updateAvailable ? "下载更新" : "下载最新"}
             </button>
-            <button className="button subtle tiny" type="button" onClick={openCoreDir}>
+            <button
+              className="button subtle tiny"
+              type="button"
+              onClick={openCoreDir}
+            >
               <FolderOpen size={14} />
               打开内核目录
             </button>
@@ -511,9 +553,12 @@ export default function SettingsPage({
               <Switch
                 checked={core.autoCheck}
                 onChange={(enabled) =>
-                  onSetCoreUpdatePreferences(enabled, enabled ? core.autoUpdate : false)
+                  onSetCoreUpdatePreferences(
+                    enabled,
+                    enabled ? core.autoUpdate : false,
+                  )
                 }
-                disabled={busy === "core-preferences"}
+                disabled={busy !== null}
                 label="自动检查内核更新"
               />
             </div>
@@ -527,7 +572,7 @@ export default function SettingsPage({
                 onChange={(enabled) =>
                   onSetCoreUpdatePreferences(true, enabled)
                 }
-                disabled={busy === "core-preferences"}
+                disabled={busy !== null}
                 label="自动安装内核更新"
               />
             </div>
@@ -537,57 +582,56 @@ export default function SettingsPage({
             <div>
               <strong>手动替换</strong>
               <span>
-                文件名必须是 <code>{core.binaryName}</code>，只放内核本体。README.txt
-                已写清下载、解压与放置方式。
+                文件名必须是 <code>{core.binaryName}</code>
+                ，只放内核本体。README.txt 已写清下载、解压与放置方式。
               </span>
             </div>
-            <button className="text-button" type="button" onClick={openCoreReleases}>
+            <button
+              className="text-button"
+              type="button"
+              onClick={openCoreReleases}
+            >
               下载页
             </button>
           </div>
-          {(core.lastError || core.path) && (
-            <div className={cx("core-path-line", core.lastError && "error")}>
-              <span>{core.lastError || core.path}</span>
+            <div className={cx("core-path-line", (core.lastError || !core.available) && "error")}>
+              <span title={core.lastError || core.path || undefined}>
+                {core.lastError || core.path || "未找到内核，放入内核文件后点击重新检测"}
+              </span>
               <button
                 className="text-button"
                 type="button"
-                disabled={busy === "core-recheck"}
+                disabled={controlsDisabled}
                 onClick={onRecheckCore}
               >
                 {busy === "core-recheck" ? "检测中…" : "重新检测"}
               </button>
             </div>
-          )}
         </section>
 
-        <section className="setting-section">
+        <section className="setting-section" hidden={section !== "data"}>
           <div className="settings-card-head">
             <span className="settings-icon">
               <HardDrive size={19} />
             </span>
             <div>
               <h2>本地数据</h2>
-              <p>订阅、节点凭据和规则只保存在本机。</p>
+              <p>配置使用 JSON；备份和云同步由你主动启用。</p>
             </div>
           </div>
           <div className="data-path-box">
             <FileText size={16} />
             <code title={snapshot.dataDir}>{snapshot.dataDir}</code>
-            <button className="icon-button small" type="button" onClick={copyDataDir} aria-label="复制路径">
+            <button
+              className="icon-button small"
+              type="button"
+              onClick={copyDataDir}
+              aria-label="复制路径"
+            >
               <Copy size={14} />
             </button>
           </div>
           <div className="settings-rows">
-            <div>
-              <span>默认代理出口</span>
-              <strong>
-                {region
-                  ? `${countryMark(region.code)} ${countryName(region.code)} · ${
-                      region.pinnedNodeName ? `固定 ${region.pinnedNodeName}` : "地区自动"
-                    }${snapshot.connection.exitIp ? ` · ${snapshot.connection.exitIp}` : ""}`
-                  : "未选择"}
-              </strong>
-            </div>
             <div>
               <span>订阅源</span>
               <strong>{snapshot.subscriptions.length} 个</strong>
@@ -599,14 +643,14 @@ export default function SettingsPage({
           </div>
         </section>
 
-        <section className="setting-section logs-card">
+        <section className="setting-section logs-card" hidden={section !== "diagnostics"}>
           <div className="settings-card-head">
             <span className="settings-icon">
               <Clipboard size={19} />
             </span>
             <div>
               <h2>诊断日志</h2>
-              <p>只在需要排查连接问题时查看，日志不会上传。</p>
+              <p>内核与助手日志每个文件最多 2 MiB，保留 3 份归档，7 天后自动清理。探测日志最多 512 KiB，不留归档。日志不会上传。</p>
             </div>
             <button
               className="button subtle tiny"
@@ -620,7 +664,7 @@ export default function SettingsPage({
           </div>
           {logs ? (
             <pre className="log-view">
-              {logs.length ? logs.join("\n") : "没有可用的助手日志。"}
+              {logs.length ? logs.join("\n") : "没有可用的运行日志。"}
             </pre>
           ) : (
             <div className="logs-empty">
@@ -655,20 +699,6 @@ export default function SettingsPage({
           onConfirm={async () => {
             const ok = await onUninstallHelper();
             if (ok) setConfirmUninstall(false);
-          }}
-        />
-      )}
-
-      {confirmLan && (
-        <ConfirmDialog
-          title="开启局域网共享？"
-          description="同一局域网内的设备无需密码即可通过这台设备访问网络。开启前请确认当前网络是可信网络。"
-          confirmLabel="开启共享"
-          busy={busy === "lan"}
-          onClose={() => setConfirmLan(false)}
-          onConfirm={async () => {
-            const ok = await onSetAllowLan(true);
-            if (ok) setConfirmLan(false);
           }}
         />
       )}

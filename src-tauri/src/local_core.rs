@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, anyhow, bail};
-use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const PID_FILE: &str = "local-core.pid";
@@ -12,6 +11,7 @@ pub struct LocalCore {
     child: Child,
     pid: u32,
     pid_path: PathBuf,
+    log_pumps: Option<pinroute_runtime::logs::LogPumps>,
 }
 
 impl LocalCore {
@@ -20,31 +20,39 @@ impl LocalCore {
         let config_path = runtime_dir.join(CONFIG_FILE);
         std::fs::write(&config_path, yaml)?;
         crate::storage::restrict_file(&config_path)?;
-        let log = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(runtime_dir.join(LOG_FILE))?;
-        let stderr = log.try_clone()?;
-        let child = Command::new(core_path)
+        let log = pinroute_runtime::logs::RotatingLog::open(
+            &runtime_dir.join(LOG_FILE),
+            pinroute_runtime::logs::DEFAULT_POLICY,
+        )?;
+        let mut child = pinroute_runtime::background_command(core_path)
             .arg("-d")
             .arg(runtime_dir)
             .arg("-f")
             .arg(&config_path)
             .current_dir(runtime_dir)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("无法启动内置 Mihomo：{}", core_path.display()))?;
+        let log_pumps = pinroute_runtime::logs::capture_child(&mut child, log);
         let pid = child.id();
         let pid_path = runtime_dir.join(PID_FILE);
-        std::fs::write(&pid_path, pid.to_string())?;
-        crate::storage::restrict_file(&pid_path)?;
+        if let Err(error) = std::fs::write(&pid_path, pid.to_string())
+            .map_err(anyhow::Error::from)
+            .and_then(|_| crate::storage::restrict_file(&pid_path))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            log_pumps.finish();
+            let _ = std::fs::remove_file(&pid_path);
+            return Err(error).context("无法保存内核运行信息");
+        }
         Ok(Self {
             child,
             pid,
             pid_path,
+            log_pumps: Some(log_pumps),
         })
     }
 
@@ -54,6 +62,9 @@ impl LocalCore {
 
     pub fn stop(mut self) -> Result<()> {
         terminate(&mut self.child, self.pid)?;
+        if let Some(pumps) = self.log_pumps.take() {
+            pumps.finish();
+        }
         let _ = std::fs::remove_file(&self.pid_path);
         Ok(())
     }
@@ -63,6 +74,9 @@ impl Drop for LocalCore {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(pumps) = self.log_pumps.take() {
+            pumps.finish();
+        }
         let _ = std::fs::remove_file(&self.pid_path);
     }
 }
@@ -79,14 +93,14 @@ pub fn cleanup_stale(runtime_dir: &Path) {
     if process_matches(pid, &runtime_dir.join(CONFIG_FILE)) {
         #[cfg(unix)]
         {
-            let _ = Command::new("kill")
+            let _ = pinroute_runtime::background_command("kill")
                 .arg("-TERM")
                 .arg(pid.to_string())
                 .status();
         }
         #[cfg(windows)]
         {
-            let _ = Command::new("taskkill")
+            let _ = pinroute_runtime::background_command("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .status();
         }
@@ -97,14 +111,14 @@ pub fn cleanup_stale(runtime_dir: &Path) {
 fn terminate(child: &mut Child, pid: u32) -> Result<()> {
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
+        let _ = pinroute_runtime::background_command("kill")
             .arg("-TERM")
             .arg(pid.to_string())
             .status();
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("taskkill")
+        let _ = pinroute_runtime::background_command("taskkill")
             .args(["/PID", &pid.to_string(), "/T"])
             .status();
     }
@@ -125,7 +139,7 @@ fn terminate(child: &mut Child, pid: u32) -> Result<()> {
 fn process_matches(pid: u32, config_path: &Path) -> bool {
     #[cfg(unix)]
     {
-        Command::new("ps")
+        pinroute_runtime::background_command("ps")
             .args(["-p", &pid.to_string(), "-o", "command="])
             .output()
             .map(|output| {
@@ -134,7 +148,22 @@ fn process_matches(pid: u32, config_path: &Path) -> bool {
             })
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); [Console]::Write($p.CommandLine) }}"
+        );
+        pinroute_runtime::background_command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output()
+            .map(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout)
+                        .contains(config_path.to_string_lossy().as_ref())
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (pid, config_path);
         false
@@ -160,14 +189,18 @@ pub fn ensure_port_ready(pid: u32, port: u16) -> Result<()> {
 fn process_exists(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        Command::new("kill")
+        pinroute_runtime::background_command("kill")
             .arg("-0")
             .arg(pid.to_string())
             .status()
             .map(|status| status.success())
             .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        pinroute_runtime::process_exists(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         true

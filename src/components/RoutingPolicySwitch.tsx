@@ -5,7 +5,7 @@ const options: Array<{ value: RoutingPolicy; label: string; title: string }> = [
   {
     value: "direct",
     label: "直连",
-    title: "未命中规则时使用本地网络",
+    title: "暂停全部规则，所有流量直接使用本地网络",
   },
   {
     value: "split",
@@ -29,12 +29,17 @@ export default function RoutingPolicySwitch({
   onChange: (value: RoutingPolicy) => void;
 }) {
   return (
-    <div className="segmented compact-mode policy-switch" role="group" aria-label="分流模式">
+    <div
+      className="segmented compact-mode policy-switch"
+      role="group"
+      aria-label="路由模式"
+    >
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
           className={cx(value === option.value && "active")}
+          aria-pressed={value === option.value}
           disabled={disabled}
           title={option.title}
           onClick={() => onChange(option.value)}

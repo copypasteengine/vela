@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePageState, usePageScroll } from "../usePageState";
+import PageHeader from "./PageHeader";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
   ChevronLeft,
   ChevronRight,
-  CornerDownRight,
-  Globe2,
   ListFilter,
   LockKeyhole,
   Pencil,
-  Pin,
   Plus,
   Search,
   ShieldOff,
@@ -20,9 +26,9 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  ActionErrorHandler,
   DefaultFallback,
   MatchType,
-  RoutingPolicy,
   RouteRule,
   RuleInput,
   RuleListItem,
@@ -39,11 +45,9 @@ import {
   countryMark,
   formatRelative,
   matchTypeLabels,
-  selectedRegion,
   targetLabel,
 } from "../utils";
 import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
-import RoutingPolicySwitch from "./RoutingPolicySwitch";
 
 const matchTypes: MatchType[] = [
   "domainSuffix",
@@ -72,51 +76,51 @@ type EnabledFilter = "all" | "enabled" | "disabled";
 export default function RulesPage({
   snapshot,
   busy,
-  onSetRoutingPolicy,
   onSetFallback,
   onSaveRule,
   onDeleteRule,
   onReorderRule,
-  onNavigateNodes,
 }: {
   snapshot: Snapshot;
   busy: string | null;
-  onSetRoutingPolicy: (policy: RoutingPolicy) => void;
   onSetFallback: (fallback: DefaultFallback) => void;
-  onSaveRule: (ruleId: string | null, input: RuleInput) => Promise<boolean>;
+  onSaveRule: (
+    ruleId: string | null,
+    input: RuleInput,
+    onError?: ActionErrorHandler,
+  ) => Promise<boolean>;
   onDeleteRule: (ruleId: string) => Promise<boolean>;
   onReorderRule: (ruleId: string, direction: number) => Promise<boolean>;
-  onNavigateNodes: () => void;
 }) {
   const [editing, setEditing] = useState<RuleListItem | "new" | null>(null);
   const [deleting, setDeleting] = useState<RuleListItem | null>(null);
   const [rulePage, setRulePage] = useState<RulePage | null>(null);
-  const [query, setQuery] = useState("");
-  const [sourceFilter, setSourceFilter] = useState<RuleSourceFilter>("all");
-  const [enabledFilter, setEnabledFilter] = useState<EnabledFilter>("all");
-  const [matchTypeFilter, setMatchTypeFilter] = useState<"all" | MatchType>("all");
+  const listScroll = usePageScroll("rules.list", Boolean(rulePage));
+  const [query, setQuery] = usePageState("rules.query", "");
+  const [sourceFilter, setSourceFilter] = usePageState<RuleSourceFilter>("rules.source", "all");
+  const [enabledFilter, setEnabledFilter] = usePageState<EnabledFilter>("rules.enabled", "all");
+  const [matchTypeFilter, setMatchTypeFilter] = usePageState<"all" | MatchType>("rules.match", "all");
   const [offset, setOffset] = useState(0);
   const [loadingRules, setLoadingRules] = useState(false);
   const [rulesError, setRulesError] = useState<string | null>(null);
-  const [strategyExits, setStrategyExits] = useState<StrategyExitSnapshot | null>(null);
+  const [strategyExits, setStrategyExits] =
+    useState<StrategyExitSnapshot | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
   const requestSequence = useRef(0);
-  const region = selectedRegion(snapshot);
-  const regionPinned = Boolean(region?.pinnedNodeId);
   const globalProxy = snapshot.globalProxy;
   const directOnly = snapshot.directOnly;
+  const controlsDisabled =
+    busy !== null || snapshot.connection.starting || snapshot.scan.running;
   const fallbackDirect = snapshot.fallback === "direct";
-  const routingPolicy: RoutingPolicy = directOnly
-    ? "direct"
-    : globalProxy
-      ? "global"
-      : "split";
   const visibleRules = rulePage?.items || [];
   const strategyKey = [
     snapshot.fallback,
+    snapshot.directOnly,
     snapshot.globalProxy,
     snapshot.selectedRegion,
-    ...snapshot.regions.map((region) => `${region.code}:${region.pinnedNodeId || ""}`),
+    ...snapshot.regions.map(
+      (region) => `${region.code}:${region.pinnedNodeId || ""}`,
+    ),
     ...visibleRules.map(
       (rule) =>
         `${rule.id}:${rule.enabled}:${rule.target.kind}:${rule.target.value || ""}`,
@@ -133,7 +137,8 @@ export default function RulesPage({
   );
   const pageNumber = Math.floor(offset / RULE_PAGE_SIZE) + 1;
   const runtimeByRule = useMemo(
-    () => new Map((strategyExits?.rules || []).map((item) => [item.ruleId, item])),
+    () =>
+      new Map((strategyExits?.rules || []).map((item) => [item.ruleId, item])),
     [strategyExits],
   );
 
@@ -145,8 +150,7 @@ export default function RulesPage({
         const next = await api.rules({
           query,
           source: sourceFilter,
-          enabled:
-            enabledFilter === "all" ? null : enabledFilter === "enabled",
+          enabled: enabledFilter === "all" ? null : enabledFilter === "enabled",
           matchType: matchTypeFilter === "all" ? null : matchTypeFilter,
           offset: nextOffset,
           limit: RULE_PAGE_SIZE,
@@ -170,9 +174,12 @@ export default function RulesPage({
 
   useEffect(() => {
     setOffset(0);
-    const timer = window.setTimeout(() => {
-      void fetchRules(0);
-    }, query.trim() ? 240 : 0);
+    const timer = window.setTimeout(
+      () => {
+        void fetchRules(0);
+      },
+      query.trim() ? 240 : 0,
+    );
     return () => window.clearTimeout(timer);
   }, [fetchRules, query]);
 
@@ -186,7 +193,9 @@ export default function RulesPage({
     let timer = 0;
     const load = async () => {
       try {
-        const next = await api.strategyExits(visibleRules.map((rule) => rule.id));
+        const next = await api.strategyExits(
+          visibleRules.map((rule) => rule.id),
+        );
         if (!cancelled) {
           setStrategyExits(next);
           setStrategyError(null);
@@ -226,109 +235,25 @@ export default function RulesPage({
 
   return (
     <div className="page rules-page">
-      <header className="page-heading">
-        <div>
-          <span className="tiny-index">04 / 分流</span>
-          <h1>规则</h1>
-        </div>
-        <div className="page-actions">
-          <button
-            className="button primary"
-            type="button"
-            onClick={() => setEditing("new")}
-            disabled={snapshot.nodes.length === 0}
-          >
-            <Plus size={16} /> 添加规则
-          </button>
-        </div>
-      </header>
+      <PageHeader title="规则" description="按匹配顺序，为不同请求设置出口。">
+        <button
+          className="button primary"
+          type="button"
+          onClick={() => setEditing("new")}
+          disabled={controlsDisabled}
+        >
+          <Plus size={16} /> 添加规则
+        </button>
+      </PageHeader>
 
       <div className="rules-console">
-        <aside className="default-route">
-          <div className="default-heading">
-            <span className="tiny-index">默认出口</span>
-            <button type="button" onClick={onNavigateNodes}>更换 <ArrowRight size={14} /></button>
-          </div>
-
-          {region ? (
-            <button className="default-exit" type="button" onClick={onNavigateNodes}>
-              <span className="default-code">{region.code}</span>
-              <span className="default-flag">
-                {regionPinned ? <Pin size={13} fill="currentColor" /> : "AUTO"}
-              </span>
-              <span className="default-name">
-                <strong>{countryName(region.code)}</strong>
-                <small>
-                  {regionPinned
-                    ? `固定 ${region.pinnedNodeName || "当前线路"} · 不切换`
-                    : "自动最快 · 故障转移"}
-                </small>
-              </span>
-            </button>
-          ) : (
-            <button className="default-exit empty" type="button" onClick={onNavigateNodes}>
-              <Globe2 size={21} />
-              <span className="default-name">
-                <strong>选择默认出口</strong>
-                <small>选择一个地区，可再锁定地区内线路</small>
-              </span>
-              <CornerDownRight size={15} />
-            </button>
-          )}
-
-          <div className={cx("default-runtime", !snapshot.connection.connected && "offline")}>
-            <span className="runtime-marker" aria-hidden="true" />
-            <div>
-              <strong>
-                {snapshot.connection.connected
-                  ? strategyError
-                    ? "状态不可用"
-                    : strategyExits?.defaultExit.activeNode || "读取内核中"
-                  : "内核未连接"}
-              </strong>
-              <small>
-                {runtimeCaption(
-                  strategyExits?.defaultExit,
-                  snapshot.connection.connected,
-                  strategyError,
-                )}
-              </small>
-            </div>
-          </div>
-
-          <div className="rule-policy">
-            <span className="tiny-index">分流模式</span>
-            <RoutingPolicySwitch
-              value={routingPolicy}
-              onChange={onSetRoutingPolicy}
-              disabled={busy !== null}
-            />
-            {!directOnly && !globalProxy && (
-              <div className="rule-policy-fallback">
-                <span>未命中</span>
-                <div className="segmented compact-mode" aria-label="未命中规则时的出口">
-                  <button
-                    type="button"
-                    className={cx(fallbackDirect && "active")}
-                    onClick={() => onSetFallback("direct")}
-                    disabled={busy !== null}
-                  >
-                    直连
-                  </button>
-                  <button
-                    type="button"
-                    className={cx(!fallbackDirect && "active")}
-                    onClick={() => onSetFallback("proxy")}
-                    disabled={busy !== null}
-                  >
-                    代理
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-        </aside>
+        <div className="rule-routing-bar">
+          <div className="inline-control"><span>未命中规则</span><div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
+            <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
+            <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
+          </div></div>
+          <p>{directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "从上到下匹配；默认代理地区在底栏选择"}</p>
+        </div>
 
         <section className="rule-stream">
           <header className="rule-stream-head">
@@ -340,7 +265,7 @@ export default function RulesPage({
                   : `${snapshot.ruleCount} 条规则`}
               </strong>
             </div>
-            <span>本地优先 · 订阅规则随刷新更新，可单独停用</span>
+            <span>本地优先 · 订阅按添加顺序；同条件首条生效，刷新不改变优先级</span>
           </header>
 
           <div className="rule-filter-bar">
@@ -353,7 +278,11 @@ export default function RulesPage({
                 aria-label="搜索规则"
               />
               {query && (
-                <button type="button" onClick={() => setQuery("")} aria-label="清空搜索">
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="清空搜索"
+                >
                   <X size={12} />
                 </button>
               )}
@@ -397,7 +326,11 @@ export default function RulesPage({
               />
             </div>
             {activeFilterCount > 0 && (
-              <button className="rule-filter-reset" type="button" onClick={resetFilters}>
+              <button
+                className="rule-filter-reset"
+                type="button"
+                onClick={resetFilters}
+              >
                 清除
               </button>
             )}
@@ -406,8 +339,8 @@ export default function RulesPage({
           {rulePage && (
             <div className="rule-filter-summary">
               <span>
-                本地 {rulePage.localTotal} · 订阅 {rulePage.subscriptionTotal} · 启用{" "}
-                {rulePage.enabledTotal}
+                本地 {rulePage.localTotal} · 订阅 {rulePage.subscriptionTotal} ·
+                启用 {rulePage.enabledTotal}
               </span>
               <div className="rule-summary-actions">
                 {loadingRules && <small>正在更新</small>}
@@ -466,8 +399,15 @@ export default function RulesPage({
             <div className="rule-empty">
               <ListFilter size={24} />
               <strong>还没有分流规则</strong>
-              <p>本地规则始终优先，也可以从 Clash/Mihomo 订阅中选择导入规则。</p>
-              <button className="button subtle" type="button" onClick={() => setEditing("new")}>
+              <p>
+                本地规则始终优先，也可以从 Clash/Mihomo 订阅中选择导入规则。
+              </p>
+              <button
+                className="button subtle"
+                type="button"
+                disabled={controlsDisabled}
+                onClick={() => setEditing("new")}
+              >
                 <Plus size={15} /> 添加第一条规则
               </button>
             </div>
@@ -476,7 +416,11 @@ export default function RulesPage({
               <Search size={23} />
               <strong>没有匹配的规则</strong>
               <p>调整搜索内容或来源、状态、类型筛选。</p>
-              <button className="button subtle" type="button" onClick={resetFilters}>
+              <button
+                className="button subtle"
+                type="button"
+                onClick={resetFilters}
+              >
                 <X size={14} /> 清除筛选
               </button>
             </div>
@@ -487,40 +431,41 @@ export default function RulesPage({
             </div>
           ) : (
             <>
-            <div
-              className={cx(
-                "rule-list scrollable",
-                (directOnly || globalProxy) && "muted",
-              )}
-            >
-              {rulePage.items.map((rule) => (
-                <RuleRow
-                  key={rule.id}
-                  rule={rule}
-                  snapshot={snapshot}
-                  disabled={directOnly || globalProxy}
-                  busy={busy}
-                  runtime={runtimeByRule.get(rule.id)}
-                  connected={snapshot.connection.connected}
-                  strategyError={strategyError}
-                  onEdit={() => setEditing(rule)}
-                  onDelete={() => setDeleting(rule)}
-                  onToggle={async () => {
-                    const ok = await onSaveRule(rule.id, {
-                      matchType: rule.matchType,
-                      value: rule.value,
-                      target: rule.target,
-                      enabled: !rule.enabled,
-                    });
-                    if (ok) await refreshCurrentPage();
-                  }}
-                  onMove={async (direction) => {
-                    const ok = await onReorderRule(rule.id, direction);
-                    if (ok) await refreshCurrentPage();
-                  }}
-                />
-              ))}
-            </div>
+              <div
+                className={cx(
+                  "rule-list scrollable",
+                  (directOnly || globalProxy) && "muted",
+                )}
+                {...listScroll}
+              >
+                {rulePage.items.map((rule) => (
+                  <RuleRow
+                    key={rule.id}
+                    rule={rule}
+                    snapshot={snapshot}
+                    disabled={directOnly || globalProxy}
+                    controlsDisabled={controlsDisabled}
+                    runtime={runtimeByRule.get(rule.id)}
+                    connected={snapshot.connection.connected}
+                    strategyError={strategyError}
+                    onEdit={() => setEditing(rule)}
+                    onDelete={() => setDeleting(rule)}
+                    onToggle={async () => {
+                      const ok = await onSaveRule(rule.id, {
+                        matchType: rule.matchType,
+                        value: rule.value,
+                        target: rule.target,
+                        enabled: !rule.enabled,
+                      });
+                      if (ok) await refreshCurrentPage();
+                    }}
+                    onMove={async (direction) => {
+                      const ok = await onReorderRule(rule.id, direction);
+                      if (ok) await refreshCurrentPage();
+                    }}
+                  />
+                ))}
+              </div>
             </>
           )}
         </section>
@@ -532,8 +477,8 @@ export default function RulesPage({
           existing={editing === "new" ? null : editing}
           busy={busy === "rule"}
           onClose={() => setEditing(null)}
-          onSubmit={async (ruleId, input) => {
-            const ok = await onSaveRule(ruleId, input);
+          onSubmit={async (ruleId, input, onError) => {
+            const ok = await onSaveRule(ruleId, input, onError);
             if (ok) {
               setEditing(null);
               await refreshCurrentPage();
@@ -550,8 +495,8 @@ export default function RulesPage({
             directOnly || globalProxy
               ? `当前模式未启用规则，删除 ${deleting.value} 不会影响当前流量路径。`
               : fallbackDirect
-              ? `删除后，匹配 ${deleting.value} 的流量将回落为直连。`
-              : `删除后，匹配 ${deleting.value} 的流量将回落到默认出口。`
+                ? `删除后，匹配 ${deleting.value} 的流量将回落为直连。`
+                : `删除后，匹配 ${deleting.value} 的流量将回落到默认出口。`
           }
           confirmLabel="删除规则"
           danger
@@ -574,7 +519,7 @@ function RuleRow({
   rule,
   snapshot,
   disabled,
-  busy,
+  controlsDisabled,
   runtime,
   connected,
   strategyError,
@@ -586,7 +531,7 @@ function RuleRow({
   rule: RuleListItem;
   snapshot: Snapshot;
   disabled: boolean;
-  busy: string | null;
+  controlsDisabled: boolean;
   runtime?: StrategyExitView;
   connected: boolean;
   strategyError: string | null;
@@ -608,8 +553,12 @@ function RuleRow({
     rule.target.kind === "region" ? rule.target.value?.toUpperCase() || "" : "";
 
   return (
-    <div className={cx("rule-row", disabled && "inactive", !rule.enabled && "off")}>
-      <span className="rule-number">{String(rule.priority).padStart(2, "0")}</span>
+    <div
+      className={cx("rule-row", (disabled || !rule.effective) && "inactive", !rule.enabled && "off")}
+    >
+      <span className="rule-number">
+        {String(rule.priority).padStart(2, "0")}
+      </span>
       <div className="rule-match">
         <span className="match-kind">
           {matchTypeLabels[rule.matchType]}
@@ -631,9 +580,15 @@ function RuleRow({
           <strong>{targetLabel(rule.target, snapshot)}</strong>
           <small
             className={cx("rule-runtime", runtime?.error && "has-error")}
-            title={runtimeTitle(runtime)}
+            title={rule.pauseReason || runtimeTitle(runtime)}
           >
-            {ruleRuntimeCaption(rule, runtime, connected, strategyError, disabled)}
+            {ruleRuntimeCaption(
+              rule,
+              runtime,
+              connected,
+              strategyError,
+              disabled,
+            )}
           </small>
         </div>
         {broken && (
@@ -646,7 +601,7 @@ function RuleRow({
         <Switch
           checked={rule.enabled}
           onChange={onToggle}
-          disabled={busy === "rule"}
+          disabled={controlsDisabled}
           label={`${rule.value} 规则开关`}
         />
       </div>
@@ -654,7 +609,7 @@ function RuleRow({
         <button
           className="icon-button small"
           type="button"
-          disabled={imported || !rule.canMoveUp || busy === "rule"}
+          disabled={imported || !rule.canMoveUp || controlsDisabled}
           onClick={() => onMove(-1)}
           aria-label={imported ? "订阅规则不能移动" : "上移规则"}
           title={imported ? "订阅规则保持订阅顺序" : undefined}
@@ -664,7 +619,7 @@ function RuleRow({
         <button
           className="icon-button small"
           type="button"
-          disabled={imported || !rule.canMoveDown || busy === "rule"}
+          disabled={imported || !rule.canMoveDown || controlsDisabled}
           onClick={() => onMove(1)}
           aria-label={imported ? "订阅规则不能移动" : "下移规则"}
           title={imported ? "订阅规则保持订阅顺序" : undefined}
@@ -677,7 +632,7 @@ function RuleRow({
           onClick={onEdit}
           aria-label={imported ? "订阅规则只读" : "编辑规则"}
           title={imported ? "订阅规则随订阅更新，可停用但不能编辑" : undefined}
-          disabled={imported || busy === "rule"}
+          disabled={imported || controlsDisabled}
         >
           <Pencil size={14} />
         </button>
@@ -687,7 +642,7 @@ function RuleRow({
           onClick={onDelete}
           aria-label={imported ? "订阅规则不能单独删除" : "删除规则"}
           title={imported ? "删除订阅会一并移除其规则" : undefined}
-          disabled={imported || busy === "rule"}
+          disabled={imported || controlsDisabled}
         >
           <Trash2 size={14} />
         </button>
@@ -707,14 +662,20 @@ function RuleModal({
   existing: RouteRule | null;
   busy: boolean;
   onClose: () => void;
-  onSubmit: (ruleId: string | null, input: RuleInput) => Promise<boolean>;
+  onSubmit: (
+    ruleId: string | null,
+    input: RuleInput,
+    onError?: ActionErrorHandler,
+  ) => Promise<boolean>;
 }) {
   const regions = useMemo(() => snapshot.regions, [snapshot.regions]);
   const verifiedNodes = useMemo(
-    () => snapshot.nodes.filter((node) => node.geo),
+    () => snapshot.nodes.filter((node) => node.geo && (node.available || node.id === existing?.target.value)),
     [snapshot.nodes],
   );
-  const [matchType, setMatchType] = useState<MatchType>(existing?.matchType ?? "domainSuffix");
+  const [matchType, setMatchType] = useState<MatchType>(
+    existing?.matchType ?? "domainSuffix",
+  );
   const [value, setValue] = useState(existing?.value ?? "");
   const [targetKind, setTargetKind] = useState<TargetKind>(
     existing?.target.kind ??
@@ -735,27 +696,38 @@ function RuleModal({
       : verifiedNodes[0]?.id || "",
   );
   const [enabled, setEnabled] = useState(existing?.enabled ?? true);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<{
+    field: "value" | "target" | "form";
+    message: string;
+  } | null>(null);
+  const errorId = useId();
+  const valueRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (regionCode && !regions.some((region) => region.code === regionCode)) {
+    if (!existing && regionCode && !regions.some((region) => region.code === regionCode)) {
       setRegionCode(regions[0]?.code || "");
     }
-  }, [regions, regionCode]);
-  const selectedRegionOption = regions.find((region) => region.code === regionCode);
+  }, [regions, regionCode, existing]);
+  const selectedRegionOption = regions.find(
+    (region) => region.code === regionCode,
+  );
 
   const submit = async () => {
     setLocalError(null);
     if (!value.trim()) {
-      setLocalError("请输入要匹配的内容");
+      setLocalError({ field: "value", message: "请输入要匹配的内容" });
+      valueRef.current?.focus();
       return;
     }
     if (targetKind === "region" && !regionCode) {
-      setLocalError("还没有已识别地区，请先在节点页完成测速");
+      setLocalError({
+        field: "target",
+        message: "还没有已识别地区，请先在节点页完成核验",
+      });
       return;
     }
     if (targetKind === "node" && !nodeId) {
-      setLocalError("请选择目标节点");
+      setLocalError({ field: "target", message: "请选择目标节点" });
       return;
     }
     const target =
@@ -764,12 +736,24 @@ function RuleModal({
         : targetKind === "node"
           ? { kind: targetKind, value: nodeId }
           : { kind: targetKind, value: null };
-    await onSubmit(existing?.id ?? null, {
-      matchType,
-      value: value.trim(),
-      target,
-      enabled,
-    });
+    await onSubmit(
+      existing?.id ?? null,
+      {
+        matchType,
+        value: value.trim(),
+        target,
+        enabled,
+      },
+      (message) => {
+        const field = /域名|IP-CIDR|GEOIP|规则内容/.test(message)
+          ? "value"
+          : /地区|节点|目标/.test(message)
+            ? "target"
+            : "form";
+        setLocalError({ field, message });
+        if (field === "value") valueRef.current?.focus();
+      },
+    );
   };
 
   return (
@@ -782,7 +766,12 @@ function RuleModal({
           <button className="button ghost" type="button" onClick={onClose}>
             取消
           </button>
-          <button className="button primary" type="button" disabled={busy} onClick={submit}>
+          <button
+            className="button primary"
+            type="button"
+            disabled={busy}
+            onClick={submit}
+          >
             {busy ? <Spinner /> : <Plus size={16} />}
             {existing ? "保存规则" : "添加规则"}
           </button>
@@ -790,7 +779,12 @@ function RuleModal({
       }
     >
       <div className="form-grid">
-        {localError && <div className="form-error">{localError}</div>}
+        {matchType === "geoIp" && <p className="form-note field full">IP 归属国规则依赖 GeoIP 数据库。请在设置 → 网络与资源下载或导入；关闭 GeoIP 时规则保留并暂停。保存和连接前会检查资源。</p>}
+        {localError && localError.field !== "value" && (
+          <div className="form-error" role="alert">
+            {localError.message}
+          </div>
+        )}
         <div className="field">
           <span>匹配方式</span>
           <Select
@@ -806,11 +800,24 @@ function RuleModal({
         <label className="field">
           <span>匹配内容</span>
           <input
+            ref={valueRef}
+            aria-invalid={localError?.field === "value"}
+            aria-describedby={
+              localError?.field === "value" ? errorId : undefined
+            }
             value={value}
-            onChange={(event) => setValue(event.target.value)}
+            onChange={(event) => {
+              setValue(event.target.value);
+              if (localError?.field === "value") setLocalError(null);
+            }}
             placeholder={placeholders[matchType]}
             autoFocus
           />
+          {localError?.field === "value" && (
+            <small className="field-error" role="alert" id={errorId}>
+              {localError.message}
+            </small>
+          )}
           <small>{hintFor(matchType)}</small>
         </label>
 
@@ -820,6 +827,7 @@ function RuleModal({
             <button
               type="button"
               className={cx(targetKind === "default" && "active")}
+              aria-pressed={targetKind === "default"}
               onClick={() => setTargetKind("default")}
             >
               默认出口
@@ -827,6 +835,7 @@ function RuleModal({
             <button
               type="button"
               className={cx(targetKind === "region" && "active")}
+              aria-pressed={targetKind === "region"}
               onClick={() => setTargetKind("region")}
             >
               按地区
@@ -835,6 +844,7 @@ function RuleModal({
               <button
                 type="button"
                 className={cx(targetKind === "node" && "active")}
+                aria-pressed={targetKind === "node"}
                 onClick={() => setTargetKind("node")}
               >
                 指定节点
@@ -843,6 +853,7 @@ function RuleModal({
             <button
               type="button"
               className={cx(targetKind === "direct" && "active")}
+              aria-pressed={targetKind === "direct"}
               onClick={() => setTargetKind("direct")}
             >
               直连
@@ -850,6 +861,7 @@ function RuleModal({
             <button
               type="button"
               className={cx(targetKind === "reject" && "active")}
+              aria-pressed={targetKind === "reject"}
               onClick={() => setTargetKind("reject")}
             >
               拒绝
@@ -857,7 +869,7 @@ function RuleModal({
           </div>
           {targetKind === "default" && (
             <small>
-              跟随首屏选择的默认地区；地区锁定线路后也会同步使用固定线路。
+              跟随底部工具栏选择的默认地区；地区锁定线路后也会同步使用固定线路。
             </small>
           )}
         </div>
@@ -910,7 +922,9 @@ function RuleModal({
                 }))}
               />
             )}
-            <small>旧版指定节点规则继续保留；新建规则请使用地区，并在节点页锁定线路。</small>
+            <small>
+              旧版指定节点规则继续保留；新建规则请使用地区，并在节点页锁定线路。
+            </small>
           </div>
         )}
 
@@ -952,10 +966,11 @@ function ruleRuntimeCaption(
   strategyError: string | null,
   routingSuspended: boolean,
 ) {
+  if ("pauseReason" in rule && typeof rule.pauseReason === "string") return rule.pauseReason;
   if (!rule.enabled) return "已停用 · 不参与当前分流";
   if (routingSuspended) return "当前模式未启用规则";
   if (rule.target.kind === "direct") {
-    return connected ? "直连 · 不经过代理内核" : "直连 · 内核未运行";
+    return connected ? "直连 · 不使用代理节点" : "直连 · 内核未运行";
   }
   if (rule.target.kind === "reject") {
     return connected ? "拒绝 · 内核直接阻断" : "拒绝 · 内核未运行";
@@ -993,9 +1008,13 @@ function runtimeTitle(runtime?: StrategyExitView) {
   return [
     runtime.groupName ? `策略组：${runtime.groupName}` : null,
     runtime.activeNode ? `内核当前节点：${runtime.activeNode}` : null,
-    runtime.countryCode ? `核验地区：${countryName(runtime.countryCode)}` : null,
+    runtime.countryCode
+      ? `核验地区：${countryName(runtime.countryCode)}`
+      : null,
     runtime.lastVerifiedIp ? `最近核验 IP：${runtime.lastVerifiedIp}` : null,
-    runtime.lastVerifiedAt ? `核验时间：${formatRelative(runtime.lastVerifiedAt)}` : null,
+    runtime.lastVerifiedAt
+      ? `核验时间：${formatRelative(runtime.lastVerifiedAt)}`
+      : null,
     runtime.delayMs ? `内核最近延迟：${runtime.delayMs} ms` : null,
     runtime.error,
   ]

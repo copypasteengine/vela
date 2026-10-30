@@ -12,12 +12,7 @@ export type MatchType =
   | "geoIp";
 export type TargetKind = "default" | "region" | "node" | "direct" | "reject";
 export type ManualProtocol =
-  | "shadowsocks"
-  | "trojan"
-  | "vmess"
-  | "vless"
-  | "hysteria2"
-  | "tuic";
+  "shadowsocks" | "trojan" | "vmess" | "vless" | "hysteria2" | "tuic";
 
 export interface GeoInfo {
   ip: string;
@@ -32,6 +27,7 @@ export interface GeoInfo {
 }
 
 export interface NodeView {
+  available: boolean;
   id: string;
   name: string;
   protocol: string;
@@ -49,6 +45,7 @@ export interface NodeView {
 }
 
 export interface SubscriptionView {
+  enabled: boolean;
   id: string;
   name: string;
   url?: string | null;
@@ -127,10 +124,24 @@ export interface LiveConnectionView {
 
 export interface ConnectionsSnapshot {
   connected: boolean;
+  sessionId: string | null;
   updatedAt: string;
   uploadTotal: number;
   downloadTotal: number;
+  memoryBytes: number | null;
   connections: LiveConnectionView[];
+}
+
+export interface KernelTraffic {
+  sessionId: string;
+  updatedAt: string;
+  uploadBps: number;
+  downloadBps: number;
+}
+
+export interface KernelStatus {
+  traffic: KernelTraffic | null;
+  connections: ConnectionsSnapshot | null;
 }
 
 export interface LaunchSettings {
@@ -157,6 +168,8 @@ export type RuleSourceFilter = "all" | "local" | "subscription";
 export interface RuleListItem extends RouteRule {
   priority: number;
   sourceName?: string | null;
+  effective: boolean;
+  pauseReason?: string | null;
   canMoveUp: boolean;
   canMoveDown: boolean;
 }
@@ -203,6 +216,9 @@ export interface ConnectionState {
   startedAt?: string | null;
   exitIp?: string | null;
   exitCountry?: string | null;
+  exitGeo?: GeoInfo | null;
+  exitChecking: boolean;
+  exitError?: string | null;
   uploadBps?: number | null;
   downloadBps?: number | null;
   trafficCheckedAt?: string | null;
@@ -242,6 +258,7 @@ export interface Snapshot {
   globalProxy: boolean;
   connectionMode: ConnectionMode;
   allowLan: boolean;
+  proxyPort: number;
   lanEndpoint?: string | null;
   scan: ScanState;
   connection: ConnectionState;
@@ -253,6 +270,8 @@ export interface Snapshot {
   ipv6Enabled: boolean;
   theme: ThemePreference;
 }
+
+export type ActionErrorHandler = (message: string) => void;
 
 export interface ActionResult {
   snapshot: Snapshot;
@@ -287,3 +306,14 @@ export interface RuleInput {
   target: RuleTarget;
   enabled?: boolean | null;
 }
+
+export interface GeoPreferences { enabled: boolean; autoUpdate: boolean; url: string; viaProxy: boolean; }
+export interface GeoStatus { revision: number; preferences: GeoPreferences; available: boolean; busy: boolean; received: number; total?: number | null; databaseType?: string | null; builtAt?: string | null; updatedAt?: string | null; size: number; error?: string | null; source?: string | null; }
+export type NodeConfig = Record<string, unknown>;
+
+export interface RestorePreview { token: string; createdAt: string; subscriptions: number; nodes: number; rules: number; currentSubscriptions: number; currentNodes: number; currentRules: number; devicePreferences: boolean; warnings: string[]; source: string; }
+export interface SnapshotView { name: string; createdAt: string; size: number; }
+export type SyncProvider = "webdav" | "icloud";
+export interface SyncPreferences { active: SyncProvider | null; autoSync: boolean; webdavUrl: string; webdavUsername: string; icloudDir: string | null; }
+export interface CloudVersion { id: string; parents: string[]; createdAt: string; hash: string; }
+export interface SyncStatus { preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }

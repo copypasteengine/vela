@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const BACKUP_FILE: &str = "system-proxy-backup-linux.json";
 const PROXY_HOST: &str = "127.0.0.1";
@@ -85,7 +84,7 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
 }
 
 fn ensure_supported() -> Result<()> {
-    let output = Command::new("gsettings")
+    let output = pinroute_runtime::background_command("gsettings")
         .args(["writable", PROXY_SCHEMA, "mode"])
         .output()
         .context("当前桌面环境没有提供 gsettings，无法设置系统代理")?;
@@ -179,7 +178,7 @@ fn set_value(schema: &str, key: &str, value: &str) -> Result<()> {
 }
 
 fn gsettings(args: &[&str]) -> Result<String> {
-    let output = Command::new("gsettings")
+    let output = pinroute_runtime::background_command("gsettings")
         .args(args)
         .output()
         .context("无法执行 gsettings")?;

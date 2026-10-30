@@ -1,526 +1,505 @@
+import { memo, useId, useState, type ReactNode } from "react";
 import {
-  ArrowRight,
+  Activity,
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
   Check,
   Copy,
   Monitor,
   Moon,
-  Pin,
   RefreshCw,
+  Route,
   Sun,
-  X,
 } from "lucide-react";
 import type {
   ConnectionMode,
+  KernelTraffic,
   RoutingPolicy,
   Snapshot,
   ThemePreference,
 } from "../types";
+import type { KernelLive } from "../useKernelLive";
 import {
   countryName,
   cx,
-  countryMark,
+  formatBytes,
   formatRate,
   formatRelative,
-  latencyLabel,
-  selectedRegion,
 } from "../utils";
 import type { Page } from "./CommandBar";
+import PageHeader from "./PageHeader";
 import RoutingPolicySwitch from "./RoutingPolicySwitch";
-import { Spinner } from "./ui";
+import { Modal, Spinner } from "./ui";
 
 export default function Overview({
   snapshot,
+  live,
   busy,
   onNavigate,
-  onScan,
-  onCancelScan,
   onSetRoutingPolicy,
   onSetConnectionMode,
   onSetTheme,
-  onSelectRegion,
-  onRefreshDirectExit,
+  onRefreshNetworkExit,
   onToast,
+  notice,
+  noticeTone,
 }: {
   snapshot: Snapshot;
+  live: KernelLive;
   busy: string | null;
   onNavigate: (page: Page) => void;
-  onScan: () => void;
-  onCancelScan: () => void;
   onSetRoutingPolicy: (policy: RoutingPolicy) => void;
   onSetConnectionMode: (mode: ConnectionMode) => void;
   onSetTheme: (theme: ThemePreference) => Promise<boolean>;
-  onSelectRegion: (code: string) => void;
-  onRefreshDirectExit: () => void;
+  onRefreshNetworkExit: () => void;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+  notice?: string | null;
+  noticeTone: "error" | "warning";
 }) {
-  const region = selectedRegion(snapshot);
-  const regionPinned = Boolean(region?.pinnedNodeId);
-  const code = region?.code || "";
+  const [showDetails, setShowDetails] = useState(false);
   const connected = snapshot.connection.connected;
-  const directOnly = snapshot.directOnly;
-  const globalProxy = snapshot.globalProxy;
-  const fallbackDirect =
-    !directOnly && snapshot.fallback === "direct" && !globalProxy;
-  const routingPolicy: RoutingPolicy = directOnly
+  const starting = snapshot.connection.starting || busy === "connect";
+  const scanning = snapshot.scan.running;
+  const disabled = busy !== null || starting || scanning;
+  const policy: RoutingPolicy = snapshot.directOnly
     ? "direct"
-    : globalProxy
+    : snapshot.globalProxy
       ? "global"
       : "split";
-  const directExit = snapshot.directExit;
-  const currentCode = connected
-    ? directOnly
-      ? directExit?.countryCode || ""
-      : code || snapshot.connection.exitCountry || directExit?.countryCode || ""
-    : directExit?.countryCode || "";
-  const currentName = currentCode
-    ? countryName(currentCode)
-    : directOnly || !connected
-      ? "直连"
-      : connected
-      ? "代理出口未就绪"
-      : "直连";
-  const fastestNode = region?.fastestNodeId
-    ? snapshot.nodes.find((node) => node.id === region.fastestNodeId)
-    : undefined;
-  const pinnedNode = region?.pinnedNodeId
-    ? snapshot.nodes.find((node) => node.id === region.pinnedNodeId)
-    : undefined;
-  const routeNode = pinnedNode || fastestNode;
-  const starting = snapshot.connection.starting || busy === "connect";
-  const disconnecting = connected && busy === "disconnect";
-  const proxyExitIp =
-    connected &&
-    (!code ||
-      snapshot.connection.exitCountry?.toUpperCase() === code.toUpperCase())
-      ? snapshot.connection.exitIp
-      : undefined;
-  const displayedExitIp = connected
-    ? directOnly
-      ? directExit?.ip
-      : proxyExitIp || routeNode?.geo?.ip
-    : directExit?.ip;
-  const scanning = snapshot.scan.running;
-  const activeRules = snapshot.enabledRuleCount;
-  const modeName = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
-  const ThemeIcon =
-    snapshot.theme === "light" ? Sun : snapshot.theme === "dark" ? Moon : Monitor;
   const themeLabel =
-    snapshot.theme === "light" ? "浅色" : snapshot.theme === "dark" ? "深色" : "跟随系统";
+    snapshot.theme === "light"
+      ? "浅色"
+      : snapshot.theme === "dark"
+        ? "深色"
+        : "跟随系统";
+  const ThemeIcon =
+    snapshot.theme === "light"
+      ? Sun
+      : snapshot.theme === "dark"
+        ? Moon
+        : Monitor;
   const nextTheme: ThemePreference =
-    snapshot.theme === "system" ? "light" : snapshot.theme === "light" ? "dark" : "system";
-  const nextThemeLabel =
-    nextTheme === "light" ? "浅色" : nextTheme === "dark" ? "深色" : "跟随系统";
-  const statusTitle = starting
-    ? `正在建立${modeName}连接`
-    : disconnecting
-      ? "正在断开并恢复系统设置"
-      : connected
-        ? directOnly
-          ? "全部流量直接连接"
-          : globalProxy
-          ? "全局流量经过代理"
-          : fallbackDirect
-            ? "仅规则流量经过代理"
-            : snapshot.connectionMode === "tun"
-              ? "TUN 正在接管流量"
-              : "系统代理已接管"
-        : scanning
-          ? `正在测速 ${snapshot.scan.done}/${snapshot.scan.total}`
-          : "当前为直连状态";
-  const statusDetail = starting
-    ? "正在核验出口并应用网络设置"
-    : disconnecting
-      ? "正在停止内核、关闭代理并清理路由"
-      : connected
-        ? directOnly
-          ? "规则与代理均已暂停"
-          : globalProxy
-          ? "全部分流规则已暂停"
-          : fallbackDirect
-            ? "未命中规则直接使用本地网络"
-            : snapshot.connectionMode === "tun"
-              ? "所有流量经过虚拟网卡"
-              : "遵循系统代理的应用经过当前出口"
-        : "连接后按所选方式接管";
-  const exitModeLabel = starting
+    snapshot.theme === "system"
+      ? "light"
+      : snapshot.theme === "light"
+        ? "dark"
+        : "system";
+  const network = connected ? snapshot.connection.exitGeo : snapshot.directExit;
+  const checkingExit =
+    starting || snapshot.connection.exitChecking || busy === "network-exit";
+  const exitError = connected ? snapshot.connection.exitError : null;
+  const status = starting
     ? "正在连接"
-    : disconnecting
+    : busy === "disconnect"
       ? "正在断开"
       : connected
-        ? directOnly
-          ? "全部直连"
-          : globalProxy
-          ? "全局代理出口"
-          : fallbackDirect
-            ? "规则代理出口"
-            : region
-            ? regionPinned
-              ? "地区固定出口"
-              : "地区自动出口"
-            : "代理出口未选择"
-        : "当前直连";
-  const exitState = starting
-    ? "CONNECTING"
-    : disconnecting
-      ? "DISCONNECTING"
-      : connected
-        ? directOnly
-          ? "DIRECT"
-          : globalProxy
-          ? "GLOBAL"
-          : fallbackDirect
-            ? "RULES"
-            : regionPinned
-              ? "LOCKED"
-              : "LIVE"
-        : "DIRECT";
-  const exitDescription = starting
-    ? "正在建立连接并核验真实出口"
-    : disconnecting
-      ? "正在停止接管，完成后恢复直连"
-      : connected
-        ? directOnly
-          ? "所有流量绕过代理与规则，直接使用本地网络"
-          : globalProxy
-          ? "全部流量使用此地区出口；规则暂时停用"
-          : fallbackDirect
-            ? region
-            ? regionPinned
-              ? "仅命中规则的流量走这条固定线路；未命中流量直连"
-              : "仅命中规则的流量按地区自动出口；未命中流量直连"
-              : "规则流量按各自目标；未命中流量直连"
-            : region
-              ? regionPinned
-                ? "未命中规则使用此固定线路，不随测速切换"
-                : "未命中规则使用同地区自动测速，节点故障自动切换"
-              : "请选择一个代理地区"
-        : directExit
-          ? [directExit.city, directExit.region, currentName]
-              .filter(Boolean)
-              .filter((value, index, values) => values.indexOf(value) === index)
-              .join(" · ")
-          : "本地网络直连 · 正在检测出口";
-
-  const copyIp = async () => {
-    if (!displayedExitIp) return;
+        ? "已连接"
+        : "未连接";
+  const modeLabel = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
+  const networkDetail = starting
+    ? "连接后重新核验"
+    : checkingExit
+      ? "正在核验出口"
+      : exitError
+        ? "检测失败，可刷新重试"
+        : network
+          ? `核验于${formatRelative(network.checkedAt)}`
+          : connected
+            ? "等待核验"
+            : "尚未检测";
+  const networkHelp = connected
+    ? "通过 PinRoute 当前路由检测的出口；分流时不同网站可能使用不同出口"
+    : "当前系统网络的出口；其他系统 VPN 仍可能影响此地址，不代表物理所在地";
+  const liveReady = connected && live.trafficFresh;
+  const stale =
+    connected &&
+    Boolean(
+      (live.traffic && !live.trafficFresh) ||
+      (live.connections && !live.connectionsFresh),
+    );
+  const liveLabel = !connected
+    ? "等待连接"
+    : liveReady
+      ? "实时"
+      : stale
+        ? "正在重连"
+        : "等待推送";
+  const policyDetail = snapshot.directOnly
+    ? "全部流量直连，代理与规则暂停"
+    : snapshot.globalProxy
+      ? "全部流量经过所选代理地区，分流规则暂停"
+      : `${snapshot.enabledRuleCount} 条规则启用，未命中${snapshot.fallback === "direct" ? "直连" : "走默认代理"}`;
+  const message =
+    notice ||
+    exitError ||
+    live.error ||
+    (scanning
+      ? `正在核验节点 ${snapshot.scan.done} / ${snapshot.scan.total}，完成后可切换地区`
+      : stale
+        ? "实时推送暂时中断，统计为上次收到的结果"
+        : null);
+  const messageTone = notice ? noticeTone : exitError ? "error" : "warning";
+  const memory =
+    live.connections?.memoryBytes && live.connections.memoryBytes > 0
+      ? live.connections.memoryBytes
+      : null;
+  const started = snapshot.connection.startedAt;
+  const elapsed =
+    connected && started
+      ? Math.max(0, Math.floor((Date.now() - Date.parse(started)) / 1000))
+      : null;
+  const uptime =
+    elapsed == null
+      ? "—"
+      : [
+          Math.floor(elapsed / 3600),
+          Math.floor(elapsed / 60) % 60,
+          elapsed % 60,
+        ]
+          .map((value) => String(value).padStart(2, "0"))
+          .join(":");
+  const copyNetworkIp = async () => {
+    if (!network?.ip || starting) return;
     try {
-      await navigator.clipboard.writeText(displayedExitIp);
-      onToast("出口 IP 已复制", "success");
+      await navigator.clipboard.writeText(network.ip);
+      onToast("当前网络出口 IP 已复制");
     } catch {
       onToast("复制失败", "error");
     }
   };
 
-  if (snapshot.nodes.length === 0) {
-    return <FirstFlight onNavigate={onNavigate} />;
+  if (!snapshot.nodes.length && !snapshot.directOnly && !connected) {
+    return (
+      <FirstFlight
+        onNavigate={onNavigate}
+        onUseDirect={() => onSetRoutingPolicy("direct")}
+        busy={busy !== null}
+      />
+    );
   }
 
   return (
-    <div className="page overview-page">
-      <header className="page-heading overview-heading">
-        <div>
-          <span className="tiny-index">01 / 出口</span>
-          <h1>出口</h1>
-        </div>
-        <div className="page-actions">
-          <button
-            className="icon-button"
-            type="button"
-            disabled={busy !== null}
-            onClick={() => void onSetTheme(nextTheme)}
-            title={`外观：${themeLabel}，点击切换为${nextThemeLabel}`}
-            aria-label={`外观：${themeLabel}，切换为${nextThemeLabel}`}
-          >
-            <ThemeIcon size={16} />
-          </button>
-          {scanning ? (
-            <button
-              className="icon-button"
-              type="button"
-              onClick={onCancelScan}
-              aria-label="停止测速"
-              title="停止测速"
-            >
-              <X size={16} />
-            </button>
-          ) : (
-            <button
-              className="icon-button"
-              type="button"
-              onClick={onScan}
-              disabled={snapshot.nodes.length === 0 || busy !== null || starting || disconnecting}
-              title="重新核验所有节点的真实出口"
-              aria-label="核验全部节点"
-            >
-              <RefreshCw size={16} />
-            </button>
-          )}
-        </div>
-      </header>
-
-      <div className="overview-toolbar">
-        <div className="live-status">
-          <span
-            className={cx(
-              "pulse-dot",
-              scanning && "scanning",
-              (starting || disconnecting) && "connecting",
-              connected && !disconnecting && "online",
-            )}
-          />
-          <strong>{statusTitle}</strong>
-          <span>{statusDetail}</span>
-        </div>
-
-        <div className="overview-toolbar-actions">
-          <div className="connection-mode-control">
-            <span>接管</span>
-            <div className="segmented compact-mode" aria-label="接管方式">
-              <button
-                type="button"
-                className={cx(snapshot.connectionMode === "systemProxy" && "active")}
-                disabled={
-                  starting ||
-                  disconnecting ||
-                  busy !== null ||
-                  scanning
-                }
-                onClick={() => onSetConnectionMode("systemProxy")}
-                title="只设置当前系统代理，不创建虚拟网卡"
-              >
-                系统代理
-              </button>
-              <button
-                type="button"
-                className={cx(snapshot.connectionMode === "tun" && "active")}
-                disabled={
-                  starting ||
-                  disconnecting ||
-                  busy !== null ||
-                  scanning
-                }
-                onClick={() => onSetConnectionMode("tun")}
-                title="创建虚拟网卡，接管全部系统流量"
-              >
-                TUN
-              </button>
-            </div>
-          </div>
-          <div className="connection-mode-control">
-            <span>分流</span>
-            <RoutingPolicySwitch
-              value={routingPolicy}
-              onChange={onSetRoutingPolicy}
-              disabled={busy !== null || starting || disconnecting || scanning}
-            />
-          </div>
-        </div>
-      </div>
-
-      <section className="exit-stage">
-        <div className="exit-identity">
-          <div className="exit-kicker">
-            <span>{exitModeLabel}</span>
-            <span className="kicker-rule" />
-            <span>{exitState}</span>
-          </div>
-          <h1 className={cx(!currentCode && "empty")}>
-            <span className="country-code">{currentCode || "—"}</span>
-            <span className="country-name">
-              {currentName}
-              <small>{exitDescription}</small>
-            </span>
-          </h1>
-
-          <div className="exit-rule-line" />
-
-          <div className="exit-readouts">
-            <div className="readout">
-              <span>
-                {connected
-                  ? directOnly
-                    ? "直连出口 IP"
-                    : fallbackDirect
-                      ? "规则代理 IP"
-                      : "真实出口 IP"
-                  : "直连出口 IP"}
-              </span>
-              <strong className="mono">
-                {displayedExitIp || "—"}
-                {displayedExitIp && (
-                  <button type="button" onClick={copyIp} aria-label="复制出口 IP">
-                    <Copy size={13} />
-                  </button>
-                )}
-                {!connected && (
-                  <button
-                    type="button"
-                    onClick={onRefreshDirectExit}
-                    disabled={busy === "direct-exit"}
-                    aria-label="刷新直连出口"
-                  >
-                    {busy === "direct-exit" ? <Spinner size={12} /> : <RefreshCw size={12} />}
-                  </button>
-                )}
-              </strong>
-              <small>
-                {connected
-                  ? directOnly
-                    ? directExit?.checkedAt
-                      ? `${formatRelative(directExit.checkedAt)}更新`
-                      : "后台检测中"
-                    : fallbackDirect
-                    ? routeNode?.checkedAt
-                      ? `${formatRelative(routeNode.checkedAt)}核验`
-                      : "节点最近核验"
-                    : snapshot.connection.startedAt
-                      ? `${formatRelative(snapshot.connection.startedAt)}核验`
-                      : "正在核验"
-                  : directExit?.checkedAt
-                    ? `${formatRelative(directExit.checkedAt)}更新`
-                    : "后台检测中"}
-              </small>
-            </div>
-            {connected && (
-              <div className="readout traffic-readout">
-                <span>实时流量</span>
-                <strong className="traffic-rates">
-                  <em>↑ {formatRate(snapshot.connection.uploadBps)}</em>
-                  <em>↓ {formatRate(snapshot.connection.downloadBps)}</em>
-                </strong>
-                <small>内核实时统计</small>
-              </div>
-            )}
-            {connected && fallbackDirect && (
-              <div className="readout">
-                <span>未命中流量</span>
-                <strong className="mono">{directExit?.ip || "—"}</strong>
-                <small>
-                  {directExit
-                    ? `本地直连 · ${countryName(directExit.countryCode)}`
-                    : "本地直连 · 后台检测中"}
-                </small>
-              </div>
-            )}
-            {!connected && (
-              <div className="readout">
-                <span>当前连接</span>
-                <strong>本地直连</strong>
-                <small>未经过代理内核</small>
-              </div>
-            )}
-          </div>
-        </div>
-
-      </section>
-
-      <section className="region-rail">
-        <div className="rail-heading">
+    <div className="page network-overview">
+      <PageHeader
+        title="概览"
+        description="当前出口与网络趋势"
+        status={
+          <span className={cx("connection-status", connected && "online")}>
+            <i />
+            {status}
+          </span>
+        }
+      >
+        <div className="overview-mode-controls">
           <div>
-            <span>代理地区</span>
+            <span>路由</span>
+            <RoutingPolicySwitch value={policy} onChange={onSetRoutingPolicy} disabled={disabled} />
           </div>
-          <button className="rail-rules-link" type="button" onClick={() => onNavigate("rules")}>
-            {directOnly
-              ? "直连模式 · 规则暂停"
-              : globalProxy
-              ? "全局代理 · 规则暂停"
-              : fallbackDirect
-                ? activeRules
-                  ? `${activeRules} 条规则走代理`
-                  : "当前全部直连"
-              : activeRules
-                ? `${activeRules} 条分流规则生效`
-                : "所有流量走默认出口"}
-            <ArrowRight size={13} />
-          </button>
+          <div>
+            <span>接管</span>
+            <div className="segmented" role="group" aria-label="接管方式">
+              <button type="button" className={cx(snapshot.connectionMode === "systemProxy" && "active")}
+                aria-pressed={snapshot.connectionMode === "systemProxy"} disabled={disabled}
+                onClick={() => onSetConnectionMode("systemProxy")}>系统代理</button>
+              <button type="button" className={cx(snapshot.connectionMode === "tun" && "active")}
+                aria-pressed={snapshot.connectionMode === "tun"} disabled={disabled}
+                onClick={() => onSetConnectionMode("tun")}>TUN</button>
+            </div>
+          </div>
         </div>
-        <div className="region-list">
-          {[...snapshot.regions]
-            .sort(
-              (left, right) =>
-                (left.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) -
-                  (right.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) ||
-                countryName(left.code).localeCompare(countryName(right.code), "zh-CN"),
-            )
-            .map((item) => {
-              const selecting = busy === `region:${item.code}`;
-              const pinnedRegion = Boolean(item.pinnedNodeId);
-              return (
-                <button
-                  type="button"
-                  className={cx("region-ticket", item.selected && "active")}
-                  key={item.code}
-                  onClick={() => onSelectRegion(item.code)}
-                  disabled={selecting}
-                >
-                  <span className="ticket-flag">{countryMark(item.code)}</span>
-                  <span className="ticket-copy">
-                    <strong>{countryName(item.code)}</strong>
-                    <small>
-                      {pinnedRegion
-                        ? (
-                            <span className="ticket-pinned-node">
-                              {item.pinnedNodeName || "当前线路"}
-                              <Pin size={10} fill="currentColor" />
-                            </span>
-                          )
-                        : `${item.nodeCount} 节点 · ${latencyLabel(item.bestLatencyMs)}`}
-                    </small>
-                  </span>
-                  <span className="ticket-state">
-                    {selecting ? (
-                      <Spinner size={14} />
-                    ) : item.selected ? (
-                      <Check size={14} />
-                    ) : (
-                      "自动"
-                    )}
-                  </span>
-                </button>
-              );
-            })}
-          {snapshot.regions.length === 0 && (
-            <button className="region-ticket add-region" type="button" onClick={() => onNavigate("nodes")}>
-              <span className="ticket-flag">--</span>
-              <span className="ticket-copy">
-                <strong>还没有已识别地区</strong>
-                <small>检测节点真实出口后自动归类</small>
-              </span>
-              <ArrowRight size={15} />
+        <button
+          className="icon-button"
+          type="button"
+          disabled={busy !== null}
+          onClick={() => void onSetTheme(nextTheme)}
+          title={`外观：${themeLabel}`}
+          aria-label={`外观：${themeLabel}，切换主题`}
+        >
+          <ThemeIcon size={17} aria-hidden="true" />
+        </button>
+      </PageHeader>
+
+      <section
+        className="overview-network-panel"
+        aria-label="当前网络出口"
+      >
+        <div className="overview-exit-heading">
+          <span title={networkHelp}>当前网络出口</span>
+        </div>
+        <div className="overview-exit-identity">
+          <strong className={cx("overview-country-code", (starting || !network?.countryCode) && "unknown")}>
+            {!starting && network?.countryCode ? network.countryCode.toUpperCase() : "—"}
+          </strong>
+          <div className="overview-country-copy">
+            <h2>{starting ? "连接中" : network ? countryName(network.countryCode) : "等待核验"}</h2>
+            <span className="overview-takeover">
+              <i className={cx(connected && "online")} />
+              {connected ? `${modeLabel}已接管` : starting ? `正在启动${modeLabel}` : "PinRoute 未接管"}
+            </span>
+          </div>
+        </div>
+        <div className="overview-exit-address">
+          <span className="overview-ip" title={!starting && network ? network.ip : undefined}>
+            {starting ? "—" : network?.ip || "—"}
+          </span>
+          <div className="overview-exit-tools">
+            <button
+              className="icon-button small"
+              type="button"
+              onClick={copyNetworkIp}
+              disabled={starting || !network?.ip}
+              aria-label="复制当前网络出口 IP"
+            >
+              <Copy size={15} />
             </button>
+            <button
+              className="icon-button small"
+              type="button"
+              onClick={onRefreshNetworkExit}
+              disabled={disabled || checkingExit}
+              aria-label="刷新当前网络出口"
+            >
+              {checkingExit ? <Spinner size={15} /> : <RefreshCw size={15} />}
+            </button>
+          </div>
+          <span className={cx("overview-verification", exitError && "failed")} role="status">
+            {networkDetail}
+          </span>
+        </div>
+        <div className={cx("overview-notice", message && messageTone)}>
+          {message ? (
+            <>
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>{message}</span>
+              <button type="button" onClick={() => setShowDetails(true)}>
+                查看详情
+              </button>
+            </>
+          ) : (
+            <>
+              <Check size={13} aria-hidden="true" />
+              <span>
+                {policyDetail}
+                {!connected && !starting ? "；连接后生效" : ""}
+              </span>
+            </>
           )}
         </div>
       </section>
 
+      <section className="overview-traffic" aria-label="实时网络反馈">
+        <div className="overview-section-heading">
+          <h2>
+            <Activity size={15} aria-hidden="true" />
+            实时流量
+          </h2>
+          <span className={cx("live-label", liveReady && "active")}>
+            <i />
+            {liveLabel}
+          </span>
+        </div>
+        <div className="overview-rates">
+          <div>
+            <span>
+              <ArrowDownLeft size={14} aria-hidden="true" />
+              下载
+            </span>
+            <strong>
+              {formatRate(live.trafficFresh ? live.traffic?.downloadBps : null)}
+            </strong>
+          </div>
+          <div>
+            <span>
+              <ArrowUpRight size={14} aria-hidden="true" />
+              上传
+            </span>
+            <strong>
+              {formatRate(live.trafficFresh ? live.traffic?.uploadBps : null)}
+            </strong>
+          </div>
+        </div>
+        <TrafficChart
+          history={live.history}
+          connected={connected}
+          fresh={live.trafficFresh}
+        />
+        <div className="overview-chart-caption">
+          <span>最近 60 秒</span>
+          <span>
+            <i className="download-key" />
+            下载
+            <i className="upload-key" />
+            上传
+          </span>
+        </div>
+        <div
+          className={cx("overview-metrics", stale && "stale")}
+          aria-label="网络统计"
+        >
+          <Metric
+            label="本次下载"
+            value={formatBytes(live.connections?.downloadTotal)}
+          />
+          <Metric
+            label="本次上传"
+            value={formatBytes(live.connections?.uploadTotal)}
+          />
+          <Metric label="连接时长" value={uptime} />
+          <Metric label="内核内存" value={formatBytes(memory)} />
+        </div>
+      </section>
+      {showDetails && (
+        <Modal
+          title="网络状态详情"
+          description="当前连接的检测与运行信息"
+          onClose={() => setShowDetails(false)}
+        >
+          <p className="overview-notice-details">{message || policyDetail}</p>
+        </Modal>
+      )}
     </div>
   );
 }
 
-function FirstFlight({ onNavigate }: { onNavigate: (page: Page) => void }) {
+function Metric({ label, value }: { label: string; value: ReactNode }) {
   return (
-    <div className="page first-flight">
-      <div className="first-number" aria-hidden="true">00</div>
-      <div className="first-copy">
-        <span className="tiny-index">第一次启动</span>
-        <h1>先接入一条线路，<br />再让它自己挑最快。</h1>
+    <div className="overview-metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function FirstFlight({
+  onNavigate,
+  onUseDirect,
+  busy,
+}: {
+  onNavigate: (page: Page) => void;
+  onUseDirect: () => void;
+  busy: boolean;
+}) {
+  return (
+    <div className="page welcome-page">
+      <PageHeader
+        title="欢迎使用 PinRoute"
+        description="从一条线路开始，按地区管理网络出口。"
+      />
+      <section className="welcome-content">
+        <span className="welcome-mark">
+          <Route size={42} strokeWidth={1.5} aria-hidden="true" />
+        </span>
+        <h2>选择地区，让连接更简单。</h2>
         <p>
-          导入订阅或添加节点后，PinRoute 会验证每个节点的真实出口。
-          你只需要选择国家，最快节点与故障转移交给内核处理。
+          导入订阅或添加节点，核验真实出口后即可选择地区。内核负责自动选择线路与故障转移。
         </p>
-        <div className="first-actions">
-          <button className="button primary" type="button" onClick={() => onNavigate("subscriptions")}>
-            导入订阅 <ArrowRight size={16} />
+        <div className="welcome-actions">
+          <button
+            className="button primary"
+            type="button"
+            onClick={() => onNavigate("subscriptions")}
+          >
+            导入订阅
           </button>
-          <button className="button ghost" type="button" onClick={() => onNavigate("subscriptions")}>
+          <button
+            className="button ghost"
+            type="button"
+            onClick={() => onNavigate("subscriptions")}
+          >
             手动添加节点
           </button>
         </div>
-      </div>
-      <div className="first-steps">
-        <div><span>01</span><strong>接入</strong><small>Clash YAML、分享链接或手动参数</small></div>
-        <div><span>02</span><strong>核验</strong><small>逐个节点确认真实 IP 与归属地</small></div>
-        <div><span>03</span><strong>出发</strong><small>选地区，自动使用最快线路</small></div>
-      </div>
+        <button
+          className="text-button"
+          type="button"
+          disabled={busy}
+          onClick={onUseDirect}
+        >
+          先使用全部直连
+        </button>
+      </section>
     </div>
   );
 }
+
+const TrafficChart = memo(function TrafficChart({
+  history,
+  connected,
+  fresh,
+}: {
+  history: KernelTraffic[];
+  connected: boolean;
+  fresh: boolean;
+}) {
+  const id = useId().replaceAll(":", "");
+  const width = 600,
+    height = 100;
+  const peak = Math.max(
+    1024,
+    ...history.flatMap((point) => [point.downloadBps, point.uploadBps]),
+  );
+  const end = history.length
+    ? Date.parse(history[history.length - 1].updatedAt)
+    : 0;
+  const line = (key: "downloadBps" | "uploadBps") =>
+    history
+      .map((point, index) => {
+        const x = Math.max(
+          0,
+          ((Date.parse(point.updatedAt) - end + 59000) / 59000) * width,
+        );
+        const y = height - 6 - (point[key] / peak) * (height - 16);
+        return `${index ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  return (
+    <div className={cx("overview-chart", !fresh && "inactive")}>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
+        role="img"
+        aria-label="最近 60 秒上传与下载速率曲线"
+      >
+        <defs>
+          <linearGradient id={`traffic-${id}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--acid)" stopOpacity=".22" />
+            <stop offset="100%" stopColor="var(--acid)" stopOpacity=".02" />
+          </linearGradient>
+        </defs>
+        {[15, 54, 94].map((y) => (
+          <line
+            key={y}
+            x1="0"
+            y1={y}
+            x2={width}
+            y2={y}
+            className="chart-grid"
+          />
+        ))}
+        {history.length > 1 && (
+          <>
+            <path
+              d={`${line("downloadBps")} L${width},${height} L${Math.max(0, ((Date.parse(history[0].updatedAt) - end + 59000) / 59000) * width).toFixed(1)},${height} Z`}
+              fill={`url(#traffic-${id})`}
+            />
+            <path d={line("downloadBps")} className="chart-download" />
+            <path d={line("uploadBps")} className="chart-upload" />
+          </>
+        )}
+      </svg>
+      {fresh && history.length > 1 && (
+        <small className="overview-chart-scale">{formatRate(peak)}</small>
+      )}
+      {(!fresh || history.length < 2) && (
+        <span className="overview-chart-empty">
+          {!connected
+            ? "连接后开始记录"
+            : !fresh && history.length
+              ? "流量推送中断，正在重连"
+              : "等待流量数据"}
+        </span>
+      )}
+    </div>
+  );
+});

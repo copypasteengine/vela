@@ -1,5 +1,7 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  ChevronUp,
   Globe2,
   ListFilter,
   LoaderCircle,
@@ -13,15 +15,25 @@ import type { Snapshot } from "../types";
 import { countryMark, countryName, cx, selectedRegion } from "../utils";
 
 export type Page =
-  | "overview"
-  | "connections"
-  | "nodes"
-  | "rules"
-  | "subscriptions"
-  | "settings";
+  "overview" | "connections" | "nodes" | "rules" | "subscriptions" | "settings";
+
+type RegionPanelModule = typeof import("./RegionPanel");
+let loadedRegionPanel: RegionPanelModule | null = null;
+let regionPanelRequest: Promise<RegionPanelModule> | null = null;
+const loadRegionPanel = () => {
+  regionPanelRequest ??= import("./RegionPanel").then((module) => {
+    loadedRegionPanel = module;
+    return module;
+  }).catch((error: unknown) => {
+    regionPanelRequest = null;
+    throw error;
+  });
+  return regionPanelRequest;
+};
+const preloadRegionPanel = () => { void loadRegionPanel().catch(() => {}); };
 
 const navItems: Array<{ id: Page; label: string; icon: typeof Activity }> = [
-  { id: "overview", label: "出口", icon: Activity },
+  { id: "overview", label: "概览", icon: Activity },
   { id: "connections", label: "连接", icon: Waypoints },
   { id: "nodes", label: "节点", icon: Globe2 },
   { id: "rules", label: "规则", icon: ListFilter },
@@ -36,6 +48,9 @@ export default function CommandBar({
   onNavigate,
   onConnect,
   onDisconnect,
+  regionsOpen,
+  onRegionsOpenChange,
+  onSelectRegion,
 }: {
   snapshot: Snapshot;
   page: Page;
@@ -43,11 +58,67 @@ export default function CommandBar({
   onNavigate: (page: Page) => void;
   onConnect: () => void;
   onDisconnect: () => void;
+  regionsOpen: boolean;
+  onRegionsOpenChange: (open: boolean) => void;
+  onSelectRegion: (code: string) => Promise<boolean>;
 }) {
+  const dockRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [panelModule, setPanelModule] = useState(loadedRegionPanel);
+  const [panelError, setPanelError] = useState<string | null>(null);
+  const [mounted, setMounted] = useState(false);
+  const RegionPanel = panelModule?.default;
+  const expanded = regionsOpen && Boolean(RegionPanel);
+  const loadingPanel = regionsOpen && !RegionPanel;
+  const close = useCallback((restoreFocus = true) => {
+    onRegionsOpenChange(false);
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
+  }, [onRegionsOpenChange]);
+  useEffect(() => {
+    if (!regionsOpen || panelModule) return;
+    let cancelled = false;
+    void loadRegionPanel().then((module) => {
+      if (!cancelled) setPanelModule(module);
+    }).catch(() => {
+      if (cancelled) return;
+      setPanelError("地区选择未能载入，点击重试");
+      close();
+    });
+    return () => { cancelled = true; };
+  }, [regionsOpen, panelModule, close]);
+  useEffect(() => {
+    if (expanded) { setMounted(true); return; }
+    // Only resource cleanup is delayed. Visibility, focus and interaction follow
+    // expanded immediately, including when a closing transition is reversed.
+    const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 180;
+    const timer = window.setTimeout(() => setMounted(false), delay);
+    return () => window.clearTimeout(timer);
+  }, [expanded]);
+  useEffect(() => {
+    if (!regionsOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (!dockRef.current?.contains(event.target as Node)) close(false);
+    };
+    const focusOutside = (event: FocusEvent) => {
+      if (!dockRef.current?.contains(event.target as Node)) close(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); close(); }
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", focusOutside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", focusOutside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [regionsOpen, close]);
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
   const directOnly = snapshot.directOnly;
-  const code = directOnly ? undefined : region?.code;
+  const code = region?.code || snapshot.selectedRegion || undefined;
+  const unavailable = Boolean(snapshot.selectedRegion && !region);
   const connected = snapshot.connection.connected;
   const globalProxy = snapshot.globalProxy;
   const fallbackDirect =
@@ -59,35 +130,35 @@ export default function CommandBar({
   const disconnecting = connected && busyAction === "disconnect";
   const controlBusy = connecting || disconnecting;
   const routeTitle = directOnly
-    ? "全部直连"
+    ? code ? `${countryName(code)} · 预设` : "代理地区尚未预设"
     : region
-    ? `${countryName(region.code)} · ${regionPinned ? "固定" : "自动"}`
-    : "尚未选择地区";
+      ? `${countryName(region.code)} · ${regionPinned ? "固定" : "自动"}`
+      : code ? `${countryName(code)} · 暂不可用` : "尚未选择地区";
   const routeDetail = disconnecting
     ? "正在停止内核并恢复系统设置"
     : connecting
       ? `正在启动${modeLabel}`
       : directOnly
-        ? "规则与代理未启用"
-      : globalProxy
-        ? connected
-          ? "全局流量经过所选代理地区"
-          : "开启后将忽略全部分流规则"
-        : fallbackDirect
-        ? connected
-          ? "未命中规则直连 · 规则按目标转发"
-          : region
-            ? regionPinned
-              ? `${region.pinnedNodeName || "当前线路"} · 不自动切换`
-              : `${region.nodeCount} 个节点 · 供规则目标使用`
-            : "在地区列表选择代理出口"
-        : region
-          ? connected && snapshot.connection.exitIp
-            ? `当前出口：${snapshot.connection.exitIp}`
-            : regionPinned
-              ? `${region.pinnedNodeName || "当前线路"} · 固定线路`
-              : `${region.nodeCount} 个节点自动比速`
-          : "在地区列表选择代理出口";
+        ? "当前全部直连 · 代理地区仅作预设"
+        : globalProxy
+          ? connected
+            ? "全局流量经过所选代理地区"
+            : "开启后将忽略全部分流规则"
+          : fallbackDirect
+            ? connected
+              ? "未命中规则直连 · 规则按目标转发"
+              : region
+                ? regionPinned
+                  ? `${region.pinnedNodeName || "当前线路"} · 不自动切换`
+                  : `${region.nodeCount} 个节点 · 供规则目标使用`
+                : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口"
+            : region
+              ? connected && snapshot.connection.exitIp
+                ? `${snapshot.globalProxy ? "当前出口" : "默认线路核验 IP"}：${snapshot.connection.exitIp}`
+                : regionPinned
+                  ? `${region.pinnedNodeName || "当前线路"} · 固定线路`
+                  : `${region.nodeCount} 个节点自动比速`
+              : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口";
   const routeState = disconnecting
     ? "断开中"
     : connecting
@@ -96,39 +167,46 @@ export default function CommandBar({
         ? directOnly
           ? "直连"
           : globalProxy
-          ? "全局"
-          : fallbackDirect
-            ? "规则"
-            : region
-            ? regionPinned
-              ? "固定"
-              : "自动"
-            : "待设置"
+            ? "全局"
+            : fallbackDirect
+              ? "规则"
+              : region
+                ? regionPinned
+                  ? "固定"
+                  : "自动"
+                : "待设置"
         : directOnly || region
-          ? "直连"
-          : "待设置";
+          ? "未连接"
+          : unavailable ? "不可用" : "待设置";
 
   return (
-    <footer className="command-bar">
+    <footer ref={dockRef} className={cx("command-bar command-dock", expanded && "expanded")}>
+      <div className="command-surface">
+      <div className="command-reveal" inert={!expanded} aria-hidden={!expanded}>
+      <div className="command-expansion">
+        {RegionPanel && (expanded || mounted) && (
+          <RegionPanel regions={snapshot.regions} selected={snapshot.selectedRegion}
+            active={expanded}
+            busy={Boolean(busyAction) || scanning || starting} directOnly={directOnly}
+            onSelect={onSelectRegion} onClosed={close} />
+        )}
+      </div>
+      </div>
+      </div>
+      <div className="command-row">
       <nav className="command-nav" aria-label="主导航">
         {navItems.map((item) => {
           const Icon = item.icon;
-          const badge =
-            item.id === "nodes"
-              ? snapshot.nodes.length
-              : item.id === "rules"
-                ? snapshot.ruleCount
-                : null;
           return (
             <button
               key={item.id}
               type="button"
               className={cx("command-nav-item", page === item.id && "active")}
+              aria-current={page === item.id ? "page" : undefined}
               onClick={() => onNavigate(item.id)}
             >
-              <Icon size={17} strokeWidth={1.8} />
+              <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
               <span>{item.label}</span>
-              {badge != null && badge > 0 && <em>{badge}</em>}
             </button>
           );
         })}
@@ -137,15 +215,27 @@ export default function CommandBar({
       <button
         type="button"
         className="command-route"
-        onClick={() => onNavigate("nodes")}
-        title="切换默认代理地区"
+        ref={triggerRef}
+        onClick={() => {
+          setPanelError(null);
+          if (regionsOpen) close();
+          else onRegionsOpenChange(true);
+        }}
+        onPointerEnter={preloadRegionPanel}
+        onFocus={preloadRegionPanel}
+        aria-expanded={expanded}
+        aria-busy={loadingPanel}
+        aria-controls="global-region-panel"
+        title="展开工具栏，选择代理地区"
       >
         <span className={cx("route-flag", code && "known")}>
           {countryMark(code)}
         </span>
         <span className="route-copy">
           <strong>{routeTitle}</strong>
-          <small>{routeDetail}</small>
+          <small role={panelError ? "alert" : loadingPanel ? "status" : undefined}>
+            {panelError || (loadingPanel ? "正在准备地区选择…" : routeDetail)}
+          </small>
         </span>
         <span
           title={routeState === "固定" ? "固定线路" : undefined}
@@ -158,16 +248,23 @@ export default function CommandBar({
                 : directOnly
                   ? "direct"
                   : globalProxy
-                  ? "fixed"
-                  : region
-                  ? regionPinned
                     ? "fixed"
-                    : "auto"
-                  : "empty",
+                    : region
+                      ? regionPinned
+                        ? "fixed"
+                        : "auto"
+                      : "empty",
           )}
         >
-          {routeState === "固定" ? <Pin size={11} fill="currentColor" /> : routeState}
+          {routeState === "固定" ? (
+            <Pin size={11} fill="currentColor" />
+          ) : (
+            routeState
+          )}
         </span>
+        {loadingPanel
+          ? <LoaderCircle size={15} className="spin" aria-hidden="true" />
+          : <ChevronUp size={15} className="command-region-chevron" aria-hidden="true" />}
       </button>
 
       <button
@@ -178,20 +275,26 @@ export default function CommandBar({
           controlBusy && "starting",
           disconnecting && "disconnecting",
         )}
-        disabled={Boolean(busyAction) || starting || scanning || !snapshot.coreAvailable}
+        disabled={
+          Boolean(busyAction) ||
+          starting ||
+          (!connected && (scanning || !snapshot.coreAvailable))
+        }
         onClick={connected ? onDisconnect : onConnect}
         title={
-          !snapshot.coreAvailable
-            ? "找不到内置 Mihomo 内核"
-            : scanning
-              ? "请等待节点检测完成"
-              : connecting
-                ? `正在启动${modeLabel}`
-                : disconnecting
-                  ? "正在断开并恢复系统设置"
-                  : busyAction
-                    ? "正在处理其它操作"
-                    : `以${modeLabel}方式接管网络`
+          connected
+            ? "断开连接并恢复系统设置"
+            : !snapshot.coreAvailable
+              ? "找不到内置 Mihomo 内核"
+              : scanning
+                ? "请等待节点检测完成"
+                : connecting
+                  ? `正在启动${modeLabel}`
+                  : disconnecting
+                    ? "正在断开并恢复系统设置"
+                    : busyAction
+                      ? "正在处理其它操作"
+                      : `以${modeLabel}方式接管网络`
         }
       >
         <span className="connect-icon">
@@ -203,7 +306,13 @@ export default function CommandBar({
         </span>
         <span>
           <strong>
-            {connecting ? "正在连接" : disconnecting ? "正在断开" : connected ? "断开" : "连接"}
+            {connecting
+              ? "正在连接"
+              : disconnecting
+                ? "正在断开"
+                : connected
+                  ? "断开"
+                  : "连接"}
           </strong>
           <small>
             {connecting
@@ -218,6 +327,7 @@ export default function CommandBar({
           </small>
         </span>
       </button>
+      </div>
     </footer>
   );
 }

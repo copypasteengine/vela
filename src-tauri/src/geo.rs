@@ -90,6 +90,16 @@ fn providers() -> [Provider; 3] {
     ]
 }
 
+pub(crate) fn exit_provider_host(source: &str) -> Option<String> {
+    let provider = providers()
+        .into_iter()
+        .find(|provider| provider.name == source)?;
+    url::Url::parse(provider.url)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
+}
+
 async fn query_provider(client: &reqwest::Client, provider: &Provider) -> Result<GeoInfo> {
     let response = client
         .get(provider.url)
@@ -273,5 +283,5 @@ pub async fn check_direct_exit() -> Result<GeoInfo> {
             Err(error) => errors.push(error.to_string()),
         }
     }
-    bail!("无法检测本机直连出口：{}", errors.join("; "))
+    bail!("无法检测当前系统网络出口：{}", errors.join("; "))
 }

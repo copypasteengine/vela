@@ -1,4 +1,7 @@
+import { api } from "../api";
+import { usePageState, usePageScroll } from "../usePageState";
 import { useEffect, useMemo, useState } from "react";
+import PageHeader from "./PageHeader";
 import {
   ChevronDown,
   CircleSlash2,
@@ -7,19 +10,13 @@ import {
   ShieldCheck,
   Waypoints,
 } from "lucide-react";
-import { api } from "../api";
+import type { KernelLive } from "../useKernelLive";
 import type {
   ConnectionExitKind,
-  ConnectionsSnapshot,
   LiveConnectionView,
   Snapshot,
 } from "../types";
-import {
-  countryMark,
-  countryName,
-  cx,
-  formatRelative,
-} from "../utils";
+import { countryMark, countryName, cx, formatRelative } from "../utils";
 
 type ConnectionFilter = "all" | "proxy" | "direct";
 
@@ -43,46 +40,26 @@ const ruleLabels: Record<string, string> = {
   SrcIPCIDR: "来源 IP 段",
 };
 
-export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
-  const [data, setData] = useState<ConnectionsSnapshot | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ConnectionFilter>("all");
-  const [expanded, setExpanded] = useState<string | null>(null);
+export default function ConnectionsPage({
+  snapshot,
+  live,
+}: {
+  snapshot: Snapshot;
+  live: KernelLive;
+}) {
+  const data = live.connections;
   const connected = snapshot.connection.connected;
-
-  useEffect(() => {
-    if (!connected) {
-      setData(null);
-      setError(null);
-      setExpanded(null);
-      return;
-    }
-    let cancelled = false;
-    let timer = 0;
-    const load = async () => {
-      if (document.visibilityState !== "visible") {
-        timer = window.setTimeout(load, 1500);
-        return;
-      }
-      try {
-        const next = await api.connections();
-        if (!cancelled) {
-          setData(next);
-          setError(null);
-        }
-      } catch (loadError) {
-        if (!cancelled) setError(errorText(loadError));
-      } finally {
-        if (!cancelled) timer = window.setTimeout(load, 1000);
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [connected]);
+  const error =
+    live.error ||
+    (connected && data && !live.connectionsFresh
+      ? "连接推送暂时中断，正在重连"
+      : null);
+  const [query, setQuery] = usePageState("connections.query", "");
+  const [filter, setFilter] = usePageState<ConnectionFilter>("connections.filter", "all");
+  const listScroll = usePageScroll("connections.list", connected);
+  const [closing, setClosing] = useState<string | null>(null);
+  const [closeError, setCloseError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
 
   const connections = useMemo(
     () =>
@@ -93,14 +70,19 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
       }),
     [data?.connections],
   );
-  const proxyCount = connections.filter((item) => item.exitKind === "proxy").length;
-  const directCount = connections.filter((item) => item.exitKind === "direct").length;
+  const proxyCount = connections.filter(
+    (item) => item.exitKind === "proxy",
+  ).length;
+  const directCount = connections.filter(
+    (item) => item.exitKind === "direct",
+  ).length;
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = useMemo(
     () =>
       connections.filter((connection) => {
         if (filter === "proxy" && connection.exitKind !== "proxy") return false;
-        if (filter === "direct" && connection.exitKind !== "direct") return false;
+        if (filter === "direct" && connection.exitKind !== "direct")
+          return false;
         if (!normalizedQuery) return true;
         return connectionSearchText(connection).includes(normalizedQuery);
       }),
@@ -109,23 +91,23 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
   const rendered = filtered.slice(0, MAX_RENDERED);
 
   useEffect(() => {
-    if (expanded && data && !data.connections.some((item) => item.id === expanded)) {
+    if (
+      expanded &&
+      data &&
+      !data.connections.some((item) => item.id === expanded)
+    ) {
       setExpanded(null);
     }
   }, [data, expanded]);
 
   return (
     <div className="page connections-page">
-      <header className="page-heading connections-heading">
-        <div>
-          <span className="tiny-index">03 / 实时</span>
-          <h1>连接</h1>
-        </div>
+      <PageHeader title="连接" description="查看请求命中的规则与实际出口。">
         <div className="connection-live-state">
           <span
             className={cx(
               "connection-live-badge",
-              connected && !error && "active",
+              connected && live.connectionsFresh && !error && "active",
               error && "error",
             )}
           >
@@ -133,14 +115,14 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
             {!connected
               ? "内核未连接"
               : error
-                ? "读取中断"
-                : `${connections.length} 个活动连接`}
+                ? "推送中断"
+                : !data
+                  ? "等待内核推送"
+                  : `${connections.length} 个活动连接`}
           </span>
-          <small>
-            {connected ? "内核连接表 · 每秒读取" : "连接后查看实时出口"}
-          </small>
+          <small>{connected ? "内核实时推送" : "连接后查看实时出口"}</small>
         </div>
-      </header>
+      </PageHeader>
 
       <div className="connection-toolbar">
         <label className="connection-search">
@@ -150,7 +132,6 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索进程、域名、IP、节点或规则"
             aria-label="搜索活动连接"
-            disabled={!connected}
           />
         </label>
 
@@ -159,21 +140,18 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
             active={filter === "all"}
             label="全部"
             count={connections.length}
-            disabled={!connected}
             onClick={() => setFilter("all")}
           />
           <FilterButton
             active={filter === "proxy"}
             label="代理"
             count={proxyCount}
-            disabled={!connected}
             onClick={() => setFilter("proxy")}
           />
           <FilterButton
             active={filter === "direct"}
             label="直连"
             count={directCount}
-            disabled={!connected}
             onClick={() => setFilter("direct")}
           />
         </div>
@@ -189,10 +167,11 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
 
       {error && connected && (
         <div className="connection-warning">
-          内核连接表暂时不可读，当前显示上次成功结果：{error}
+          内核连接推送暂时不可用，当前显示上次收到的结果：{error}
         </div>
       )}
 
+      {closeError && <div className="connection-warning" role="alert">{closeError}</div>}
       {!connected ? (
         <div className="connection-empty">
           <CircleSlash2 size={26} />
@@ -214,7 +193,7 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
             {!data ? (
               <div className="connection-loading">
                 <RadioTower size={22} />
-                <strong>正在读取内核连接表</strong>
+                <strong>正在等待内核连接推送</strong>
                 <span>不会向目标站点发送探测请求</span>
               </div>
             ) : rendered.length === 0 ? (
@@ -230,13 +209,22 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
                 </p>
               </div>
             ) : (
-              <div className="connection-list">
+              <div className="connection-list" {...listScroll}>
                 {rendered.map((connection) => (
                   <ConnectionRow
                     key={connection.id}
                     connection={connection}
                     snapshot={snapshot}
                     expanded={expanded === connection.id}
+                    closing={closing === connection.id}
+                    onClose={async () => {
+                      const session = snapshot.connection.startedAt;
+                      if (!session || closing) return;
+                      setClosing(connection.id); setCloseError(null);
+                      try { await api.closeConnection(connection.id, session); setExpanded(null); }
+                      catch (error) { setCloseError(String(error)); }
+                      finally { setClosing(null); }
+                    }}
                     onToggle={() =>
                       setExpanded((current) =>
                         current === connection.id ? null : connection.id,
@@ -250,7 +238,8 @@ export default function ConnectionsPage({ snapshot }: { snapshot: Snapshot }) {
 
           {filtered.length > MAX_RENDERED && (
             <p className="connection-limit">
-              已显示最近 {MAX_RENDERED} 条，共匹配 {filtered.length} 条。使用搜索进一步缩小范围。
+              已显示最近 {MAX_RENDERED} 条，共匹配 {filtered.length}{" "}
+              条。使用搜索进一步缩小范围。
             </p>
           )}
         </>
@@ -263,20 +252,18 @@ function FilterButton({
   active,
   label,
   count,
-  disabled,
   onClick,
 }: {
   active: boolean;
   label: string;
   count: number;
-  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       type="button"
       className={cx("connection-filter", active && "active")}
-      disabled={disabled}
+      aria-pressed={active}
       onClick={onClick}
     >
       {label}
@@ -290,11 +277,15 @@ function ConnectionRow({
   snapshot,
   expanded,
   onToggle,
+  closing,
+  onClose,
 }: {
   connection: LiveConnectionView;
   snapshot: Snapshot;
   expanded: boolean;
   onToggle: () => void;
+  closing: boolean;
+  onClose: () => void;
 }) {
   const sourceName = connection.process || inboundLabel(connection.inbound);
   const exit = exitDescription(connection, snapshot.directExit);
@@ -311,11 +302,17 @@ function ConnectionRow({
       >
         <span className="connection-process">
           <span className="process-mark">
-            {sourceName === "未知来源" ? "?" : sourceName.slice(0, 1).toUpperCase()}
+            {sourceName === "未知来源"
+              ? "?"
+              : sourceName.slice(0, 1).toUpperCase()}
           </span>
           <span>
-            <strong title={connection.processPath || sourceName}>{sourceName}</strong>
-            <small>{connection.source || connection.network.toUpperCase()}</small>
+            <strong title={connection.processPath || sourceName}>
+              {sourceName}
+            </strong>
+            <small>
+              {connection.source || connection.network.toUpperCase()}
+            </small>
           </span>
         </span>
 
@@ -358,7 +355,11 @@ function ConnectionRow({
         <div className="connection-detail">
           <div className="connection-chain">
             <span>内核代理链</span>
-            <strong>{connection.chains.length ? connection.chains.join(" → ") : "未提供"}</strong>
+            <strong>
+              {connection.chains.length
+                ? connection.chains.join(" → ")
+                : "未提供"}
+            </strong>
           </div>
           <div className="connection-facts">
             <DetailFact label="来源" value={connection.source || "—"} />
@@ -372,7 +373,11 @@ function ConnectionRow({
             />
             <DetailFact
               label="建立时间"
-              value={connection.startedAt ? formatRelative(connection.startedAt) : "—"}
+              value={
+                connection.startedAt
+                  ? formatRelative(connection.startedAt)
+                  : "—"
+              }
             />
             <DetailFact
               label="出口核验"
@@ -386,11 +391,19 @@ function ConnectionRow({
                   : exit.detail
               }
             />
-            <DetailFact label="进程路径" value={connection.processPath || "—"} />
+            <DetailFact
+              label="进程路径"
+              value={connection.processPath || "—"}
+            />
+          </div>
+          <div className="connection-detail-note">
+            <button className="button subtle tiny" type="button" disabled={closing} onClick={onClose}>{closing ? "正在结束…" : "结束此连接"}</button>
+            <span>应用可能自动重连，新请求将按当前路由建立。</span>
           </div>
           <div className="connection-detail-note">
             <ShieldCheck size={14} />
-            代理出口按当前链路节点显示；IP 是该节点最近一次真实核验结果，不会为单条连接重复探测。
+            代理出口按当前链路节点显示；IP
+            是该节点最近一次真实核验结果，不会为单条连接重复探测。
           </div>
         </div>
       )}
@@ -507,8 +520,4 @@ function formatBytes(value: number) {
     return `${(value / (1024 * 1024)).toFixed(1)} MB`;
   }
   return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function errorText(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
 }

@@ -8,13 +8,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 
 const root = resolve(import.meta.dirname, "..");
@@ -60,7 +61,7 @@ if (!existsSync(corePath)) {
   }
   chmodSync(corePath, 0o755);
 }
-copyFileSync(corePath, join(binDir, isWindows ? "mihomo.exe" : "mihomo"));
+copyRuntimeBinary(corePath, join(binDir, isWindows ? "mihomo.exe" : "mihomo"));
 chmodSync(join(binDir, isWindows ? "mihomo.exe" : "mihomo"), 0o755);
 
 if (isWindows) {
@@ -83,7 +84,7 @@ if (isWindows) {
       rmSync(extractDir, { recursive: true, force: true });
     }
   }
-  copyFileSync(wintunPath, join(binDir, "wintun.dll"));
+  copyRuntimeBinary(wintunPath, join(binDir, "wintun.dll"));
 }
 
 const debug = process.env.TAURI_ENV_DEBUG === "true";
@@ -101,7 +102,7 @@ console.log(`Building privileged helper for ${target} (${profile})...`);
 execFileSync("cargo", cargoArgs, { cwd: root, stdio: "inherit", env: cargoEnv });
 const helperName = isWindows ? "pinroute-helper.exe" : "pinroute-helper";
 const helperPath = join(root, "target", target, profile, helperName);
-copyFileSync(helperPath, join(binDir, helperName));
+copyRuntimeBinary(helperPath, join(binDir, helperName));
 chmodSync(join(binDir, helperName), 0o755);
 console.log(`Prepared ${join(binDir, isWindows ? "mihomo.exe" : "mihomo")}`);
 console.log(`Prepared ${join(binDir, helperName)}`);
@@ -109,6 +110,18 @@ console.log(`Prepared ${join(binDir, helperName)}`);
 function hostTriple() {
   const output = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
   return output.match(/^host: (.+)$/m)?.[1] || `${process.platform}-${process.arch}`;
+}
+
+function copyRuntimeBinary(source, destination) {
+  // Replacing the inode avoids stale executable signature caches on macOS.
+  const staging = `${destination}.${randomUUID()}.staging`;
+  try {
+    copyFileSync(source, staging);
+    chmodSync(staging, 0o755);
+    renameSync(staging, destination);
+  } finally {
+    rmSync(staging, { force: true });
+  }
 }
 
 async function download(url, destination) {

@@ -5,7 +5,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 const RELEASE_API: &str = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest";
@@ -112,7 +111,10 @@ pub fn resolve_core(data_dir: &Path, resource_dir: &Path) -> CoreResolution {
 }
 
 pub fn inspect_core(path: &Path) -> Option<String> {
-    let output = Command::new(path).arg("-v").output().ok()?;
+    let output = pinroute_runtime::background_command(path)
+        .arg("-v")
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -122,7 +124,11 @@ pub fn inspect_core(path: &Path) -> Option<String> {
         .lines()
         .chain(stderr.lines())
         .map(str::trim)
-        .find(|line| !line.is_empty())
+        .find(|line| {
+            let name = line.to_ascii_lowercase();
+            (name.contains("mihomo") || name.contains("clash meta"))
+                && version_numbers(line).is_some()
+        })
         .map(|line| line.chars().take(160).collect())
 }
 
@@ -412,22 +418,22 @@ fn set_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn open_path(path: &Path) -> Result<()> {
+pub(crate) fn open_path(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = {
-        let mut command = Command::new("open");
+        let mut command = pinroute_runtime::background_command("open");
         command.arg(path);
         command
     };
     #[cfg(windows)]
     let mut command = {
-        let mut command = Command::new("explorer");
+        let mut command = pinroute_runtime::background_command("explorer");
         command.arg(path);
         command
     };
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     let mut command = {
-        let mut command = Command::new("xdg-open");
+        let mut command = pinroute_runtime::background_command("xdg-open");
         command.arg(path);
         command
     };
@@ -442,19 +448,19 @@ fn open_path(path: &Path) -> Result<()> {
 fn open_url(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = {
-        let mut command = Command::new("open");
+        let mut command = pinroute_runtime::background_command("open");
         command.arg(url);
         command
     };
     #[cfg(windows)]
     let mut command = {
-        let mut command = Command::new("cmd");
+        let mut command = pinroute_runtime::background_command("cmd");
         command.args(["/C", "start", "", url]);
         command
     };
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     let mut command = {
-        let mut command = Command::new("xdg-open");
+        let mut command = pinroute_runtime::background_command("xdg-open");
         command.arg(url);
         command
     };
@@ -505,5 +511,18 @@ mod tests {
             version_numbers("Mihomo Meta v1.19.33").unwrap()[..3],
             [1, 19, 33]
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unrelated_executable_is_not_accepted_as_a_mihomo_core() {
+        use std::os::unix::fs::PermissionsExt;
+        let path =
+            std::env::temp_dir().join(format!("pinroute-invalid-core-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "#!/bin/sh\necho 'unrelated-tool version 7.0'\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let result = super::inspect_core(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(result.is_none());
     }
 }

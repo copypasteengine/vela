@@ -4,12 +4,12 @@ use anyhow::{Context, anyhow, bail};
 #[cfg(target_os = "macos")]
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-#[cfg(target_os = "macos")]
-use std::process::Command;
 
 #[cfg(target_os = "linux")]
+#[path = "system_proxy/linux.rs"]
 mod linux;
 #[cfg(target_os = "windows")]
+#[path = "system_proxy/windows.rs"]
 mod windows;
 
 #[cfg(target_os = "macos")]
@@ -352,7 +352,7 @@ fn verify_no_pinroute_proxy(backup: &ProxyBackup) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn networksetup(args: &[&str]) -> Result<String> {
-    let output = Command::new("/usr/sbin/networksetup")
+    let output = pinroute_runtime::background_command("/usr/sbin/networksetup")
         .args(args)
         .output()
         .context("无法执行 networksetup")?;

@@ -15,12 +15,14 @@ tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
 pinroute-ipc = { path = "../crates/ipc" }
+pinroute-runtime = { path = "../crates/runtime" }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 flate2 = "1"
 futures-util = "0.3"
 ipnet = "2"
+if-addrs = "0.14"
 percent-encoding = "2"
 rand = "0.9"
 regex = "1"
@@ -36,8 +38,25 @@ tokio = { version = "1", features = ["full"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
+
+rfd = "0.15"
+aes-gcm = "0.10"
+argon2 = "0.5"
+zeroize = "1"
+maxminddb = "0.26"
+keyring = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSFileCoordinator", "NSFilePresenter", "NSFileManager", "NSString", "NSURL", "NSError", "block2"] }
+
+block2 = "0.6"

@@ -1,6 +1,7 @@
 use crate::models::{DefaultFallback, ManagedNode, MatchType, StoredState, TargetKind};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_yaml::{Mapping, Value};
+use std::path::Path;
 
 const HEALTH_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
 
@@ -19,6 +20,7 @@ pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
     let mut nodes = state
         .nodes
         .iter()
+        .filter(|node| state.node_available(node))
         .filter(|node| {
             node.geo
                 .as_ref()
@@ -38,17 +40,28 @@ pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
 pub fn pinned_node_for_region(state: &StoredState, code: &str) -> Option<ManagedNode> {
     let code = code.trim().to_ascii_uppercase();
     let node_id = state.region_pins.get(&code)?;
-    state.node(node_id).and_then(|node| {
-        node.geo
-            .as_ref()
-            .is_some_and(|geo| geo.country_code.eq_ignore_ascii_case(&code))
-            .then(|| node.clone())
-    })
+    state
+        .node(node_id)
+        .filter(|node| state.node_available(node))
+        .and_then(|node| {
+            node.geo
+                .as_ref()
+                .is_some_and(|geo| geo.country_code.eq_ignore_ascii_case(&code))
+                .then(|| node.clone())
+        })
 }
 
 pub fn selected_exit(state: &StoredState) -> Result<ExitSelection> {
     if let Some(code) = state.selected_region.as_deref() {
         let code = code.trim().to_ascii_uppercase();
+        if state
+            .region_pins
+            .get(&code)
+            .and_then(|id| state.node(id))
+            .is_some_and(|n| !state.node_available(n) || n.geo.is_none())
+        {
+            bail!("{code} 的固定节点来源已停用，请解除固定或启用来源");
+        }
         let nodes = nodes_for_region(state, &code);
         if nodes.is_empty() {
             bail!("{code} 地区暂无已检测节点，请重新检测或选择其它地区");
@@ -62,8 +75,9 @@ pub fn build_runtime_config(
     state: &StoredState,
     proxy_port: u16,
     enable_tun: bool,
+    file_base: &Path,
 ) -> Result<RuntimeConfig> {
-    build_runtime_config_inner(state, proxy_port, enable_tun, None)
+    build_runtime_config_inner(state, proxy_port, enable_tun, None, file_base)
 }
 
 pub fn build_runtime_config_with_controller(
@@ -72,12 +86,14 @@ pub fn build_runtime_config_with_controller(
     enable_tun: bool,
     controller_port: u16,
     controller_secret: &str,
+    file_base: &Path,
 ) -> Result<RuntimeConfig> {
     build_runtime_config_inner(
         state,
         proxy_port,
         enable_tun,
         Some((controller_port, controller_secret)),
+        file_base,
     )
 }
 
@@ -86,14 +102,13 @@ fn build_runtime_config_inner(
     proxy_port: u16,
     enable_tun: bool,
     controller: Option<(u16, &str)>,
+    file_base: &Path,
 ) -> Result<RuntimeConfig> {
-    if state.nodes.is_empty() {
-        bail!("没有可用节点，请先导入订阅或手动添加节点");
-    }
-    let selection = selected_exit(state)?;
-    let expected_country = selection.code.clone();
-    if expected_country.is_empty() {
-        bail!("当前固定节点还没有检测真实归属地，请先检测节点");
+    validate_for_connect(state)?;
+    if !state.direct_only {
+        crate::nodes::validate_dependencies(
+            state.nodes.iter().filter(|node| state.node_available(node)),
+        )?;
     }
 
     let mut root = root_base(
@@ -118,16 +133,20 @@ fn build_runtime_config_inner(
     insert_str(&mut root, "secret", &controller_secret);
     let mut groups = Vec::new();
 
-    groups.push(match pinned_node_for_region(state, &selection.code) {
-        Some(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
-        None => url_test_group("PIN-CURRENT", &node_names(&selection.nodes)),
-    });
+    if !state.direct_only {
+        let selection = selected_exit(state)?;
+        groups.push(match pinned_node_for_region(state, &selection.code) {
+            Some(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
+            None => url_test_group("PIN-CURRENT", &node_names(&selection.nodes)),
+        });
+    }
 
     let mut rules = Vec::new();
     if !state.direct_only && !state.global_proxy {
+        let paused = state.rule_pause_reasons();
         for rule in rules_local_first(state)
             .into_iter()
-            .filter(|rule| rule.enabled)
+            .filter(|rule| !paused.contains_key(&rule.id))
         {
             rule.validate().map_err(|error| anyhow!(error))?;
             let target = match rule.target.kind {
@@ -199,20 +218,25 @@ fn build_runtime_config_inner(
             rules.push(Value::String(line));
         }
     }
-    rules.push(Value::String(
-        if state.direct_only || state.fallback == DefaultFallback::Direct {
-            "MATCH,DIRECT"
-        } else {
-            "MATCH,PIN-CURRENT"
-        }
-        .into(),
-    ));
+    rules.push(
+        Value::String(
+            if state.direct_only
+                || (!state.global_proxy && state.fallback == DefaultFallback::Direct)
+            {
+                "MATCH,DIRECT"
+            } else {
+                "MATCH,PIN-CURRENT"
+            }
+            .into(),
+        ),
+    );
 
     let proxies = state
         .nodes
         .iter()
-        .map(|node| node.proxy.clone())
-        .collect::<Vec<_>>();
+        .filter(|node| !state.direct_only && state.node_available(node))
+        .map(|node| runtime_proxy(node, enable_tun, file_base))
+        .collect::<Result<Vec<_>>>()?;
     root.insert(Value::String("proxies".into()), Value::Sequence(proxies));
     root.insert(
         Value::String("proxy-groups".into()),
@@ -229,11 +253,40 @@ fn build_runtime_config_inner(
     })
 }
 
+fn runtime_proxy(node: &ManagedNode, enable_tun: bool, file_base: &Path) -> Result<Value> {
+    let mut proxy = node.proxy.clone();
+    crate::node_files::inline(&mut proxy, file_base)
+        .with_context(|| format!("节点 {} 的证书或密钥不可用", node.name))?;
+    let server = node.server.trim_start_matches('[').trim_end_matches(']');
+    let loopback = server.eq_ignore_ascii_case("localhost")
+        || server
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if enable_tun && loopback && cfg!(any(target_os = "macos", target_os = "linux")) {
+        if let Some(mapping) = proxy.as_mapping_mut() {
+            let key = Value::String("interface-name".into());
+            if !mapping.contains_key(&key) {
+                insert_str(
+                    mapping,
+                    "interface-name",
+                    if cfg!(target_os = "macos") {
+                        "lo0"
+                    } else {
+                        "lo"
+                    },
+                );
+            }
+        }
+    }
+    Ok(proxy)
+}
+
 pub fn build_probe_config(
     state: &StoredState,
     proxy_port: u16,
     controller_port: u16,
     secret: &str,
+    file_base: &Path,
 ) -> Result<String> {
     if state.nodes.is_empty() {
         bail!("没有节点可检测");
@@ -262,13 +315,16 @@ pub fn build_probe_config(
     let proxies = state
         .nodes
         .iter()
-        .map(|node| node.proxy.clone())
-        .collect::<Vec<_>>();
+        .map(|node| runtime_proxy(node, false, file_base))
+        .collect::<Result<Vec<_>>>()?;
     root.insert(Value::String("proxies".into()), Value::Sequence(proxies));
     Ok(serde_yaml::to_string(&Value::Mapping(root))?)
 }
 
 pub fn validate_for_connect(state: &StoredState) -> Result<()> {
+    if state.direct_only {
+        return Ok(());
+    }
     if state.nodes.is_empty() {
         bail!("没有可用节点，请先导入订阅或手动添加节点");
     }
@@ -282,9 +338,10 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
         }
     }
     if !state.direct_only && !state.global_proxy {
+        let paused = state.rule_pause_reasons();
         for rule in rules_local_first(state)
             .into_iter()
-            .filter(|rule| rule.enabled)
+            .filter(|rule| !paused.contains_key(&rule.id))
         {
             rule.validate().map_err(|error| anyhow!(error))?;
             match rule.target.kind {
@@ -295,6 +352,14 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
                         .as_deref()
                         .unwrap_or_default()
                         .to_ascii_uppercase();
+                    if state
+                        .region_pins
+                        .get(&code)
+                        .and_then(|id| state.node(id))
+                        .is_some_and(|n| !state.node_available(n) || n.geo.is_none())
+                    {
+                        bail!("{code} 的固定线路暂不可用，请核验或更换线路");
+                    }
                     if nodes_for_region(state, &code).is_empty() {
                         bail!("规则 {} 指向的 {} 地区暂无已检测节点", rule.value, code);
                     }
@@ -315,18 +380,7 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
 }
 
 fn rules_local_first(state: &StoredState) -> Vec<&crate::models::RouteRule> {
-    let mut rules = state
-        .rules
-        .iter()
-        .filter(|rule| rule.subscription_id.is_none())
-        .collect::<Vec<_>>();
-    rules.extend(
-        state
-            .rules
-            .iter()
-            .filter(|rule| rule.subscription_id.is_some()),
-    );
-    rules
+    state.ordered_rules()
 }
 
 fn root_base(
@@ -554,7 +608,7 @@ mod tests {
     #[test]
     fn selected_region_uses_url_test_with_matching_nodes_only() {
         let state = state_with_nodes();
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(group_type(&document, "PIN-CURRENT"), "url-test");
         assert_eq!(
@@ -574,7 +628,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(group_type(&document, "REGION-DE"), "url-test");
         assert_eq!(group_proxies(&document, "REGION-DE"), vec!["Frankfurt"]);
@@ -597,7 +651,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(group_type(&document, "PIN-CURRENT"), "select");
         assert_eq!(group_proxies(&document, "PIN-CURRENT"), vec!["Los Angeles"]);
@@ -625,7 +679,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         let rules = document["rules"].as_sequence().unwrap();
         assert_eq!(rules.last().and_then(Value::as_str), Some("MATCH,DIRECT"));
@@ -647,7 +701,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         let rules = document["rules"]
             .as_sequence()
@@ -656,6 +710,45 @@ mod tests {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>();
         assert_eq!(rules, vec!["MATCH,PIN-CURRENT"]);
+    }
+
+    #[test]
+    fn global_proxy_overrides_direct_fallback() {
+        let mut state = state_with_nodes();
+        state.fallback = DefaultFallback::Direct;
+        state.global_proxy = true;
+        let config = build_runtime_config(&state, 17890, false, Path::new(".")).unwrap();
+        let document = parsed(&config);
+        assert_eq!(
+            document["rules"].as_sequence().unwrap(),
+            &vec![Value::String("MATCH,PIN-CURRENT".into())]
+        );
+        state.global_proxy = false;
+        let split = build_runtime_config(&state, 17890, false, Path::new(".")).unwrap();
+        assert_eq!(
+            parsed(&split)["rules"].as_sequence().unwrap(),
+            &vec![Value::String("MATCH,DIRECT".into())]
+        );
+    }
+
+    #[test]
+    fn direct_only_connects_without_nodes_or_a_default_region() {
+        let state = StoredState {
+            direct_only: true,
+            ..StoredState::default()
+        };
+        validate_for_connect(&state).unwrap();
+        for enable_tun in [false, true] {
+            let config = build_runtime_config(&state, 17890, enable_tun, Path::new(".")).unwrap();
+            let document = parsed(&config);
+            assert_eq!(
+                document["rules"].as_sequence().unwrap(),
+                &vec![Value::String("MATCH,DIRECT".into())]
+            );
+            assert!(document["proxies"].as_sequence().unwrap().is_empty());
+            assert!(document["proxy-groups"].as_sequence().unwrap().is_empty());
+            assert_eq!(document["tun"]["enable"].as_bool(), Some(enable_tun));
+        }
     }
 
     #[test]
@@ -670,7 +763,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         let rules = document["rules"]
             .as_sequence()
@@ -679,6 +772,8 @@ mod tests {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>();
         assert_eq!(rules, vec!["MATCH,DIRECT"]);
+        assert!(document["proxies"].as_sequence().unwrap().is_empty());
+        assert!(document["proxy-groups"].as_sequence().unwrap().is_empty());
     }
 
     #[test]
@@ -696,7 +791,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         let rules = document["rules"].as_sequence().unwrap();
         assert!(rules.iter().any(|rule| {
@@ -708,6 +803,13 @@ mod tests {
     #[test]
     fn local_rules_precede_subscription_rules() {
         let mut state = state_with_nodes();
+        state.subscriptions.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"sub-1", "name":"Source", "url":null, "createdAt":chrono::Utc::now(),
+                "updatedAt":null, "nodeCount":0, "lastError":null
+            }))
+            .unwrap(),
+        );
         state.fallback = DefaultFallback::Direct;
         state.rules.push(crate::models::RouteRule {
             id: "subscription-rule".into(),
@@ -731,7 +833,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         let rules = document["rules"]
             .as_sequence()
@@ -787,7 +889,7 @@ mod tests {
             enabled: true,
             subscription_id: None,
         });
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(group_type(&document, "NODE-rule-node-fixture"), "select");
         assert_eq!(
@@ -799,16 +901,43 @@ mod tests {
     #[test]
     fn system_proxy_mode_disables_tun() {
         let state = state_with_nodes();
-        let config = build_runtime_config(&state, 17890, false).unwrap();
+        let config = build_runtime_config(&state, 17890, false, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(document["tun"]["enable"].as_bool(), Some(false));
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn tun_loopback_nodes_use_the_local_interface_without_overriding_explicit_settings() {
+        let mut state = state_with_nodes();
+        state.nodes[0].server = "127.0.0.1".into();
+        state.nodes[0].proxy["server"] = Value::String("127.0.0.1".into());
+        let document = parsed(&build_runtime_config(&state, 17890, true, Path::new(".")).unwrap());
+        let proxies = document["proxies"].as_sequence().unwrap();
+        assert_eq!(
+            proxies[0]["interface-name"].as_str(),
+            Some(if cfg!(target_os = "macos") {
+                "lo0"
+            } else {
+                "lo"
+            })
+        );
+        assert!(proxies[1].get("interface-name").is_none());
+        let document = parsed(&build_runtime_config(&state, 17890, false, Path::new(".")).unwrap());
+        assert!(document["proxies"][0].get("interface-name").is_none());
+        state.nodes[0].proxy["interface-name"] = Value::String("explicit-interface".into());
+        let document = parsed(&build_runtime_config(&state, 17890, true, Path::new(".")).unwrap());
+        assert_eq!(
+            document["proxies"][0]["interface-name"].as_str(),
+            Some("explicit-interface")
+        );
     }
 
     #[test]
     fn lan_sharing_binds_all_interfaces() {
         let mut state = state_with_nodes();
         state.allow_lan = true;
-        let config = build_runtime_config(&state, 17890, false).unwrap();
+        let config = build_runtime_config(&state, 17890, false, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(document["allow-lan"].as_bool(), Some(true));
         assert_eq!(document["bind-address"].as_str(), Some("0.0.0.0"));
@@ -819,7 +948,7 @@ mod tests {
         let mut state = state_with_nodes();
         state.dns_enhanced = true;
         state.ipv6_enabled = true;
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(document["ipv6"].as_bool(), Some(true));
         assert_eq!(document["dns"]["enable"].as_bool(), Some(true));
@@ -828,7 +957,7 @@ mod tests {
 
         state.dns_enhanced = false;
         state.ipv6_enabled = false;
-        let config = build_runtime_config(&state, 17890, true).unwrap();
+        let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(document["ipv6"].as_bool(), Some(false));
         assert_eq!(document["dns"]["enable"].as_bool(), Some(false));
@@ -838,9 +967,15 @@ mod tests {
     #[test]
     fn hot_reload_reuses_existing_controller_credentials() {
         let state = state_with_nodes();
-        let config =
-            build_runtime_config_with_controller(&state, 17890, false, 45678, "reload-secret")
-                .unwrap();
+        let config = build_runtime_config_with_controller(
+            &state,
+            17890,
+            false,
+            45678,
+            "reload-secret",
+            Path::new("."),
+        )
+        .unwrap();
         let document = parsed(&config);
         assert_eq!(
             document["external-controller"].as_str(),
@@ -848,5 +983,167 @@ mod tests {
         );
         assert_eq!(document["secret"].as_str(), Some("reload-secret"));
         assert_eq!(document["mixed-port"].as_u64(), Some(17890));
+    }
+
+    #[test]
+    fn runtime_and_probe_inline_the_same_external_certificate_files() {
+        let dir = crate::test_support::TestDir::new();
+        let cert = "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n";
+        std::fs::write(dir.path().join("client.pem"), cert).unwrap();
+        let mut state = state_with_nodes();
+        state.nodes[0].proxy["certificate"] = Value::String("./client.pem".into());
+        let runtime = build_runtime_config(&state, 17890, false, dir.path()).unwrap();
+        let probe: Value = serde_yaml::from_str(
+            &build_probe_config(&state, 17891, 17892, "fixture", dir.path()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed(&runtime)["proxies"][0]["certificate"].as_str(),
+            Some(cert)
+        );
+        assert_eq!(probe["proxies"][0]["certificate"].as_str(), Some(cert));
+        assert_eq!(
+            state.nodes[0].proxy["certificate"].as_str(),
+            Some("./client.pem")
+        );
+        std::fs::remove_file(dir.path().join("client.pem")).unwrap();
+        let error = format!(
+            "{:#}",
+            build_probe_config(&state, 17891, 17892, "fixture", dir.path()).unwrap_err()
+        );
+        assert!(
+            error.contains("证书或密钥不可用") && error.contains("无法读取引用文件"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a prepared Mihomo binary; run npm run prepare:sidecars first"]
+    fn runtime_configs_are_accepted_by_mihomo() {
+        let core = std::env::var_os("PINROUTE_TEST_CORE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/bin")
+                    .join(crate::core_manager::binary_name())
+            });
+        assert!(
+            core.is_file(),
+            "Mihomo binary not found: {}",
+            core.display()
+        );
+        let directory =
+            std::env::temp_dir().join(format!("pinroute-config-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let result = (|| -> anyhow::Result<()> {
+            for policy in ["direct", "split", "global"] {
+                for enable_tun in [false, true] {
+                    let mut state = state_with_nodes();
+                    state.fallback = DefaultFallback::Direct;
+                    state.direct_only = policy == "direct";
+                    state.global_proxy = policy == "global";
+                    if state.direct_only {
+                        state.nodes.clear();
+                        state.selected_region = None;
+                    }
+                    let config = build_runtime_config_with_controller(
+                        &state,
+                        17890,
+                        enable_tun,
+                        17891,
+                        "test-secret",
+                        Path::new("."),
+                    )?;
+                    let file = directory.join(format!("{policy}-{enable_tun}.yaml"));
+                    std::fs::write(&file, config.yaml)?;
+                    let output = std::process::Command::new(&core)
+                        .arg("-t")
+                        .arg("-d")
+                        .arg(&directory)
+                        .arg("-f")
+                        .arg(&file)
+                        .output()?;
+                    if !output.status.success() {
+                        anyhow::bail!(
+                            "{policy} (tun={enable_tun}) rejected: {}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&directory).unwrap();
+        result.unwrap();
+    }
+    #[test]
+    fn disabled_sources_leave_candidate_pools_and_pause_their_rules_without_losing_intent() {
+        let mut state = state_with_nodes();
+        state.subscriptions.push(serde_json::from_value(serde_json::json!({"id":"source", "name":"Source", "enabled":false, "url":null, "createdAt":Utc::now(), "updatedAt":null,"nodeCount":1,"lastError":null})).unwrap());
+        state.nodes[1].subscription_id = Some("source".into());
+        state.nodes[1].manual = false;
+        state.region_pins.insert("US".into(), "us1".into());
+        let rule = crate::models::RouteRule {
+            id: "source-rule".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "source.example".into(),
+            target: RuleTarget {
+                kind: TargetKind::Direct,
+                value: None,
+            },
+            enabled: true,
+            subscription_id: Some("source".into()),
+        };
+        state.rules.push(rule);
+        state.normalize();
+        assert_eq!(state.region_pins.get("US").map(String::as_str), Some("us1"));
+        assert!(validate_for_connect(&state).is_err());
+        state.region_pins.clear();
+        let yaml = build_runtime_config(&state, 17890, false, Path::new("."))
+            .unwrap()
+            .yaml;
+        assert!(!yaml.contains("Seattle") && !yaml.contains("source.example"));
+        assert!(state.rules[0].enabled && !state.rule_effective(&state.rules[0]));
+        state.subscriptions[0].enabled = true;
+        let yaml = build_runtime_config(&state, 17890, false, Path::new("."))
+            .unwrap()
+            .yaml;
+        assert!(yaml.contains("Seattle") && yaml.contains("source.example"));
+    }
+
+    #[test]
+    fn geoip_off_preserves_enabled_rules_but_omits_them_from_the_kernel() {
+        let mut state = state_with_nodes();
+        state.geoip.enabled = false;
+        state.rules.push(crate::models::RouteRule {
+            id: "geo".into(),
+            match_type: MatchType::GeoIp,
+            value: "CN".into(),
+            target: RuleTarget {
+                kind: TargetKind::Direct,
+                value: None,
+            },
+            enabled: true,
+            subscription_id: None,
+        });
+        assert!(state.rules[0].enabled);
+        assert_eq!(
+            state.rule_pause_reason(&state.rules[0]).as_deref(),
+            Some("GeoIP 已关闭")
+        );
+        assert!(
+            !build_runtime_config(&state, 17890, false, Path::new("."))
+                .unwrap()
+                .yaml
+                .contains("GEOIP,CN")
+        );
+        state.geoip.enabled = true;
+        assert!(
+            build_runtime_config(&state, 17890, false, Path::new("."))
+                .unwrap()
+                .yaml
+                .contains("GEOIP,CN")
+        );
     }
 }

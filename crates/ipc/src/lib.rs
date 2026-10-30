@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const HELPER_LABEL: &str = "app.pinroute.helper";
 pub const HELPER_ADDRESS: &str = "127.0.0.1:47831";
-pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const HELPER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-ipc3");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelperRequest {
@@ -15,11 +15,21 @@ pub struct HelperRequest {
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum HelperCommand {
     Ping,
-    Start { config: String },
+    Start {
+        config: String,
+    },
     Stop,
     Status,
     Heartbeat,
-    Logs { tail: Option<usize> },
+    GeoIpChunk {
+        data: String,
+        offset: u64,
+        final_chunk: bool,
+        sha256: String,
+    },
+    Logs {
+        tail: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

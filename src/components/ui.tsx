@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -102,7 +103,11 @@ export function Select<T extends string>({
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      if (
+        triggerRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
+      )
+        return;
       close();
     };
     const onScroll = (event: Event) => {
@@ -110,24 +115,47 @@ export function Select<T extends string>({
       close();
     };
     const onResize = () => close();
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node;
+      if (
+        triggerRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
+      )
+        return;
+      close();
+    };
     document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("focusin", onFocusIn);
     window.addEventListener("resize", onResize);
+    window.addEventListener("blur", close);
     window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("blur", close);
       window.removeEventListener("scroll", onScroll, true);
     };
   }, [open]);
 
   useEffect(() => {
     if (!open || !menuRef.current) return;
-    const active = menuRef.current.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
+    const active = menuRef.current.querySelector<HTMLElement>(
+      `[data-index="${activeIndex}"]`,
+    );
     active?.scrollIntoView({ block: "nearest" });
   }, [activeIndex, open]);
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (event.key === "Escape") {
+      if (open) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      close();
+      return;
+    }
+    if (event.key === "Tab") {
       close();
       return;
     }
@@ -155,7 +183,13 @@ export function Select<T extends string>({
     }
   };
 
-  const placeAbove = rect ? rect.bottom + 280 > window.innerHeight && rect.top > 300 : false;
+  const placeAbove = rect
+    ? rect.bottom + 280 > window.innerHeight && rect.top > 300
+    : false;
+  const menuWidth = Math.min(
+    Math.max(rect?.width ?? 0, 180),
+    window.innerWidth - 32,
+  );
 
   return (
     <div className="ui-select">
@@ -167,12 +201,15 @@ export function Select<T extends string>({
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
+        aria-activedescendant={open ? `${listId}-${activeIndex}` : undefined}
         aria-haspopup="listbox"
         disabled={disabled}
         onClick={() => (open ? close() : show())}
         onKeyDown={handleKeyDown}
       >
-        <span className={cx(!selected && "placeholder")}>{selected?.label || placeholder}</span>
+        <span className={cx(!selected && "placeholder")}>
+          {selected?.label || placeholder}
+        </span>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
       {open &&
@@ -185,26 +222,39 @@ export function Select<T extends string>({
             role="listbox"
             aria-label={ariaLabel}
             style={{
-              left: rect.left,
-              width: rect.width,
+              left: Math.max(
+                16,
+                Math.min(rect.left, window.innerWidth - menuWidth - 16),
+              ),
+              width: menuWidth,
               top: placeAbove ? undefined : rect.bottom + 6,
-              bottom: placeAbove ? window.innerHeight - rect.top + 6 : undefined,
+              bottom: placeAbove
+                ? window.innerHeight - rect.top + 6
+                : undefined,
             }}
           >
             {options.map((option, index) => (
               <button
                 key={option.value}
+                id={`${listId}-${index}`}
                 type="button"
                 role="option"
                 data-index={index}
-                className={cx("ui-select-option", index === activeIndex && "active", option.value === value && "selected")}
+                className={cx(
+                  "ui-select-option",
+                  index === activeIndex && "active",
+                  option.value === value && "selected",
+                )}
                 aria-selected={option.value === value}
+                title={option.label}
                 disabled={option.disabled}
                 onPointerEnter={() => setActiveIndex(index)}
                 onClick={() => choose(index)}
               >
                 <span>{option.label}</span>
-                {option.value === value && <Check size={15} aria-hidden="true" />}
+                {option.value === value && (
+                  <Check size={15} aria-hidden="true" />
+                )}
               </button>
             ))}
           </div>,
@@ -222,6 +272,8 @@ export function Modal({
   footer,
   onClose,
   wide = false,
+  className,
+  style,
 }: {
   title: string;
   eyebrow?: string;
@@ -230,10 +282,63 @@ export function Modal({
   footer?: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  className?: string;
+  style?: CSSProperties;
 }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  // Capture before children auto-focus during the commit phase.
+  const [previousFocus] = useState(() =>
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  closeRef.current = onClose;
   useEffect(() => {
+    const focusable = () =>
+      [
+        ...(dialogRef.current?.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
+        ) ?? []),
+      ].filter(
+        (element) =>
+          element.tabIndex >= 0 && element.getClientRects().length > 0,
+      );
+    const field = dialogRef.current?.querySelector<HTMLElement>(
+      "input:not(:disabled), textarea:not(:disabled)",
+    );
+    if (!dialogRef.current?.contains(document.activeElement)) {
+      (field ?? focusable()[0] ?? dialogRef.current)?.focus();
+    }
     const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeRef.current();
+      }
+      if (event.key !== "Tab") return;
+      const items = focusable();
+      const first = items[0],
+        last = items[items.length - 1];
+      if (!first) {
+        event.preventDefault();
+        dialogRef.current?.focus();
+        return;
+      }
+      if (
+        event.shiftKey &&
+        (document.activeElement === first ||
+          !dialogRef.current?.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        last.focus();
+      } else if (
+        !event.shiftKey &&
+        (document.activeElement === last ||
+          !dialogRef.current?.contains(document.activeElement))
+      ) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", handler);
     const previous = document.body.style.overflow;
@@ -241,13 +346,17 @@ export function Modal({
     return () => {
       window.removeEventListener("keydown", handler);
       document.body.style.overflow = previous;
+      if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return createPortal(
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
       <div
-        className={cx("modal", wide && "modal-wide")}
+        ref={dialogRef}
+        tabIndex={-1}
+        className={cx("modal", wide && "modal-wide", className)}
+        style={style}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -259,7 +368,12 @@ export function Modal({
             <h2>{title}</h2>
             {description && <p>{description}</p>}
           </div>
-          <button className="icon-button" type="button" onClick={onClose} aria-label="关闭">
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+          >
             <X size={18} />
           </button>
         </header>
@@ -277,6 +391,7 @@ export function ConfirmDialog({
   confirmLabel = "确认",
   danger = false,
   busy = false,
+  error,
   onConfirm,
   onClose,
 }: {
@@ -285,6 +400,7 @@ export function ConfirmDialog({
   confirmLabel?: string;
   danger?: boolean;
   busy?: boolean;
+  error?: string | null;
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -304,13 +420,19 @@ export function ConfirmDialog({
             disabled={busy}
             onClick={onConfirm}
           >
-            {busy ? <Spinner /> : danger ? <AlertCircle size={16} /> : <Check size={16} />}
+            {busy ? (
+              <Spinner />
+            ) : danger ? (
+              <AlertCircle size={16} />
+            ) : (
+              <Check size={16} />
+            )}
             {confirmLabel}
           </button>
         </>
       }
     >
-      <div className="confirm-spacer" />
+      {error ? <div className="form-error" role="alert">{error}</div> : <div className="confirm-spacer" />}
     </Modal>
   );
 }
@@ -328,7 +450,10 @@ export function Toast({
   closeRef.current = onClose;
 
   useEffect(() => {
-    const timer = window.setTimeout(() => closeRef.current(), tone === "error" ? 6500 : 3800);
+    const timer = window.setTimeout(
+      () => closeRef.current(),
+      tone === "error" ? 6500 : 3800,
+    );
     return () => window.clearTimeout(timer);
   }, [message, tone]);
   return createPortal(
@@ -337,7 +462,12 @@ export function Toast({
         {tone === "error" ? <AlertCircle size={17} /> : <Check size={17} />}
       </span>
       <span>{message}</span>
-      <button type="button" className="toast-close" onClick={onClose} aria-label="关闭提示">
+      <button
+        type="button"
+        className="toast-close"
+        onClick={onClose}
+        aria-label="关闭提示"
+      >
         <X size={14} />
       </button>
     </div>,

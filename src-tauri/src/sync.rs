@@ -1,0 +1,1374 @@
+use crate::{
+    backup::{self, Archive, RestorePreview},
+    state::AppInner,
+    storage,
+};
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tauri::Emitter;
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Webdav,
+    Icloud,
+}
+
+fn ensure_provider_supported(provider: Provider) -> Result<()> {
+    ensure!(
+        provider != Provider::Icloud || cfg!(any(target_os = "macos", target_os = "windows")),
+        "此平台没有 iCloud Drive 客户端，请使用 WebDAV 同步"
+    );
+    Ok(())
+}
+#[derive(Debug, Clone)]
+pub struct CloudRestore {
+    pub provider: Provider,
+    pub revision: String,
+    // Resolve only branches the user actually reviewed; a later remote edit stays a conflict.
+    pub parents: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Preferences {
+    pub active: Option<Provider>,
+    pub auto_sync: bool,
+    pub webdav_url: String,
+    pub webdav_username: String,
+    pub icloud_dir: Option<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SyncSettings {
+    pub preferences: Preferences,
+    pub bases: BTreeMap<Provider, Base>,
+    pub last_success: Option<DateTime<Utc>>,
+}
+pub(crate) async fn pause_after_recovery(
+    data_dir: &Path,
+    settings: &mut SyncSettings,
+) -> Result<()> {
+    settings.preferences.auto_sync = false;
+    storage::atomic_write(
+        &data_dir.join("sync-settings.json"),
+        &serde_json::to_vec_pretty(settings)?,
+    )
+    .await?;
+    // Keep the notice on failure so a restart cannot silently re-enable uploads
+    // of the empty/recovered configuration.
+    let _ = tokio::fs::remove_file(data_dir.join("recovery-notice.txt")).await;
+    Ok(())
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Base {
+    pub revision: String,
+    pub local_hash: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudVersion {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub created_at: DateTime<Utc>,
+    pub hash: String,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Index {
+    versions: Vec<CloudVersion>,
+}
+impl Index {
+    fn validate(&self) -> Result<()> {
+        ensure!(self.versions.len() <= 2000, "云端版本过多，请归档旧配置库");
+        let mut ids = HashSet::new();
+        for v in &self.versions {
+            ensure!(
+                uuid::Uuid::parse_str(&v.id).is_ok() && ids.insert(&v.id),
+                "云端版本索引损坏"
+            );
+            ensure!(
+                v.parents.len() <= 2000
+                    && v.parents
+                        .iter()
+                        .all(|p| uuid::Uuid::parse_str(p).is_ok() && p != &v.id),
+                "云端父版本无效"
+            );
+        }
+        let mut remaining = self
+            .versions
+            .iter()
+            .map(|v| {
+                (
+                    v.id.as_str(),
+                    v.parents.iter().map(String::as_str).collect::<HashSet<_>>(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        ensure!(
+            self.versions
+                .iter()
+                .all(|v| v.parents.iter().all(|p| ids.contains(p))),
+            "云端父版本尚未就绪，请等待同步完成；不会创建覆盖版本"
+        );
+        while !remaining.is_empty() {
+            let roots = remaining
+                .iter()
+                .filter(|(_, parents)| parents.is_empty())
+                .map(|(id, _)| *id)
+                .collect::<HashSet<_>>();
+            ensure!(!roots.is_empty(), "云端版本关系包含循环，已停止同步");
+            remaining.retain(|id, _| !roots.contains(id));
+            for parents in remaining.values_mut() {
+                parents.retain(|id| !roots.contains(id));
+            }
+        }
+        Ok(())
+    }
+    fn heads(&self) -> Vec<CloudVersion> {
+        let ancestors = self
+            .versions
+            .iter()
+            .flat_map(|v| v.parents.iter())
+            .collect::<HashSet<_>>();
+        let mut heads = self
+            .versions
+            .iter()
+            .filter(|v| !ancestors.contains(&v.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        heads.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        heads
+    }
+}
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub preferences: Preferences,
+    pub busy: bool,
+    pub state: String,
+    pub message: Option<String>,
+    pub error: Option<String>,
+    pub last_success: Option<DateTime<Utc>>,
+    pub provider: Option<Provider>,
+    pub heads: Vec<CloudVersion>,
+    pub pending_preview: Option<RestorePreview>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncInput {
+    pub preferences: Preferences,
+    pub webdav_password: Option<String>,
+    pub encryption_password: Option<String>,
+}
+
+fn credential(key: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new("app.pinroute.client.sync", key).context("系统凭据库不可用")
+}
+fn secret(key: &str) -> Result<Zeroizing<String>> {
+    Ok(Zeroizing::new(
+        credential(key)?
+            .get_password()
+            .context("系统凭据库中没有所需密码，请重新保存同步设置")?,
+    ))
+}
+type SecretRollback = Vec<(&'static str, Option<Zeroizing<String>>)>;
+
+fn restore_secrets(previous: &SecretRollback) -> Result<()> {
+    let mut failed = false;
+    for (key, value) in previous.iter().rev() {
+        let result = credential(key).and_then(|entry| match value {
+            Some(value) => entry.set_password(value).map_err(Into::into),
+            None => match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(error) => Err(error.into()),
+            },
+        });
+        failed |= result.is_err();
+    }
+    ensure!(!failed, "部分原密码未能恢复，请重新保存同步凭据");
+    Ok(())
+}
+
+fn replace_secrets(updates: Vec<(&'static str, Zeroizing<String>)>) -> Result<SecretRollback> {
+    let mut previous = Vec::new();
+    for (key, _) in &updates {
+        let value = match credential(key)?.get_password() {
+            Ok(value) => Some(Zeroizing::new(value)),
+            Err(keyring::Error::NoEntry) => None,
+            Err(error) => return Err(error).context("无法读取原同步凭据，设置未修改"),
+        };
+        previous.push((*key, value));
+    }
+    for (key, password) in updates {
+        let result = credential(key)
+            .and_then(|entry| entry.set_password(&password).context("保存系统凭据失败"));
+        if let Err(error) = result {
+            return match restore_secrets(&previous) {
+                Ok(()) => Err(error).context("保存系统凭据失败，原密码已恢复"),
+                Err(rollback) => Err(error).context(rollback.to_string()),
+            };
+        }
+    }
+    Ok(previous)
+}
+
+#[cfg(target_os = "macos")]
+fn coordinated<T>(
+    path: &Path,
+    write: bool,
+    operation: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    use objc2::AnyThread;
+    use objc2_foundation::{
+        NSFileCoordinator, NSFileCoordinatorReadingOptions, NSFileCoordinatorWritingOptions,
+        NSString, NSURL,
+    };
+    use std::{cell::RefCell, ptr::NonNull};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let coordinator = NSFileCoordinator::initWithFilePresenter(NSFileCoordinator::alloc(), None);
+    let operation = RefCell::new(Some(operation));
+    let result = RefCell::new(None);
+    let mut error = None;
+    let accessor = block2::StackBlock::new(|url: NonNull<NSURL>| {
+        // The URL is provided for the synchronous coordinated accessor's lifetime.
+        let url = unsafe { url.as_ref() };
+        let value = url.path().context("iCloud 文件路径不可用").and_then(|p| {
+            operation
+                .borrow_mut()
+                .take()
+                .context("文件协调器重复调用")?(&PathBuf::from(p.to_string()))
+        });
+        *result.borrow_mut() = Some(value);
+    });
+    if write {
+        coordinator.coordinateWritingItemAtURL_options_error_byAccessor(
+            &url,
+            NSFileCoordinatorWritingOptions::ForMerging,
+            Some(&mut error),
+            &accessor,
+        );
+    } else {
+        coordinator.coordinateReadingItemAtURL_options_error_byAccessor(
+            &url,
+            NSFileCoordinatorReadingOptions::empty(),
+            Some(&mut error),
+            &accessor,
+        );
+    }
+    if let Some(error) = error {
+        bail!("iCloud 文件协调失败：{error}");
+    }
+    result
+        .into_inner()
+        .context("iCloud 文件尚不可用，请等待系统下载后重试")?
+}
+#[cfg(not(target_os = "macos"))]
+fn coordinated<T>(
+    path: &Path,
+    _write: bool,
+    operation: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    operation(path)
+}
+fn atomic_sync(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = path.parent().context("目录无效")?;
+    std::fs::create_dir_all(parent)?;
+    let temp = parent.join(format!(".pinroute-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp)?;
+        storage::restrict_file(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
+}
+struct Dav {
+    client: reqwest::Client,
+    base: url::Url,
+    username: String,
+    password: Zeroizing<String>,
+}
+impl Dav {
+    fn request(&self, method: reqwest::Method, relative: &str) -> Result<reqwest::RequestBuilder> {
+        Ok(self
+            .client
+            .request(method, self.base.join(relative)?)
+            .basic_auth(&self.username, Some(&*self.password)))
+    }
+    async fn body(response: reqwest::Response) -> Result<Vec<u8>> {
+        let mut response = response;
+        ensure!(
+            response
+                .content_length()
+                .is_none_or(|n| n <= backup::MAX_ARCHIVE as u64),
+            "云端文件超过限制"
+        );
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.context("读取云端内容中断")? {
+            ensure!(
+                bytes.len() + chunk.len() <= backup::MAX_ARCHIVE,
+                "云端文件超过限制"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+    async fn prepare(&self) -> Result<()> {
+        for relative in ["", "versions/"] {
+            let response = self
+                .request(reqwest::Method::from_bytes(b"MKCOL")?, relative)?
+                .send()
+                .await
+                .context("无法连接 WebDAV")?;
+            ensure!(
+                response.status().is_success()
+                    || response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED,
+                "无法创建 WebDAV 专用目录：HTTP {}",
+                response.status()
+            );
+        }
+        Ok(())
+    }
+}
+enum Store {
+    Dav(Dav),
+    Icloud(PathBuf),
+}
+impl Store {
+    async fn index(&self) -> Result<(Index, Option<String>)> {
+        match self {
+            Self::Dav(dav) => {
+                let response = dav
+                    .request(reqwest::Method::GET, "index.json")?
+                    .send()
+                    .await
+                    .context("WebDAV 连接失败")?;
+                if response.status() == reqwest::StatusCode::NOT_FOUND {
+                    return Ok((Index::default(), None));
+                }
+                ensure!(
+                    response.status().is_success(),
+                    "WebDAV 返回 HTTP {}",
+                    response.status()
+                );
+                let etag = response
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+                    .context("WebDAV 服务未提供 ETag，无法安全同步，请更换支持条件写入的服务")?;
+                ensure!(
+                    !etag.starts_with("W/"),
+                    "WebDAV 仅提供弱 ETag，无法安全更新索引"
+                );
+                let index: Index = serde_json::from_slice(&Dav::body(response).await?)
+                    .context("WebDAV 索引格式损坏")?;
+                index.validate()?;
+                Ok((index, Some(etag)))
+            }
+            Self::Icloud(dir) => {
+                let dir = dir.clone();
+                if !dir.exists() {
+                    return Ok((Index::default(), None));
+                }
+                tokio::task::spawn_blocking(move || {
+                    coordinated(&dir, false, |dir| {
+                        if !dir.exists() {
+                            return Ok((Index::default(), None));
+                        }
+                        let mut index = Index::default();
+                        for entry in std::fs::read_dir(dir)? {
+                            let entry = entry?;
+                            let name = entry.file_name().to_string_lossy().to_string();
+                            if name.ends_with(".icloud") {
+                                bail!("iCloud 版本仍在等待下载，请待系统同步完成后重试");
+                            }
+                            if !name.starts_with("revision-") || !name.ends_with(".json") {
+                                continue;
+                            }
+                            ensure!(entry.metadata()?.len() < 1024 * 1024, "iCloud 版本清单过大");
+                            index.versions.push(
+                                serde_json::from_slice(&std::fs::read(entry.path())?)
+                                    .context("iCloud 版本清单损坏或尚未下载完成")?,
+                            );
+                        }
+                        index.validate()?;
+                        Ok((index, None))
+                    })
+                })
+                .await?
+            }
+        }
+    }
+    async fn read(&self, id: &str) -> Result<Vec<u8>> {
+        ensure!(uuid::Uuid::parse_str(id).is_ok(), "云端版本 ID 无效");
+        match self {
+            Self::Dav(dav) => {
+                let response = dav
+                    .request(reqwest::Method::GET, &format!("versions/{id}.prbackup"))?
+                    .send()
+                    .await
+                    .context("无法下载云端配置")?;
+                ensure!(
+                    response.status().is_success(),
+                    "下载云端配置返回 HTTP {}",
+                    response.status()
+                );
+                Dav::body(response).await
+            }
+            Self::Icloud(dir) => {
+                let path = dir.join(format!("{id}.prbackup"));
+                tokio::task::spawn_blocking(move || {
+                    coordinated(&path, false, |path| {
+                        ensure!(
+                            std::fs::metadata(path)
+                                .context("云端版本正在等待 iCloud 下载，请稍后重试")?
+                                .len()
+                                <= backup::MAX_ARCHIVE as u64,
+                            "配置包过大"
+                        );
+                        Ok(std::fs::read(path)?)
+                    })
+                })
+                .await?
+            }
+        }
+    }
+    async fn commit(&self, version: CloudVersion, bytes: Vec<u8>) -> Result<Index> {
+        match self {
+            Self::Dav(dav) => {
+                dav.prepare().await?;
+                let response = dav
+                    .request(
+                        reqwest::Method::PUT,
+                        &format!("versions/{}.prbackup", version.id),
+                    )?
+                    .header(reqwest::header::IF_NONE_MATCH, "*")
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(bytes)
+                    .send()
+                    .await
+                    .context("上传配置版本失败")?;
+                ensure!(
+                    response.status().is_success(),
+                    "上传配置版本返回 HTTP {}",
+                    response.status()
+                );
+                for _ in 0..4 {
+                    let (mut index, etag) = self.index().await?;
+                    if !index.versions.iter().any(|v| v.id == version.id) {
+                        index.versions.push(version.clone());
+                    }
+                    let mut request = dav
+                        .request(reqwest::Method::PUT, "index.json")?
+                        .header(reqwest::header::CONTENT_TYPE, "application/json");
+                    request = if let Some(etag) = etag {
+                        request.header(reqwest::header::IF_MATCH, etag)
+                    } else {
+                        request.header(reqwest::header::IF_NONE_MATCH, "*")
+                    };
+                    let response = request
+                        .body(serde_json::to_vec(&index)?)
+                        .send()
+                        .await
+                        .context("更新 WebDAV 索引失败")?;
+                    if response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+                        continue;
+                    }
+                    ensure!(
+                        response.status().is_success(),
+                        "更新索引返回 HTTP {}，加密版本已保留",
+                        response.status()
+                    );
+                    return Ok(index);
+                }
+                bail!("云端持续发生并发修改，加密版本已保留，请稍后重新同步")
+            }
+            Self::Icloud(dir) => {
+                let dir = dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    std::fs::create_dir_all(&dir).context("iCloud 目录不可写")?;
+                    coordinated(&dir, true, |dir| {
+                        ensure!(
+                            !dir.join(format!("{}.prbackup", version.id)).exists()
+                                && !dir.join(format!("revision-{}.json", version.id)).exists(),
+                            "此配置版本已存在，未覆盖原文件"
+                        );
+                        atomic_sync(&dir.join(format!("{}.prbackup", version.id)), &bytes)?;
+                        // Immutable manifests preserve branches across devices; local coordination is not a cloud lock.
+                        atomic_sync(
+                            &dir.join(format!("revision-{}.json", version.id)),
+                            &serde_json::to_vec(&version)?,
+                        )
+                    })
+                })
+                .await??;
+                Ok(self.index().await?.0)
+            }
+        }
+    }
+}
+impl AppInner {
+    pub fn load_sync(data_dir: &Path) -> SyncSettings {
+        std::fs::read(data_dir.join("sync-settings.json"))
+            .ok()
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default()
+    }
+    async fn save_sync_settings(&self) -> Result<()> {
+        let _write = self.storage_write.lock().await;
+        let data = self.sync_settings.lock().await.clone();
+        storage::atomic_write(
+            &self.data_dir.join("sync-settings.json"),
+            &serde_json::to_vec_pretty(&data)?,
+        )
+        .await
+    }
+    pub async fn sync_status(&self) -> SyncStatus {
+        let settings = self.sync_settings.lock().await;
+        let mut status = self.sync_status.lock().await.clone();
+        status.preferences = settings.preferences.clone();
+        status.last_success = settings.last_success;
+        status
+    }
+    async fn publish_sync(&self) {
+        let _ = self
+            .app_handle
+            .emit("pinroute://sync", self.sync_status().await);
+    }
+    pub async fn configure_sync(&self, input: SyncInput) -> Result<SyncStatus> {
+        let _guard = self
+            .sync_operation
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        let prefs = input.preferences;
+        if let Some(provider) = prefs.active {
+            ensure_provider_supported(provider)?;
+        }
+        if let Some(password) = input.encryption_password.as_ref().filter(|p| !p.is_empty()) {
+            ensure!(password.chars().count() >= 8, "同步加密密码至少 8 位");
+        }
+        if !prefs.webdav_url.is_empty() {
+            let url = url::Url::parse(&prefs.webdav_url).context("WebDAV 地址无效")?;
+            ensure!(
+                matches!(url.scheme(), "http" | "https")
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none(),
+                "WebDAV 需使用无内嵌凭据的 HTTP / HTTPS 目录地址"
+            );
+        }
+        if prefs.auto_sync {
+            ensure!(prefs.active.is_some(), "请先选择一个自动同步来源");
+        }
+        let updates = [
+            ("webdav-password", input.webdav_password),
+            ("encryption-password", input.encryption_password),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| {
+            value
+                .filter(|p| !p.is_empty())
+                .map(|p| (key, Zeroizing::new(p)))
+        })
+        .collect();
+        let previous_secrets =
+            tokio::task::spawn_blocking(move || replace_secrets(updates)).await??;
+        let mut settings = self.sync_settings.lock().await;
+        let previous_settings = settings.clone();
+        let webdav_changed = prefs.webdav_url != settings.preferences.webdav_url
+            || prefs.webdav_username != settings.preferences.webdav_username;
+        let icloud_changed = prefs.icloud_dir != settings.preferences.icloud_dir;
+        if webdav_changed {
+            settings.bases.remove(&Provider::Webdav);
+        }
+        if icloud_changed {
+            settings.bases.remove(&Provider::Icloud);
+        }
+        settings.preferences = prefs;
+        drop(settings);
+        if let Err(error) = self.save_sync_settings().await {
+            *self.sync_settings.lock().await = previous_settings;
+            return match tokio::task::spawn_blocking(move || restore_secrets(&previous_secrets))
+                .await?
+            {
+                Ok(()) => Err(error).context("同步设置保存失败，原设置和密码已恢复"),
+                Err(rollback) => Err(error).context(rollback.to_string()),
+            };
+        }
+        let invalidate_preview = {
+            let mut pending = self.pending_restore.lock().await;
+            let changed = pending
+                .as_ref()
+                .and_then(|p| p.cloud.as_ref())
+                .is_some_and(|cloud| match cloud.provider {
+                    Provider::Webdav => webdav_changed,
+                    Provider::Icloud => icloud_changed,
+                });
+            if changed {
+                *pending = None;
+            }
+            changed
+        };
+        let mut status = self.sync_status.lock().await;
+        status.error = None;
+        if invalidate_preview {
+            status.pending_preview = None;
+            status.heads.clear();
+            status.state = "idle".into();
+            status.message = Some("同步位置已更改，请重新同步以读取新位置的配置".into());
+        }
+        drop(status);
+        self.publish_sync().await;
+        self.sync_notify.notify_one();
+        Ok(self.sync_status().await)
+    }
+    pub async fn pick_icloud_dir(&self) -> Result<Option<String>> {
+        ensure_provider_supported(Provider::Icloud)?;
+        let mut dialog = rfd::AsyncFileDialog::new().set_title("选择 iCloud Drive 中的专用目录");
+        if let Some(home) = std::env::var_os("HOME") {
+            let path = PathBuf::from(home).join("Library/Mobile Documents/com~apple~CloudDocs");
+            if path.is_dir() {
+                dialog = dialog.set_directory(path);
+            }
+        }
+        let Some(folder) = dialog.pick_folder().await else {
+            return Ok(None);
+        };
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_foundation::{NSFileManager, NSString, NSURL};
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&folder.path().to_string_lossy()));
+            ensure!(
+                NSFileManager::defaultManager().isUbiquitousItemAtURL(&url),
+                "所选目录尚未由 iCloud Drive 管理，请确认已登录 iCloud 并选择其内的文件夹"
+            );
+        }
+        Ok(Some(folder.path().to_string_lossy().into()))
+    }
+    async fn sync_store(&self, provider: Provider) -> Result<Store> {
+        ensure_provider_supported(provider)?;
+        let prefs = self.sync_settings.lock().await.preferences.clone();
+        match provider {
+            Provider::Webdav => {
+                ensure!(!prefs.webdav_url.is_empty(), "请先保存 WebDAV 服务器地址");
+                let mut url = url::Url::parse(&prefs.webdav_url)?;
+                let path = format!("{}/", url.path().trim_end_matches('/'));
+                url.set_path(&path);
+                let password = tokio::task::spawn_blocking(|| secret("webdav-password")).await??;
+                Ok(Store::Dav(Dav {
+                    client: reqwest::Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(15))
+                        .timeout(Duration::from_secs(60))
+                        .build()?,
+                    base: url,
+                    username: prefs.webdav_username,
+                    password,
+                }))
+            }
+            Provider::Icloud => {
+                let dir =
+                    PathBuf::from(prefs.icloud_dir.context("请先选择 iCloud Drive 专用目录")?);
+                ensure!(
+                    dir.is_dir(),
+                    "iCloud Drive 目录不可用，请登录 iCloud 或等待目录下载"
+                );
+                Ok(Store::Icloud(dir.join("PinRoute-configuration")))
+            }
+        }
+    }
+    pub async fn check_sync(&self, provider: Provider) -> Result<SyncStatus> {
+        let _guard = self
+            .sync_operation
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("同步进行中"))?;
+        let store = self.sync_store(provider).await?;
+        if let Store::Dav(dav) = &store {
+            dav.prepare().await?;
+        }
+        let (index, _) = store.index().await?;
+        let mut status = self.sync_status.lock().await;
+        status.provider = Some(provider);
+        status.heads = index.heads();
+        status.error = None;
+        status.message = Some(
+            if status.heads.is_empty() {
+                "目录可用，首次同步将创建加密配置库"
+            } else {
+                "已读取云端版本，请同步以检查差异"
+            }
+            .into(),
+        );
+        drop(status);
+        self.publish_sync().await;
+        Ok(self.sync_status().await)
+    }
+    async fn cloud_archive(&self, store: &Store, version: &CloudVersion) -> Result<Archive> {
+        let bytes = store.read(&version.id).await?;
+        let password = tokio::task::spawn_blocking(|| secret("encryption-password")).await??;
+        let archive =
+            tokio::task::spawn_blocking(move || backup::decrypt(&bytes, &password)).await??;
+        ensure!(
+            archive.revision == version.id
+                && archive.parents == version.parents
+                && archive.content_hash == version.hash
+                && backup::config_hash(&archive.config, &self.runtime_dir) == version.hash,
+            "云端版本与加密内容不匹配"
+        );
+        Ok(archive)
+    }
+    async fn upload_revision(
+        &self,
+        store: &Store,
+        parents: Vec<String>,
+    ) -> Result<(CloudVersion, Index)> {
+        let data = self.data.read().await.clone();
+        let password = tokio::task::spawn_blocking(|| secret("encryption-password")).await??;
+        let file_base = self.runtime_dir.clone();
+        let (version, bytes) = tokio::task::spawn_blocking(move || {
+            let archive = backup::archive(&data, false, true, parents, &file_base)?;
+            let version = CloudVersion {
+                id: archive.revision.clone(),
+                parents: archive.parents.clone(),
+                created_at: archive.created_at,
+                hash: archive.content_hash.clone(),
+            };
+            Ok::<_, anyhow::Error>((version, backup::encrypt(&archive, &password)?))
+        })
+        .await??;
+        let index = store.commit(version.clone(), bytes).await?;
+        Ok((version, index))
+    }
+    pub async fn sync_now(
+        &self,
+        provider: Provider,
+        resolution: Option<String>,
+        revision: Option<String>,
+    ) -> Result<SyncStatus> {
+        let _guard = self
+            .sync_operation
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        {
+            let mut status = self.sync_status.lock().await;
+            status.busy = true;
+            status.provider = Some(provider);
+            status.error = None;
+            status.state = "syncing".into();
+            status.message = Some("正在检查配置版本…".into());
+        }
+        self.publish_sync().await;
+        let result = self.sync_inner(provider, resolution, revision).await;
+        {
+            let mut status = self.sync_status.lock().await;
+            status.busy = false;
+            if let Err(e) = &result {
+                status.error = Some(e.to_string());
+                status.state = "error".into();
+            }
+        }
+        self.publish_sync().await;
+        result?;
+        Ok(self.sync_status().await)
+    }
+    async fn sync_inner(
+        &self,
+        provider: Provider,
+        resolution: Option<String>,
+        revision: Option<String>,
+    ) -> Result<()> {
+        ensure!(
+            resolution
+                .as_deref()
+                .is_none_or(|r| r == "local" || r == "remote"),
+            "同步选择无效"
+        );
+        let store = self.sync_store(provider).await?;
+        let (index, _) = store.index().await?;
+        let heads = index.heads();
+        self.sync_status.lock().await.heads = heads.clone();
+        let current_hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
+        let base = self
+            .sync_settings
+            .lock()
+            .await
+            .bases
+            .get(&provider)
+            .cloned();
+        if resolution.as_deref() == Some("remote") {
+            let selected = heads
+                .iter()
+                .find(|v| Some(v.id.as_str()) == revision.as_deref())
+                .context("云端版本已变化，请重新同步后选择")?;
+            self.stage_cloud(&store, provider, selected).await?;
+            return Ok(());
+        }
+        if resolution.as_deref() == Some("local")
+            || heads.is_empty()
+            || (heads.len() == 1
+                && base
+                    .as_ref()
+                    .is_some_and(|b| b.revision == heads[0].id && b.local_hash != current_hash))
+        {
+            let parents = heads.iter().map(|v| v.id.clone()).collect();
+            let (uploaded, merged) = self.upload_revision(&store, parents).await?;
+            let merged_heads = merged.heads();
+            self.sync_status.lock().await.heads = merged_heads.clone();
+            self.record_base(provider, uploaded.id, uploaded.hash)
+                .await?;
+            let mut status = self.sync_status.lock().await;
+            if merged_heads.len() == 1 {
+                status.state = "idle".into();
+                status.message = Some(
+                    if provider == Provider::Icloud {
+                        "加密配置版本已写入；iCloud 上传由系统继续处理"
+                    } else {
+                        "加密配置版本已上传"
+                    }
+                    .into(),
+                );
+                status.pending_preview = None;
+            } else {
+                status.state = "conflict".into();
+                status.message = Some("同步期间另一台设备也有更新，两个版本均已保留".into());
+            }
+            return Ok(());
+        }
+        if heads.len() == 1 {
+            let head = &heads[0];
+            let archive = self.cloud_archive(&store, head).await?;
+            if current_hash == head.hash
+                || base
+                    .as_ref()
+                    .is_some_and(|b| b.revision == head.id && b.local_hash == current_hash)
+            {
+                self.record_base(provider, head.id.clone(), current_hash)
+                    .await?;
+                let mut status = self.sync_status.lock().await;
+                status.state = "idle".into();
+                status.message = Some("配置已同步".into());
+                status.pending_preview = None;
+                return Ok(());
+            }
+            if base.as_ref().is_some_and(|b| b.local_hash == current_hash) {
+                self.stage_cloud_archive(provider, head, archive).await?;
+                return Ok(());
+            }
+        }
+        // Preserve a durable local encrypted version before asking the user to resolve a branch.
+        let data = self.data.read().await.clone();
+        let password = tokio::task::spawn_blocking(|| secret("encryption-password")).await??;
+        let file_base = self.runtime_dir.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            backup::encrypt(
+                &backup::archive(&data, false, true, Vec::new(), &file_base)?,
+                &password,
+            )
+        })
+        .await??;
+        storage::atomic_write(
+            &self.data_dir.join(format!(
+                "sync-conflicts/local-{}.prbackup",
+                Utc::now().format("%Y%m%dT%H%M%S%.3f")
+            )),
+            &bytes,
+        )
+        .await?;
+        let mut status = self.sync_status.lock().await;
+        status.state = "conflict".into();
+        status.message = Some("本机和云端有不同配置，已保留双方版本，请选择要应用的配置".into());
+        status.pending_preview = None;
+        Ok(())
+    }
+    async fn stage_cloud(
+        &self,
+        store: &Store,
+        provider: Provider,
+        version: &CloudVersion,
+    ) -> Result<()> {
+        self.stage_cloud_archive(provider, version, self.cloud_archive(store, version).await?)
+            .await
+    }
+    async fn stage_cloud_archive(
+        &self,
+        provider: Provider,
+        version: &CloudVersion,
+        archive: Archive,
+    ) -> Result<()> {
+        let preview = self
+            .stage_restore(
+                archive,
+                if provider == Provider::Webdav {
+                    "WebDAV"
+                } else {
+                    "iCloud Drive"
+                }
+                .into(),
+            )
+            .await?;
+        let parents = self
+            .sync_status
+            .lock()
+            .await
+            .heads
+            .iter()
+            .map(|head| head.id.clone())
+            .collect();
+        if let Some(pending) = self.pending_restore.lock().await.as_mut() {
+            pending.cloud = Some(CloudRestore {
+                provider,
+                revision: version.id.clone(),
+                parents,
+            });
+        }
+        let mut status = self.sync_status.lock().await;
+        status.state = "pending".into();
+        status.message = Some("云端配置已就绪，确认预览后应用；当前连接保持不变".into());
+        status.pending_preview = Some(preview);
+        Ok(())
+    }
+    async fn record_base(
+        &self,
+        provider: Provider,
+        revision: String,
+        local_hash: String,
+    ) -> Result<()> {
+        let mut settings = self.sync_settings.lock().await;
+        settings.bases.insert(
+            provider,
+            Base {
+                revision,
+                local_hash,
+            },
+        );
+        settings.last_success = Some(Utc::now());
+        drop(settings);
+        self.save_sync_settings().await
+    }
+    pub async fn sync_after_restore(&self, cloud: Option<CloudRestore>) -> Result<()> {
+        self.sync_status.lock().await.pending_preview = None;
+        if let Some(cloud) = cloud {
+            let provider = cloud.provider;
+            let (revision, heads) = if cloud.parents.len() > 1 {
+                let store = self.sync_store(provider).await?;
+                let (uploaded, merged) = self.upload_revision(&store, cloud.parents).await?;
+                (uploaded.id, merged.heads())
+            } else {
+                (cloud.revision, self.sync_status.lock().await.heads.clone())
+            };
+            let conflict = heads.len() > 1;
+            self.record_base(
+                provider,
+                revision,
+                backup::config_hash(&*self.data.read().await, &self.runtime_dir),
+            )
+            .await?;
+            let mut status = self.sync_status.lock().await;
+            status.heads = heads;
+            status.state = if conflict { "conflict" } else { "idle" }.into();
+            status.pending_preview = None;
+            status.message = Some(
+                if conflict {
+                    "所选配置已应用；预览期间云端又有更新，所有版本已保留，请重新检查差异"
+                } else {
+                    "云端配置已应用，等待本机节点核验"
+                }
+                .into(),
+            );
+            drop(status);
+            self.publish_sync().await;
+        } else {
+            let mut status = self.sync_status.lock().await;
+            status.state = "idle".into();
+            status.message = Some("本地配置已恢复，下一次同步将重新检查差异".into());
+            drop(status);
+            self.publish_sync().await;
+        }
+        Ok(())
+    }
+    pub(crate) async fn report_restore_sync_error(&self, error: &anyhow::Error) {
+        let mut status = self.sync_status.lock().await;
+        status.state = "error".into();
+        status.error = Some(error.to_string());
+        status.message = Some("配置已在本机恢复，云端版本记录未完成，请重新同步".into());
+        status.pending_preview = None;
+        drop(status);
+        self.publish_sync().await;
+    }
+    pub fn start_sync_monitor(self: &Arc<Self>) {
+        let inner = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let mut last_local = String::new();
+            loop {
+                let remote_check = tokio::select! { _ = inner.sync_notify.notified() => false, _ = tokio::time::sleep(Duration::from_secs(180)) => true };
+                let prefs = inner.sync_settings.lock().await.preferences.clone();
+                if !prefs.auto_sync || inner.pending_restore.lock().await.is_some() {
+                    continue;
+                }
+                let Some(provider) = prefs.active else {
+                    continue;
+                };
+                if ensure_provider_supported(provider).is_err() {
+                    continue;
+                }
+                let hash = backup::config_hash(&*inner.data.read().await, &inner.runtime_dir);
+                if !remote_check && hash == last_local {
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                last_local = backup::config_hash(&*inner.data.read().await, &inner.runtime_dir);
+                let _ = inner.sync_now(provider, None, None).await;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestDir;
+    use std::{
+        collections::HashMap,
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    fn version(parents: Vec<String>) -> CloudVersion {
+        CloudVersion {
+            id: uuid::Uuid::new_v4().to_string(),
+            parents,
+            created_at: Utc::now(),
+            hash: "a".repeat(64),
+        }
+    }
+    #[test]
+    fn version_graph_preserves_branches_and_rejects_cycles_or_incomplete_history() {
+        let root = version(vec![]);
+        let left = version(vec![root.id.clone()]);
+        let right = version(vec![root.id.clone()]);
+        let mut index = Index {
+            versions: vec![root.clone(), left.clone(), right.clone()],
+        };
+        index.validate().unwrap();
+        assert_eq!(index.heads().len(), 2);
+        index
+            .versions
+            .push(version(vec![left.id.clone(), right.id.clone()]));
+        index.validate().unwrap();
+        assert_eq!(index.heads().len(), 1);
+        let mut cycle = Index {
+            versions: vec![left.clone(), right.clone()],
+        };
+        cycle.versions[0].parents = vec![right.id];
+        cycle.versions[1].parents = vec![left.id];
+        assert!(cycle.validate().is_err());
+        assert!(
+            Index {
+                versions: vec![version(vec![uuid::Uuid::new_v4().to_string()])]
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_sync_pause_survives_restart_and_retains_notice_on_write_failure() {
+        let dir = TestDir::new();
+        let mut settings = SyncSettings::default();
+        settings.preferences.auto_sync = true;
+        settings.preferences.active = Some(Provider::Webdav);
+        std::fs::write(dir.path().join("recovery-notice.txt"), "recovered").unwrap();
+        pause_after_recovery(dir.path(), &mut settings)
+            .await
+            .unwrap();
+        assert!(!AppInner::load_sync(dir.path()).preferences.auto_sync);
+        assert!(!dir.path().join("recovery-notice.txt").exists());
+
+        let failing = TestDir::new();
+        settings.preferences.auto_sync = true;
+        std::fs::write(failing.path().join("recovery-notice.txt"), "recovered").unwrap();
+        std::fs::create_dir(failing.path().join("sync-settings.json")).unwrap();
+        assert!(
+            pause_after_recovery(failing.path(), &mut settings)
+                .await
+                .is_err()
+        );
+        assert!(!settings.preferences.auto_sync);
+        assert!(failing.path().join("recovery-notice.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn coordinated_local_files_preserve_concurrent_branches_and_encrypted_versions() {
+        // This exercises NSFileCoordinator and immutable manifests locally. It
+        // deliberately makes no claim about another device's iCloud service.
+        let dir = TestDir::new();
+        let store = Store::Icloud(dir.path().join("library"));
+        let root = version(vec![]);
+        store
+            .commit(root.clone(), b"encrypted-root".to_vec())
+            .await
+            .unwrap();
+        let left = version(vec![root.id.clone()]);
+        let right = version(vec![root.id.clone()]);
+        store
+            .commit(left.clone(), b"encrypted-left".to_vec())
+            .await
+            .unwrap();
+        let branches = store
+            .commit(right.clone(), b"encrypted-right".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(branches.heads().len(), 2);
+        assert_eq!(store.read(&left.id).await.unwrap(), b"encrypted-left");
+        let merged = store
+            .commit(
+                version(vec![left.id, right.id.clone()]),
+                b"resolved".to_vec(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(merged.heads().len(), 1);
+        // A device can publish after the reviewed branches were chosen. The
+        // resolution must not silently absorb that unreviewed configuration.
+        let late = version(vec![right.id]);
+        let after_late = store
+            .commit(late.clone(), b"unreviewed".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(after_late.heads().len(), 2);
+        assert!(after_late.heads().iter().any(|head| head.id == late.id));
+        assert_eq!(store.read(&root.id).await.unwrap(), b"encrypted-root");
+        assert!(store.read("../../private").await.is_err());
+    }
+
+    struct Fixture {
+        url: String,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        conditions: Arc<Mutex<Vec<String>>>,
+    }
+    impl Fixture {
+        fn new(conflict: Option<CloudVersion>, weak: bool) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}/library/", listener.local_addr().unwrap());
+            let stop = Arc::new(AtomicBool::new(false));
+            let files = Arc::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
+            let conditions = Arc::new(Mutex::new(Vec::new()));
+            let (s, f, c) = (stop.clone(), files.clone(), conditions.clone());
+            let thread = std::thread::spawn(move || {
+                let mut conflict = conflict;
+                let mut revision = 0u64;
+                'serve: while !s.load(Ordering::SeqCst) {
+                    let (mut stream, _) = match listener.accept() {
+                        Ok(v) => v,
+                        Err(_) => {
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                    };
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let end = loop {
+                        let count = match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => continue 'serve,
+                            Ok(count) => count,
+                        };
+                        request.extend_from_slice(&buf[..count]);
+                        if let Some(p) = request.windows(4).position(|v| v == b"\r\n\r\n") {
+                            break p + 4;
+                        }
+                        assert!(request.len() < 32768);
+                    };
+                    let header = String::from_utf8_lossy(&request[..end]).to_string();
+                    let lower = header.to_ascii_lowercase();
+                    assert!(
+                        lower.contains(
+                            "authorization: basic dGVzdDpzZWNyZXQ="
+                                .to_ascii_lowercase()
+                                .as_str()
+                        )
+                    );
+                    let content_len = lower
+                        .lines()
+                        .find_map(|l| {
+                            l.strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    while request.len() < end + content_len {
+                        let n = match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => continue 'serve,
+                            Ok(count) => count,
+                        };
+                        request.extend_from_slice(&buf[..n]);
+                    }
+                    let mut parts = header.lines().next().unwrap().split_whitespace();
+                    let method = parts.next().unwrap();
+                    let path = parts.next().unwrap();
+                    let mut files = f.lock().unwrap();
+                    let mut status = 200;
+                    let mut body = Vec::new();
+                    match method {
+                        "MKCOL" => status = 201,
+                        "GET" => {
+                            if let Some(value) = files.get(path) {
+                                body = value.clone();
+                            } else {
+                                status = 404;
+                            }
+                        }
+                        "PUT" => {
+                            let supplied = lower
+                                .lines()
+                                .find(|l| {
+                                    l.starts_with("if-match:") || l.starts_with("if-none-match:")
+                                })
+                                .unwrap_or("")
+                                .to_string();
+                            c.lock().unwrap().push(supplied.clone());
+                            if path.ends_with("index.json") {
+                                if let Some(remote) = conflict.take() {
+                                    let index = Index {
+                                        versions: vec![remote],
+                                    };
+                                    files.insert(path.into(), serde_json::to_vec(&index).unwrap());
+                                    revision += 1;
+                                    status = 412;
+                                } else if (files.contains_key(path)
+                                    && supplied != format!("if-match: \"{revision}\""))
+                                    || (!files.contains_key(path) && supplied != "if-none-match: *")
+                                {
+                                    status = 412;
+                                } else {
+                                    files.insert(
+                                        path.into(),
+                                        request[end..end + content_len].to_vec(),
+                                    );
+                                    revision += 1;
+                                    status = 201;
+                                }
+                            } else if supplied != "if-none-match: *" || files.contains_key(path) {
+                                status = 412;
+                            } else {
+                                files.insert(path.into(), request[end..end + content_len].to_vec());
+                                status = 201;
+                            }
+                        }
+                        _ => status = 405,
+                    }
+                    let etag = if weak {
+                        format!("W/\"{revision}\"")
+                    } else {
+                        format!("\"{revision}\"")
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    // The client rejects weak ETags from the headers and may
+                    // close before consuming the body. That is a valid abort.
+                    let _ = stream
+                        .write_all(response.as_bytes())
+                        .and_then(|_| stream.write_all(&body));
+                }
+            });
+            Self {
+                url,
+                stop,
+                thread: Some(thread),
+                files,
+                conditions,
+            }
+        }
+        fn store(&self) -> Store {
+            Store::Dav(Dav {
+                client: reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(5))
+                    .build()
+                    .unwrap(),
+                base: url::Url::parse(&self.url).unwrap(),
+                username: "test".into(),
+                password: Zeroizing::new("secret".into()),
+            })
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            self.thread.take().unwrap().join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn webdav_retries_412_and_keeps_both_versions_with_conditional_writes() {
+        let remote = version(vec![]);
+        let fixture = Fixture::new(Some(remote.clone()), false);
+        let store = fixture.store();
+        let local = version(vec![]);
+        let result = store
+            .commit(local.clone(), b"encrypted-local".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(result.heads().len(), 2);
+        assert!(result.versions.iter().any(|v| v.id == remote.id));
+        assert_eq!(store.read(&local.id).await.unwrap(), b"encrypted-local");
+        let conditions = fixture.conditions.lock().unwrap().clone();
+        assert!(conditions.iter().any(|v| v == "if-none-match: *"));
+        assert!(conditions.iter().any(|v| v.starts_with("if-match:")));
+        let merged = store
+            .commit(version(vec![remote.id, local.id]), b"resolved".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(merged.heads().len(), 1);
+    }
+    #[tokio::test]
+    async fn webdav_refuses_weak_etags_instead_of_overwriting_an_index() {
+        let fixture = Fixture::new(None, true);
+        fixture.files.lock().unwrap().insert(
+            "/library/index.json".into(),
+            serde_json::to_vec(&Index::default()).unwrap(),
+        );
+        assert!(
+            fixture
+                .store()
+                .index()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("弱 ETag")
+        );
+        assert!(fixture.conditions.lock().unwrap().is_empty());
+    }
+}
