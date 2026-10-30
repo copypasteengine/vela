@@ -214,8 +214,6 @@ export interface ConnectionState {
   corePid?: number | null;
   proxyPort?: number | null;
   startedAt?: string | null;
-  exitIp?: string | null;
-  exitCountry?: string | null;
   exitGeo?: GeoInfo | null;
   exitChecking: boolean;
   exitError?: string | null;

@@ -1,7 +1,7 @@
 import { usePageState } from "../usePageState";
 import PageHeader from "./PageHeader";
 import { lazy, Suspense, useMemo, useState } from "react";
-import { ChevronRight, Copy, Pencil, Pin, RefreshCw, Search, Server, X } from "lucide-react";
+import { ChevronRight, Pencil, Pin, RefreshCw, Search, Server, X } from "lucide-react";
 import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
 import {
   countryName,
@@ -43,7 +43,7 @@ export default function NodesPage({
     setFilter(code);
     if (code !== "all") setExpanded((current) => ({ ...current, [code]: true }));
   };
-  const [editor, setEditor] = useState<{ id: string; copy: boolean } | null>(null);
+  const [editor, setEditor] = useState<string | null>(null);
   const scanning = snapshot.scan.running;
   const controlsDisabled =
     busy !== null || scanning || snapshot.connection.starting;
@@ -76,7 +76,6 @@ export default function NodesPage({
       return [
         node.name,
         node.server,
-        node.geo?.ip,
         node.geo?.city,
         node.geo?.country,
       ]
@@ -123,7 +122,7 @@ export default function NodesPage({
     <div className="page nodes-page">
       <PageHeader
         title="节点"
-        description="管理线路、核验真实出口与固定地区节点。"
+        description="管理线路、核验真实归属地与固定地区节点。"
       >
         {scanning ? (
           <button
@@ -293,7 +292,7 @@ export default function NodesPage({
                 </header>
 
                 {open && <div className="node-rows" id={`node-group-${group.code}`}>
-                  <div className="node-column-head" aria-hidden="true"><span>节点 / 来源</span><span>真实归属地 / 最近核验 IP</span><span className="node-network-column">网络</span><span>延迟 / 核验</span><span>操作</span></div>
+                  <div className="node-column-head" aria-hidden="true"><span>节点 / 来源</span><span>真实归属地</span><span className="node-network-column">网络</span><span>延迟 / 核验</span><span>操作</span></div>
                   {group.nodes.map((node) => (
                     <NodeRow
                       key={node.id}
@@ -304,7 +303,7 @@ export default function NodesPage({
                       verifying={
                         scanning && snapshot.scan.current === node.name
                       }
-                      onEdit={(copy) => setEditor({ id: node.id, copy })}
+                      onEdit={() => setEditor(node.id)}
                       onSetRegionPin={onSetRegionPin}
                       onVerifyNodes={onVerifyNodes}
                     />
@@ -316,8 +315,8 @@ export default function NodesPage({
         )}
       </div>
       {editor && <Suspense fallback={<span role="status">正在打开节点编辑器…</span>}>
-        <NodeEditor nodeId={editor.id} copy={editor.copy} busy={busy === "manual"} onClose={() => setEditor(null)} onSave={async (value, onError) => {
-          const ok = await onSaveNodeConfig(editor.copy ? null : editor.id, value, onError);
+        <NodeEditor nodeId={editor} busy={busy === "manual"} onClose={() => setEditor(null)} onSave={async (value, onError) => {
+          const ok = await onSaveNodeConfig(editor, value, onError);
           if (ok) setEditor(null);
           return ok;
         }} />
@@ -341,7 +340,7 @@ function NodeRow({
   busy: string | null;
   disabled: boolean;
   verifying: boolean;
-  onEdit: (copy: boolean) => void;
+  onEdit: () => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onVerifyNodes: (nodeIds: string[]) => void;
 }) {
@@ -363,9 +362,9 @@ function NodeRow({
         <strong title={node.geo ? locationLine(node) : undefined}>
           {node.geo ? locationLine(node) : node.probeError ? "核验失败" : "等待检测"}
         </strong>
-        <span title={node.probeError || undefined}>
-          {node.geo?.ip || node.probeError || "尚未验证真实出口"}
-        </span>
+        {!node.geo && <span title={node.probeError || undefined}>
+          {node.probeError || "尚未核验真实归属地"}
+        </span>}
       </div>
       <div className="node-network">
         <span>{node.geo?.asn ? `AS${node.geo.asn}` : "—"}</span>
@@ -376,10 +375,9 @@ function NodeRow({
         <span>{formatRelative(node.checkedAt)}</span>
       </div>
       <div className="node-mode">
-        <button type="button" className="node-icon-action" disabled={disabled} onClick={() => onEdit(!node.manual)} title={node.manual ? "编辑完整参数" : "复制为手动节点"} aria-label={`${node.manual ? "编辑" : "复制为手动节点"} ${node.name}`}>
-          {node.manual ? <Pencil size={13} /> : <Copy size={13} />}
-        </button>
-        {node.manual && <button type="button" className="node-icon-action" disabled={disabled} onClick={() => onEdit(true)} title="复制为新节点" aria-label={`复制 ${node.name}`}><Copy size={13} /></button>}
+        {node.manual && <button type="button" className="node-icon-action" disabled={disabled} onClick={onEdit} title="编辑完整参数" aria-label={`编辑 ${node.name}`}>
+          <Pencil size={13} />
+        </button>}
         <button
           type="button"
           className="node-icon-action"

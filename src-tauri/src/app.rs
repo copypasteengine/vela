@@ -512,8 +512,6 @@ impl AppInner {
         connection.exit_geo = None;
         connection.exit_checking = false;
         connection.exit_error = None;
-        connection.exit_ip = None;
-        connection.exit_country = None;
     }
 
     pub async fn refresh_network_exit(&self) -> Result<()> {
@@ -575,8 +573,6 @@ impl AppInner {
                         self.handle_connection_lost(&reason).await;
                         bail!("{reason}");
                     }
-                    connection.exit_ip = Some(actual.ip.clone());
-                    connection.exit_country = Some(actual.country_code.clone());
                 }
                 connection.exit_geo = Some(actual);
                 connection.exit_error = None;
@@ -591,10 +587,6 @@ impl AppInner {
             }
             Err(error) => {
                 connection.exit_geo = None;
-                if context.expected_country.is_some() {
-                    connection.exit_ip = None;
-                    connection.exit_country = None;
-                }
                 connection.exit_error = Some(error.to_string());
                 connection.warning = Some(format!("出口信息暂未更新：{error}"));
                 Err(error)
@@ -602,53 +594,7 @@ impl AppInner {
         };
         drop(connection);
         drop(config_guard);
-        if result.is_ok() {
-            let _ = self.refresh_rule_route_metadata().await;
-        }
         result
-    }
-
-    async fn refresh_rule_route_metadata(&self) -> Result<()> {
-        let (controller, proxy_port) = {
-            let controller = self.runtime_controller.lock().unwrap().clone();
-            let proxy_port = self.runtime_proxy_port.load(Ordering::SeqCst);
-            (controller, proxy_port)
-        };
-        let (Some(controller), true) = (controller, proxy_port != 0) else {
-            return Ok(());
-        };
-        let client = mihomo_api::client()?;
-        let proxies = mihomo_api::proxies(&client, &controller).await?;
-        let Some(exit) = proxies.group_exit("PIN-CURRENT") else {
-            return Ok(());
-        };
-        let geo = {
-            let data = self.data.read().await;
-            data.nodes
-                .iter()
-                .find(|node| node.name == exit.node)
-                .and_then(|node| node.geo.clone())
-        };
-        let Some(geo) = geo else {
-            return Ok(());
-        };
-        let data = self.data.read().await;
-        let mode_matches = !data.direct_only && !data.global_proxy;
-        drop(data);
-        let controller_matches = self
-            .runtime_controller
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|current| current == &controller);
-        let still_applies =
-            mode_matches && controller_matches && self.connection.lock().await.connected;
-        if still_applies {
-            let mut connection = self.connection.lock().await;
-            connection.exit_ip = Some(geo.ip);
-            connection.exit_country = Some(geo.country_code);
-        }
-        Ok(())
     }
 
     pub fn start_direct_exit_monitor(self: &Arc<Self>) {
@@ -2162,8 +2108,6 @@ impl AppInner {
                     connection.started_at = None;
                     connection.proxy_port = None;
                     connection.core_pid = None;
-                    connection.exit_ip = None;
-                    connection.exit_country = None;
                     connection.upload_bps = None;
                     connection.download_bps = None;
                     connection.traffic_checked_at = None;
@@ -2377,8 +2321,6 @@ impl AppInner {
                 core_pid: None,
                 proxy_port: None,
                 started_at: None,
-                exit_ip: None,
-                exit_country: None,
                 exit_geo: None,
                 exit_checking: false,
                 exit_error: None,
@@ -2649,9 +2591,6 @@ impl AppInner {
                 )
             };
             if connected && (direct_only || fallback_direct) {
-                if !direct_only {
-                    let _ = checker.refresh_rule_route_metadata().await;
-                }
                 let _ = checker.refresh_direct_exit().await;
             }
         });
@@ -2676,16 +2615,6 @@ impl AppInner {
                 }
                 if tick % 30 == 0 {
                     inner.trigger_exit_check();
-                }
-                let (direct_only, fallback_direct) = {
-                    let data = inner.data.read().await;
-                    (
-                        data.direct_only,
-                        data.fallback == DefaultFallback::Direct && !data.global_proxy,
-                    )
-                };
-                if fallback_direct && !direct_only {
-                    let _ = inner.refresh_rule_route_metadata().await;
                 }
                 tick = tick.wrapping_add(1);
                 sleep(Duration::from_secs(10)).await;
@@ -2726,8 +2655,6 @@ impl AppInner {
             core_pid: None,
             proxy_port: None,
             started_at: None,
-            exit_ip: None,
-            exit_country: None,
             exit_geo: None,
             exit_checking: false,
             exit_error: None,

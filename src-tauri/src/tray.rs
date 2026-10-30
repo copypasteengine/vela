@@ -205,9 +205,9 @@ fn active_route(snapshot: &AppSnapshot) -> String {
     }
     snapshot
         .connection
-        .exit_country
-        .as_deref()
-        .map(str::to_ascii_uppercase)
+        .exit_geo
+        .as_ref()
+        .map(|exit| exit.country_code.to_ascii_uppercase())
         .or_else(|| selected_route(snapshot))
         .unwrap_or_else(|| "未知出口".into())
 }

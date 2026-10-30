@@ -33,8 +33,8 @@ function parseConfig(text: string): NodeConfig {
 }
 function initialConfig(type: string): NodeConfig { return { type, name: "", server: "", port: 443, ...(type === "ss" ? { cipher: "aes-128-gcm" } : type === "vmess" ? { cipher: "auto", alterId: 0 } : {}) }; }
 
-export default function NodeEditor({ nodeId, copy = false, busy, onClose, onSave, onLinks }: {
-  nodeId?: string | null; copy?: boolean; busy: boolean; onClose: () => void;
+export default function NodeEditor({ nodeId, busy, onClose, onSave, onLinks }: {
+  nodeId?: string | null; busy: boolean; onClose: () => void;
   onSave: (value: NodeConfig, onError?: ActionErrorHandler) => Promise<boolean>;
   onLinks?: (links: string, onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
@@ -59,12 +59,11 @@ export default function NodeEditor({ nodeId, copy = false, busy, onClose, onSave
     let active = true;
     api.nodeConfig(nodeId).then((value) => {
       if (!active) return;
-      if (copy) value.name = `${value.name || "节点"} · 副本`;
       setConfig(value); setGeneration((n) => n + 1);
       if (!PROTOCOL_FIELDS[String(value.type)]) { setYaml(stringify(value)); setMode("yaml"); }
     }).catch((e) => { if (active) { setError(String(e)); setLoadFailed(true); } }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [nodeId, copy]);
+  }, [nodeId]);
   const switchMode = (next: typeof mode) => {
     if (next === mode) return;
     try {
@@ -91,9 +90,9 @@ export default function NodeEditor({ nodeId, copy = false, busy, onClose, onSave
       await onSave(value, setError);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
-  return <Modal wide title={copy ? "复制为手动节点" : nodeId ? "编辑节点" : "添加节点"}
+  return <Modal wide title={nodeId ? "编辑节点" : "添加节点"}
     description="按协议配置参数；留空采用内核默认。保存前校验配置，保存后核验真实连接。" onClose={onClose}
-    className="node-editor" footer={<><button className="button ghost" type="button" onClick={onClose}>取消</button><button className="button primary" type="button" disabled={busy || loading || loadFailed} onClick={() => void submit()}>{busy && <Spinner />}{nodeId && !copy ? "保存并核验" : "添加并核验"}</button></>}>
+    className="node-editor" footer={<><button className="button ghost" type="button" onClick={onClose}>取消</button><button className="button primary" type="button" disabled={busy || loading || loadFailed} onClick={() => void submit()}>{busy && <Spinner />}{nodeId ? "保存并核验" : "添加并核验"}</button></>}>
     {loading ? <div className="editor-loading"><Spinner />正在读取完整节点配置</div> : <>
       <div className="editor-toolbar"><div className="segmented" role="group" aria-label="节点编辑方式">
         <button type="button" className={cx(mode === "form" && "active")} onClick={() => switchMode("form")}>参数表单</button>

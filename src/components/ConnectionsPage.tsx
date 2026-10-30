@@ -380,14 +380,12 @@ function ConnectionRow({
               }
             />
             <DetailFact
-              label="出口核验"
+              label="节点核验"
               value={
                 connection.exitKind === "proxy"
-                  ? `${connection.lastVerifiedIp || "待核验"} · ${
-                      connection.lastVerifiedAt
-                        ? formatRelative(connection.lastVerifiedAt)
-                        : "未知时间"
-                    }`
+                  ? connection.lastVerifiedAt
+                    ? formatRelative(connection.lastVerifiedAt)
+                    : "尚未核验"
                   : exit.detail
               }
             />
@@ -402,8 +400,7 @@ function ConnectionRow({
           </div>
           <div className="connection-detail-note">
             <ShieldCheck size={14} />
-            代理出口按当前链路节点显示；IP
-            是该节点最近一次真实核验结果，不会为单条连接重复探测。
+            代理节点取自此连接的内核链路；当前网络出口 IP 在概览核验。
           </div>
         </div>
       )}
@@ -428,9 +425,9 @@ function exitDescription(
     return {
       mark: countryMark(connection.countryCode),
       node: connection.exitNode || "代理节点",
-      detail: connection.lastVerifiedIp
-        ? `${connection.countryCode ? `${countryName(connection.countryCode)} · ` : ""}最近核验 ${connection.lastVerifiedIp}`
-        : "该节点尚未核验出口 IP",
+      detail: connection.countryCode
+        ? countryName(connection.countryCode)
+        : "该节点尚未核验归属地",
       tone: "proxy" as const,
     };
   }
@@ -496,7 +493,6 @@ function connectionSearchText(connection: LiveConnectionView) {
     connection.rulePayload,
     connection.exitNode,
     connection.countryCode,
-    connection.lastVerifiedIp,
     ...connection.chains,
   ]
     .filter(Boolean)

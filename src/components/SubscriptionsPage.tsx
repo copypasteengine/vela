@@ -282,9 +282,9 @@ export default function SubscriptionsPage({
                     <strong>
                       {node.geo ? locationLine(node) : node.probeError ? "核验失败" : "等待检测"}
                     </strong>
-                    <span title={node.probeError || undefined}>
-                      {node.geo?.ip || node.probeError || "尚未验证真实出口"}
-                    </span>
+                    {!node.geo && <span title={node.probeError || undefined}>
+                      {node.probeError || "尚未核验真实归属地"}
+                    </span>}
                   </div>
                   <div className="manual-actions">
                     <button className="icon-button small" type="button" disabled={controlsDisabled} onClick={() => { setEditingNode(node.id); setManualModal(true); }} aria-label={`编辑${node.name}`}><Pencil size={15} /></button>

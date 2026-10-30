@@ -981,9 +981,9 @@ function ruleRuntimeCaption(
   if (runtime.error) return runtime.error;
   if (!runtime.activeNode) return "内核尚未选出节点";
   if (rule.target.kind === "node") {
-    return `指定节点 · 最近核验 ${runtime.lastVerifiedIp || "IP 待核验"}`;
+    return `指定节点 · ${runtime.activeNode}`;
   }
-  return `${runtime.activeNode} · ${runtime.lastVerifiedIp || "最近核验 IP 待更新"}`;
+  return runtime.activeNode;
 }
 
 function runtimeCaption(
@@ -997,7 +997,6 @@ function runtimeCaption(
   if (runtime.error) return runtime.error;
   const parts = [
     runtime.countryCode,
-    runtime.lastVerifiedIp ? `最近核验 ${runtime.lastVerifiedIp}` : null,
     runtime.delayMs ? `内核 ${runtime.delayMs} ms` : null,
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : "内核节点已选择";
@@ -1011,7 +1010,6 @@ function runtimeTitle(runtime?: StrategyExitView) {
     runtime.countryCode
       ? `核验地区：${countryName(runtime.countryCode)}`
       : null,
-    runtime.lastVerifiedIp ? `最近核验 IP：${runtime.lastVerifiedIp}` : null,
     runtime.lastVerifiedAt
       ? `核验时间：${formatRelative(runtime.lastVerifiedAt)}`
       : null,

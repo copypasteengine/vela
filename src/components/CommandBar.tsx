@@ -153,11 +153,9 @@ export default function CommandBar({
                   : `${region.nodeCount} 个节点 · 供规则目标使用`
                 : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口"
             : region
-              ? connected && snapshot.connection.exitIp
-                ? `${snapshot.globalProxy ? "当前出口" : "默认线路核验 IP"}：${snapshot.connection.exitIp}`
-                : regionPinned
-                  ? `${region.pinnedNodeName || "当前线路"} · 固定线路`
-                  : `${region.nodeCount} 个节点自动比速`
+              ? regionPinned
+                ? `${region.pinnedNodeName || "当前线路"} · 固定线路`
+                : `${region.nodeCount} 个节点自动比速`
               : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口";
   const routeState = disconnecting
     ? "断开中"
