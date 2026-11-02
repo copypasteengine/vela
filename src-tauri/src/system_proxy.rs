@@ -13,13 +13,14 @@ mod linux;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod windows;
 
-pub fn verify_active(port: u16) -> Result<()> {
+// None means unchanged, Some describes an observed change, Err means unreadable.
+pub fn verify_active(port: u16) -> Result<Option<String>> {
     #[cfg(target_os = "windows")]
-    return windows::verify_enabled(port);
+    return windows::active_change(port);
     #[cfg(not(target_os = "windows"))]
     {
         let _ = port;
-        Ok(())
+        Ok(None)
     }
 }
 

@@ -24,15 +24,24 @@ struct WindowsProxyBackup {
     auto_detect: Option<RegistryValue>,
 }
 
+#[derive(Default)]
+struct ProxySettings {
+    proxy_enable: Option<RegistryValue>,
+    proxy_server: Option<RegistryValue>,
+    auto_config_url: Option<RegistryValue>,
+    auto_detect: Option<RegistryValue>,
+}
+
 pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
     restore(data_dir)?;
+    let current = query_settings()?;
     let backup = WindowsProxyBackup {
         version: 1,
         applied_port: port,
-        proxy_enable: query_value("ProxyEnable")?,
-        proxy_server: query_value("ProxyServer")?,
-        auto_config_url: query_value("AutoConfigURL")?,
-        auto_detect: query_value("AutoDetect")?,
+        proxy_enable: current.proxy_enable,
+        proxy_server: current.proxy_server,
+        auto_config_url: current.auto_config_url,
+        auto_detect: current.auto_detect,
     };
     write_backup(data_dir, &backup)?;
 
@@ -60,19 +69,20 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
         .with_context(|| format!("读取系统代理备份失败：{}", path.display()))?;
     let backup: WindowsProxyBackup =
         serde_json::from_slice(&bytes).context("解析 Windows 系统代理备份失败")?;
+    let current = query_settings()?;
     // Another client/user may have taken over since we connected. Restoring an
     // old snapshot in that case would overwrite their newer settings.
     if !settings_match(
         backup.applied_port,
-        query_value("ProxyEnable")?.as_ref(),
-        query_value("ProxyServer")?.as_ref(),
-        query_value("AutoConfigURL")?.as_ref(),
-        query_value("AutoDetect")?.as_ref(),
+        current.proxy_enable.as_ref(),
+        current.proxy_server.as_ref(),
+        current.auto_config_url.as_ref(),
+        current.auto_detect.as_ref(),
     ) {
         // A client can replace only HTTPS while HTTP/SOCKS still point at us.
         // Preserve its new endpoints, but remove our remaining endpoints before
         // stopping the core so those protocols are not left on a dead port.
-        if let Some(current) = query_value("ProxyServer")? {
+        if let Some(current) = current.proxy_server {
             let previous_enabled = backup
                 .proxy_enable
                 .as_ref()
@@ -120,20 +130,22 @@ fn write_backup(data_dir: &Path, backup: &WindowsProxyBackup) -> Result<()> {
     Ok(())
 }
 
-fn query_value(name: &str) -> Result<Option<RegistryValue>> {
+fn query_settings() -> Result<ProxySettings> {
     let output = pinroute_runtime::background_command("reg")
-        .args(["query", SETTINGS_KEY, "/v", name])
+        .args(["query", SETTINGS_KEY])
         .output()
         .context("无法读取 Windows 系统代理设置")?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Read the key once. A failed registry command is not an absent value and
+    // must never be reported as proof that another client changed the proxy.
+    anyhow::ensure!(output.status.success(), "读取 Windows 系统代理设置失败");
+    Ok(parse_settings(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_settings(stdout: &str) -> ProxySettings {
+    let mut settings = ProxySettings::default();
     for line in stdout.lines() {
         let mut parts = line.split_whitespace();
-        if parts.next() != Some(name) {
-            continue;
-        }
+        let Some(name) = parts.next() else { continue };
         let Some(kind) = parts.next() else {
             continue;
         };
@@ -141,12 +153,19 @@ fn query_value(name: &str) -> Result<Option<RegistryValue>> {
             continue;
         }
         let data = parts.collect::<Vec<_>>().join(" ");
-        return Ok(Some(RegistryValue {
+        let value = Some(RegistryValue {
             kind: kind.to_string(),
             data,
-        }));
+        });
+        match name.to_ascii_lowercase().as_str() {
+            "proxyenable" => settings.proxy_enable = value,
+            "proxyserver" => settings.proxy_server = value,
+            "autoconfigurl" => settings.auto_config_url = value,
+            "autodetect" => settings.auto_detect = value,
+            _ => {}
+        }
     }
-    Ok(None)
+    settings
 }
 
 fn enable_proxy(port: u16) -> Result<()> {
@@ -161,18 +180,25 @@ fn enable_proxy(port: u16) -> Result<()> {
 }
 
 pub fn verify_enabled(port: u16) -> Result<()> {
-    if !settings_match(
-        port,
-        query_value("ProxyEnable")?.as_ref(),
-        query_value("ProxyServer")?.as_ref(),
-        query_value("AutoConfigURL")?.as_ref(),
-        query_value("AutoDetect")?.as_ref(),
-    ) {
-        bail!(
-            "Windows 系统代理已被其他程序或用户修改，HTTP / HTTPS / SOCKS 或 PAC 设置不再由 PinRoute 接管。请关闭其他客户端的系统代理后重新连接"
-        );
+    if let Some(change) = active_change(port)? {
+        bail!("{change}");
     }
     Ok(())
+}
+
+pub fn active_change(port: u16) -> Result<Option<String>> {
+    let current = query_settings()?;
+    let changes = settings_changes(
+        port,
+        current.proxy_enable.as_ref(),
+        current.proxy_server.as_ref(),
+        current.auto_config_url.as_ref(),
+        current.auto_detect.as_ref(),
+    );
+    Ok((!changes.is_empty()).then(|| format!(
+        "Windows 系统代理设置发生变化：{}。请检查 Windows 代理设置和其他客户端的接管状态后重新连接",
+        changes.join("；")
+    )))
 }
 
 fn settings_match(
@@ -182,10 +208,32 @@ fn settings_match(
     pac: Option<&RegistryValue>,
     auto_detect: Option<&RegistryValue>,
 ) -> bool {
-    enabled.is_some_and(|value| parse_dword(&value.data) == Some(1))
-        && server.is_some_and(|value| server_matches(&value.data, port))
-        && pac.is_none()
-        && auto_detect.is_some_and(|value| parse_dword(&value.data) == Some(0))
+    settings_changes(port, enabled, server, pac, auto_detect).is_empty()
+}
+
+fn settings_changes(
+    port: u16,
+    enabled: Option<&RegistryValue>,
+    server: Option<&RegistryValue>,
+    pac: Option<&RegistryValue>,
+    auto_detect: Option<&RegistryValue>,
+) -> Vec<&'static str> {
+    let mut changes = Vec::new();
+    if !enabled.is_some_and(|value| parse_dword(&value.data) == Some(1)) {
+        changes.push("ProxyEnable：手动代理已关闭或无法识别");
+    }
+    if !server.is_some_and(|value| server_matches(&value.data, port)) {
+        changes.push("ProxyServer：HTTP / HTTPS / SOCKS 地址已变化");
+    }
+    if pac.is_some_and(|value| !value.data.trim().is_empty()) {
+        changes.push("AutoConfigURL：出现了非空 PAC 地址");
+    }
+    // AutoDetect is optional. Its absence does not establish that automatic
+    // discovery is enabled; an empty PAC address is inactive too.
+    if auto_detect.is_some_and(|value| parse_dword(&value.data) != Some(0)) {
+        changes.push("AutoDetect：自动发现被开启或状态无效");
+    }
+    changes
 }
 
 fn server_matches(server: &str, port: u16) -> bool {
@@ -269,13 +317,29 @@ fn restore_values(backup: &WindowsProxyBackup) -> Result<()> {
 }
 
 fn verify_restored(backup: &WindowsProxyBackup) -> Result<()> {
-    for (name, expected) in [
-        ("ProxyEnable", backup.proxy_enable.as_ref()),
-        ("ProxyServer", backup.proxy_server.as_ref()),
-        ("AutoConfigURL", backup.auto_config_url.as_ref()),
-        ("AutoDetect", backup.auto_detect.as_ref()),
+    let current = query_settings()?;
+    for (name, expected, current) in [
+        (
+            "ProxyEnable",
+            backup.proxy_enable.as_ref(),
+            current.proxy_enable.as_ref(),
+        ),
+        (
+            "ProxyServer",
+            backup.proxy_server.as_ref(),
+            current.proxy_server.as_ref(),
+        ),
+        (
+            "AutoConfigURL",
+            backup.auto_config_url.as_ref(),
+            current.auto_config_url.as_ref(),
+        ),
+        (
+            "AutoDetect",
+            backup.auto_detect.as_ref(),
+            current.auto_detect.as_ref(),
+        ),
     ] {
-        let current = query_value(name)?;
         let matches = match (expected, current) {
             (Some(expected), Some(current)) => {
                 expected.kind == current.kind && expected.data == current.data
@@ -331,8 +395,16 @@ fn delete_value(name: &str) -> Result<()> {
         .args(["delete", SETTINGS_KEY, "/v", name, "/f"])
         .status()
         .context("无法删除 Windows 系统代理设置")?;
-    if !status.success() && query_value(name)?.is_some() {
-        bail!("删除 Windows 系统代理设置失败：{name}");
+    if !status.success() {
+        let current = query_settings()?;
+        let remaining = match name {
+            "ProxyEnable" => current.proxy_enable,
+            "ProxyServer" => current.proxy_server,
+            "AutoConfigURL" => current.auto_config_url,
+            "AutoDetect" => current.auto_detect,
+            _ => bail!("未知的 Windows 系统代理设置：{name}"),
+        };
+        anyhow::ensure!(remaining.is_none(), "删除 Windows 系统代理设置失败：{name}");
     }
     Ok(())
 }
@@ -366,6 +438,32 @@ public static class PinRouteWinInet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_proxy_snapshot_with_optional_values_and_mixed_case_names() {
+        let settings = parse_settings(
+            "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n\
+                 pRoXyEnAbLe    REG_DWORD    0x1\r\n\
+                 ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890\r\n\
+                 AutoConfigURL    REG_SZ    \r\n\
+                 OtherValue    REG_SZ    unrelated\r\n\
+             HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Connections\r\n",
+        );
+        assert_eq!(settings.proxy_enable.as_ref().unwrap().data, "0x1");
+        assert!(server_matches(
+            &settings.proxy_server.as_ref().unwrap().data,
+            7890
+        ));
+        assert_eq!(settings.auto_config_url.as_ref().unwrap().data, "");
+        assert!(settings.auto_detect.is_none());
+        assert!(settings_match(
+            7890,
+            settings.proxy_enable.as_ref(),
+            settings.proxy_server.as_ref(),
+            settings.auto_config_url.as_ref(),
+            settings.auto_detect.as_ref(),
+        ));
+    }
 
     #[test]
     fn parses_registry_dword() {
@@ -433,6 +531,47 @@ mod tests {
             None,
             Some(&on)
         ));
+    }
+
+    #[test]
+    fn empty_pac_value_does_not_mean_auto_config_is_active() {
+        let on = RegistryValue {
+            kind: "REG_DWORD".into(),
+            data: "0x1".into(),
+        };
+        let off = RegistryValue {
+            kind: "REG_DWORD".into(),
+            data: "0x0".into(),
+        };
+        let server = RegistryValue {
+            kind: "REG_SZ".into(),
+            data: "127.0.0.1:7890".into(),
+        };
+        for value in ["", " ", "\t"] {
+            let pac = RegistryValue {
+                kind: "REG_SZ".into(),
+                data: value.into(),
+            };
+            assert!(
+                settings_match(7890, Some(&on), Some(&server), Some(&pac), Some(&off)),
+                "an empty PAC address must not disconnect a valid manual proxy"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_auto_detect_value_does_not_disconnect_an_unchanged_manual_proxy() {
+        let on = RegistryValue {
+            kind: "REG_DWORD".into(),
+            data: "0x1".into(),
+        };
+        let server = RegistryValue {
+            kind: "REG_SZ".into(),
+            data: "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890".into(),
+        };
+        // User capture: only AutoDetect disappeared after connection;
+        // ProxyEnable, all three endpoints, and the absence of PAC were stable.
+        assert!(settings_match(7890, Some(&on), Some(&server), None, None));
     }
 
     #[test]

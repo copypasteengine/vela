@@ -2425,6 +2425,13 @@ impl AppInner {
 
     pub async fn helper_logs(&self) -> Result<Vec<String>> {
         let mut logs = Vec::new();
+        let path = self.runtime_dir.join("network-events.log");
+        let events =
+            tokio::task::spawn_blocking(move || pinroute_runtime::logs::tail(&path, 80)).await?;
+        if !events.is_empty() {
+            logs.push("— 连接与网络事件 —".into());
+            logs.extend(events);
+        }
         let path = self.runtime_dir.join("local-core.log");
         let local =
             tokio::task::spawn_blocking(move || pinroute_runtime::logs::tail(&path, 160)).await?;
@@ -2622,16 +2629,44 @@ impl AppInner {
                     if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
                         break;
                     }
-                    if let Ok(Err(error)) = ownership {
-                        let _config = inner.config_apply.lock().await;
-                        if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
-                            inner
-                                .handle_connection_lost(&format!(
-                                    "{error}；PinRoute 已停止接管，保留当前系统代理设置"
-                                ))
-                                .await;
+                    match ownership {
+                        Ok(Ok(Some(change))) => {
+                            let _config = inner.config_apply.lock().await;
+                            if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
+                                inner
+                                    .handle_connection_lost(&format!(
+                                        "{change}；PinRoute 已停止接管，保留当前系统代理设置"
+                                    ))
+                                    .await;
+                            }
+                            break;
                         }
-                        break;
+                        Ok(Ok(None)) => {
+                            let mut connection = inner.connection.lock().await;
+                            if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
+                                break;
+                            }
+                            if connection
+                                .warning
+                                .as_deref()
+                                .is_some_and(|warning| warning.starts_with("系统代理检查未完成"))
+                            {
+                                connection.warning = None;
+                            }
+                        }
+                        failure => {
+                            let detail = match failure {
+                                Ok(Err(error)) => error.to_string(),
+                                Err(error) => error.to_string(),
+                                _ => unreachable!(),
+                            };
+                            let mut connection = inner.connection.lock().await;
+                            if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
+                                break;
+                            }
+                            connection.warning =
+                                Some(format!("系统代理检查未完成：{detail}；将自动重试"));
+                        }
                     }
                 }
                 if proxy_port != 0 && local_core::port_is_closed(proxy_port) {
@@ -2653,6 +2688,12 @@ impl AppInner {
     }
 
     async fn handle_connection_lost(&self, reason: &str) {
+        if let Ok(mut log) = pinroute_runtime::logs::RotatingLog::open(
+            &self.runtime_dir.join("network-events.log"),
+            pinroute_runtime::logs::DEFAULT_POLICY,
+        ) {
+            let _ = log.append(format!("[{}] {reason}\n", Utc::now().to_rfc3339()).as_bytes());
+        }
         let cleanup_error = self.cleanup_runtime().await.err();
         let mut connection = self.connection.lock().await;
         let installed = connection.helper_installed;
