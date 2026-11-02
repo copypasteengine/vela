@@ -9,10 +9,15 @@ use uuid::Uuid;
 pub fn validate_dependencies<'a>(
     nodes: impl IntoIterator<Item = &'a ManagedNode>,
 ) -> anyhow::Result<()> {
-    let nodes = nodes
-        .into_iter()
-        .map(|node| (node.name.as_str(), node))
-        .collect::<HashMap<_, _>>();
+    let mut by_name = HashMap::new();
+    for node in nodes {
+        anyhow::ensure!(
+            by_name.insert(node.name.as_str(), node).is_none(),
+            "节点名称重复：{}；请重试导入或调整节点名称",
+            node.name
+        );
+    }
+    let nodes = by_name;
     for name in nodes.keys() {
         let mut visited = HashSet::new();
         let mut current = *name;
@@ -92,38 +97,22 @@ pub fn build_subscription_nodes(
     subscription_id: &str,
     previous: &[ManagedNode],
     other_nodes: &[ManagedNode],
-    parsed: Vec<ParsedProxy>,
-) -> Vec<ManagedNode> {
-    let mut used_names: HashSet<String> =
-        other_nodes.iter().map(|node| node.name.clone()).collect();
-    let mut previous_by_fingerprint: HashMap<String, Vec<&ManagedNode>> = HashMap::new();
-    for node in previous {
-        previous_by_fingerprint
-            .entry(node_fingerprint(node))
-            .or_default()
-            .push(node);
-    }
+    mut parsed: Vec<ParsedProxy>,
+) -> anyhow::Result<Vec<ManagedNode>> {
+    let names = assign_import_names(&mut parsed, other_nodes, None)?;
+    let previous_by_id = previous
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect::<HashMap<_, _>>();
     let mut seen_counts: HashMap<String, usize> = HashMap::new();
     let mut nodes = Vec::with_capacity(parsed.len());
-    for parsed_node in parsed {
+    for (parsed_node, name) in parsed.into_iter().zip(names) {
         let fingerprint = parsed_node.fingerprint();
         let occurrence = seen_counts.entry(fingerprint.clone()).or_insert(0);
-        let prior = previous_by_fingerprint
-            .get_mut(&fingerprint)
-            .and_then(|items| {
-                if items.is_empty() {
-                    None
-                } else {
-                    Some(items.remove(0))
-                }
-            });
         let stable_source = format!("{}|{}|{}", subscription_id, fingerprint, *occurrence);
         *occurrence += 1;
-        let id = prior
-            .map(|node| node.id.clone())
-            .unwrap_or_else(|| stable_id("sub", &stable_source));
-        let desired_name = clean_name(&parsed_node.name, &parsed_node.server);
-        let name = unique_name(&desired_name, &mut used_names);
+        let id = stable_id("sub", &stable_source);
+        let prior = previous_by_id.get(id.as_str()).copied();
         let proxy = rename_proxy(parsed_node.proxy, &name);
         let verified =
             prior.filter(|node| connection_signature(&node.proxy) == connection_signature(&proxy));
@@ -145,7 +134,63 @@ pub fn build_subscription_nodes(
             probe_error: verified.and_then(|node| node.probe_error.clone()),
         });
     }
-    nodes
+    Ok(nodes)
+}
+
+// Resolve names for the whole batch before rewriting references, including
+// forward references. A collision must never bind a dialer to an older node.
+fn assign_import_names(
+    parsed: &mut [ParsedProxy],
+    existing: &[ManagedNode],
+    name_override: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
+    let mut used = existing.iter().map(|node| node.name.clone()).collect();
+    let mut original_names: HashMap<String, Vec<String>> = HashMap::new();
+    let names = parsed
+        .iter()
+        .map(|node| {
+            let desired = name_override
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&node.name);
+            let name = unique_name(&clean_name(desired, &node.server), &mut used);
+            original_names
+                .entry(node.name.clone())
+                .or_default()
+                .push(name.clone());
+            name
+        })
+        .collect::<Vec<_>>();
+    for node in parsed {
+        let Some(target) = node.proxy["dialer-proxy"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        if target == "DIRECT" {
+            continue;
+        }
+        if let Some(matches) = original_names.get(&target) {
+            anyhow::ensure!(
+                matches.len() == 1,
+                "节点「{}」的前置代理「{target}」对应多个同名节点，请先为来源中的节点设置唯一名称",
+                node.name
+            );
+            node.proxy["dialer-proxy"] = matches[0].clone().into();
+        }
+    }
+    Ok(names)
+}
+
+pub fn build_manual_nodes(
+    mut parsed: Vec<ParsedProxy>,
+    existing: &[ManagedNode],
+    name_override: Option<&str>,
+) -> anyhow::Result<Vec<ManagedNode>> {
+    let names = assign_import_names(&mut parsed, existing, name_override)?;
+    Ok(parsed
+        .into_iter()
+        .zip(names)
+        .map(|(parsed, name)| manual_node(parsed, name))
+        .collect())
 }
 
 pub fn build_manual_node(
@@ -159,6 +204,10 @@ pub fn build_manual_node(
         .filter(|value| !value.is_empty())
         .unwrap_or(&parsed.name);
     let name = unique_name(&clean_name(desired, &parsed.server), &mut used_names);
+    manual_node(parsed, name)
+}
+
+fn manual_node(parsed: ParsedProxy, name: String) -> ManagedNode {
     let fingerprint = parsed.fingerprint();
     ManagedNode {
         id: stable_id("manual", &format!("{fingerprint}|{}", Uuid::new_v4())),
@@ -187,16 +236,6 @@ pub fn apply_geo(
     node.checked_at = Some(checked);
 }
 
-pub fn node_fingerprint(node: &ManagedNode) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        node.protocol,
-        node.server,
-        node.port,
-        strip_name_suffix(&node.name)
-    )
-}
-
 pub fn stable_id(prefix: &str, value: &str) -> String {
     let digest = Sha256::digest(value.as_bytes());
     let token = digest[..12]
@@ -218,11 +257,14 @@ fn clean_name(name: &str, fallback: &str) -> String {
     if cleaned.is_empty() {
         cleaned = fallback.to_string();
     }
+    let upper = cleaned.to_ascii_uppercase();
     if matches!(
-        cleaned.to_ascii_uppercase().as_str(),
+        upper.as_str(),
         "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "GLOBAL" | "PIN-CURRENT"
     ) {
         cleaned.push_str(" · 节点");
+    } else if upper.starts_with("REGION-") || upper.starts_with("NODE-") {
+        cleaned.insert_str(0, "节点 · ");
     }
     cleaned
 }
@@ -263,25 +305,94 @@ fn ensure_mapping_name(mapping: &mut Mapping, key: &str, value: &str) {
     }
 }
 
-fn strip_name_suffix(name: &str) -> &str {
-    let Some(index) = name.rfind(" (") else {
-        return name;
-    };
-    let suffix = &name[index + 2..];
-    if suffix.ends_with(')')
-        && suffix[..suffix.len() - 1]
-            .chars()
-            .all(|ch| ch.is_ascii_digit())
-    {
-        &name[..index]
-    } else {
-        name
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_names_cannot_collide_with_internal_groups() {
+        for name in ["REGION-US", "region-us", "NODE-example", "node-example"] {
+            let parsed =
+                crate::subscription::parse_share_links(&format!("http://127.0.0.1:8000#{name}"))
+                    .unwrap();
+            let nodes = build_subscription_nodes("sub", &[], &[], parsed).unwrap();
+            assert!(nodes[0].name.starts_with("节点 · "));
+            assert_eq!(
+                nodes[0].proxy["name"].as_str(),
+                Some(nodes[0].name.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn renamed_subscription_nodes_keep_their_own_forward_dialer_references() {
+        let existing = build_manual_node(
+            crate::subscription::parse_share_links("http://127.0.0.1:8000#Gateway")
+                .unwrap()
+                .remove(0),
+            &[],
+            None,
+        );
+        let parsed = crate::subscription::parse_subscription_bundle(
+            "proxies:\n  - {name: Exit, type: http, server: 127.0.0.1, port: 8001, dialer-proxy: Gateway}\n  - {name: Gateway, type: http, server: 127.0.0.1, port: 8002}\n"
+        ).unwrap().proxies;
+        let nodes = build_subscription_nodes("sub", &[], &[existing], parsed).unwrap();
+        assert_ne!(nodes[1].name, "Gateway");
+        assert_eq!(
+            nodes[0].proxy["dialer-proxy"].as_str(),
+            Some(nodes[1].name.as_str())
+        );
+        validate_dependencies(&nodes).unwrap();
+    }
+
+    #[test]
+    fn manual_batches_rewrite_dialers_and_reject_ambiguous_targets() {
+        let parsed = crate::subscription::parse_subscription_bundle(
+            "proxies:\n  - {name: Exit, type: http, server: 127.0.0.1, port: 8001, dialer-proxy: Gateway}\n  - {name: Gateway, type: http, server: 127.0.0.1, port: 8002}\n"
+        ).unwrap().proxies;
+        let nodes = build_manual_nodes(parsed.clone(), &[], Some("Imported")).unwrap();
+        assert_eq!(
+            nodes[0].proxy["dialer-proxy"].as_str(),
+            Some(nodes[1].name.as_str())
+        );
+        validate_dependencies(&nodes).unwrap();
+        let mut ambiguous = parsed;
+        ambiguous.push(ambiguous[1].clone());
+        assert!(
+            build_manual_nodes(ambiguous.clone(), &[], None)
+                .unwrap_err()
+                .to_string()
+                .contains("同名")
+        );
+        assert!(
+            build_subscription_nodes("sub", &[], &[], ambiguous)
+                .unwrap_err()
+                .to_string()
+                .contains("同名")
+        );
+        let mut duplicate = nodes[0].clone();
+        duplicate.id = "duplicate".into();
+        assert!(
+            validate_dependencies([&nodes[0], &duplicate])
+                .unwrap_err()
+                .to_string()
+                .contains("名称重复")
+        );
+    }
+
+    #[test]
+    fn subscription_refresh_does_not_confuse_real_numeric_suffixes_with_renamed_nodes() {
+        let parsed = crate::subscription::parse_subscription_bundle(
+            "proxies:\n  - {name: 'Gateway (2)', type: http, server: 127.0.0.1, port: 8001}\n  - {name: Gateway, type: http, server: 127.0.0.1, port: 8001}\n"
+        ).unwrap().proxies;
+        let first = build_subscription_nodes("sub", &[], &[], parsed.clone()).unwrap();
+        let refreshed = build_subscription_nodes("sub", &first, &[], parsed).unwrap();
+        assert_eq!(
+            first.iter().map(|n| &n.id).collect::<Vec<_>>(),
+            refreshed.iter().map(|n| &n.id).collect::<Vec<_>>()
+        );
+        assert_ne!(refreshed[0].id, refreshed[1].id);
+    }
 
     #[test]
     fn names_are_unique_and_proxy_is_renamed() {
@@ -316,6 +427,73 @@ pub fn connection_signature(proxy: &Value) -> String {
         "{:x}",
         Sha256::digest(serde_json::to_vec(&value).unwrap_or_default())
     )
+}
+
+// A probe observes the complete dialer chain. Changing an upstream endpoint or
+// credential invalidates every downstream result, including persisted caches.
+pub fn verification_signatures(nodes: &[ManagedNode]) -> HashMap<String, String> {
+    let by_name = nodes
+        .iter()
+        .map(|node| (node.name.as_str(), node))
+        .collect::<HashMap<_, _>>();
+    let mut signatures = HashMap::<&str, String>::new();
+    for node in nodes {
+        let mut path = Vec::new();
+        let mut visited = HashSet::new();
+        let mut name = node.name.as_str();
+        let upstream = loop {
+            if let Some(signature) = signatures.get(name) {
+                break Some(signature.clone());
+            }
+            let Some(current) = by_name.get(name) else {
+                break None;
+            };
+            if !visited.insert(name) {
+                break None;
+            }
+            path.push(*current);
+            match current.proxy["dialer-proxy"]
+                .as_str()
+                .filter(|v| !v.is_empty() && *v != "DIRECT")
+            {
+                Some(dialer) => name = dialer,
+                None => break Some(String::new()),
+            }
+        };
+        let Some(mut upstream) = upstream else {
+            continue;
+        };
+        for current in path.into_iter().rev() {
+            let own = connection_signature(&current.proxy);
+            upstream = if upstream.is_empty() {
+                own
+            } else {
+                stable_id("chain", &format!("{own}|{upstream}"))
+            };
+            signatures.insert(&current.name, upstream.clone());
+        }
+    }
+    nodes
+        .iter()
+        .filter_map(|node| {
+            signatures
+                .get(node.name.as_str())
+                .map(|signature| (node.id.clone(), signature.clone()))
+        })
+        .collect()
+}
+
+pub fn invalidate_changed_verification(previous: &[ManagedNode], next: &mut [ManagedNode]) {
+    let old = verification_signatures(previous);
+    let new = verification_signatures(next);
+    for node in next {
+        if new.get(&node.id).is_none() || old.get(&node.id) != new.get(&node.id) {
+            node.geo = None;
+            node.latency_ms = None;
+            node.checked_at = None;
+            node.probe_error = None;
+        }
+    }
 }
 
 #[cfg(test)]

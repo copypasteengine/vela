@@ -100,13 +100,8 @@ async fn query_provider(client: &reqwest::Client, provider: &Provider) -> Result
     if !response.status().is_success() {
         bail!("{} 返回 HTTP {}", provider.name, response.status());
     }
-    let content_length = response.content_length().unwrap_or(0);
-    if content_length > 1024 * 1024 {
-        bail!("{} 返回内容过大", provider.name);
-    }
-    let value: Value = response
-        .json()
-        .await
+    let bytes = crate::http::limited_body(response, 1024 * 1024).await?;
+    let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| anyhow!("{} 返回无效 JSON：{error}", provider.name))?;
     (provider.parse)(&value, provider.name)
 }
@@ -206,7 +201,10 @@ fn geo_from(
     organization: Option<String>,
     source: &'static str,
 ) -> Result<GeoInfo> {
-    if ip.trim().is_empty() || country_code.len() != 2 {
+    if ip.trim().parse::<std::net::IpAddr>().is_err()
+        || country_code.len() != 2
+        || !country_code.bytes().all(|c| c.is_ascii_alphabetic())
+    {
         bail!("归属地数据不完整");
     }
     Ok(GeoInfo {

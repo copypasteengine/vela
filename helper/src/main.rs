@@ -30,6 +30,8 @@ struct Inner {
 }
 
 struct State {
+    lifecycle: Mutex<()>,
+    stopping: Arc<AtomicBool>,
     inner: Mutex<Inner>,
     paths: Paths,
     token: String,
@@ -235,6 +237,8 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
     );
 
     let state = Arc::new(State {
+        lifecycle: Mutex::new(()),
+        stopping: Arc::clone(&stopping),
         inner: Mutex::new(Inner {
             child: None,
             log_pumps: None,
@@ -257,35 +261,31 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
 
     let monitor = Arc::clone(&state);
     thread::spawn(move || {
-        loop {
+        while !monitor.stopping.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_secs(5));
-            let timed_out = {
+            let _operation = monitor.lifecycle.lock().unwrap();
+            let stop_reason = {
                 let mut inner = monitor.inner.lock().unwrap();
                 if inner.child.is_some() && inner.last_heartbeat.elapsed() > HEARTBEAT_TIMEOUT {
-                    true
+                    Some("core stopped because the app stopped responding".into())
                 } else {
                     if let Some(child) = inner.child.as_mut() {
                         match child.try_wait() {
-                            Ok(Some(status)) => {
-                                inner.last_error = Some(format!("core exited with {status}"));
-                                inner.child = None;
-                                inner.pid = None;
-                                inner.started = None;
-                                inner.started_at = None;
-                            }
-                            Ok(None) => {}
+                            Ok(Some(status)) => Some(format!("core exited with {status}")),
+                            Ok(None) => None,
                             Err(error) => {
                                 inner.last_error = Some(format!("core status error: {error}"));
+                                None
                             }
                         }
+                    } else {
+                        None
                     }
-                    false
                 }
             };
-            if timed_out {
-                stop_child(&monitor);
-                monitor.inner.lock().unwrap().last_error =
-                    Some("core stopped because the app stopped responding".into());
+            if let Some(reason) = stop_reason {
+                stop_child_locked(&monitor);
+                monitor.inner.lock().unwrap().last_error = Some(reason);
             }
         }
     });
@@ -359,6 +359,7 @@ fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
         },
         HelperCommand::Ping => HelperResponse::ok(Some(status(state))),
         HelperCommand::Heartbeat => {
+            let _operation = state.lifecycle.lock().unwrap();
             state.inner.lock().unwrap().last_heartbeat = Instant::now();
             HelperResponse::ok(Some(status(state)))
         }
@@ -426,10 +427,14 @@ fn inspect_core_version(path: &Path) -> Option<String> {
 }
 
 fn start_core(state: &State, config: &str) -> Result<(), String> {
+    let _operation = state.lifecycle.lock().unwrap();
+    if state.stopping.load(Ordering::SeqCst) {
+        return Err("helper service is stopping".into());
+    }
     if config.len() > MAX_REQUEST_BYTES {
         return Err("config is too large".into());
     }
-    stop_child(state);
+    stop_child_locked(state);
     fs::create_dir_all(&state.paths.data_dir).map_err(io_error)?;
     let config_path = state.paths.data_dir.join("config.yaml");
     fs::write(&config_path, config).map_err(io_error)?;
@@ -468,25 +473,36 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
         inner.last_heartbeat = Instant::now();
         inner.last_error = None;
     }
-    fs::write(state.paths.data_dir.join("core.pid"), pid.to_string()).map_err(io_error)?;
+    if let Err(error) = fs::write(state.paths.data_dir.join("core.pid"), pid.to_string()) {
+        stop_child_locked(state);
+        return Err(io_error(error));
+    }
     helper_log(state, &format!("mihomo started with pid {pid}"));
     thread::sleep(Duration::from_millis(350));
-    let mut inner = state.inner.lock().unwrap();
-    if let Some(child) = inner.child.as_mut() {
-        if let Ok(Some(exit)) = child.try_wait() {
-            let error = format!("mihomo exited during startup ({exit})");
-            inner.last_error = Some(error.clone());
-            inner.child = None;
-            inner.pid = None;
-            inner.started = None;
-            inner.started_at = None;
-            return Err(error);
+    let error = {
+        let mut inner = state.inner.lock().unwrap();
+        match inner.child.as_mut().map(Child::try_wait) {
+            Some(Ok(None)) => None,
+            Some(Ok(Some(exit))) => Some(format!("mihomo exited during startup ({exit})")),
+            Some(Err(error)) => Some(format!("cannot check mihomo startup: {error}")),
+            None => Some("mihomo stopped during startup".into()),
         }
+    };
+    if let Some(error) = error {
+        stop_child_locked(state);
+        state.inner.lock().unwrap().last_error = Some(error.clone());
+        return Err(error);
     }
     Ok(())
 }
 
 fn stop_child(state: &State) {
+    let _operation = state.lifecycle.lock().unwrap();
+    stop_child_locked(state);
+}
+
+// The caller holds lifecycle through publication, termination and log draining.
+fn stop_child_locked(state: &State) {
     let (mut child, pumps) = {
         let mut inner = state.inner.lock().unwrap();
         let child = inner.child.take();
@@ -680,24 +696,40 @@ fn set_executable(path: &Path) -> Result<(), String> {
 }
 
 fn copy_file_retry(source: &Path, destination: &Path) -> Result<(), String> {
-    let mut last_error = None;
-    for _ in 0..20 {
-        match fs::copy(source, destination) {
-            Ok(_) => return Ok(()),
-            Err(error) => {
-                last_error = Some(error);
-                thread::sleep(Duration::from_millis(250));
+    // Replace the inode on Unix so upgrades never truncate a running helper
+    // or core executable (and do not reuse its macOS signature cache).
+    #[cfg(unix)]
+    {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let staging = destination.with_extension(format!("{}.{nonce}.staging", std::process::id()));
+        let result = fs::copy(source, &staging).and_then(|_| fs::rename(&staging, destination));
+        let _ = fs::remove_file(&staging);
+        return result.map_err(io_error);
+    }
+    #[cfg(not(unix))]
+    {
+        let mut last_error = None;
+        for _ in 0..20 {
+            match fs::copy(source, destination) {
+                Ok(_) => return Ok(()),
+                Err(error) => {
+                    last_error = Some(error);
+                    thread::sleep(Duration::from_millis(250));
+                }
             }
         }
+        Err(format!(
+            "cannot copy {} to {}: {}",
+            source.display(),
+            destination.display(),
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_default()
+        ))
     }
-    Err(format!(
-        "cannot copy {} to {}: {}",
-        source.display(),
-        destination.display(),
-        last_error
-            .map(|error| error.to_string())
-            .unwrap_or_default()
-    ))
 }
 
 fn restrict_file(path: &Path) -> Result<(), String> {
@@ -973,6 +1005,24 @@ mod resource_tests {
     use super::*;
     use base64::Engine;
     use sha2::{Digest, Sha256};
+
+    #[cfg(unix)]
+    #[test]
+    fn upgrading_a_binary_preserves_the_running_inode() {
+        let state = test_state();
+        let source = state.paths.data_dir.join("new-binary");
+        let destination = state.paths.data_dir.join("installed-binary");
+        fs::write(&source, b"new executable").unwrap();
+        fs::write(&destination, b"running executable").unwrap();
+        let mut running = fs::File::open(&destination).unwrap();
+        copy_file_retry(&source, &destination).unwrap();
+        let mut previous = String::new();
+        running.read_to_string(&mut previous).unwrap();
+        assert_eq!(previous, "running executable");
+        assert_eq!(fs::read(&destination).unwrap(), b"new executable");
+        drop(running);
+        fs::remove_dir_all(state.paths.data_dir).unwrap();
+    }
     fn test_state() -> State {
         let dir = std::env::temp_dir().join(format!(
             "pinroute-helper-test-{}-{}",
@@ -984,6 +1034,8 @@ mod resource_tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         State {
+            lifecycle: Mutex::new(()),
+            stopping: Arc::new(AtomicBool::new(false)),
             log: Mutex::new(
                 pinroute_runtime::logs::RotatingLog::open(
                     &dir.join("helper.log"),
@@ -1007,6 +1059,58 @@ mod resource_tests {
             }),
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_waits_for_an_in_progress_start_and_leaves_no_child() {
+        let state = Arc::new(test_state());
+        let dir = state.paths.data_dir.clone();
+        let core = state.paths.install_dir.join(exe_name("mihomo"));
+        fs::write(&core, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        set_executable(&core).unwrap();
+        let config = dir.join("config.yaml");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&config)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let starting = Arc::clone(&state);
+        let start = thread::spawn(move || start_core(&starting, &"x".repeat(1024 * 1024)));
+        // Opening the reader and consuming one byte proves Start reached its
+        // config write. The remaining megabyte keeps it blocked before spawn.
+        let mut reader = fs::File::open(&config).unwrap();
+        reader.read_exact(&mut [0]).unwrap();
+        let stopping = Arc::clone(&state);
+        let (sent, received) = std::sync::mpsc::channel();
+        let stop = thread::spawn(move || {
+            stop_child(&stopping);
+            sent.send(()).unwrap();
+        });
+        let stopped_before_start_finished =
+            received.recv_timeout(Duration::from_millis(100)).is_ok();
+        reader.read_to_end(&mut Vec::new()).unwrap();
+        let started = start.join().unwrap();
+        stop.join().unwrap();
+        let running_after_stop = status(&state).running;
+        // Clean up even on the unfixed path before asserting.
+        stop_child(&state);
+        drop(reader);
+        drop(state);
+        let _ = fs::remove_dir_all(dir);
+        started.unwrap();
+        assert!(
+            !stopped_before_start_finished,
+            "Stop returned while Start could still launch a core"
+        );
+        assert!(
+            !running_after_stop,
+            "a core was published after Stop completed"
+        );
+    }
+
     #[test]
     fn helper_waits_for_fragmented_requests_on_an_accepted_nonblocking_socket() {
         let state = Arc::new(test_state());

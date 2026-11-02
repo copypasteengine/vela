@@ -55,7 +55,7 @@ pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
 
     let result = enable_proxy(port).and_then(|_| verify_enabled(port));
     if let Err(error) = result {
-        let restore_result = restore_values(&backup);
+        let restore_result = restore_owned_values(&backup);
         if restore_result.is_ok() {
             let _ = std::fs::remove_file(backup_path(data_dir));
         }
@@ -76,8 +76,7 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
         .with_context(|| format!("读取系统代理备份失败：{}", path.display()))?;
     let backup: LinuxProxyBackup =
         serde_json::from_slice(&bytes).context("解析 Linux 系统代理备份失败")?;
-    restore_values(&backup)?;
-    verify_restored(&backup)?;
+    restore_owned_values(&backup)?;
     std::fs::remove_file(&path)
         .with_context(|| format!("删除系统代理备份失败：{}", path.display()))?;
     Ok(1)
@@ -151,15 +150,69 @@ fn verify_enabled(port: u16) -> Result<()> {
     Ok(())
 }
 
-fn restore_values(backup: &LinuxProxyBackup) -> Result<()> {
-    for setting in &backup.settings {
-        set_value(&setting.schema, &setting.key, &setting.value)?;
-    }
-    Ok(())
+fn restore_plan(backup: &LinuxProxyBackup, current: &[SettingValue]) -> Vec<SettingValue> {
+    let get = |values: &[SettingValue], schema: &str, key: &str| {
+        values
+            .iter()
+            .find(|v| v.schema == schema && v.key == key)
+            .map(|v| v.value.clone())
+    };
+    let schemas = [
+        "org.gnome.system.proxy.http",
+        "org.gnome.system.proxy.https",
+        "org.gnome.system.proxy.socks",
+    ];
+    let owned = |schema: &str| {
+        get(current, schema, "host").is_some_and(|v| v.trim_matches('\'') == PROXY_HOST)
+            && get(current, schema, "port").and_then(|v| v.parse::<u16>().ok())
+                == Some(backup.applied_port)
+    };
+    let untouched = |schema: &str| {
+        ["host", "port"]
+            .iter()
+            .all(|key| get(current, schema, key) == get(&backup.settings, schema, key))
+    };
+    let global_owned = schemas
+        .iter()
+        .all(|schema| owned(schema) || untouched(schema));
+    backup
+        .settings
+        .iter()
+        .filter(|setting| {
+            if setting.key == "host" || setting.key == "port" {
+                return owned(&setting.schema);
+            }
+            let expected = match setting.key.as_str() {
+                "mode" => "'manual'",
+                "use-same-proxy" => "false",
+                "enabled" => "true",
+                _ => return false,
+            };
+            global_owned && get(current, &setting.schema, &setting.key).as_deref() == Some(expected)
+        })
+        .cloned()
+        .collect()
 }
 
-fn verify_restored(backup: &LinuxProxyBackup) -> Result<()> {
-    for setting in &backup.settings {
+fn restore_owned_values(backup: &LinuxProxyBackup) -> Result<()> {
+    let current = backup
+        .settings
+        .iter()
+        .map(|setting| {
+            Ok(SettingValue {
+                schema: setting.schema.clone(),
+                key: setting.key.clone(),
+                value: gsettings(&["get", &setting.schema, &setting.key])?
+                    .trim()
+                    .to_string(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let settings = restore_plan(backup, &current);
+    for setting in &settings {
+        set_value(&setting.schema, &setting.key, &setting.value)?;
+    }
+    for setting in &settings {
         let current = gsettings(&["get", setting.schema.as_str(), setting.key.as_str()])?;
         if current.trim() != setting.value {
             bail!(
@@ -170,6 +223,56 @@ fn verify_restored(backup: &LinuxProxyBackup) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_preserves_foreign_endpoints_and_global_mode() {
+        let settings = MANAGED_KEYS
+            .iter()
+            .map(|(schema, key)| SettingValue {
+                schema: (*schema).into(),
+                key: (*key).into(),
+                value: match *key {
+                    "mode" => "'none'".into(),
+                    "host" => "''".into(),
+                    "port" => "0".into(),
+                    _ => "false".into(),
+                },
+            })
+            .collect::<Vec<_>>();
+        let backup = LinuxProxyBackup {
+            version: 1,
+            applied_port: 7890,
+            settings,
+        };
+        let mut current = backup.settings.clone();
+        for setting in &mut current {
+            setting.value = match setting.key.as_str() {
+                "mode" => "'manual'".into(),
+                "host" => "'127.0.0.1'".into(),
+                "port" => "7890".into(),
+                "enabled" => "true".into(),
+                _ => "false".into(),
+            };
+        }
+        assert_eq!(restore_plan(&backup, &current).len(), 9);
+        current
+            .iter_mut()
+            .find(|v| v.schema.ends_with(".https") && v.key == "host")
+            .unwrap()
+            .value = "'other-proxy'".into();
+        let plan = restore_plan(&backup, &current);
+        assert_eq!(plan.len(), 4);
+        assert!(
+            plan.iter()
+                .all(|v| v.schema.ends_with(".http") || v.schema.ends_with(".socks"))
+        );
+        assert!(plan.iter().all(|v| v.key == "host" || v.key == "port"));
+    }
 }
 
 fn set_value(schema: &str, key: &str, value: &str) -> Result<()> {

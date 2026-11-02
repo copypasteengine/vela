@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use tauri::{AppHandle, Manager};
 use tokio::sync::{Mutex, RwLock};
 
@@ -25,9 +25,12 @@ pub struct AppInner {
     pub resource_dir: PathBuf,
     pub runtime_dir: PathBuf,
     pub data: RwLock<StoredState>,
+    pub snapshot_revision: AtomicU64,
     pub scan: Mutex<ScanState>,
     pub connection: Mutex<ConnectionState>,
     pub config_apply: Mutex<()>,
+    pub shutting_down: AtomicBool,
+    pub exit_ready: AtomicBool,
     pub storage_write: Mutex<()>,
     pub geo_status: Mutex<crate::geodata::GeoStatus>,
     pub geo_cancel: AtomicBool,
@@ -123,12 +126,15 @@ impl AppState {
                 resource_dir,
                 runtime_dir,
                 data: RwLock::new(data),
+                snapshot_revision: AtomicU64::new(0),
                 scan: Mutex::new(ScanState::default()),
                 connection: Mutex::new(ConnectionState {
                     warning: startup_warning,
                     ..ConnectionState::default()
                 }),
                 config_apply: Mutex::new(()),
+                shutting_down: AtomicBool::new(false),
+                exit_ready: AtomicBool::new(false),
                 storage_write: Mutex::new(()),
                 geo_status: Mutex::new(Default::default()),
                 geo_cancel: AtomicBool::new(false),
@@ -216,10 +222,12 @@ impl AppInner {
 
     pub async fn snapshot(&self) -> AppSnapshot {
         let data = self.data.read().await;
-        let scan = self.scan.lock().await.clone();
-        let connection = self.connection.lock().await.clone();
+        // Keep the guards until the snapshot is stamped. Concurrent snapshots
+        // then have a consistent order even when their IPC replies are delayed.
+        let scan = self.scan.lock().await;
+        let connection = self.connection.lock().await;
         let direct_exit = self.direct_exit.lock().unwrap().clone();
-        self.snapshot_from(&data, scan, connection, direct_exit)
+        self.snapshot_from(&data, scan.clone(), connection.clone(), direct_exit)
     }
 
     pub fn core_path(&self) -> Option<PathBuf> {
@@ -402,6 +410,7 @@ impl AppInner {
             .count();
         let core = self.core_status(data);
         AppSnapshot {
+            revision: self.snapshot_revision.fetch_add(1, Ordering::SeqCst) + 1,
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             data_dir: self.data_dir.to_string_lossy().to_string(),

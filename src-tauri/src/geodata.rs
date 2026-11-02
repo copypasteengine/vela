@@ -120,6 +120,7 @@ impl AppInner {
         if !matches!(url.scheme(), "http" | "https") {
             bail!("下载源仅支持 HTTP / HTTPS");
         }
+        let _guard = self.config_apply.lock().await;
         if self.geo_status.lock().await.busy {
             bail!("数据库操作进行中，请先取消或等待完成");
         }
@@ -127,14 +128,13 @@ impl AppInner {
         if current.enabled == preferences.enabled {
             // Download preferences do not change live routing and must remain
             // editable when a required database has not been downloaded yet.
-            let _guard = self.config_apply.lock().await;
             self.data.write().await.geoip = preferences;
             if let Err(error) = self.persist().await {
                 self.data.write().await.geoip = current;
                 return Err(error);
             }
         } else {
-            self.transact_routing_data(|data| {
+            self.transact_routing_data_locked(|data| {
                 data.geoip = preferences;
                 Ok(())
             })

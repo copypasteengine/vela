@@ -741,6 +741,7 @@ pub struct CoreStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
+    pub revision: u64,
     pub version: String,
     pub platform: String,
     pub data_dir: String,

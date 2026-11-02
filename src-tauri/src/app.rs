@@ -16,7 +16,9 @@ use crate::models::{
     StrategyExitSnapshot, StrategyExitView, SubscriptionInput, SubscriptionSource, TargetKind,
     ThemePreference,
 };
-use crate::nodes::{apply_geo, build_manual_node, build_subscription_nodes, stable_id};
+use crate::nodes::{
+    apply_geo, build_manual_node, build_manual_nodes, build_subscription_nodes, stable_id,
+};
 use crate::state::AppInner;
 use crate::subscription::{
     ParsedSubscription, ParsedSubscriptionRule, fetch_subscription, parse_share_links,
@@ -48,6 +50,7 @@ fn prepare_routing_change(
 ) -> Result<StoredState> {
     let mut next = current.clone();
     change(&mut next)?;
+    crate::nodes::invalidate_changed_verification(&current.nodes, &mut next.nodes);
     next.normalize();
     crate::nodes::validate_dependencies(&next.nodes)?;
     if connected {
@@ -89,6 +92,13 @@ impl AppInner {
         change: impl FnOnce(&mut StoredState) -> Result<()>,
     ) -> Result<()> {
         let _guard = self.config_apply.lock().await;
+        self.transact_routing_data_locked(change).await
+    }
+
+    pub(crate) async fn transact_routing_data_locked(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut StoredState) -> Result<()>,
+    ) -> Result<()> {
         self.ensure_not_scanning().await?;
         let connected = {
             let connection = self.connection.lock().await;
@@ -616,6 +626,7 @@ impl AppInner {
             bail!("正在准备内核更新，请稍候");
         }
         let result = async {
+            let _config = self.config_apply.lock().await;
             self.ensure_not_scanning().await?;
             {
                 let connection = self.connection.lock().await;
@@ -676,6 +687,7 @@ impl AppInner {
     }
 
     pub async fn recheck_core(self: &Arc<Self>) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
         if self.core_install_running.load(Ordering::SeqCst) {
             bail!("内核正在更新，请稍候");
         }
@@ -706,6 +718,7 @@ impl AppInner {
         auto_check: bool,
         auto_update: bool,
     ) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
         {
             let mut data = self.data.write().await;
             data.core_auto_check = auto_check || auto_update;
@@ -838,7 +851,7 @@ impl AppInner {
             }) {
                 bail!("这个订阅链接已经添加过了");
             }
-            build_subscription_nodes(&source_id, &[], &data.nodes, parsed.proxies)
+            build_subscription_nodes(&source_id, &[], &data.nodes, parsed.proxies)?
         };
         self.validate_imported_nodes(&nodes).await?;
         let node_ids = nodes.iter().map(|node| node.id.clone()).collect();
@@ -870,6 +883,7 @@ impl AppInner {
         subscription_id: &str,
         error: &anyhow::Error,
     ) -> Result<()> {
+        let _config = self.config_apply.lock().await;
         if let Some(item) = self
             .data
             .write()
@@ -918,7 +932,7 @@ impl AppInner {
                 .filter(|node| node.subscription_id.as_deref() != Some(subscription_id.as_str()))
                 .cloned()
                 .collect::<Vec<_>>();
-            build_subscription_nodes(&subscription_id, &previous, &others, parsed.proxies.clone())
+            build_subscription_nodes(&subscription_id, &previous, &others, parsed.proxies.clone())?
         };
         if let Err(error) = self.validate_imported_nodes(&candidates).await {
             self.record_subscription_refresh_error(&subscription_id, &error)
@@ -963,7 +977,7 @@ impl AppInner {
                     .cloned()
                     .collect();
                 let replacement =
-                    build_subscription_nodes(&subscription_id, &previous, &others, parsed.proxies);
+                    build_subscription_nodes(&subscription_id, &previous, &others, parsed.proxies)?;
                 data.nodes.retain(|node| {
                     node.subscription_id.as_deref() != Some(subscription_id.as_str())
                 });
@@ -1285,13 +1299,7 @@ impl AppInner {
         self.ensure_not_scanning().await?;
         let nodes = {
             let data = self.data.read().await;
-            let mut all = data.nodes.clone();
-            let previous_count = all.len();
-            for item in parsed {
-                let node = build_manual_node(item, &all, name_override.as_deref());
-                all.push(node);
-            }
-            all.split_off(previous_count)
+            build_manual_nodes(parsed, &data.nodes, name_override.as_deref())?
         };
         let added = nodes.len();
         if added == 0 {
@@ -1542,9 +1550,9 @@ impl AppInner {
     }
 
     pub async fn set_proxy_port(self: &Arc<Self>, port: u16) -> Result<ActionResult> {
-        self.ensure_not_scanning().await?;
         anyhow::ensure!(port != 0, "代理端口需为 1–65535 的整数");
         let _guard = self.config_apply.lock().await;
+        self.ensure_not_scanning().await?;
         let connection = self.connection.lock().await.clone();
         anyhow::ensure!(!connection.starting, "正在连接，请稍候");
         let current = self.data.read().await.clone();
@@ -1617,6 +1625,7 @@ impl AppInner {
     }
 
     pub async fn set_theme(&self, theme: ThemePreference) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
         self.data.write().await.theme = theme;
         self.persist().await?;
         Ok(ActionResult {
@@ -1754,6 +1763,7 @@ impl AppInner {
 
     pub async fn start_scan(self: &Arc<Self>, node_ids: Option<Vec<String>>) -> Result<()> {
         let _config = self.config_apply.lock().await;
+        anyhow::ensure!(!self.shutting_down.load(Ordering::SeqCst), "应用正在退出");
         if self.core_install_running.load(Ordering::SeqCst) {
             bail!("内核更新中，请完成后再检测节点");
         }
@@ -1763,6 +1773,8 @@ impl AppInner {
                 return Ok(());
             }
         }
+        self.scan_cancel.store(false, Ordering::SeqCst);
+        anyhow::ensure!(!self.shutting_down.load(Ordering::SeqCst), "应用正在退出");
         if self.core_path().is_none() {
             let mut scan = self.scan.lock().await;
             scan.message = Some("找不到内置 Mihomo 内核".into());
@@ -1825,7 +1837,6 @@ impl AppInner {
                 finished_at: None,
                 message: Some("正在启动探测内核".into()),
             };
-            self.scan_cancel.store(false, Ordering::SeqCst);
             self.scan_resume_connection
                 .store(resume_connection, Ordering::SeqCst);
         }
@@ -1855,6 +1866,9 @@ impl AppInner {
             Err(error) if error.to_string() == "已取消" => "检测已取消".into(),
             Err(error) => format!("检测失败：{error}"),
         };
+        // Keep finalization and optional resumption in the same operation as
+        // releasing scan.running. A new scan/disconnect must not interleave.
+        let _config = self.config_apply.lock().await;
         let resume_connection = self.scan_resume_connection.swap(false, Ordering::SeqCst);
         {
             let mut scan = self.scan.lock().await;
@@ -1867,7 +1881,7 @@ impl AppInner {
         if resume_connection {
             let connected = self.connection.lock().await.connected;
             if !connected {
-                match self.connect().await {
+                match self.connect_locked().await {
                     Ok(_) => suffix = "；TUN 连接已自动恢复".into(),
                     Err(error) => suffix = format!("；恢复连接失败：{error}"),
                 }
@@ -1875,7 +1889,7 @@ impl AppInner {
         } else {
             let connected = self.connection.lock().await.connected;
             if connected {
-                match self.apply_connection_changes().await {
+                match self.apply_connection_changes_locked().await {
                     Ok(()) => suffix = "；代理配置已自动应用".into(),
                     Err(error) => {
                         self.connection.lock().await.warning =
@@ -2005,6 +2019,7 @@ impl AppInner {
     }
 
     async fn connect_locked(self: &Arc<Self>) -> Result<ActionResult> {
+        anyhow::ensure!(!self.shutting_down.load(Ordering::SeqCst), "应用正在退出");
         let already_connected = {
             let mut connection = self.connection.lock().await;
             if connection.starting {
@@ -2243,6 +2258,7 @@ impl AppInner {
 
     pub async fn disconnect(self: &Arc<Self>) -> Result<ActionResult> {
         let _config = self.config_apply.lock().await;
+        self.scan_resume_connection.store(false, Ordering::SeqCst);
         self.disconnect_locked().await
     }
 
@@ -2378,6 +2394,7 @@ impl AppInner {
     }
 
     pub async fn install_helper(self: &Arc<Self>) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
         self.ensure_not_scanning().await?;
         {
             let connection = self.connection.lock().await;
@@ -2403,6 +2420,7 @@ impl AppInner {
     }
 
     pub async fn uninstall_helper(self: &Arc<Self>) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
         self.ensure_not_scanning().await?;
         {
             let connection = self.connection.lock().await;
@@ -2494,7 +2512,7 @@ impl AppInner {
         result
     }
 
-    pub(crate) async fn apply_connection_changes(self: &Arc<Self>) -> Result<()> {
+    async fn apply_connection_changes_locked(self: &Arc<Self>) -> Result<()> {
         let connected = {
             let connection = self.connection.lock().await;
             connection.connected
@@ -2502,7 +2520,6 @@ impl AppInner {
         if !connected {
             return Ok(());
         }
-        let _guard = self.config_apply.lock().await;
         match self.reload_runtime_config().await {
             Ok(()) => {
                 {
@@ -2796,13 +2813,32 @@ fn build_imported_rules(
             "{}|{}|{}|{:?}|{}",
             subscription_id,
             parsed_rule.match_type.clash_name(),
-            parsed_rule.value.to_ascii_lowercase(),
+            if parsed_rule.match_type == MatchType::DomainRegex {
+                parsed_rule.value.clone()
+            } else {
+                parsed_rule.value.to_ascii_lowercase()
+            },
             parsed_rule.target.kind,
             target_key
         );
         let id = stable_id("subrule", &stable_source);
+        let legacy_id = stable_id(
+            "subrule",
+            &format!(
+                "{}|{}|{}|{:?}|{}",
+                subscription_id,
+                parsed_rule.match_type.clash_name(),
+                parsed_rule.value.to_ascii_lowercase(),
+                parsed_rule.target.kind,
+                target_key
+            ),
+        );
         let rule = RouteRule {
-            enabled: previous_enabled.get(&id).copied().unwrap_or(true),
+            enabled: previous_enabled
+                .get(&id)
+                .or_else(|| previous_enabled.get(&legacy_id))
+                .copied()
+                .unwrap_or(true),
             id,
             match_type: parsed_rule.match_type,
             value: parsed_rule.value.clone(),
@@ -3103,6 +3139,30 @@ mod tests {
         let (refreshed, _) = build_imported_rules("sub-1", &parsed, &previous);
         assert_eq!(refreshed[0].id, initial[0].id);
         assert!(!refreshed[0].enabled);
+    }
+
+    #[test]
+    fn imported_regex_rules_keep_distinct_ids_and_independent_enabled_state() {
+        let parsed = ["^API\\.example\\.com$", "^api\\.example\\.com$"].map(|value| {
+            ParsedSubscriptionRule {
+                match_type: MatchType::DomainRegex,
+                value: value.into(),
+                target: RuleTarget {
+                    kind: TargetKind::Direct,
+                    value: None,
+                },
+            }
+        });
+        let (rules, invalid) = build_imported_rules("sub-regex", &parsed, &HashMap::new());
+        assert_eq!(invalid, 0);
+        assert_ne!(rules[0].id, rules[1].id);
+        let previous = HashMap::from([(rules[0].id.clone(), false), (rules[1].id.clone(), true)]);
+        let (refreshed, _) = build_imported_rules("sub-regex", &parsed, &previous);
+        assert!(!refreshed[0].enabled);
+        assert!(refreshed[1].enabled);
+        let legacy = HashMap::from([(rules[1].id.clone(), false)]);
+        let (migrated, _) = build_imported_rules("sub-regex", &parsed, &legacy);
+        assert!(!migrated[0].enabled);
     }
 
     #[test]

@@ -249,6 +249,7 @@ export interface CoreStatus {
 }
 
 export interface Snapshot {
+  revision: number;
   version: string;
   platform: string;
   dataDir: string;
@@ -323,4 +324,4 @@ export interface SnapshotView { name: string; createdAt: string; size: number; }
 export type SyncProvider = "webdav" | "icloud";
 export interface SyncPreferences { active: SyncProvider | null; autoSync: boolean; webdavUrl: string; webdavUsername: string; icloudDir: string | null; }
 export interface CloudVersion { id: string; parents: string[]; createdAt: string; hash: string; }
-export interface SyncStatus { preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }
+export interface SyncStatus { revision: number; preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }

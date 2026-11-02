@@ -85,12 +85,13 @@ pub async fn load_state(data_dir: &Path) -> Result<StoredState> {
         if let Ok(cache) =
             serde_json::from_slice::<std::collections::HashMap<String, serde_json::Value>>(&cache)
         {
+            let signatures = crate::nodes::verification_signatures(&state.nodes);
             for node in &mut state.nodes {
                 let Some(value) = cache.get(&node.id) else {
                     continue;
                 };
-                if value["signature"].as_str()
-                    != Some(crate::nodes::connection_signature(&node.proxy).as_str())
+                if signatures.get(&node.id).is_none()
+                    || value["signature"].as_str() != signatures.get(&node.id).map(String::as_str)
                 {
                     continue;
                 }
@@ -113,8 +114,9 @@ pub async fn load_state(data_dir: &Path) -> Result<StoredState> {
 pub async fn save_state(data_dir: &Path, state: &StoredState) -> Result<()> {
     let mut config = state.clone();
     let mut cache = std::collections::BTreeMap::new();
+    let signatures = crate::nodes::verification_signatures(&state.nodes);
     for node in &mut config.nodes {
-        cache.insert(node.id.clone(), serde_json::json!({"signature": crate::nodes::connection_signature(&node.proxy), "geo": node.geo, "latencyMs": node.latency_ms, "checkedAt": node.checked_at, "probeError": node.probe_error}));
+        cache.insert(node.id.clone(), serde_json::json!({"signature": signatures.get(&node.id), "geo": node.geo, "latencyMs": node.latency_ms, "checkedAt": node.checked_at, "probeError": node.probe_error}));
         node.geo = None;
         node.latency_ms = None;
         node.checked_at = None;
@@ -210,6 +212,40 @@ pub fn restrict_file(_path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::test_support::{TestDir, config};
+
+    #[tokio::test]
+    async fn changing_an_upstream_credential_invalidates_downstream_probe_caches() {
+        let dir = TestDir::new();
+        let mut data = config();
+        let mut upstream = data.nodes[0].clone();
+        upstream.id = "upstream".into();
+        upstream.name = "Upstream".into();
+        upstream.proxy["name"] = upstream.name.clone().into();
+        data.nodes[0].proxy["dialer-proxy"] = upstream.name.clone().into();
+        data.nodes[0].latency_ms = Some(42);
+        data.nodes.push(upstream);
+        save_state(dir.path(), &data).await.unwrap();
+        assert_eq!(
+            load_state(dir.path()).await.unwrap().nodes[0].latency_ms,
+            Some(42)
+        );
+        let mut next = data.clone();
+        next.nodes[1].proxy["password"] = "new-password".into();
+        crate::nodes::invalidate_changed_verification(&data.nodes, &mut next.nodes);
+        assert!(next.nodes[0].latency_ms.is_none());
+        let path = dir.path().join("state.json");
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).await.unwrap()).unwrap();
+        document["nodes"][1]["proxy"]["password"] = "new-password".into();
+        fs::write(&path, serde_json::to_vec(&document).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            load_state(dir.path()).await.unwrap().nodes[0]
+                .latency_ms
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn cache_roundtrip_binds_results_to_complete_connection_parameters() {

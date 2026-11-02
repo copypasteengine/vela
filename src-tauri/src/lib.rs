@@ -9,6 +9,7 @@ mod dock_icon;
 mod geo;
 mod geodata;
 mod helper;
+mod http;
 mod launch;
 mod local_core;
 mod manual;
@@ -32,6 +33,7 @@ mod tray;
 
 use pinroute_ipc::HelperCommand;
 use state::AppState;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::Manager;
 
@@ -64,6 +66,15 @@ pub fn run() {
                 crate::tray::show_main_window(app.handle());
             }
             tauri::async_runtime::spawn(async move {
+                let _config = inner.config_apply.lock().await;
+                let connection = inner.connection.lock().await;
+                if connection.connected
+                    || connection.starting
+                    || inner.shutting_down.load(Ordering::SeqCst)
+                {
+                    return;
+                }
+                drop(connection);
                 if let Ok(status) = crate::helper::status(&inner.helper_token).await {
                     if status.running {
                         let _ = crate::helper::request_async(
@@ -156,7 +167,34 @@ pub fn run() {
         .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => crate::tray::show_main_window(app_handle),
-            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                let state = app_handle.state::<AppState>();
+                if state.inner.exit_ready.load(Ordering::SeqCst) {
+                    return;
+                }
+                api.prevent_exit();
+                if state.inner.shutting_down.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let inner = state.inner.clone();
+                let app = app_handle.clone();
+                // Cancel pending scan resumption before waiting for a startup
+                // to finish. connect_locked refuses new starts during exit.
+                inner.scan_cancel.store(true, Ordering::SeqCst);
+                inner.scan_resume_connection.store(false, Ordering::SeqCst);
+                tauri::async_runtime::spawn(async move {
+                    {
+                        let _config = inner.config_apply.lock().await;
+                        let _ = inner.disconnect_locked().await;
+                    }
+                    while inner.scan.lock().await.running {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    inner.exit_ready.store(true, Ordering::SeqCst);
+                    app.exit(code.unwrap_or(0));
+                });
+            }
+            tauri::RunEvent::Exit => {
                 let state = app_handle.state::<AppState>();
                 let _ = crate::system_proxy::restore(&state.inner.data_dir);
                 if let Some(core) = state.inner.local_core.lock().unwrap().take() {

@@ -415,7 +415,24 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         "GEOIP" => MatchType::GeoIp,
         _ => return ParsedRuleOutcome::Unsupported,
     };
-    let mut value = parts[1].trim().to_string();
+    let (raw_value, raw_target) = if match_type == MatchType::DomainRegex {
+        let tail = rule.split_once(',').unwrap().1;
+        let tail = if parts
+            .last()
+            .is_some_and(|v| v.eq_ignore_ascii_case("no-resolve"))
+        {
+            tail.rsplit_once(',').unwrap().0
+        } else {
+            tail
+        };
+        let Some((value, target)) = tail.rsplit_once(',') else {
+            return ParsedRuleOutcome::Unsupported;
+        };
+        (value.trim(), target.trim())
+    } else {
+        (parts[1], parts[2])
+    };
+    let mut value = raw_value.to_string();
     if matches!(match_type, MatchType::Domain | MatchType::DomainSuffix) {
         value = value
             .trim_start_matches("+.")
@@ -425,7 +442,7 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
     if value.is_empty() {
         return ParsedRuleOutcome::Unsupported;
     }
-    let target = map_imported_target(parts[2]);
+    let target = map_imported_target(raw_target);
     let mut rule = ParsedSubscriptionRule {
         match_type,
         value,
@@ -1293,6 +1310,16 @@ fn decode_base64_text(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regex_import_preserves_commas_and_the_original_target() {
+        let bundle = parse_subscription_bundle(
+            "proxies: []\nrules:\n  - 'DOMAIN-REGEX,^a{1,3}\\.example\\.com$,REJECT'\n",
+        )
+        .unwrap();
+        assert_eq!(bundle.rules[0].value, "^a{1,3}\\.example\\.com$");
+        assert_eq!(bundle.rules[0].target.kind, TargetKind::Reject);
+    }
 
     fn serve_once(response: Vec<u8>) -> String {
         use std::io::{Read, Write};

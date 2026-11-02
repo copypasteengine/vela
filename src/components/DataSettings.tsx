@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Cloud, Download, FolderOpen, History, LockKeyhole, Upload } from "lucide-react";
 import { api } from "../api";
@@ -14,6 +14,17 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
 }) {
   const supportsIcloud = platform.startsWith("macos-") || platform.startsWith("windows-");
   const [status, setStatus] = useState<SyncStatus | null>(null);
+  const statusRevision = useRef(-1);
+  const latestStatus = useRef<SyncStatus | null>(null);
+  const updateStatus = useCallback((next: SyncStatus) => {
+    if (next.revision < statusRevision.current) return false;
+    statusRevision.current = next.revision;
+    latestStatus.current = next;
+    setStatus(next);
+    return true;
+  }, []);
+  const operationRef = useRef(false);
+  const [ready, setReady] = useState(false);
   const [prefs, setPrefs] = useState<SyncPreferences>(EMPTY);
   const [provider, setProvider] = useState<SyncProvider>("webdav");
   const [webdavPassword, setWebdavPassword] = useState("");
@@ -30,24 +41,26 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   const [confirmLocal, setConfirmLocal] = useState(false);
   useEffect(() => {
     let active = true;
-    const stop = listen<SyncStatus>("pinroute://sync", (event) => { if (active) setStatus(event.payload); });
-    api.syncStatus().then((s) => { if (active) { setStatus(s); setPrefs(s.preferences); if (s.preferences.active && (s.preferences.active !== "icloud" || supportsIcloud)) setProvider(s.preferences.active); } }).catch((e) => { if (active) setError(String(e)); });
-    return () => { active = false; void stop.then((fn) => fn()); };
-  }, [supportsIcloud]);
+    const stop = listen<SyncStatus>("pinroute://sync", (event) => { if (active) updateStatus(event.payload); });
+    void stop.catch((e) => { if (active) setError(String(e)); });
+    void api.syncStatus().then((s) => { if (active) { updateStatus(s); const current = latestStatus.current || s; setPrefs(current.preferences); if (current.preferences.active && (current.preferences.active !== "icloud" || supportsIcloud)) setProvider(current.preferences.active); setReady(true); } }).catch((e) => { if (active) setError(String(e)); });
+    return () => { active = false; void stop.then((fn) => fn()).catch(() => {}); };
+  }, [supportsIcloud, updateStatus]);
   const perform = async (name: string, action: () => Promise<void>) => {
-    if (operation) return;
+    if (operationRef.current) return;
+    operationRef.current = true;
     setOperation(name); setError(null);
-    try { await action(); } catch (e) { setError(String(e)); } finally { setOperation(null); }
+    try { await action(); } catch (e) { setError(String(e)); } finally { operationRef.current = false; setOperation(null); }
   };
-  const blocked = busy || operation !== null || Boolean(status?.busy);
+  const blocked = !ready || busy || operation !== null || Boolean(status?.busy);
   const dirty = Boolean(status) && (JSON.stringify(prefs) !== JSON.stringify(status?.preferences) || Boolean(webdavPassword || encryptionPassword));
   const closeBackup = () => { setBackupMode(null); setPassword(""); setConfirmation(""); };
-  const closePreview = () => { if (preview) void api.discardRestore(preview.token); setPreview(null); };
+  const closePreview = () => { if (preview) void api.discardRestore(preview.token).catch((e) => setError(String(e))); setPreview(null); };
   const openBackup = (mode: "export" | "import") => { setError(null); setPassword(""); setConfirmation(""); setBackupMode(mode); };
   const sync = (resolution?: "local" | "remote", revision?: string) => perform("sync", async () => {
     const target = resolution && status?.provider ? status.provider : provider;
-    const next = await api.syncNow(target, resolution, revision); setStatus(next);
-    if (next.pendingPreview) setPreview(next.pendingPreview);
+    const next = await api.syncNow(target, resolution, revision);
+    if (updateStatus(next) && next.pendingPreview) setPreview(next.pendingPreview);
   });
   return <>
     <section className="setting-section data-settings">
@@ -78,14 +91,14 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
       </div>
       <p className="settings-explanation">启用自动同步后会向所选服务上传加密配置；首次发现云端已有内容时先显示差异。连接期间不会自动套用远端配置。</p>
       <div className="settings-actions">
-        <button className="button subtle" disabled={blocked} onClick={() => void perform("save-sync", async () => { const next = await api.configureSync(prefs, webdavPassword, encryptionPassword); setStatus(next); setWebdavPassword(""); setEncryptionPassword(""); onToast("同步设置已保存"); })}>{operation === "save-sync" && <Spinner />}保存同步设置</button>
-        <button className="button subtle" disabled={blocked || dirty} onClick={() => void perform("check-sync", async () => setStatus(await api.checkSync(provider)))}>检查目录</button>
+        <button className="button subtle" disabled={blocked} onClick={() => void perform("save-sync", async () => { const next = await api.configureSync(prefs, webdavPassword, encryptionPassword); updateStatus(next); setWebdavPassword(""); setEncryptionPassword(""); onToast("同步设置已保存"); })}>{operation === "save-sync" && <Spinner />}保存同步设置</button>
+        <button className="button subtle" disabled={blocked || dirty} onClick={() => void perform("check-sync", async () => { updateStatus(await api.checkSync(provider)); })}>检查目录</button>
         <button className="button primary" disabled={blocked || dirty} onClick={() => void sync()}>{status?.busy || operation === "sync" ? <Spinner /> : <Cloud size={15} />}立即同步</button>
       </div>
       {dirty && <p className="form-note">设置已修改，请先保存，再检查目录或同步。</p>}
       {status && <div className="sync-status" role="status"><span>{status.provider === "icloud" ? "iCloud Drive" : status.provider === "webdav" ? "WebDAV" : "同步状态"}</span><strong>{status.busy ? "同步进行中…" : status.message || "尚未同步"}</strong><small>最近成功 {status.lastSuccess ? formatRelative(status.lastSuccess) : "—"}</small></div>}
       {status?.pendingPreview && <button className="button subtle" disabled={blocked} onClick={() => setPreview(status.pendingPreview!)}>查看待应用配置</button>}
-      {status?.state === "conflict" && <div className="sync-conflict"><p>本机配置已另存加密副本，云端版本仍保留。请选择要应用的配置：</p><button className="button subtle" disabled={blocked} onClick={() => setConfirmLocal(true)}>采用本机并生成新版本</button>{status.heads.map((version) => <div className="sync-version" key={version.id}><span>{new Date(version.createdAt).toLocaleString()}<small>{version.id.slice(0, 8)}</small></span><button className="text-button" disabled={blocked} onClick={() => { if (status.provider) setProvider(status.provider); void perform("sync", async () => { const s = await api.syncNow(status.provider || provider, "remote", version.id); setStatus(s); if (s.pendingPreview) setPreview(s.pendingPreview); }); }}>预览云端版本</button></div>)}</div>}
+      {status?.state === "conflict" && <div className="sync-conflict"><p>本机配置已另存加密副本，云端版本仍保留。请选择要应用的配置：</p><button className="button subtle" disabled={blocked} onClick={() => setConfirmLocal(true)}>采用本机并生成新版本</button>{status.heads.map((version) => <div className="sync-version" key={version.id}><span>{new Date(version.createdAt).toLocaleString()}<small>{version.id.slice(0, 8)}</small></span><button className="text-button" disabled={blocked} onClick={() => { if (status.provider) setProvider(status.provider); void perform("sync", async () => { const s = await api.syncNow(status.provider || provider, "remote", version.id); if (updateStatus(s) && s.pendingPreview) setPreview(s.pendingPreview); }); }}>预览云端版本</button></div>)}</div>}
       {(error || status?.error) && !backupMode && !preview && <div className="form-error" role="alert">{error || status?.error}</div>}
     </section>
     {backupMode && <Modal title={backupMode === "export" ? "导出加密备份" : "导入配置备份"} description="密码用于加密或解密整个配置包。" onClose={closeBackup} footer={<><button className="button ghost" onClick={closeBackup}>取消</button><button className="button primary" disabled={blocked} onClick={() => void perform("backup", async () => {
@@ -97,7 +110,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
       {backupMode === "export" && <><label className="field full"><span>再次输入密码</span><input type="password" autoComplete="new-password" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></label><div className="field full inline-field"><div><span>包含本机偏好</span><small>接管方式、DNS、IPv6、局域网和启动偏好。</small></div><Switch checked={includeDevice} onChange={setIncludeDevice} label="备份包含本机偏好" /></div><div className="field full inline-field"><div><span>包含引用的证书文件</span><small>可读取的证书和私钥会放入加密包；缺失文件会在恢复预览中列出。</small></div><Switch checked={includeFiles} onChange={setIncludeFiles} label="备份包含引用文件" /></div><p className="form-note">请妥善保存密码；PinRoute 无法找回忘记的备份密码。</p></>}
       {error && <div className="form-error field full" role="alert">{error}</div>}</div>
     </Modal>}
-    {preview && <Modal title="恢复配置预览" description={`${preview.source} · ${new Date(preview.createdAt).toLocaleString()}`} onClose={closePreview} footer={<><button className="button ghost" onClick={closePreview}>取消</button><button className="button primary" disabled={busy || operation !== null} onClick={async () => { const ok = await onAction("restore", () => api.applyRestore(preview.token)); if (ok) { setPreview(null); setStatus(await api.syncStatus()); } }}>保留快照并恢复</button></>}>
+    {preview && <Modal title="恢复配置预览" description={`${preview.source} · ${new Date(preview.createdAt).toLocaleString()}`} onClose={closePreview} footer={<><button className="button ghost" onClick={closePreview}>取消</button><button className="button primary" disabled={busy || operation !== null} onClick={() => void perform("restore", async () => { const ok = await onAction("restore", () => api.applyRestore(preview.token)); if (ok) { setPreview(null); updateStatus(await api.syncStatus()); } })}>保留快照并恢复</button></>}>
       <table className="restore-comparison"><thead><tr><th>配置</th><th>当前</th><th>恢复后</th></tr></thead><tbody>{[["订阅", preview.currentSubscriptions, preview.subscriptions], ["节点", preview.currentNodes, preview.nodes], ["规则", preview.currentRules, preview.rules]].map(([name, current, next]) => <tr key={name}><td>{name}</td><td>{current}</td><td>{next}</td></tr>)}</tbody></table>
       <p className="settings-explanation">此操作替换整套用户配置，原配置会保留快照。{connected ? "应用时将先断开当前连接。" : ""}{preview.devicePreferences ? "包含备份中的本机偏好。" : "沿用当前设备偏好。"}</p>
       {preview.warnings.map((warning, i) => <p className="form-note" key={i}>{warning}</p>)}

@@ -453,6 +453,16 @@ impl AppInner {
             .map(Some)
     }
     pub async fn stage_restore(&self, archive: Archive, source: String) -> Result<RestorePreview> {
+        self.stage_restore_with_context(archive, source, None).await
+    }
+
+    pub(crate) async fn stage_restore_with_context(
+        &self,
+        archive: Archive,
+        source: String,
+        cloud: Option<crate::sync::CloudRestore>,
+    ) -> Result<RestorePreview> {
+        let _config = self.config_apply.lock().await;
         validate_archive(&archive)?;
         let data = self.data.read().await;
         let token = uuid::Uuid::new_v4().to_string();
@@ -476,13 +486,13 @@ impl AppInner {
             archive,
             baseline: full_config_hash(&data),
             source,
-            cloud: None,
+            cloud,
         });
         Ok(preview)
     }
     pub async fn apply_restore(self: &Arc<Self>, token: String) -> Result<ActionResult> {
-        self.ensure_not_scanning().await?;
         let _guard = self.config_apply.lock().await;
+        self.ensure_not_scanning().await?;
         let _sync_guard = self
             .sync_operation
             .try_lock()

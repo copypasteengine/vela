@@ -180,7 +180,7 @@ export default function RulesPage({
       },
       query.trim() ? 240 : 0,
     );
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); requestSequence.current += 1; };
   }, [fetchRules, query]);
 
   useEffect(() => {
@@ -214,7 +214,7 @@ export default function RulesPage({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [snapshot.connection.connected, strategyKey]);
+  }, [snapshot.connection.connected, snapshot.connection.startedAt, strategyKey]);
 
   const refreshCurrentPage = async () => {
     const next = await fetchRules(offset);

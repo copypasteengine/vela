@@ -147,7 +147,9 @@ pub async fn fetch_latest_release() -> Result<CoreRelease> {
     if !response.status().is_success() {
         bail!("检查内核更新失败：GitHub 返回 HTTP {}", response.status());
     }
-    let release: GithubRelease = response.json().await.context("解析内核更新信息失败")?;
+    let release: GithubRelease =
+        serde_json::from_slice(&crate::http::limited_body(response, 2 * 1024 * 1024).await?)
+            .context("解析内核更新信息失败")?;
     let asset = select_asset(&release.assets).ok_or_else(|| {
         anyhow!(
             "最新版本 {} 没有适配当前平台 {} 的内核文件",
@@ -185,7 +187,7 @@ pub async fn install_release(data_dir: &Path, release: &CoreRelease) -> Result<P
 
 async fn download_archive(release: &CoreRelease) -> Result<Vec<u8>> {
     let mut candidates = vec![(release.download_url.clone(), 25u64, false)];
-    if release.digest.is_some() {
+    if release.digest.as_deref().is_some_and(valid_sha256_digest) {
         candidates.extend(
             DOWNLOAD_MIRRORS
                 .iter()
@@ -210,7 +212,7 @@ async fn download_archive(release: &CoreRelease) -> Result<Vec<u8>> {
             {
                 bail!("文件大小异常");
             }
-            let archive = response.bytes().await?;
+            let archive = crate::http::limited_body(response, MAX_ARCHIVE_BYTES).await?;
             if archive.is_empty() || archive.len() > MAX_ARCHIVE_BYTES {
                 bail!("文件大小异常");
             }
@@ -218,7 +220,7 @@ async fn download_archive(release: &CoreRelease) -> Result<Vec<u8>> {
                 bail!("镜像下载缺少 SHA-256 校验值");
             }
             verify_digest(&archive, release.digest.as_deref())?;
-            Ok::<_, anyhow::Error>(archive.to_vec())
+            Ok::<_, anyhow::Error>(archive)
         }
         .await;
         match result {
@@ -316,7 +318,7 @@ fn unpack_core(asset_name: &str, archive: &[u8]) -> Result<Vec<u8>> {
     if asset_name.ends_with(".zip") {
         let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
         for index in 0..zip.len() {
-            let mut entry = zip.by_index(index)?;
+            let entry = zip.by_index(index)?;
             if !entry.is_file() {
                 continue;
             }
@@ -328,7 +330,10 @@ fn unpack_core(asset_name: &str, archive: &[u8]) -> Result<Vec<u8>> {
                 bail!("Mihomo 内核解压后过大");
             }
             let mut binary = Vec::with_capacity(entry.size() as usize);
-            entry.read_to_end(&mut binary)?;
+            entry
+                .take(MAX_CORE_BYTES as u64 + 1)
+                .read_to_end(&mut binary)?;
+            anyhow::ensure!(binary.len() <= MAX_CORE_BYTES, "Mihomo 内核解压后过大");
             return Ok(binary);
         }
         bail!("ZIP 中没有找到 Mihomo 内核文件");
@@ -337,9 +342,14 @@ fn unpack_core(asset_name: &str, archive: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn verify_digest(archive: &[u8], digest: Option<&str>) -> Result<()> {
-    let Some(expected) = digest.and_then(|value| value.strip_prefix("sha256:")) else {
+    let Some(digest) = digest else {
         return Ok(());
     };
+    anyhow::ensure!(
+        valid_sha256_digest(digest),
+        "Mihomo 下载文件的校验值格式不受支持"
+    );
+    let expected = digest.strip_prefix("sha256:").unwrap();
     let actual = Sha256::digest(archive)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -348,6 +358,12 @@ fn verify_digest(archive: &[u8], digest: Option<&str>) -> Result<()> {
         bail!("Mihomo 下载文件 SHA-256 校验失败");
     }
     Ok(())
+}
+
+fn valid_sha256_digest(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .is_some_and(|value| value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
 fn replace_file(temporary: &Path, destination: &Path) -> Result<()> {
@@ -496,7 +512,18 @@ fn version_numbers(value: &str) -> Option<Vec<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_newer_version, version_numbers};
+    use super::{is_newer_version, verify_digest, version_numbers};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn unsupported_or_malformed_digests_never_count_as_verified_downloads() {
+        assert!(verify_digest(b"payload", None).is_ok());
+        assert!(verify_digest(b"payload", Some("sha512:unverified")).is_err());
+        assert!(verify_digest(b"payload", Some("sha256:short")).is_err());
+        let digest = format!("sha256:{:x}", Sha256::digest(b"payload"));
+        assert!(verify_digest(b"payload", Some(&digest)).is_ok());
+        assert!(verify_digest(b"tampered", Some(&digest)).is_err());
+    }
 
     #[test]
     fn compares_release_versions_numerically() {

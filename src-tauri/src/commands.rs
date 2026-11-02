@@ -83,6 +83,7 @@ pub async fn set_silent_start(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> CommandResult<LaunchSettings> {
+    let _config = state.inner.config_apply.lock().await;
     state.inner.data.write().await.silent_start = enabled;
     state.inner.persist().await.map_err(err)?;
     Ok(LaunchSettings {

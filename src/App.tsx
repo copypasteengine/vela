@@ -43,6 +43,9 @@ type AsyncVoidResult = Promise<void>;
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const acceptSnapshot = useCallback((next: Snapshot) => {
+    setSnapshot((current) => current && current.revision > next.revision ? current : next);
+  }, []);
   const [page, setPage] = useState<Page>("overview");
   const [regionsOpen, setRegionsOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -117,14 +120,14 @@ export default function App() {
   const refresh = useCallback(async () => {
     try {
       const next = await api.snapshot();
-      setSnapshot(next);
+      acceptSnapshot(next);
       setStartupError(null);
       return next;
     } catch (error) {
       setStartupError(humanError(error));
       return null;
     }
-  }, []);
+  }, [acceptSnapshot]);
 
   useEffect(() => {
     let active = true;
@@ -132,7 +135,7 @@ export default function App() {
       try {
         const next = await api.snapshot();
         if (active) {
-          setSnapshot(next);
+          acceptSnapshot(next);
           setStartupError(null);
         }
       } catch (error) {
@@ -144,13 +147,13 @@ export default function App() {
     void api
       .checkHelper()
       .then((result) => {
-        if (active) setSnapshot(result.snapshot);
+        if (active) acceptSnapshot(result.snapshot);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, []);
+  }, [acceptSnapshot]);
 
   const runAction = useCallback(
     async (
@@ -163,7 +166,7 @@ export default function App() {
       setBusy(label);
       try {
         const result = await action();
-        setSnapshot(result.snapshot);
+        acceptSnapshot(result.snapshot);
         if (result.message && !options?.silent)
           showToast(result.message, "success");
         return true;
@@ -178,7 +181,7 @@ export default function App() {
         setBusy(null);
       }
     },
-    [refresh, showToast],
+    [acceptSnapshot, refresh, showToast],
   );
 
   const connect = useCallback(async () => {

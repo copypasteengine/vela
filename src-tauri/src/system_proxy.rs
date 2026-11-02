@@ -5,8 +5,9 @@ use anyhow::{Context, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 #[path = "system_proxy/linux.rs"]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
 #[cfg(any(target_os = "windows", test))]
 #[path = "system_proxy/windows.rs"]
@@ -50,7 +51,7 @@ struct ServiceBackup {
 }
 
 #[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxySetting {
     enabled: bool,
@@ -290,9 +291,15 @@ fn verify_enabled(backup: &ProxyBackup, port: u16) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn restore_backup(backup: &ProxyBackup) -> Result<()> {
+    let services = existing_services()?;
     let mut errors = Vec::new();
     for service in &backup.services {
-        if let Err(error) = restore_service(service) {
+        if !services.contains(&service.name) {
+            continue;
+        }
+        if let Err(error) = capture_service(&service.name)
+            .and_then(|current| restore_service(service, &current, backup.applied_port))
+        {
             errors.push(error.to_string());
         }
     }
@@ -304,34 +311,71 @@ fn restore_backup(backup: &ProxyBackup) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn restore_service(service: &ServiceBackup) -> Result<()> {
-    restore_proxy(
-        &service.name,
-        &service.web,
-        "-setwebproxy",
-        "-setwebproxystate",
-    )?;
-    restore_proxy(
-        &service.name,
-        &service.secure_web,
-        "-setsecurewebproxy",
-        "-setsecurewebproxystate",
-    )?;
-    restore_proxy(
-        &service.name,
-        &service.socks,
-        "-setsocksfirewallproxy",
-        "-setsocksfirewallproxystate",
-    )?;
-    if !service.auto.url.is_empty() {
-        networksetup(&["-setautoproxyurl", &service.name, &service.auto.url])?;
+fn restore_service(service: &ServiceBackup, current: &ServiceBackup, port: u16) -> Result<()> {
+    if proxy_owned(&current.web, port) {
+        restore_proxy(
+            &service.name,
+            &service.web,
+            "-setwebproxy",
+            "-setwebproxystate",
+        )?;
     }
-    networksetup(&[
-        "-setautoproxystate",
-        &service.name,
-        if service.auto.enabled { "on" } else { "off" },
-    ])?;
+    if proxy_owned(&current.secure_web, port) {
+        restore_proxy(
+            &service.name,
+            &service.secure_web,
+            "-setsecurewebproxy",
+            "-setsecurewebproxystate",
+        )?;
+    }
+    if proxy_owned(&current.socks, port) {
+        restore_proxy(
+            &service.name,
+            &service.socks,
+            "-setsocksfirewallproxy",
+            "-setsocksfirewallproxystate",
+        )?;
+    }
+    // PAC was disabled, but its URL was never changed. Preserve later edits
+    // and avoid enabling an old PAC over another client's manual proxy.
+    if restore_auto_allowed(service, current, port) {
+        if !service.auto.url.is_empty() {
+            networksetup(&["-setautoproxyurl", &service.name, &service.auto.url])?;
+        }
+        networksetup(&[
+            "-setautoproxystate",
+            &service.name,
+            if service.auto.enabled { "on" } else { "off" },
+        ])?;
+    }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn proxy_owned(setting: &ProxySetting, port: u16) -> bool {
+    setting.server == PROXY_HOST && setting.port == port
+}
+
+#[cfg(target_os = "macos")]
+fn restore_auto_allowed(previous: &ServiceBackup, current: &ServiceBackup, port: u16) -> bool {
+    !current.auto.enabled
+        && current.auto.url == previous.auto.url
+        && [
+            (&previous.web, &current.web),
+            (&previous.secure_web, &current.secure_web),
+            (&previous.socks, &current.socks),
+        ]
+        .iter()
+        .all(|(old, now)| proxy_owned(now, port) || old == now)
+}
+
+#[cfg(target_os = "macos")]
+fn existing_services() -> Result<std::collections::HashSet<String>> {
+    Ok(networksetup(&["-listallnetworkservices"])?
+        .lines()
+        .skip(1)
+        .map(|line| line.trim().trim_start_matches('*').to_string())
+        .collect())
 }
 
 #[cfg(target_os = "macos")]
@@ -344,7 +388,11 @@ fn restore_proxy(service: &str, setting: &ProxySetting, set: &str, state: &str) 
 
 #[cfg(target_os = "macos")]
 fn verify_no_pinroute_proxy(backup: &ProxyBackup) -> Result<()> {
+    let services = existing_services()?;
     for service in &backup.services {
+        if !services.contains(&service.name) {
+            continue;
+        }
         for (command, label) in [
             ("-getwebproxy", "HTTP"),
             ("-getsecurewebproxy", "HTTPS"),
@@ -382,6 +430,39 @@ fn networksetup(args: &[&str]) -> Result<String> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_proxy_changes_do_not_reenable_a_previous_pac() {
+        let previous = ServiceBackup {
+            name: "Wi-Fi".into(),
+            web: Default::default(),
+            secure_web: Default::default(),
+            socks: Default::default(),
+            auto: AutoProxySetting {
+                enabled: true,
+                url: "https://example.com/proxy.pac".into(),
+            },
+        };
+        let owned = ProxySetting {
+            enabled: true,
+            server: PROXY_HOST.into(),
+            port: 7890,
+        };
+        let mut current = ServiceBackup {
+            web: owned.clone(),
+            secure_web: owned.clone(),
+            socks: owned,
+            ..previous.clone()
+        };
+        current.auto.enabled = false;
+        assert!(restore_auto_allowed(&previous, &current, 7890));
+        current.web.server = "other-client".into();
+        assert!(!proxy_owned(&current.web, 7890));
+        assert!(!restore_auto_allowed(&previous, &current, 7890));
+        current.web = previous.web.clone();
+        current.auto.url = "https://new.example/proxy.pac".into();
+        assert!(!restore_auto_allowed(&previous, &current, 7890));
+    }
 
     #[test]
     fn parses_enabled_proxy() {

@@ -73,7 +73,7 @@ pub struct Base {
     pub revision: String,
     pub local_hash: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudVersion {
     pub id: String,
@@ -87,6 +87,15 @@ struct Index {
     versions: Vec<CloudVersion>,
 }
 impl Index {
+    fn add_version(&mut self, version: CloudVersion) -> Result<()> {
+        if let Some(existing) = self.versions.iter().find(|item| item.id == version.id) {
+            ensure!(existing == &version, "云端版本 ID 冲突，未覆盖原版本");
+        } else {
+            self.versions.push(version);
+        }
+        self.validate()
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(self.versions.len() <= 2000, "云端版本过多，请归档旧配置库");
         let mut ids = HashSet::new();
@@ -152,6 +161,7 @@ impl Index {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
+    pub revision: u64,
     pub preferences: Preferences,
     pub busy: bool,
     pub state: String,
@@ -307,6 +317,29 @@ struct Dav {
     username: String,
     password: Zeroizing<String>,
 }
+
+fn read_local_index(dir: &Path) -> Result<Index> {
+    let mut index = Index::default();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".icloud") {
+            bail!("iCloud 版本仍在等待下载，请待系统同步完成后重试");
+        }
+        if !name.starts_with("revision-") || !name.ends_with(".json") {
+            continue;
+        }
+        ensure!(index.versions.len() < 2000, "云端版本过多，请归档旧配置库");
+        ensure!(entry.metadata()?.len() < 1024 * 1024, "iCloud 版本清单过大");
+        index.versions.push(
+            serde_json::from_slice(&std::fs::read(entry.path())?)
+                .context("iCloud 版本清单损坏或尚未下载完成")?,
+        );
+    }
+    index.validate()?;
+    Ok(index)
+}
+
 impl Dav {
     fn request(&self, method: reqwest::Method, relative: &str) -> Result<reqwest::RequestBuilder> {
         Ok(self
@@ -395,24 +428,7 @@ impl Store {
                         if !dir.exists() {
                             return Ok((Index::default(), None));
                         }
-                        let mut index = Index::default();
-                        for entry in std::fs::read_dir(dir)? {
-                            let entry = entry?;
-                            let name = entry.file_name().to_string_lossy().to_string();
-                            if name.ends_with(".icloud") {
-                                bail!("iCloud 版本仍在等待下载，请待系统同步完成后重试");
-                            }
-                            if !name.starts_with("revision-") || !name.ends_with(".json") {
-                                continue;
-                            }
-                            ensure!(entry.metadata()?.len() < 1024 * 1024, "iCloud 版本清单过大");
-                            index.versions.push(
-                                serde_json::from_slice(&std::fs::read(entry.path())?)
-                                    .context("iCloud 版本清单损坏或尚未下载完成")?,
-                            );
-                        }
-                        index.validate()?;
-                        Ok((index, None))
+                        Ok((read_local_index(dir)?, None))
                     })
                 })
                 .await?
@@ -457,6 +473,9 @@ impl Store {
         match self {
             Self::Dav(dav) => {
                 dav.prepare().await?;
+                // Reject exhausted or invalid graphs before uploading. A later
+                // concurrent edit is revalidated before each conditional PUT.
+                self.index().await?.0.add_version(version.clone())?;
                 let response = dav
                     .request(
                         reqwest::Method::PUT,
@@ -475,9 +494,7 @@ impl Store {
                 );
                 for _ in 0..4 {
                     let (mut index, etag) = self.index().await?;
-                    if !index.versions.iter().any(|v| v.id == version.id) {
-                        index.versions.push(version.clone());
-                    }
+                    index.add_version(version.clone())?;
                     let mut request = dav
                         .request(reqwest::Method::PUT, "index.json")?
                         .header(reqwest::header::CONTENT_TYPE, "application/json");
@@ -508,6 +525,7 @@ impl Store {
                 tokio::task::spawn_blocking(move || {
                     std::fs::create_dir_all(&dir).context("iCloud 目录不可写")?;
                     coordinated(&dir, true, |dir| {
+                        read_local_index(dir)?.add_version(version.clone())?;
                         ensure!(
                             !dir.join(format!("{}.prbackup", version.id)).exists()
                                 && !dir.join(format!("revision-{}.json", version.id)).exists(),
@@ -545,10 +563,12 @@ impl AppInner {
     }
     pub async fn sync_status(&self) -> SyncStatus {
         let settings = self.sync_settings.lock().await;
-        let mut status = self.sync_status.lock().await.clone();
-        status.preferences = settings.preferences.clone();
-        status.last_success = settings.last_success;
-        status
+        let mut status = self.sync_status.lock().await;
+        status.revision += 1;
+        let mut snapshot = status.clone();
+        snapshot.preferences = settings.preferences.clone();
+        snapshot.last_success = settings.last_success;
+        snapshot
     }
     async fn publish_sync(&self) {
         let _ = self
@@ -917,17 +937,6 @@ impl AppInner {
         version: &CloudVersion,
         archive: Archive,
     ) -> Result<()> {
-        let preview = self
-            .stage_restore(
-                archive,
-                if provider == Provider::Webdav {
-                    "WebDAV"
-                } else {
-                    "iCloud Drive"
-                }
-                .into(),
-            )
-            .await?;
         let parents = self
             .sync_status
             .lock()
@@ -936,13 +945,29 @@ impl AppInner {
             .iter()
             .map(|head| head.id.clone())
             .collect();
-        if let Some(pending) = self.pending_restore.lock().await.as_mut() {
-            pending.cloud = Some(CloudRestore {
-                provider,
-                revision: version.id.clone(),
-                parents,
-            });
-        }
+        let preview = self
+            .stage_restore_with_context(
+                archive,
+                if provider == Provider::Webdav {
+                    "WebDAV"
+                } else {
+                    "iCloud Drive"
+                }
+                .into(),
+                Some(CloudRestore {
+                    provider,
+                    revision: version.id.clone(),
+                    parents,
+                }),
+            )
+            .await?;
+        let pending = self.pending_restore.lock().await;
+        ensure!(
+            pending
+                .as_ref()
+                .is_some_and(|pending| pending.token == preview.token),
+            "恢复预览已被另一项导入替换，请重新同步"
+        );
         let mut status = self.sync_status.lock().await;
         status.state = "pending".into();
         status.message = Some("云端配置已就绪，确认预览后应用；当前连接保持不变".into());
@@ -1356,6 +1381,59 @@ mod tests {
             .unwrap();
         assert_eq!(merged.heads().len(), 1);
     }
+    #[tokio::test]
+    async fn webdav_version_limit_rejects_new_commits_without_corrupting_the_index() {
+        let fixture = Fixture::new(None, false);
+        let index = Index {
+            versions: (0..2000).map(|_| version(vec![])).collect(),
+        };
+        let original = serde_json::to_vec(&index).unwrap();
+        fixture
+            .files
+            .lock()
+            .unwrap()
+            .insert("/library/index.json".into(), original.clone());
+        let store = fixture.store();
+        let result = store.commit(version(vec![]), b"new-version".to_vec()).await;
+        let after = fixture
+            .files
+            .lock()
+            .unwrap()
+            .get("/library/index.json")
+            .unwrap()
+            .clone();
+        assert!(
+            after == original,
+            "a rejected commit must preserve the readable index"
+        );
+        assert!(result.unwrap_err().to_string().contains("版本过多"));
+        assert_eq!(store.index().await.unwrap().0.versions.len(), 2000);
+    }
+
+    #[tokio::test]
+    async fn local_version_limit_rejects_new_manifests_without_breaking_reads() {
+        let dir = TestDir::new();
+        for _ in 0..2000 {
+            let version = version(vec![]);
+            std::fs::write(
+                dir.path().join(format!("revision-{}.json", version.id)),
+                serde_json::to_vec(&version).unwrap(),
+            )
+            .unwrap();
+        }
+        let store = Store::Icloud(dir.path().to_owned());
+        let next = version(vec![]);
+        let result = store.commit(next.clone(), b"new-version".to_vec()).await;
+        assert!(result.unwrap_err().to_string().contains("版本过多"));
+        assert_eq!(store.index().await.unwrap().0.versions.len(), 2000);
+        assert!(
+            !dir.path()
+                .join(format!("revision-{}.json", next.id))
+                .exists()
+        );
+        assert!(!dir.path().join(format!("{}.prbackup", next.id)).exists());
+    }
+
     #[tokio::test]
     async fn webdav_refuses_weak_etags_instead_of_overwriting_an_index() {
         let fixture = Fixture::new(None, true);
