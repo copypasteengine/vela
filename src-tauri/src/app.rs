@@ -1823,9 +1823,10 @@ impl AppInner {
     async fn run_scan(self: Arc<Self>, node_ids: Vec<String>, background: bool) {
         let routing_before = crate::maintenance::verification_routing_key(&*self.data.read().await);
         let result = self.run_scan_inner(&node_ids, background).await;
-        let cancelled = result
-            .as_ref()
-            .is_err_and(|error| error.to_string() == "已取消");
+        let cancelled = self.scan_cancel.load(Ordering::SeqCst)
+            || result
+                .as_ref()
+                .is_err_and(|error| error.to_string() == "已取消");
         if cancelled && background {
             let started_at = self.scan.lock().await.started_at;
             let data = self.data.read().await;
@@ -1854,10 +1855,13 @@ impl AppInner {
         }
         let routing_changed = routing_before
             != crate::maintenance::verification_routing_key(&*self.data.read().await);
-        let message = match result {
-            Ok(message) => message,
-            Err(error) if error.to_string() == "已取消" => "检测已取消".into(),
-            Err(error) => format!("检测失败：{error}"),
+        let message = if cancelled {
+            "检测已取消".into()
+        } else {
+            match result {
+                Ok(message) => message,
+                Err(error) => format!("检测失败：{error}"),
+            }
         };
         // Keep finalization and optional resumption in the same operation as
         // releasing scan.running. A new scan/disconnect must not interleave.
@@ -1919,7 +1923,11 @@ impl AppInner {
         let mut state = self.data.read().await.clone();
         let requested = node_ids.iter().map(String::as_str).collect::<HashSet<_>>();
         state.nodes = crate::nodes::probe_nodes(&state, &requested)?;
-        let network = self.network_diagnostics().await?;
+        let network = tokio::select! {
+            biased;
+            _ = wait_for_scan_cancel(&self.scan_cancel) => bail!("已取消"),
+            network = self.network_diagnostics() => network?,
+        };
         network.ensure_probe_safe()?;
         let config = build_probe_config_with_interface(
             &state,
@@ -1935,12 +1943,13 @@ impl AppInner {
             Vec::new()
         };
         let (probe, routes) = if live_routes.is_empty() {
-            let (core, routes) = ProbeCore::start_parallel(
+            let (core, routes) = ProbeCore::start_parallel_cancellable(
                 &core_path,
                 &self.runtime_dir,
                 &config,
                 ports,
                 node_ids.len().min(4),
+                Some(&self.scan_cancel),
             )
             .await
             .context("启动节点探测内核失败")?;

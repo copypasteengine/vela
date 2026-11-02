@@ -3,6 +3,7 @@ name: Native tray interaction
 on:
   push:
     branches: [tray-native-validation]
+    paths-ignore: ['docs/**', 'README*']
   workflow_dispatch:
 
 permissions:

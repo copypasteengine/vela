@@ -115,7 +115,7 @@ def rect(id, group):
     else:
         label = value.get('text', '').replace('&&', '&')
         for row in read(DATA / 'native-rows.json') or []:
-            if row.get('text', '').replace('_', '') == label and row['width'] > 0:
+            if (row.get('text') or '').replace('_', '') == label and row['width'] > 0:
                 return (row['x'] + row['width'] // 2, row['y'] + row['height'] // 2)
     return None
 
@@ -163,7 +163,11 @@ def clipboard():
                 kernel.GlobalUnlock(handle)
         finally:
             user.CloseClipboard()
-    return subprocess.check_output(['xclip', '-selection', 'clipboard', '-o'], text=True)
+    try:
+        return subprocess.check_output(['xclip', '-selection', 'clipboard', '-o'], text=True,
+                                       stderr=subprocess.DEVNULL, timeout=3)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
 
 
 def process_exists(pid):
@@ -193,7 +197,7 @@ def proxy_settings():
         import winreg
         result = {}
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Internet Settings') as key:
-            for name in ['ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL']:
+            for name in ['ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL', 'AutoDetect']:
                 try:
                     result[name] = winreg.QueryValueEx(key, name)
                 except FileNotFoundError:
