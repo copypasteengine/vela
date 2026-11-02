@@ -21,6 +21,7 @@ WINDOWS = sys.platform == 'win32'
 seq = 0
 app = None
 checks = []
+last_state = {}
 
 
 def read(path):
@@ -31,7 +32,13 @@ def read(path):
 
 
 def state():
-    return read(DATA / 'native-state.json') or {}
+    global last_state
+    value = read(DATA / 'native-state.json')
+    if value is not None:
+        last_state = value
+    # The observer replaces its file. Retain the last complete snapshot across
+    # a transient sharing violation / rename gap; waits still require new data.
+    return last_state
 
 
 def wait(predicate, description, timeout=25):
@@ -112,26 +119,42 @@ def escape():
 
 
 def rect(id, group, native_handle=None):
-    value = item(id)
+    snapshot = state()
+    value = item(id, snapshot.get('items', []))
     if not value:
         return None
     if WINDOWS:
-        hmenu = native_handle or (user.GetSubMenu(state()['hmenu'], item(group)['index']) if group else state()['hmenu'])
+        hmenu = native_handle or (user.GetSubMenu(snapshot['hmenu'], item(group, snapshot['items'])['index']) if group else snapshot['hmenu'])
         box = wintypes.RECT()
         if user.GetMenuItemRect(None, hmenu, value['index'], ctypes.byref(box)) and box.right > box.left:
             return ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
     else:
         label = value.get('text', '').replace('&&', '&')
-        for row in read(DATA / 'native-rows.json') or []:
+        # Read labels and widget geometry from the same UI observation. The
+        # separate faster geometry file can still contain the previous label.
+        for row in snapshot.get('rows', []):
             if (row.get('text') or '').replace('_', '') == label and row['width'] > 0:
                 return (row['x'] + row['width'] // 2, row['y'] + row['height'] // 2)
     return None
 
 
+def open_root():
+    wait(lambda: state().get('menuTracking') is False, 'previous native menu dismissed')
+    # Repeatedly opening the same submenu leaves the cursor at the same point.
+    # Move away before opening, then wait for actual tracking before hovering;
+    # GetMenuItemRect can still return cached geometry for a closed popup.
+    if WINDOWS:
+        user.SetCursorPos(0, 0)
+    else:
+        subprocess.run(['xdotool', 'mousemove', '--sync', '0', '0'], check=True)
+    command('popup')
+    wait(lambda: state().get('menuTracking') is True, 'native tracking loop')
+
+
 def popup_path(path):
     # Open the root and hover its real children, as a tray user does. Standalone
     # submenu popups hold an extra Muda borrow for the entire tracking loop.
-    command('popup')
+    open_root()
     parent = ''
     native_handle = state()['hmenu'] if WINDOWS else None
     for child in path:
@@ -171,20 +194,25 @@ def click_position(xy):
 
 
 def native_structure(group):
+    snapshot = state()
     if WINDOWS:
-        handle = user.GetSubMenu(state()['hmenu'], item(group)['index'])
+        handle = user.GetSubMenu(snapshot['hmenu'], item(group, snapshot['items'])['index'])
         return [user.GetMenuItemID(handle, i) for i in range(user.GetMenuItemCount(handle))]
-    return [(v['text'], v['x'], v['y'], v['width'], v['height']) for v in read(DATA / 'native-rows.json') or []]
+    return [(v['text'], v['x'], v['y'], v['width'], v['height']) for v in snapshot.get('rows', [])]
 
 
 def root_width():
+    snapshot = state()
+    show = item('show', snapshot.get('items', []))
+    if not show:
+        return None
     if WINDOWS:
         box = wintypes.RECT()
-        if user.GetMenuItemRect(None, state()['hmenu'], item('show')['index'], ctypes.byref(box)):
+        if user.GetMenuItemRect(None, snapshot['hmenu'], show['index'], ctypes.byref(box)):
             return box.right - box.left
     else:
-        for row in read(DATA / 'native-rows.json') or []:
-            if row.get('text') == item('show')['text']:
+        for row in snapshot.get('rows', []):
+            if row.get('text') == show['text']:
                 return row['width']
     return None
 
@@ -269,21 +297,21 @@ def run():
             assert len(state()['items']) == 11
             command('presentation', mode='working')
             wait(lambda: '正在连接' in item('status')['text'], 'connecting before popup')
-            command('popup')
-            wait(lambda: state().get('menuTracking'), 'native tracking loop')
+            open_root()
             before_toggle = wait(lambda: rect('toggle', ''), 'connecting action rectangle')
             before_width = root_width()
+            screenshot('live-connecting-menu')
             command('presentation', mode='connected')
             wait(lambda: '已连接' in item('status')['text'] and item('toggle')['text'] == '断开连接' and item('toggle')['enabled'], 'connection completes while menu remains open', 8)
             assert state()['menuTracking'] is True
             assert state()['toggleAction'] == 'disconnect'
-            assert rect('toggle', '') == before_toggle
-            assert root_width() == before_width
+            assert rect('toggle', '') == before_toggle, (before_toggle, rect('toggle', ''))
+            assert root_width() == before_width, (before_width, root_width())
             screenshot('live-connected-menu')
             click_position(before_toggle)
             wait(lambda: state().get('connected') is False, 'live action actually disconnects')
             passed('open menu follows connection completion without moving rows; updated action really disconnects')
-            command('popup')
+            open_root()
             before_width = wait(root_width, 'native compact menu width')
             command('long-feedback')
             time.sleep(2)
@@ -291,7 +319,7 @@ def run():
             screenshot('compact-root-stable')
             escape()
             wait(lambda: '需要关注' in item('status')['text'], 'short notice after dismissal')
-            command('popup')
+            open_root()
             assert wait(root_width, 'menu width with long notice') <= 320
             wait(lambda: rect('status', ''), 'actual status heading')
             screenshot('long-notice-root')
@@ -351,7 +379,7 @@ def run():
             assert state()['visible'] is False
             passed('rejected stale choice rolls back native check; error persists without restoring window')
 
-            command('popup')
+            open_root()
             wait(lambda: rect('show', ''), 'compact root menu')
             screenshot('root-menu')
             escape()
