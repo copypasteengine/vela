@@ -8,6 +8,8 @@ import {
 } from "react";
 import { AlertTriangle, Power, ShieldCheck, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type {
   ActionResult,
@@ -128,6 +130,25 @@ export default function App() {
       return null;
     }
   }, [acceptSnapshot]);
+
+  useEffect(() => {
+    let active = true;
+    let latest = 0;
+    const receive = async () => {
+      const notice = await invoke<{
+        id: number; page: Page | null; message: string | null; error: boolean;
+      } | null>("take_tray_notice");
+      if (!active || !notice || notice.id <= latest) return;
+      latest = notice.id;
+      if (notice.page) setPage(notice.page);
+      if (notice.message) showToast(notice.message, notice.error ? "error" : "success");
+      await refresh();
+    };
+    const stop = listen("pinroute://tray", () => { void receive().catch(() => undefined); });
+    // Drain after registering so an action during webview startup is retained.
+    void stop.then(() => { if (active) return receive(); }).catch(() => undefined);
+    return () => { active = false; void stop.then(unlisten => unlisten()).catch(() => undefined); };
+  }, [refresh, showToast]);
 
   useEffect(() => {
     let active = true;

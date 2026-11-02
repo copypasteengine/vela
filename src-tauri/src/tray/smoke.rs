@@ -1,0 +1,248 @@
+//! Opt-in, isolated desktop fixture. Commands can open/inspect menus and change
+//! fixture data, but never dispatch menu actions: automation must click the OS UI.
+use crate::state::AppState;
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tauri::{Manager, menu::{Menu, MenuItemKind, Submenu}};
+#[cfg(windows)]
+use tauri::menu::ContextMenu;
+
+pub struct MenuHandle(pub Menu<tauri::Wry>);
+pub fn directory() -> Option<PathBuf> {
+    std::env::var_os("PINROUTE_TRAY_SMOKE_DIR").map(PathBuf::from)
+}
+pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut data = crate::test_support::config();
+    let geo: crate::models::GeoInfo = serde_json::from_value(json!({
+        "ip":"203.0.113.1", "countryCode":"US", "country":"United States",
+        "source":"native menu fixture", "checkedAt":chrono::Utc::now()
+    }))?;
+    data.nodes[0].geo = Some(geo.clone());
+    data.nodes[0].latency_ms = Some(42);
+    let mut inner = crate::test_support::app(dir, data);
+    Arc::get_mut(&mut inner).unwrap().app_handle = Some(app.clone());
+    *inner.direct_exit.lock().unwrap() = Some(geo);
+    tauri::async_runtime::block_on(inner.persist())?;
+    app.manage(AppState {
+        inner: inner.clone(),
+    });
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "tray-test-host",
+        tauri::WebviewUrl::External("about:blank".parse()?),
+    )
+    .title("PinRoute native menu fixture")
+    .inner_size(320., 100.)
+    .position(30., 30.)
+    .build()?;
+    super::setup(app)?;
+    super::show_main_window(app);
+    let app = app.clone();
+    let dir = dir.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let result = serve(&app, &dir).await;
+        if let Err(error) = result {
+            let _ = std::fs::write(dir.join("fatal.txt"), format!("{error:#}"));
+            app.exit(1);
+        }
+    });
+    Ok(())
+}
+fn write(dir: &Path, name: &str, value: &Value) -> Result<()> {
+    let path = dir.join(name);
+    let temp = dir.join(format!("{name}.tmp"));
+    std::fs::write(&temp, serde_json::to_vec_pretty(value)?)?;
+    // Windows rename cannot replace an existing destination.
+    let _ = std::fs::remove_file(&path);
+    std::fs::rename(temp, path)?;
+    Ok(())
+}
+fn items(handles: Vec<MenuItemKind<tauri::Wry>>) -> Result<Vec<Value>> {
+    handles
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let mut value = json!({"id": item.id().as_ref(), "index":index});
+            match item {
+                MenuItemKind::MenuItem(v) => {
+                    value["text"] = json!(v.text()?);
+                    value["enabled"] = json!(v.is_enabled()?);
+                }
+                MenuItemKind::Check(v) => {
+                    value["text"] = json!(v.text()?);
+                    value["enabled"] = json!(v.is_enabled()?);
+                    value["checked"] = json!(v.is_checked()?);
+                }
+                MenuItemKind::Submenu(v) => {
+                    value["text"] = json!(v.text()?);
+                    value["enabled"] = json!(v.is_enabled()?);
+                    value["children"] = json!(items(v.items()?)?);
+                    #[cfg(windows)]
+                    {
+                        value["hmenu"] = json!(v.hpopupmenu()?);
+                    }
+                }
+                _ => {}
+            }
+            Ok(value)
+        })
+        .collect()
+}
+fn submenu(menu: &Menu<tauri::Wry>, id: &str) -> Result<Submenu<tauri::Wry>> {
+    menu.items()?
+        .into_iter()
+        .find_map(|item| match item {
+            MenuItemKind::Submenu(v) if v.id().as_ref() == id => Some(v),
+            _ => None,
+        })
+        .context("unknown submenu")
+}
+async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
+    let inner = app.state::<AppState>().inner.clone();
+    let menu = app.state::<MenuHandle>().0.clone();
+    let mut last = 0;
+    loop {
+        if inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
+        if let Ok(bytes) = std::fs::read(dir.join("request.json")) {
+            let request: Value = serde_json::from_slice(&bytes)?;
+            let id = request["id"].as_u64().context("request id")?;
+            if id > last {
+                last = id;
+                match request["command"].as_str().unwrap_or_default() {
+                    "popup" => {
+                        let host = app.get_webview_window("tray-test-host").unwrap();
+                        host.show()?;
+                        host.set_focus()?;
+                        let group = request["group"].as_str().unwrap_or("");
+                        let sub = if group.is_empty() {
+                            None
+                        } else {
+                            Some(submenu(&menu, group)?)
+                        };
+                        let root = menu.clone();
+                        // TrackPopupMenu may block until clicked on Windows. Keep
+                        // the fixture observer responsive on a separate worker.
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let pos = tauri::LogicalPosition::new(10., 10.);
+                            if let Some(sub) = sub {
+                                host.popup_menu_at(&sub, pos)
+                            } else {
+                                host.popup_menu_at(&root, pos)
+                            }
+                        });
+                    }
+                    "close" => app.get_webview_window("main").unwrap().close()?,
+                    "minimize" => app.get_webview_window("main").unwrap().minimize()?,
+                    "catalogue" => {
+                        let mut data = inner.data.write().await;
+                        let mut node = data.nodes[0].clone();
+                        node.id = "native-added-node".into();
+                        node.name = "Native added node".into();
+                        node.probe_error = None;
+                        data.nodes.push(node);
+                        drop(data);
+                        inner.persist().await?;
+                    }
+                    "start-core" => {
+                        let controller = crate::core::allocate_local_port(0)?;
+                        let proxy = crate::core::allocate_local_port(controller)?;
+                        let yaml = format!(
+                            "mixed-port: {proxy}\nexternal-controller: 127.0.0.1:{controller}\nsecret: native-smoke-fixture\nmode: direct\nrules: ['MATCH,DIRECT']\n"
+                        );
+                        let path = inner
+                            .core
+                            .read()
+                            .unwrap()
+                            .path
+                            .clone()
+                            .context("missing core")?;
+                        let core =
+                            crate::local_core::LocalCore::start(&path, &inner.runtime_dir, &yaml)?;
+                        core.readiness.wait().await?;
+                        write(dir, "core.json", &json!({"pid":core.pid(), "port":proxy}))?;
+                        *inner.local_core.lock().unwrap() = Some(core);
+                    }
+                    "quarantine" => {
+                        inner.data.write().await.nodes[0].probe_error =
+                            Some("native fixture: exit country changed".into());
+                        inner.persist().await?;
+                    }
+                    "dump" => {}
+                    command => anyhow::bail!("unknown fixture command: {command}"),
+                }
+                write(dir, "ack.json", &json!({"id":id}))?;
+            }
+        }
+        let main = app
+            .get_webview_window("main")
+            .context("missing main window")?;
+        let snapshot = inner.snapshot().await;
+        let mut value = json!({
+            "pid":std::process::id(), "request":last,
+            "visible":main.is_visible()?, "minimized":main.is_minimized()?,
+            "items":items(menu.items()?)?,
+            "directOnly":snapshot.direct_only, "globalProxy":snapshot.global_proxy,
+            "selectedRegionPin":snapshot.selected_region_pin,
+            "menuTracking":super::platform::menu_tracking(app),
+        });
+        #[cfg(windows)]
+        {
+            value["hmenu"] = json!(menu.hpopupmenu()?);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.run_on_main_thread(move || {
+                let _ = tx.send(gtk_rows());
+            })?;
+            value["rows"] = json!(rx.await?);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            value["platform"] = json!("macos");
+        }
+        write(dir, "native-state.json", &value)?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+#[cfg(target_os = "linux")]
+fn gtk_rows() -> Vec<Value> {
+    use gtk::prelude::*;
+    fn walk(widget: &gtk::Widget, rows: &mut Vec<Value>) {
+        if !widget.is_visible() {
+            return;
+        }
+        if let Some(item) = widget.downcast_ref::<gtk::MenuItem>() {
+            if let Some(top) = widget.toplevel() {
+                if let Some(window) = top.downcast_ref::<gtk::Window>() {
+                    if let Some((x, y)) = widget.translate_coordinates(window, 0, 0) {
+                        let (wx, wy) = window.position();
+                        let a = widget.allocation();
+                        rows.push(json!({"text":item.label(),"x":wx+x,"y":wy+y,"width":a.width(),"height":a.height()}));
+                    }
+                }
+            }
+        }
+        if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+            for child in container.children() {
+                walk(&child, rows);
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    for window in gtk::Window::list_toplevels() {
+        walk(&window, &mut rows);
+    }
+    rows
+}

@@ -1328,6 +1328,9 @@ impl AppInner {
                     if !data.node_available(&node) {
                         bail!("此节点的来源已停用");
                     }
+                    if node.probe_error.is_some() {
+                        bail!("此节点最近一次核验失败，请重新核验后再固定");
+                    }
                     let node_code = node
                         .geo
                         .as_ref()

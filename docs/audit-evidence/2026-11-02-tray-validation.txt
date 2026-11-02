@@ -1,0 +1,29 @@
+pinroute-tray-tests.log
+test tray::tests::a_quarantined_pin_stays_visible_and_auto_selection_can_release_it ... ok
+test tray::tests::external_menu_labels_cannot_inject_mnemonics_or_extra_lines ... ok
+test tray::tests::scanning_keeps_disconnect_available_and_background_connect_can_preempt ... ok
+test tray::tests::selected_country_is_never_presented_as_a_measured_exit ... ok
+test tray::tests::tray_actions_commit_real_settings_and_failed_pin_preserves_them ... ok
+test result: ok. 148 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.99s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+pinroute-tray-final-tests.log
+test tray::tests::external_menu_labels_cannot_inject_mnemonics_or_extra_lines ... ok
+test tray::tests::selected_country_is_never_presented_as_a_measured_exit ... ok
+test tray::tests::scanning_keeps_disconnect_available_and_background_connect_can_preempt ... ok
+test tray::tests::a_quarantined_pin_stays_visible_and_auto_selection_can_release_it ... ok
+test tray::tests::tray_actions_commit_real_settings_and_failed_pin_preserves_them ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.09s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+pinroute-tray-browser-validation.log
+PASS: Chrome + Rust backend; retained tray startup navigation, tray event navigation and error feedback, same-count rule updates, page retention, stale-response rejection, stable polling, background checks allow connecting, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.
+
+pinroute-tray-final-build.log
+✓ built in 846ms

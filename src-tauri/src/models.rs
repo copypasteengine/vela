@@ -778,6 +778,7 @@ pub struct AppSnapshot {
     pub local_rule_count: usize,
     pub subscription_rule_count: usize,
     pub selected_region: Option<String>,
+    pub selected_region_pin: Option<String>,
     pub fallback: DefaultFallback,
     pub direct_only: bool,
     pub global_proxy: bool,

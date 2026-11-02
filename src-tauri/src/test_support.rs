@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), allow(dead_code))]
 use crate::{manual::parsed_from_config, models::StoredState, nodes::build_manual_node};
 use std::path::{Path, PathBuf};
 
@@ -147,7 +148,6 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
     use crate::models::{ConnectionState, KernelStatus, ScanState};
     use crate::state::{AppInner, CoreRuntime};
     use std::{
-        collections::BTreeMap,
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicU16, AtomicU64},
@@ -175,7 +175,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
     Arc::new(AppInner {
         app_handle: None,
         #[cfg(test)]
-        test_secrets: BTreeMap::from([
+        test_secrets: std::collections::BTreeMap::from([
             ("encryption-password", "audit-password".into()),
             ("webdav-password", "secret".into()),
         ]),
@@ -184,6 +184,8 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         runtime_dir,
         data: RwLock::new(data),
         snapshot_revision: AtomicU64::new(0),
+        tray_revision: AtomicU64::new(0),
+        tray_notify: tokio::sync::Notify::new(),
         scan: Mutex::new(ScanState::default()),
         connection: Mutex::new(ConnectionState {
             warning: startup_warning,

@@ -28,6 +28,8 @@ pub struct AppInner {
     pub runtime_dir: PathBuf,
     pub data: RwLock<StoredState>,
     pub snapshot_revision: AtomicU64,
+    pub tray_revision: AtomicU64,
+    pub tray_notify: tokio::sync::Notify,
     pub scan: Mutex<ScanState>,
     pub connection: Mutex<ConnectionState>,
     pub config_apply: Mutex<()>,
@@ -135,6 +137,8 @@ impl AppState {
                 runtime_dir,
                 data: RwLock::new(data),
                 snapshot_revision: AtomicU64::new(0),
+                tray_revision: AtomicU64::new(0),
+                tray_notify: tokio::sync::Notify::new(),
                 scan: Mutex::new(ScanState::default()),
                 connection: Mutex::new(ConnectionState {
                     warning: startup_warning,
@@ -235,6 +239,8 @@ impl AppInner {
         let state = self.data.read().await.clone();
         storage::save_state(&self.data_dir, &state).await?;
         self.sync_notify.notify_one();
+        self.tray_revision.fetch_add(1, Ordering::SeqCst);
+        self.tray_notify.notify_one();
         Ok(())
     }
 
@@ -264,6 +270,8 @@ impl AppInner {
         core.version = resolution.version;
         core.source = resolution.source;
         core.error = resolution.warning;
+        self.tray_revision.fetch_add(1, Ordering::SeqCst);
+        self.tray_notify.notify_one();
     }
 
     fn core_status(&self, data: &StoredState) -> CoreStatus {
@@ -466,6 +474,11 @@ impl AppInner {
             local_rule_count: rule_count.saturating_sub(subscription_rule_count),
             subscription_rule_count,
             selected_region: data.selected_region.clone(),
+            selected_region_pin: data
+                .selected_region
+                .as_ref()
+                .and_then(|code| data.region_pins.get(code))
+                .cloned(),
             fallback: data.fallback,
             direct_only: data.direct_only,
             global_proxy: data.global_proxy,

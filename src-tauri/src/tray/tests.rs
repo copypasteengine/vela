@@ -1,0 +1,288 @@
+use super::{
+    execute,
+    model::{self, Action, Entry},
+};
+use crate::{
+    models::{ConnectionMode, DefaultFallback, RoutingPolicy},
+    test_support::{TestDir, app, config},
+};
+use chrono::Utc;
+
+fn entry<'a>(entries: &'a [Entry], id: &str) -> &'a Entry {
+    fn find<'a>(entries: &'a [Entry], id: &str) -> Option<&'a Entry> {
+        entries.iter().find_map(|entry| {
+            if entry.id == id {
+                Some(entry)
+            } else {
+                entry.children.as_deref().and_then(|v| find(v, id))
+            }
+        })
+    }
+    find(entries, id).unwrap_or_else(|| panic!("missing menu item: {id}"))
+}
+fn geo(code: &str) -> crate::models::GeoInfo {
+    serde_json::from_value(serde_json::json!({"ip":"203.0.113.1", "countryCode":code, "country":code, "source":"fixture", "checkedAt": Utc::now()})).unwrap()
+}
+#[tokio::test]
+async fn scanning_keeps_disconnect_available_and_background_connect_can_preempt() {
+    let dir = TestDir::new();
+    let inner = app(dir.path(), Default::default());
+    let mut s = inner.snapshot().await;
+    s.core_available = true;
+    s.scan.running = true;
+    s.scan.background = true;
+    let menu = model::menu(&s, false, None, Utc::now());
+    assert!(entry(&menu, "toggle").enabled);
+    assert_eq!(entry(&menu, "toggle").action, Some(Action::Connect));
+    s.scan.background = false;
+    assert!(!entry(&model::menu(&s, false, None, Utc::now()), "toggle").enabled);
+    s.connection.connected = true;
+    let menu = model::menu(&s, false, None, Utc::now());
+    assert!(entry(&menu, "toggle").enabled);
+    assert_eq!(entry(&menu, "toggle").action, Some(Action::Disconnect));
+    assert!(!entry(&menu, "mode-tun").enabled);
+    assert!(!entry(&model::menu(&s, true, None, Utc::now()), "toggle").enabled);
+}
+#[tokio::test]
+async fn selected_country_is_never_presented_as_a_measured_exit() {
+    let dir = TestDir::new();
+    let inner = app(dir.path(), config());
+    let mut s = inner.snapshot().await;
+    s.connection.connected = true;
+    s.fallback = DefaultFallback::Direct;
+    s.direct_exit = Some(geo("CN"));
+    let menu = model::menu(&s, false, None, Utc::now());
+    assert!(entry(&menu, "detail").text.contains("尚未核验"));
+    assert!(!entry(&menu, "detail").text.contains("CN"));
+    s.connection.exit_geo = Some(geo("US"));
+    let menu = model::menu(&s, false, None, Utc::now());
+    assert!(entry(&menu, "detail").text.contains("US"));
+    assert!(entry(&menu, "detail").text.contains("刚刚"));
+    s.connection.exit_error = Some("failed".into());
+    assert!(
+        entry(&model::menu(&s, false, None, Utc::now()), "detail")
+            .text
+            .contains("核验失败")
+    );
+}
+#[tokio::test]
+async fn a_quarantined_pin_stays_visible_and_auto_selection_can_release_it() {
+    let dir = TestDir::new();
+    let mut data = config();
+    let id = data.nodes[0].id.clone();
+    data.nodes[0].geo = Some(geo("CA"));
+    data.nodes[0].probe_error = Some("出口地区已变化".into());
+    data.region_pins.insert("US".into(), id.clone());
+    // A previous country may sort first in the node's legacy pinned_region.
+    data.region_pins.insert("CA".into(), id.clone());
+    let inner = app(dir.path(), data);
+    let menu = model::menu(&inner.snapshot().await, false, None, Utc::now());
+    assert_eq!(entry(&menu, "auto:US").checked, Some(false));
+    assert!(entry(&menu, "auto:US").enabled);
+    let pin = entry(&menu, &format!("pin:US:{id}"));
+    assert_eq!(pin.checked, Some(true));
+    assert!(!pin.enabled);
+    assert!(pin.text.contains("固定但不可用"));
+    assert!(!entry(&menu, "region:US").enabled);
+    execute(&inner, Action::Pin("US".into(), None))
+        .await
+        .unwrap();
+    assert!(!inner.data.read().await.region_pins.contains_key("US"));
+    assert_eq!(
+        entry(
+            &model::menu(&inner.snapshot().await, false, None, Utc::now()),
+            "auto:US"
+        )
+        .checked,
+        Some(true)
+    );
+}
+#[tokio::test]
+async fn tray_actions_commit_real_settings_and_failed_pin_preserves_them() {
+    let dir = TestDir::new();
+    let mut data = config();
+    data.nodes[0].geo = Some(geo("US"));
+    let id = data.nodes[0].id.clone();
+    let inner = app(dir.path(), data);
+    execute(&inner, Action::Policy(RoutingPolicy::Direct))
+        .await
+        .unwrap();
+    execute(&inner, Action::Fallback(DefaultFallback::Proxy))
+        .await
+        .unwrap();
+    execute(&inner, Action::Mode(ConnectionMode::SystemProxy))
+        .await
+        .unwrap();
+    execute(&inner, Action::Pin("US".into(), Some(id.clone())))
+        .await
+        .unwrap();
+    assert!(inner.data.read().await.direct_only);
+    assert_eq!(inner.data.read().await.region_pins.get("US"), Some(&id));
+    inner.data.write().await.nodes[0].probe_error = Some("核验失败".into());
+    execute(&inner, Action::Pin("US".into(), None))
+        .await
+        .unwrap();
+    assert!(
+        execute(&inner, Action::Pin("US".into(), Some(id)))
+            .await
+            .is_err()
+    );
+    assert!(inner.data.read().await.region_pins.is_empty());
+    let menu = model::menu(&inner.snapshot().await, false, None, Utc::now());
+    assert_eq!(entry(&menu, "policy-direct").checked, Some(true));
+    assert!(!entry(&menu, "fallback-proxy").enabled);
+    assert!(!entry(&menu, "mode-tun").enabled);
+}
+#[test]
+fn external_menu_labels_cannot_inject_mnemonics_or_extra_lines() {
+    assert_eq!(model::label("A&B\n\t节点\u{202e}", 20), "A&&B 节点");
+    assert_eq!(model::label("日本线路abcdef", 5), "日本线路a…");
+}
+
+#[test]
+fn maintenance_allows_disconnect_and_cannot_overwrite_its_completion() {
+    use super::operations::Operations;
+    for action in [Action::Verify, Action::Refresh("source".into())] {
+        let mut operations = Operations::default();
+        let maintenance = operations.begin(&action).unwrap();
+        assert!(operations.busy().can_disconnect());
+        assert!(operations.begin(&Action::Connect).is_none());
+        let disconnect = operations.begin(&Action::Disconnect).unwrap();
+        assert!(operations.begin(&Action::Disconnect).is_none());
+        assert!(operations.finish(disconnect));
+        assert!(operations.busy().maintenance);
+        assert!(!operations.finish(maintenance));
+        assert!(!operations.busy().any());
+        let next = operations.begin(&Action::Connect).unwrap();
+        assert!(operations.begin(&Action::Disconnect).is_none());
+        assert!(operations.finish(next));
+    }
+}
+
+#[tokio::test]
+async fn direct_exit_warning_priority_and_stale_telemetry_are_truthful() {
+    use super::{icons, operations::Busy};
+    let dir = TestDir::new();
+    let inner = app(dir.path(), config());
+    let mut s = inner.snapshot().await;
+    s.direct_exit = Some(geo("CN"));
+    let mut menu = model::menu(&s, false, None, Utc::now());
+    model::update_live(&mut menu, &s, Busy::default(), None, None, Utc::now());
+    assert!(entry(&menu, "detail").text.contains("CN"));
+    assert!(entry(&menu, "copy-exit").enabled);
+    s.connection.connected = true;
+    s.connection.error = Some("连接已失效".into());
+    s.connection.upload_bps = Some(123456);
+    s.connection.traffic_checked_at = Some(Utc::now() - chrono::Duration::seconds(30));
+    let route = crate::models::StrategyExitView {
+        rule_id: None,
+        group_name: None,
+        active_node: Some("REJECT".into()),
+        country_code: None,
+        last_verified_ip: None,
+        last_verified_at: None,
+        delay_ms: None,
+        error: Some("无可用线路".into()),
+    };
+    let busy = Busy {
+        maintenance: true,
+        ..Default::default()
+    };
+    model::update_live(
+        &mut menu,
+        &s,
+        busy,
+        Some("更新成功"),
+        Some(&route),
+        Utc::now(),
+    );
+    assert!(entry(&menu, "activity").text.contains("连接已失效"));
+    assert!(entry(&menu, "toggle").enabled);
+    assert!(entry(&menu, "traffic").text.contains("等待流量更新"));
+    assert!(!entry(&menu, "copy-exit").enabled);
+    assert_eq!(
+        icons::status(&s, busy, false, Some(&route)),
+        icons::Status::Warning
+    );
+}
+
+#[tokio::test]
+async fn live_cache_avoids_catalogue_snapshots_and_persist_invalidates_it() {
+    use super::data::SnapshotCache;
+    use std::sync::atomic::Ordering;
+    let dir = TestDir::new();
+    let inner = app(dir.path(), config());
+    let mut cache = SnapshotCache::new(&inner).await;
+    let revision = inner.snapshot_revision.load(Ordering::SeqCst);
+    inner.connection.lock().await.upload_bps = Some(456);
+    for _ in 0..5 {
+        let (s, changed) = cache.refresh(&inner).await;
+        assert!(!changed);
+        assert_eq!(s.connection.upload_bps, Some(456));
+    }
+    assert_eq!(revision, inner.snapshot_revision.load(Ordering::SeqCst));
+    inner.data.write().await.nodes[0].name = "Updated catalogue".into();
+    inner.persist().await.unwrap();
+    let (s, changed) = cache.refresh(&inner).await;
+    assert!(changed);
+    assert_eq!(s.nodes[0].name, "Updated catalogue");
+}
+
+#[tokio::test]
+async fn actual_route_is_rejected_after_session_revision_or_freshness_changes() {
+    use super::data::ActiveRoute;
+    let dir = TestDir::new();
+    let inner = app(dir.path(), config());
+    let mut s = inner.snapshot().await;
+    s.connection.connected = true;
+    s.connection.started_at = Some(Utc::now());
+    let mut route = ActiveRoute {
+        view: Some(crate::models::StrategyExitView {
+            rule_id: None,
+            group_name: None,
+            active_node: Some("Current node".into()),
+            country_code: None,
+            last_verified_ip: None,
+            last_verified_at: None,
+            delay_ms: None,
+            error: None,
+        }),
+        session: s.connection.started_at,
+        revision: 2,
+        updated: Some(std::time::Instant::now()),
+    };
+    assert!(route.current(&s, 2).is_some());
+    assert!(route.current(&s, 3).is_none());
+    route.session = None;
+    assert!(route.current(&s, 2).is_none());
+    route.session = s.connection.started_at;
+    route.updated = Some(std::time::Instant::now() - std::time::Duration::from_secs(20));
+    assert!(route.current(&s, 2).is_none());
+}
+
+#[tokio::test]
+async fn recheck_region_includes_changed_country_pin_and_deduplicates_queue() {
+    let dir = TestDir::new();
+    let mut data = config();
+    data.nodes[0].geo = Some(geo("CA"));
+    data.nodes[0].probe_error = Some("changed country".into());
+    let id = data.nodes[0].id.clone();
+    data.region_pins.insert("US".into(), id.clone());
+    let inner = app(dir.path(), data);
+    // Foreground scan leaves requests queued until its safe completion point.
+    inner.scan.lock().await.running = true;
+    for _ in 0..2 {
+        execute(&inner, Action::RecheckRegion("US".into()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        *inner.verification_queue.lock().await,
+        std::collections::VecDeque::from([id])
+    );
+    assert!(
+        execute(&inner, Action::RecheckRegion("JP".into()))
+            .await
+            .is_err()
+    );
+}

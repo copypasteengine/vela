@@ -1,0 +1,195 @@
+use super::model::{Action, Entry};
+use std::collections::HashMap;
+use tauri::{
+    AppHandle, Wry,
+    menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu},
+};
+
+type Result<T> = tauri::Result<T>;
+#[derive(Clone)]
+pub struct Binding {
+    pub action: Action,
+    pub enabled: bool,
+    pub check: Option<(CheckMenuItem<Wry>, bool)>,
+}
+pub struct NativeItem {
+    model: Entry,
+    handle: MenuItemKind<Wry>,
+    children: Vec<NativeItem>,
+}
+impl NativeItem {
+    fn create(app: &AppHandle, model: &Entry) -> Result<Self> {
+        let children = model
+            .children
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|entry| Self::create(app, entry))
+            .collect::<Result<Vec<_>>>()?;
+        let handle = if model.children.is_some() {
+            let submenu = Submenu::with_id(app, &model.id, &model.text, model.enabled)?;
+            for child in &children {
+                submenu.append(child.item())?;
+            }
+            MenuItemKind::Submenu(submenu)
+        } else if let Some(checked) = model.checked {
+            MenuItemKind::Check(CheckMenuItem::with_id(
+                app,
+                &model.id,
+                &model.text,
+                model.enabled,
+                checked,
+                None::<&str>,
+            )?)
+        } else if model.text.is_empty() {
+            MenuItemKind::Predefined(PredefinedMenuItem::separator(app)?)
+        } else {
+            MenuItemKind::MenuItem(MenuItem::with_id(
+                app,
+                &model.id,
+                &model.text,
+                model.enabled,
+                None::<&str>,
+            )?)
+        };
+        Ok(Self {
+            model: model.clone(),
+            handle,
+            children,
+        })
+    }
+    fn item(&self) -> &dyn IsMenuItem<Wry> {
+        match &self.handle {
+            MenuItemKind::MenuItem(item) => item,
+            MenuItemKind::Check(item) => item,
+            MenuItemKind::Submenu(item) => item,
+            MenuItemKind::Predefined(item) => item,
+            MenuItemKind::Icon(item) => item,
+        }
+    }
+    fn update(&mut self, app: &AppHandle, next: &Entry, allow_structure: bool) -> Result<()> {
+        let text_changed = self.model.text != next.text;
+        let enabled_changed = self.model.enabled != next.enabled;
+        match &self.handle {
+            MenuItemKind::MenuItem(item) => {
+                if text_changed {
+                    item.set_text(&next.text)?;
+                }
+                if enabled_changed {
+                    item.set_enabled(next.enabled)?;
+                }
+            }
+            MenuItemKind::Check(item) => {
+                if text_changed {
+                    item.set_text(&next.text)?;
+                }
+                if enabled_changed {
+                    item.set_enabled(next.enabled)?;
+                }
+                if self.model.checked != next.checked {
+                    item.set_checked(next.checked.unwrap_or(false))?;
+                }
+            }
+            MenuItemKind::Submenu(item) => {
+                if text_changed {
+                    item.set_text(&next.text)?;
+                }
+                if enabled_changed {
+                    item.set_enabled(next.enabled)?;
+                }
+                let entries = next.children.as_deref().unwrap_or_default();
+                if self
+                    .children
+                    .iter()
+                    .map(|child| &child.model.id)
+                    .eq(entries.iter().map(|entry| &entry.id))
+                {
+                    for (child, entry) in self.children.iter_mut().zip(entries) {
+                        child.update(app, entry, allow_structure)?;
+                    }
+                } else if !allow_structure {
+                    for child in &mut self.children {
+                        if let Some(entry) = entries.iter().find(|entry| entry.id == child.model.id)
+                        {
+                            child.update(app, entry, false)?;
+                        } else {
+                            let mut unavailable = child.model.clone();
+                            unavailable.enabled = false;
+                            child.update(app, &unavailable, false)?;
+                        }
+                    }
+                } else {
+                    // Only structural changes replace submenu children. Traffic
+                    // samples and checked states never rebuild the open menu.
+                    let replacement = entries
+                        .iter()
+                        .map(|entry| Self::create(app, entry))
+                        .collect::<Result<Vec<_>>>()?;
+                    for child in &self.children {
+                        item.remove(child.item())?;
+                    }
+                    for child in &replacement {
+                        item.append(child.item())?;
+                    }
+                    self.children = replacement;
+                }
+            }
+            _ => {}
+        }
+        self.model = next.clone();
+        Ok(())
+    }
+    fn bindings(&self, bindings: &mut HashMap<String, Binding>) {
+        if let Some(action) = &self.model.action {
+            bindings.insert(
+                self.model.id.clone(),
+                Binding {
+                    action: action.clone(),
+                    enabled: self.model.enabled,
+                    check: match (&self.handle, self.model.checked) {
+                        (MenuItemKind::Check(item), Some(checked)) => Some((item.clone(), checked)),
+                        _ => None,
+                    },
+                },
+            );
+        }
+        for child in &self.children {
+            child.bindings(bindings);
+        }
+    }
+}
+pub struct NativeMenu {
+    pub menu: Menu<Wry>,
+    items: Vec<NativeItem>,
+}
+impl NativeMenu {
+    pub fn new(app: &AppHandle, entries: &[Entry]) -> Result<Self> {
+        let menu = Menu::new(app)?;
+        let items = entries
+            .iter()
+            .map(|entry| NativeItem::create(app, entry))
+            .collect::<Result<Vec<_>>>()?;
+        for item in &items {
+            menu.append(item.item())?;
+        }
+        Ok(Self { menu, items })
+    }
+    pub fn update(
+        &mut self,
+        app: &AppHandle,
+        entries: &[Entry],
+        allow_structure: bool,
+    ) -> Result<()> {
+        for (item, entry) in self.items.iter_mut().zip(entries) {
+            item.update(app, entry, allow_structure)?;
+        }
+        Ok(())
+    }
+    pub fn bindings(&self) -> HashMap<String, Binding> {
+        let mut bindings = HashMap::new();
+        for item in &self.items {
+            item.bindings(&mut bindings);
+        }
+        bindings
+    }
+}

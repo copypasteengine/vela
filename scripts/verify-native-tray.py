@@ -1,0 +1,273 @@
+"""Real pointer input against the tray's actual native Menu/Submenu objects.
+The fixture opens them on a test host window; shell notification-area discovery
+is deliberately outside this test. No command directly invokes tray actions.
+"""
+import ctypes
+import json
+import os
+from pathlib import Path
+import platform
+import socket
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = Path(os.environ.get('PINROUTE_NATIVE_EVIDENCE', ROOT / 'native-tray-evidence')).resolve()
+OUT.mkdir(parents=True, exist_ok=True)
+DATA = OUT / 'fixture'
+DATA.mkdir(exist_ok=True)
+WINDOWS = sys.platform == 'win32'
+seq = 0
+app = None
+checks = []
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+
+
+def state():
+    return read(DATA / 'native-state.json') or {}
+
+
+def wait(predicate, description, timeout=25):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        fatal = DATA / 'fatal.txt'
+        if fatal.exists():
+            raise AssertionError(fatal.read_text(encoding='utf-8'))
+        result = predicate()
+        if result:
+            return result
+        if app and app.poll() is not None:
+            raise AssertionError(f'app exited unexpectedly ({app.returncode}): {description}')
+        time.sleep(.1)
+    raise AssertionError(f'timed out: {description}; last state: {state()}')
+
+
+def command(name, **kwargs):
+    global seq
+    seq += 1
+    temp = DATA / 'request.tmp'
+    temp.write_text(json.dumps(dict(id=seq, command=name, **kwargs)), encoding='utf-8')
+    os.replace(temp, DATA / 'request.json')
+    wait(lambda: (read(DATA / 'ack.json') or {}).get('id') == seq, 'ack ' + name)
+
+
+def item(id, items=None):
+    for value in state().get('items', []) if items is None else items:
+        if value['id'] == id:
+            return value
+        found = item(id, value.get('children', []))
+        if found:
+            return found
+    return None
+
+
+if WINDOWS:
+    from ctypes import wintypes
+    user = ctypes.windll.user32
+    user.SetProcessDPIAware()
+    user.GetMenuItemRect.argtypes = [wintypes.HWND, wintypes.HMENU, wintypes.UINT, ctypes.POINTER(wintypes.RECT)]
+    user.OpenClipboard.argtypes = [wintypes.HWND]
+    user.GetClipboardData.argtypes = [wintypes.UINT]
+    user.GetClipboardData.restype = wintypes.HANDLE
+    kernel = ctypes.windll.kernel32
+    kernel.GlobalLock.argtypes = [wintypes.HANDLE]
+    kernel.GlobalLock.restype = ctypes.c_void_p
+    kernel.GlobalUnlock.argtypes = [wintypes.HANDLE]
+
+
+def screenshot(name):
+    if WINDOWS:
+        from PIL import ImageGrab
+        ImageGrab.grab(all_screens=True).save(OUT / f'{name}.png')
+    else:
+        subprocess.run(['scrot', str(OUT / f'{name}.png')], check=True)
+    (OUT / f'{name}.json').write_text(json.dumps(state(), ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+def escape():
+    if WINDOWS:
+        user.keybd_event(0x1b, 0, 0, 0)
+        user.keybd_event(0x1b, 0, 2, 0)
+    else:
+        subprocess.run(['xdotool', 'key', 'Escape'], check=True)
+    time.sleep(.4)
+
+
+def rect(id, group):
+    value = item(id)
+    if not value:
+        return None
+    if WINDOWS:
+        hmenu = item(group)['hmenu'] if group else state()['hmenu']
+        box = wintypes.RECT()
+        if user.GetMenuItemRect(None, hmenu, value['index'], ctypes.byref(box)) and box.right > box.left:
+            return ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
+    else:
+        label = value.get('text', '').replace('&&', '&')
+        for row in state().get('rows', []):
+            if row.get('text', '').replace('_', '') == label and row['width'] > 0:
+                return (row['x'] + row['width'] // 2, row['y'] + row['height'] // 2)
+    return None
+
+
+def click(id, group='', capture=None):
+    command('popup', group=group)
+    xy = wait(lambda: rect(id, group), 'native rectangle ' + id)
+    time.sleep(.35)
+    if capture:
+        screenshot(capture)
+    x, y = xy
+    if WINDOWS:
+        user.SetCursorPos(x, y)
+        user.mouse_event(2, 0, 0, 0, 0)
+        user.mouse_event(4, 0, 0, 0, 0)
+    else:
+        subprocess.run(['xdotool', 'mousemove', '--sync', str(x), str(y), 'click', '1'], check=True)
+    time.sleep(.4)
+
+
+def passed(name):
+    checks.append(name)
+    print('PASS:', name, flush=True)
+
+
+def clipboard():
+    if WINDOWS:
+        if not user.OpenClipboard(None):
+            return None
+        try:
+            handle = user.GetClipboardData(13)
+            if not handle:
+                return None
+            pointer = kernel.GlobalLock(handle)
+            try:
+                return ctypes.wstring_at(pointer) if pointer else None
+            finally:
+                kernel.GlobalUnlock(handle)
+        finally:
+            user.CloseClipboard()
+    return subprocess.check_output(['xclip', '-selection', 'clipboard', '-o'], text=True)
+
+
+def process_exists(pid):
+    if WINDOWS:
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        code = wintypes.DWORD()
+        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        kernel.CloseHandle(handle)
+        return code.value == 259
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def run():
+    global app
+    exe = ROOT / 'target' / 'debug' / ('pinroute.exe' if WINDOWS else 'pinroute')
+    env = dict(os.environ, PINROUTE_TRAY_SMOKE_DIR=str(DATA))
+    with (OUT / 'app.log').open('w', encoding='utf-8') as log:
+        app = subprocess.Popen([str(exe)], env=env, stdout=log, stderr=log)
+        try:
+            wait(lambda: state().get('visible') and item('policy-split'), 'fixture startup', 60)
+            for policy in ['global', 'direct', 'split']:
+                click('policy-' + policy, 'policies', 'policy-' + policy)
+                def synced():
+                    s = state()
+                    return (s.get('directOnly') == (policy == 'direct') and
+                            s.get('globalProxy') == (policy == 'global') and
+                            all(item('policy-' + p).get('checked') == (p == policy) for p in ['global', 'direct', 'split']))
+                wait(synced, 'native checkbox + backend ' + policy)
+                persisted = read(DATA / 'state.json')
+                assert persisted['directOnly'] == (policy == 'direct'), persisted
+                assert persisted['globalProxy'] == (policy == 'global'), persisted
+                # Clicking an already selected native check must not deselect it.
+                click('policy-' + policy, 'policies')
+                wait(synced, 'selected choice remains checked ' + policy)
+            passed('pointer clicks, exclusive native checkboxes and persisted routing settings')
+            assert item('mode-tun')['enabled'] is False
+            passed('unavailable TUN helper action is disabled')
+
+            pins = [v for v in item('lines')['children'] if v['id'].startswith('pin:')]
+            pin = pins[0]['id']
+            click(pin, 'lines')
+            wait(lambda: item(pin).get('checked') and not item('auto:US').get('checked'), 'fixed node check')
+            command('quarantine')
+            wait(lambda: not item(pin).get('enabled') and item(pin).get('checked'), 'quarantined fixed node retained')
+            click('auto:US', 'lines', 'quarantined-pin')
+            wait(lambda: item('auto:US').get('checked') and state().get('selectedRegionPin') is None, 'release stale pin')
+            passed('fixed node check, quarantine disables selection, auto selection releases stale pin')
+
+            command('popup', group='lines')
+            wait(lambda: rect('auto:US', 'lines'), 'open lines menu')
+            # Structure must remain stable while user is pointing at the menu.
+            before = [v['id'] for v in item('lines')['children']]
+            command('catalogue')
+            time.sleep(2)
+            assert [v['id'] for v in item('lines')['children']] == before
+            screenshot('open-menu-stable')
+            escape()
+            wait(lambda: any('native-added-node' in v['id'] for v in item('lines')['children']), 'closed menu reconciles catalogue')
+            passed('open menu structure frozen; changes reconcile after dismissal')
+
+            click('copy-exit', capture='root-menu')
+            wait(lambda: clipboard() == '203.0.113.1', 'OS clipboard')
+            passed('copy measured exit writes actual OS clipboard')
+            command('close')
+            wait(lambda: state().get('visible') is False, 'close hides main window')
+            assert app.poll() is None
+            click('show')
+            wait(lambda: state().get('visible') and not state().get('minimized'), 'restore closed window')
+            command('minimize')
+            wait(lambda: state().get('minimized'), 'minimized main window')
+            click('show')
+            wait(lambda: state().get('visible') and not state().get('minimized'), 'restore minimized window')
+            screenshot('restored-window')
+            passed('close hides app; native Show click restores hidden and minimized main window')
+
+            command('start-core')
+            core = read(DATA / 'core.json')
+            assert process_exists(core['pid'])
+            with socket.create_connection(('127.0.0.1', core['port']), timeout=2):
+                pass
+            click('quit', capture='quit-menu')
+            assert app.wait(timeout=30) == 0
+            assert not process_exists(core['pid']), 'Mihomo survived app exit'
+            assert not (DATA / 'runtime' / 'local-core.pid').exists()
+            try:
+                socket.create_connection(('127.0.0.1', core['port']), timeout=1).close()
+                raise AssertionError('core listener still open')
+            except OSError:
+                pass
+            assert not list(DATA.glob('*proxy*backup*'))
+            passed('native Quit exits cleanly, stops real Mihomo, removes PID and closes listener')
+        except BaseException:
+            screenshot('failure')
+            raise
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                try:
+                    app.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+    report = dict(platform=platform.platform(), checks=checks, result='PASS',
+                  scope='Actual tray menu object via native context popup; OS pointer input; isolated settings; real core. Notification-area icon discovery and live system-proxy mutation are outside this fixture.')
+    (OUT / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
+if __name__ == '__main__':
+    run()

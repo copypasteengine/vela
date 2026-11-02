@@ -2,12 +2,14 @@
 // Only the IPC transport and system window/event APIs are adapted for the browser.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join, extname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 
 const root = resolve(import.meta.dirname, "..");
+const evidenceDir = process.env.PINROUTE_AUDIT_EVIDENCE_DIR || join(root, "docs/audit-evidence");
+await mkdir(evidenceDir, { recursive: true });
 const dir = await mkdtemp(join(tmpdir(), "pinroute-audit-browser-"));
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const chromePath = process.env.PINROUTE_TEST_CHROME || (process.platform === "darwin"
@@ -79,11 +81,15 @@ try {
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
     window.ruleCalls = 0;
     window.callbacks = {}; window.callbackId = 0;
+    window.eventHandlers = {};
+    window.pendingTrayNotice = { id: 1, page: 'nodes', message: '托盘启动跳转已保留', error: false };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback(fn) { const id = ++window.callbackId; window.callbacks[id] = fn; return id; },
       async invoke(command, args) {
+        if (command === 'plugin:event|listen') { window.eventHandlers[args.event] = args.handler; return args.handler; }
+        if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
         if (command.startsWith('plugin:')) return;
         const result = await (await fetch('http://127.0.0.1:${backendPort}', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, args }) })).json();
         if (command === 'get_rules') {
@@ -95,6 +101,11 @@ try {
     };` });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}` });
   await until(`document.querySelector('.command-nav-item')`);
+  await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('节点')`);
+  await until(`document.body.textContent.includes('托盘启动跳转已保留')`);
+  await evaluate(`window.pendingTrayNotice = { id: 2, page: 'rules', message: '托盘操作失败测试', error: true }; window.callbacks[window.eventHandlers['pinroute://tray']]({ event: 'pinroute://tray', payload: null, id: 1 });`);
+  await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('规则')`);
+  await until(`document.body.textContent.includes('托盘操作失败测试')`);
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
   await until(`document.body.textContent.includes('old-0.example')`);
   await evaluate(`document.querySelector('[aria-label="下一页"]').click()`);
@@ -121,7 +132,7 @@ try {
   await until(`!document.querySelector('.connect-control').textContent.includes('可先连接')`);
   assert.deepEqual(errors, []);
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
-  await writeFile(join(root, "docs/audit-evidence/2026-11-02-rules-fixed.png"), Buffer.from(screenshot.data, "base64"));
+  await writeFile(join(evidenceDir, "2026-11-02-rules-fixed.png"), Buffer.from(screenshot.data, "base64"));
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
@@ -138,11 +149,11 @@ try {
   assert.equal((await invoke("get_snapshot")).maintenance.verificationMinutes, 30);
   assert.deepEqual(errors, []);
   const settingsScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
-  await writeFile(join(root, "docs/audit-evidence/2026-11-02-maintenance-settings.png"), Buffer.from(settingsScreenshot.data, "base64"));
+  await writeFile(join(evidenceDir, "2026-11-02-maintenance-settings.png"), Buffer.from(settingsScreenshot.data, "base64"));
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);
   assert.equal(backend.exitCode, 0, backendLog);
-  console.log("PASS: Chrome + Rust backend; same-count rule updates, page retention, stale-response rejection, stable polling, background checks allow connecting, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
+  console.log("PASS: Chrome + Rust backend; retained tray startup navigation, tray event navigation and error feedback, same-count rule updates, page retention, stale-response rejection, stable polling, background checks allow connecting, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
 } finally {
   socket?.close();
   chrome?.kill(); backend?.kill(); server?.close();

@@ -29,7 +29,7 @@ mod subscription;
 mod sync;
 mod system_proxy;
 mod telemetry;
-#[cfg(test)]
+#[cfg(any(test, feature = "tray-smoke"))]
 mod test_support;
 mod tray;
 #[cfg(all(test, target_os = "windows"))]
@@ -43,11 +43,25 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(feature = "tray-smoke")]
+    if tray::smoke::directory().is_some() {
+        context.config_mut().identifier = "app.pinroute.tray-smoke".into();
+        for window in &mut context.config_mut().app.windows {
+            window.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+        }
+    }
     tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             crate::tray::show_main_window(app);
         }))
         .setup(|app| {
+            #[cfg(feature = "tray-smoke")]
+            if let Some(dir) = tray::smoke::directory() {
+                return tray::smoke::setup(app.handle(), &dir).map_err(Into::into);
+            }
             let state = AppState::new(app.handle())?;
             let _ = crate::launch::refresh_autostart_path();
             let silent_start = tauri::async_runtime::block_on(async {
@@ -100,6 +114,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            tray::take_tray_notice,
             commands::set_subscription_enabled,
             commands::get_node_config,
             commands::save_node_config,
@@ -168,7 +183,7 @@ pub fn run() {
             commands::uninstall_helper,
             commands::helper_logs,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building PinRoute")
         .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]

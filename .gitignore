@@ -19,3 +19,5 @@ src-tauri/gen/
 coverage/
 .DS_Store
 *.log
+__pycache__/
+native-tray-evidence/

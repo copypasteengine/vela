@@ -268,6 +268,7 @@ export interface Snapshot {
   localRuleCount: number;
   subscriptionRuleCount: number;
   selectedRegion?: string | null;
+  selectedRegionPin?: string | null;
   fallback: DefaultFallback;
   directOnly: boolean;
   globalProxy: boolean;
