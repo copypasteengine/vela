@@ -60,6 +60,44 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
         .with_context(|| format!("读取系统代理备份失败：{}", path.display()))?;
     let backup: WindowsProxyBackup =
         serde_json::from_slice(&bytes).context("解析 Windows 系统代理备份失败")?;
+    // Another client/user may have taken over since we connected. Restoring an
+    // old snapshot in that case would overwrite their newer settings.
+    if !settings_match(
+        backup.applied_port,
+        query_value("ProxyEnable")?.as_ref(),
+        query_value("ProxyServer")?.as_ref(),
+        query_value("AutoConfigURL")?.as_ref(),
+        query_value("AutoDetect")?.as_ref(),
+    ) {
+        // A client can replace only HTTPS while HTTP/SOCKS still point at us.
+        // Preserve its new endpoints, but remove our remaining endpoints before
+        // stopping the core so those protocols are not left on a dead port.
+        if let Some(current) = query_value("ProxyServer")? {
+            let previous_enabled = backup
+                .proxy_enable
+                .as_ref()
+                .is_some_and(|value| parse_dword(&value.data) == Some(1));
+            let previous = backup
+                .proxy_server
+                .as_ref()
+                .filter(|_| previous_enabled)
+                .map(|value| value.data.as_str())
+                .unwrap_or_default();
+            if let Some(cleaned) =
+                clean_taken_over_server(&current.data, previous, backup.applied_port)
+            {
+                if cleaned.is_empty() {
+                    delete_value("ProxyServer")?;
+                    set_dword("ProxyEnable", 0)?;
+                } else {
+                    set_string("ProxyServer", &cleaned)?;
+                }
+                refresh_wininet();
+            }
+        }
+        std::fs::remove_file(&path)?;
+        return Ok(0);
+    }
     restore_values(&backup)?;
     verify_restored(&backup)?;
     refresh_wininet();
@@ -122,21 +160,104 @@ fn enable_proxy(port: u16) -> Result<()> {
     Ok(())
 }
 
-fn verify_enabled(port: u16) -> Result<()> {
-    let enabled =
-        query_value("ProxyEnable")?.is_some_and(|value| parse_dword(&value.data).unwrap_or(0) != 0);
-    if !enabled {
-        bail!("Windows 系统代理没有正确启用");
-    }
-    let server = query_value("ProxyServer")?.map(|value| value.data);
-    let expected = format!("{PROXY_HOST}:{port}");
-    if !server.is_some_and(|value| value.contains(&expected)) {
-        bail!("Windows 系统代理没有指向 PinRoute");
-    }
-    if query_value("AutoConfigURL")?.is_some() {
-        bail!("Windows 自动代理配置没有被关闭");
+pub fn verify_enabled(port: u16) -> Result<()> {
+    if !settings_match(
+        port,
+        query_value("ProxyEnable")?.as_ref(),
+        query_value("ProxyServer")?.as_ref(),
+        query_value("AutoConfigURL")?.as_ref(),
+        query_value("AutoDetect")?.as_ref(),
+    ) {
+        bail!(
+            "Windows 系统代理已被其他程序或用户修改，HTTP / HTTPS / SOCKS 或 PAC 设置不再由 PinRoute 接管。请关闭其他客户端的系统代理后重新连接"
+        );
     }
     Ok(())
+}
+
+fn settings_match(
+    port: u16,
+    enabled: Option<&RegistryValue>,
+    server: Option<&RegistryValue>,
+    pac: Option<&RegistryValue>,
+    auto_detect: Option<&RegistryValue>,
+) -> bool {
+    enabled.is_some_and(|value| parse_dword(&value.data) == Some(1))
+        && server.is_some_and(|value| server_matches(&value.data, port))
+        && pac.is_none()
+        && auto_detect.is_some_and(|value| parse_dword(&value.data) == Some(0))
+}
+
+fn server_matches(server: &str, port: u16) -> bool {
+    let expected = format!("{PROXY_HOST}:{port}");
+    let server = server.trim();
+    if server == expected {
+        return true;
+    }
+    let mut schemes = std::collections::HashSet::new();
+    for entry in server
+        .split(';')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((scheme, endpoint)) = entry.split_once('=') else {
+            return false;
+        };
+        let scheme = scheme.trim().to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https" | "socks")
+            || endpoint.trim() != expected
+            || !schemes.insert(scheme)
+        {
+            return false;
+        }
+    }
+    schemes.len() == 3
+}
+
+fn clean_taken_over_server(current: &str, previous: &str, port: u16) -> Option<String> {
+    fn entries(server: &str) -> Vec<(String, String)> {
+        if !server.contains('=') {
+            return if server.trim().is_empty() {
+                vec![]
+            } else {
+                ["http", "https", "socks"]
+                    .into_iter()
+                    .map(|scheme| (scheme.into(), server.trim().into()))
+                    .collect()
+            };
+        }
+        server
+            .split(';')
+            .filter_map(|entry| entry.split_once('='))
+            .map(|(scheme, endpoint)| {
+                (
+                    scheme.trim().to_ascii_lowercase(),
+                    endpoint.trim().to_string(),
+                )
+            })
+            .collect()
+    }
+    let expected = format!("{PROXY_HOST}:{port}");
+    let previous = entries(previous);
+    let mut changed = false;
+    let cleaned = entries(current)
+        .into_iter()
+        .filter_map(|(scheme, endpoint)| {
+            if endpoint != expected {
+                return Some((scheme, endpoint));
+            }
+            changed = true;
+            previous
+                .iter()
+                .find(|(old_scheme, old_endpoint)| {
+                    *old_scheme == scheme && *old_endpoint != expected
+                })
+                .cloned()
+        })
+        .map(|(scheme, endpoint)| format!("{scheme}={endpoint}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    changed.then_some(cleaned)
 }
 
 fn restore_values(backup: &WindowsProxyBackup) -> Result<()> {
@@ -251,5 +372,87 @@ mod tests {
         assert_eq!(parse_dword("0x1"), Some(1));
         assert_eq!(parse_dword("0"), Some(0));
         assert_eq!(parse_dword("bad"), None);
+    }
+
+    #[test]
+    fn verifies_every_proxy_protocol_and_the_exact_port() {
+        assert!(server_matches(
+            "http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890",
+            7890
+        ));
+        assert!(server_matches("127.0.0.1:7890", 7890));
+        assert!(!server_matches("127.0.0.1:78901", 7890));
+        assert!(!server_matches(
+            "http=127.0.0.1:7890;https=127.0.0.1:9090;socks=127.0.0.1:7890",
+            7890
+        ));
+        assert!(!server_matches("http=127.0.0.1:7890", 7890));
+        assert!(!server_matches(
+            "http=127.0.0.1:7890;http=127.0.0.1:7890;socks=127.0.0.1:7890",
+            7890
+        ));
+    }
+
+    #[test]
+    fn disabled_proxy_or_reenabled_pac_means_we_no_longer_own_the_settings() {
+        let dword = |data: &str| RegistryValue {
+            kind: "REG_DWORD".into(),
+            data: data.into(),
+        };
+        let server = RegistryValue {
+            kind: "REG_SZ".into(),
+            data: "127.0.0.1:7890".into(),
+        };
+        let on = dword("0x1");
+        let off = dword("0x0");
+        assert!(settings_match(
+            7890,
+            Some(&on),
+            Some(&server),
+            None,
+            Some(&off)
+        ));
+        assert!(!settings_match(
+            7890,
+            Some(&off),
+            Some(&server),
+            None,
+            Some(&off)
+        ));
+        assert!(!settings_match(
+            7890,
+            Some(&on),
+            Some(&server),
+            Some(&server),
+            Some(&off)
+        ));
+        assert!(!settings_match(
+            7890,
+            Some(&on),
+            Some(&server),
+            None,
+            Some(&on)
+        ));
+    }
+
+    #[test]
+    fn partial_takeover_keeps_new_endpoints_and_removes_dead_pinroute_endpoints() {
+        let current = "http=127.0.0.1:7890;https=127.0.0.1:9090;socks=127.0.0.1:7890";
+        assert_eq!(
+            clean_taken_over_server(current, "", 7890).as_deref(),
+            Some("https=127.0.0.1:9090")
+        );
+        assert_eq!(
+            clean_taken_over_server(current, "192.0.2.1:8080", 7890).as_deref(),
+            Some("http=192.0.2.1:8080;https=127.0.0.1:9090;socks=192.0.2.1:8080")
+        );
+        assert_eq!(
+            clean_taken_over_server("127.0.0.1:9090", "192.0.2.1:8080", 7890),
+            None
+        );
+        assert_eq!(
+            clean_taken_over_server("127.0.0.1:7890", "", 7890).as_deref(),
+            Some("")
+        );
     }
 }

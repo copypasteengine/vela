@@ -1,6 +1,6 @@
 use crate::config::{
-    build_probe_config, build_runtime_config, build_runtime_config_with_controller,
-    nodes_for_region, validate_for_connect,
+    build_probe_config, build_probe_config_with_interface, build_runtime_config,
+    build_runtime_config_with_controller, nodes_for_region, validate_for_connect,
 };
 use crate::core::{ProbeCore, ProbePorts};
 use crate::core_manager;
@@ -37,14 +37,8 @@ struct ExitCheckContext {
     revision: u64,
     session_id: Option<DateTime<Utc>>,
     proxy_port: u16,
+    probe_port: u16,
     expected_country: Option<String>,
-    probe_rules: Vec<ExitProbeRule>,
-}
-
-struct ExitProbeRule {
-    match_type: MatchType,
-    value: String,
-    country: Option<String>,
 }
 
 fn prepare_routing_change(
@@ -64,60 +58,6 @@ fn prepare_routing_change(
     Ok(next)
 }
 
-fn exit_probe_rules(data: &StoredState) -> Vec<ExitProbeRule> {
-    if data.direct_only || data.global_proxy {
-        return Vec::new();
-    }
-    let paused = data.rule_pause_reasons();
-    data.ordered_rules()
-        .into_iter()
-        .filter(|rule| !paused.contains_key(&rule.id))
-        .map(|rule| ExitProbeRule {
-            match_type: rule.match_type,
-            value: rule.value.clone(),
-            country: match rule.target.kind {
-                TargetKind::Default => data.selected_region.clone(),
-                TargetKind::Region => rule.target.value.clone(),
-                TargetKind::Node => rule
-                    .target
-                    .value
-                    .as_deref()
-                    .and_then(|id| data.node(id))
-                    .and_then(|node| node.geo.as_ref())
-                    .map(|geo| geo.country_code.clone()),
-                TargetKind::Direct | TargetKind::Reject => None,
-            },
-        })
-        .collect()
-}
-
-fn expected_probe_country<'a>(
-    fallback: Option<&'a str>,
-    rules: &'a [ExitProbeRule],
-    source: &str,
-) -> Option<&'a str> {
-    if rules.is_empty() {
-        return fallback;
-    }
-    let host = crate::geo::exit_provider_host(source)?;
-    for rule in rules {
-        let value = rule.value.trim_start_matches("*.").to_ascii_lowercase();
-        let matches = match rule.match_type {
-            MatchType::Domain => host == value,
-            MatchType::DomainSuffix => host == value || host.ends_with(&format!(".{value}")),
-            MatchType::DomainKeyword => host.contains(&value),
-            MatchType::DomainRegex => regex::Regex::new(&rule.value).ok()?.is_match(&host),
-            // These depend on the kernel's resolved address/geodata. A routed
-            // diagnostic cannot prove a default-region mismatch in this case.
-            MatchType::IpCidr | MatchType::IpCidr6 | MatchType::GeoIp => return None,
-        };
-        if matches {
-            return rule.country.as_deref();
-        }
-    }
-    fallback
-}
-
 impl ExitCheckContext {
     fn is_current(&self, revision: u64, connection: &ConnectionState) -> bool {
         self.revision == revision
@@ -128,13 +68,28 @@ impl ExitCheckContext {
 }
 
 impl AppInner {
+    pub async fn network_diagnostics(
+        &self,
+    ) -> Result<crate::network_diagnostics::NetworkDiagnostics> {
+        let (pid, connected) = {
+            let connection = self.connection.lock().await;
+            (connection.core_pid, connection.connected)
+        };
+        let data = self.data.read().await;
+        let tun = connected && data.connection_mode == ConnectionMode::Tun;
+        let port = data.proxy_port;
+        let allow_lan = data.allow_lan;
+        drop(data);
+        crate::network_diagnostics::inspect(pid, tun, port, allow_lan).await
+    }
+
     // Publish a settings change only after the running core accepts the complete candidate.
     pub(crate) async fn transact_routing_data(
         self: &Arc<Self>,
         change: impl FnOnce(&mut StoredState) -> Result<()>,
     ) -> Result<()> {
-        self.ensure_not_scanning().await?;
         let _guard = self.config_apply.lock().await;
+        self.ensure_not_scanning().await?;
         let connected = {
             let connection = self.connection.lock().await;
             if connection.starting {
@@ -165,6 +120,7 @@ impl AppInner {
                 tun,
                 controller.port,
                 &controller.secret,
+                self.runtime_exit_probe_port.load(Ordering::SeqCst),
                 &self.runtime_dir,
             )?;
             let old = build_runtime_config_with_controller(
@@ -173,6 +129,7 @@ impl AppInner {
                 tun,
                 controller.port,
                 &controller.secret,
+                self.runtime_exit_probe_port.load(Ordering::SeqCst),
                 &self.runtime_dir,
             )?;
             let core = self.core_path().ok_or_else(|| anyhow!("内核未就绪"))?;
@@ -530,15 +487,16 @@ impl AppInner {
                     .ok_or_else(|| anyhow!("本地代理端口尚未就绪"))?;
                 connection.exit_checking = true;
                 connection.exit_error = None;
+                let probe_port = self.runtime_exit_probe_port.load(Ordering::SeqCst);
+                anyhow::ensure!(probe_port != 0, "出口核验通道尚未就绪");
                 Some(ExitCheckContext {
                     revision: self.exit_check_revision.load(Ordering::SeqCst),
                     session_id: connection.started_at,
                     proxy_port,
-                    expected_country: (!data.direct_only
-                        && (data.global_proxy || data.fallback == DefaultFallback::Proxy))
+                    probe_port,
+                    expected_country: (!data.direct_only)
                         .then(|| data.selected_region.clone())
                         .flatten(),
-                    probe_rules: exit_probe_rules(&data),
                 })
             } else {
                 None
@@ -549,7 +507,7 @@ impl AppInner {
         };
         // Explicitly use PinRoute, independent of environment or other system HTTP proxies.
         let result =
-            check_exit_via_proxy(&format!("http://127.0.0.1:{}", context.proxy_port)).await;
+            check_exit_via_proxy(&format!("http://127.0.0.1:{}", context.probe_port)).await;
         let config_guard = self.config_apply.lock().await;
         let mut connection = self.connection.lock().await;
         if !context.is_current(self.exit_check_revision.load(Ordering::SeqCst), &connection) {
@@ -558,18 +516,13 @@ impl AppInner {
         connection.exit_checking = false;
         let result = match result {
             Ok(actual) => {
-                if let Some(expected) = expected_probe_country(
-                    context.expected_country.as_deref(),
-                    &context.probe_rules,
-                    &actual.source,
-                ) {
+                if let Some(expected) = context.expected_country.as_deref() {
                     if !expected.eq_ignore_ascii_case(&actual.country_code) {
                         let reason = format!(
                             "当前出口已变为 {}（{}），与所选地区 {} 不符，已自动断开。请重新核验该地区节点，或固定其他线路",
                             actual.country_code, actual.ip, expected,
                         );
                         drop(connection);
-                        drop(config_guard);
                         self.handle_connection_lost(&reason).await;
                         bail!("{reason}");
                     }
@@ -1499,6 +1452,7 @@ impl AppInner {
         self: &Arc<Self>,
         mode: ConnectionMode,
     ) -> Result<ActionResult> {
+        let _guard = self.config_apply.lock().await;
         self.ensure_not_scanning().await?;
         let (connected, starting) = {
             let connection = self.connection.lock().await;
@@ -1515,20 +1469,19 @@ impl AppInner {
             });
         }
         if connected {
-            let _guard = self.config_apply.lock().await;
-            if let Err(error) = self.disconnect().await {
+            if let Err(error) = self.disconnect_locked().await {
                 self.data.write().await.connection_mode = previous;
                 self.persist().await?;
-                let _ = self.connect().await;
+                let _ = self.connect_locked().await;
                 bail!("切换接管方式失败，已尝试恢复原连接：{error}");
             }
             // Publish the new mode only after the old connection has stopped.
             self.data.write().await.connection_mode = mode;
             self.persist().await?;
-            if let Err(error) = self.connect().await {
+            if let Err(error) = self.connect_locked().await {
                 self.data.write().await.connection_mode = previous;
                 self.persist().await?;
-                return match self.connect().await {
+                return match self.connect_locked().await {
                     Ok(_) => Err(anyhow!("切换接管方式失败，已恢复原连接：{error}")),
                     Err(rollback_error) => Err(anyhow!(
                         "切换接管方式失败，恢复原连接也失败：{error}；{rollback_error}"
@@ -1800,6 +1753,7 @@ impl AppInner {
     }
 
     pub async fn start_scan(self: &Arc<Self>, node_ids: Option<Vec<String>>) -> Result<()> {
+        let _config = self.config_apply.lock().await;
         if self.core_install_running.load(Ordering::SeqCst) {
             bail!("内核更新中，请完成后再检测节点");
         }
@@ -1851,6 +1805,8 @@ impl AppInner {
         };
         let resume_connection =
             connected && self.data.read().await.connection_mode == ConnectionMode::Tun;
+        let network = self.network_diagnostics().await?;
+        network.ensure_probe_safe()?;
         {
             let mut scan = self.scan.lock().await;
             if scan.running {
@@ -1874,7 +1830,7 @@ impl AppInner {
                 .store(resume_connection, Ordering::SeqCst);
         }
         if resume_connection {
-            if let Err(error) = self.disconnect().await {
+            if let Err(error) = self.disconnect_locked().await {
                 self.scan_resume_connection.store(false, Ordering::SeqCst);
                 let mut scan = self.scan.lock().await;
                 scan.running = false;
@@ -1942,15 +1898,16 @@ impl AppInner {
         let ports = ProbePorts::allocate()?;
         let mut state = self.data.read().await.clone();
         let requested = node_ids.iter().map(String::as_str).collect::<HashSet<_>>();
-        state
-            .nodes
-            .retain(|node| requested.contains(node.id.as_str()));
-        let config = build_probe_config(
+        state.nodes = crate::nodes::probe_nodes(&state, &requested)?;
+        let network = self.network_diagnostics().await?;
+        network.ensure_probe_safe()?;
+        let config = build_probe_config_with_interface(
             &state,
             ports.proxy_port,
             ports.controller_port,
             &ports.secret,
             &self.runtime_dir,
+            network.outbound_interface.as_deref(),
         )?;
         let probe = ProbeCore::start(&core_path, &self.runtime_dir, &config, ports)
             .await
@@ -2043,6 +2000,11 @@ impl AppInner {
     }
 
     pub async fn connect(self: &Arc<Self>) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
+        self.connect_locked().await
+    }
+
+    async fn connect_locked(self: &Arc<Self>) -> Result<ActionResult> {
         let already_connected = {
             let mut connection = self.connection.lock().await;
             if connection.starting {
@@ -2113,6 +2075,8 @@ impl AppInner {
             bail!("Mihomo 内核文件不存在，请重新安装 PinRoute");
         }
         let enable_tun = state.connection_mode == ConnectionMode::Tun;
+        let network = self.network_diagnostics().await?;
+        network.ensure_connect_safe()?;
         let proxy_port = crate::core::runtime_proxy_port(state.allow_lan, state.proxy_port)?;
         if !enable_tun {
             self.prepare_geo_runtime(&state, false).await?;
@@ -2160,6 +2124,8 @@ impl AppInner {
                 .map_err(|error| anyhow!("等待本地内核失败：{error}"))??;
         }
         self.runtime_proxy_port.store(proxy_port, Ordering::SeqCst);
+        self.runtime_exit_probe_port
+            .store(config.exit_probe_port, Ordering::SeqCst);
         *self.runtime_controller.lock().unwrap() = Some(controller.clone());
         let proxy_services = if enable_tun {
             0
@@ -2176,7 +2142,7 @@ impl AppInner {
             connection.download_bps = None;
             connection.traffic_checked_at = None;
             connection.error = None;
-            connection.warning = None;
+            connection.warning = network.warning();
         }
         self.start_heartbeat();
         let session_id = self
@@ -2276,6 +2242,13 @@ impl AppInner {
     }
 
     pub async fn disconnect(self: &Arc<Self>) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
+        self.disconnect_locked().await
+    }
+
+    // Caller holds config_apply so scan pauses, route changes and stale checks
+    // cannot tear down a replacement session halfway through startup.
+    pub(crate) async fn disconnect_locked(self: &Arc<Self>) -> Result<ActionResult> {
         let cleanup = self.cleanup_runtime().await;
         {
             let mut connection = self.connection.lock().await;
@@ -2326,6 +2299,7 @@ impl AppInner {
         }
         *self.kernel_status.lock().unwrap() = crate::models::KernelStatus::default();
         let proxy_port = self.runtime_proxy_port.swap(0, Ordering::SeqCst);
+        self.runtime_exit_probe_port.store(0, Ordering::SeqCst);
         let mut errors = Vec::new();
         if let Err(error) = system_proxy::restore(&self.data_dir) {
             errors.push(format!("恢复系统代理失败：{error}"));
@@ -2500,6 +2474,7 @@ impl AppInner {
             enable_tun,
             controller.port,
             &controller.secret,
+            self.runtime_exit_probe_port.load(Ordering::SeqCst),
             &self.runtime_dir,
         )?;
         self.prepare_geo_runtime(&state, enable_tun).await?;
@@ -2536,8 +2511,8 @@ impl AppInner {
                 Ok(())
             }
             Err(hot_error) => {
-                let _ = self.disconnect().await;
-                self.connect().await.map_err(|reconnect_error| {
+                let _ = self.disconnect_locked().await;
+                self.connect_locked().await.map_err(|reconnect_error| {
                     anyhow!("配置热更新失败（{hot_error}），自动重连也失败：{reconnect_error}")
                 })?;
                 let mut connection = self.connection.lock().await;
@@ -2573,6 +2548,7 @@ impl AppInner {
         tokio::spawn(async move {
             let mut tick = 1u32;
             let mut closed_checks = 0u8;
+            let mut active_node = None;
             while inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
                 let _ = helper::request_async(
                     inner.helper_token.clone(),
@@ -2583,9 +2559,50 @@ impl AppInner {
                 if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
                     break;
                 }
-                if tick % 30 == 0 {
+                // Detect automatic url-test changes promptly; a healthy node
+                // may have changed country since its last full verification.
+                let controller = inner.runtime_controller.lock().unwrap().clone();
+                let current_node =
+                    if let (Some(controller), Ok(client)) = (controller, mihomo_api::client()) {
+                        mihomo_api::proxies(&client, &controller)
+                            .await
+                            .ok()
+                            .and_then(|proxies| proxies.group_exit("PIN-CURRENT"))
+                            .map(|exit| exit.node)
+                    } else {
+                        None
+                    };
+                if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
+                    break;
+                }
+                #[cfg(target_os = "windows")]
+                if tick % 6 == 0 {
+                    match inner.network_diagnostics().await {
+                        Ok(network) if network.external_tun => {
+                            let _config = inner.config_apply.lock().await;
+                            if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
+                                inner
+                                    .handle_connection_lost(&format!(
+                                        "检测到其他 TUN / VPN 接管，已断开以避免出口被转发：{}",
+                                        network.warning().unwrap_or_default()
+                                    ))
+                                    .await;
+                            }
+                            break;
+                        }
+                        Err(error)
+                            if inner.heartbeat_revision.load(Ordering::SeqCst) == revision =>
+                        {
+                            inner.connection.lock().await.warning =
+                                Some(format!("网络冲突检查未完成：{error}"));
+                        }
+                        _ => {}
+                    }
+                }
+                if tick % 6 == 0 || (current_node.is_some() && current_node != active_node) {
                     inner.trigger_exit_check();
                 }
+                active_node = current_node;
                 tick = tick.wrapping_add(1);
                 sleep(Duration::from_secs(10)).await;
                 if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
@@ -2595,12 +2612,37 @@ impl AppInner {
                     break;
                 }
                 let proxy_port = inner.runtime_proxy_port.load(Ordering::SeqCst);
+                let system_mode =
+                    inner.data.read().await.connection_mode == ConnectionMode::SystemProxy;
+                if proxy_port != 0 && system_mode {
+                    let ownership = tokio::task::spawn_blocking(move || {
+                        system_proxy::verify_active(proxy_port)
+                    })
+                    .await;
+                    if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
+                        break;
+                    }
+                    if let Ok(Err(error)) = ownership {
+                        let _config = inner.config_apply.lock().await;
+                        if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
+                            inner
+                                .handle_connection_lost(&format!(
+                                    "{error}；PinRoute 已停止接管，保留当前系统代理设置"
+                                ))
+                                .await;
+                        }
+                        break;
+                    }
+                }
                 if proxy_port != 0 && local_core::port_is_closed(proxy_port) {
                     closed_checks += 1;
                     if closed_checks >= 2 {
-                        inner
-                            .handle_connection_lost("代理内核已退出，连接已自动断开")
-                            .await;
+                        let _config = inner.config_apply.lock().await;
+                        if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
+                            inner
+                                .handle_connection_lost("代理内核已退出，连接已自动断开")
+                                .await;
+                        }
                         break;
                     }
                 } else {
@@ -2806,97 +2848,12 @@ fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> St
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ExitCheckContext, ExitProbeRule, build_imported_rules, exit_probe_rules,
-        expected_probe_country,
-    };
+    use super::{ExitCheckContext, build_imported_rules};
     use crate::models::{
         ConnectionState, MatchType, RouteRule, RuleTarget, StoredState, TargetKind,
     };
     use crate::subscription::ParsedSubscriptionRule;
     use std::collections::HashMap;
-
-    #[test]
-    fn exit_guard_uses_the_first_matching_probe_route() {
-        let rules = vec![
-            ExitProbeRule {
-                match_type: MatchType::Domain,
-                value: "api.ip.sb".into(),
-                country: Some("CN".into()),
-            },
-            ExitProbeRule {
-                match_type: MatchType::DomainSuffix,
-                value: "ip.sb".into(),
-                country: Some("JP".into()),
-            },
-        ];
-        assert_eq!(
-            expected_probe_country(Some("US"), &rules, "ip.sb"),
-            Some("CN")
-        );
-        assert_eq!(
-            expected_probe_country(Some("US"), &rules, "ipinfo.io"),
-            Some("US")
-        );
-        let direct = vec![ExitProbeRule {
-            match_type: MatchType::DomainRegex,
-            value: r"(^|\.)ip\.sb$".into(),
-            country: None,
-        }];
-        assert_eq!(expected_probe_country(Some("US"), &direct, "ip.sb"), None);
-    }
-
-    #[test]
-    fn exit_guard_does_not_guess_ip_based_routes_from_a_hostname() {
-        for match_type in [MatchType::IpCidr, MatchType::IpCidr6, MatchType::GeoIp] {
-            let rules = vec![ExitProbeRule {
-                match_type,
-                value: "CN".into(),
-                country: None,
-            }];
-            assert_eq!(expected_probe_country(Some("US"), &rules, "ip.sb"), None);
-        }
-        let rules = vec![ExitProbeRule {
-            match_type: MatchType::DomainSuffix,
-            value: "notip.sb".into(),
-            country: None,
-        }];
-        assert_eq!(
-            expected_probe_country(Some("US"), &rules, "ip.sb"),
-            Some("US")
-        );
-    }
-
-    #[test]
-    fn exit_guard_ignores_suspended_rules_and_resolves_rule_targets() {
-        let mut state = StoredState {
-            selected_region: Some("US".into()),
-            ..StoredState::default()
-        };
-        state.rules = vec![RouteRule {
-            id: "probe-rule".into(),
-            match_type: MatchType::DomainKeyword,
-            value: "ip.sb".into(),
-            target: RuleTarget {
-                kind: TargetKind::Region,
-                value: Some("JP".into()),
-            },
-            enabled: true,
-            subscription_id: None,
-        }];
-        assert_eq!(
-            expected_probe_country(Some("US"), &exit_probe_rules(&state), "ip.sb"),
-            Some("JP")
-        );
-        state.rules[0].enabled = false;
-        assert!(exit_probe_rules(&state).is_empty());
-        state.rules[0].enabled = true;
-        state.global_proxy = true;
-        assert!(exit_probe_rules(&state).is_empty());
-        state.global_proxy = false;
-        state.direct_only = true;
-        assert!(exit_probe_rules(&state).is_empty());
-    }
 
     #[test]
     fn exit_check_rejects_previous_route_even_when_proxy_port_is_unchanged() {
@@ -2911,7 +2868,7 @@ mod tests {
             session_id: connection.started_at,
             proxy_port: 17890,
             expected_country: Some("US".into()),
-            probe_rules: Vec::new(),
+            probe_port: 17891,
         };
         assert!(check.is_current(3, &connection));
         // A region/pin/routing change reloads the same core on the same local port.
@@ -2931,7 +2888,7 @@ mod tests {
             session_id: connection.started_at,
             proxy_port: 17890,
             expected_country: Some("US".into()),
-            probe_rules: Vec::new(),
+            probe_port: 17891,
         };
         connection.connected = false;
         assert!(!check.is_current(1, &connection));

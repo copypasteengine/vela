@@ -9,6 +9,7 @@ pub struct RuntimeConfig {
     pub yaml: String,
     pub controller_port: u16,
     pub controller_secret: String,
+    pub exit_probe_port: u16,
 }
 
 pub struct ExitSelection {
@@ -86,13 +87,14 @@ pub fn build_runtime_config_with_controller(
     enable_tun: bool,
     controller_port: u16,
     controller_secret: &str,
+    exit_probe_port: u16,
     file_base: &Path,
 ) -> Result<RuntimeConfig> {
     build_runtime_config_inner(
         state,
         proxy_port,
         enable_tun,
-        Some((controller_port, controller_secret)),
+        Some((controller_port, controller_secret, exit_probe_port)),
         file_base,
     )
 }
@@ -101,7 +103,7 @@ fn build_runtime_config_inner(
     state: &StoredState,
     proxy_port: u16,
     enable_tun: bool,
-    controller: Option<(u16, &str)>,
+    controller: Option<(u16, &str, u16)>,
     file_base: &Path,
 ) -> Result<RuntimeConfig> {
     validate_for_connect(state)?;
@@ -118,13 +120,23 @@ fn build_runtime_config_inner(
         state.dns_enhanced,
         state.ipv6_enabled,
     );
-    let (controller_port, controller_secret) = match controller {
-        Some((port, secret)) => (port, secret.to_string()),
-        None => (
-            crate::core::allocate_local_port(proxy_port)?,
-            uuid::Uuid::new_v4().simple().to_string(),
-        ),
+    let (controller_port, controller_secret, exit_probe_port) = match controller {
+        Some((port, secret, exit_port)) => (port, secret.to_string(), exit_port),
+        None => {
+            let port = crate::core::allocate_local_port(proxy_port)?;
+            let exit_port = loop {
+                let candidate = crate::core::allocate_local_port(proxy_port)?;
+                if candidate != port {
+                    break candidate;
+                }
+            };
+            (port, uuid::Uuid::new_v4().simple().to_string(), exit_port)
+        }
     };
+    anyhow::ensure!(
+        exit_probe_port != 0 && exit_probe_port != proxy_port && exit_probe_port != controller_port,
+        "出口核验端口与代理或控制器端口冲突"
+    );
     insert_str(
         &mut root,
         "external-controller",
@@ -140,6 +152,28 @@ fn build_runtime_config_inner(
             None => url_test_group("PIN-CURRENT", &node_names(&selection.nodes)),
         });
     }
+
+    // A normal mixed-port request follows user rules, including GeoIP rules for
+    // the lookup provider. This private listener measures the selected default
+    // exit itself, even when the provider would otherwise go DIRECT or elsewhere.
+    let mut exit_listener = Mapping::new();
+    insert_str(&mut exit_listener, "name", "pinroute-exit-check");
+    insert_str(&mut exit_listener, "type", "http");
+    insert_str(&mut exit_listener, "listen", "127.0.0.1");
+    insert_num(&mut exit_listener, "port", exit_probe_port);
+    insert_str(
+        &mut exit_listener,
+        "proxy",
+        if state.direct_only {
+            "DIRECT"
+        } else {
+            "PIN-CURRENT"
+        },
+    );
+    root.insert(
+        Value::String("listeners".into()),
+        Value::Sequence(vec![Value::Mapping(exit_listener)]),
+    );
 
     let mut rules = Vec::new();
     if !state.direct_only && !state.global_proxy {
@@ -250,6 +284,7 @@ fn build_runtime_config_inner(
         yaml,
         controller_port,
         controller_secret,
+        exit_probe_port,
     })
 }
 
@@ -288,6 +323,17 @@ pub fn build_probe_config(
     secret: &str,
     file_base: &Path,
 ) -> Result<String> {
+    build_probe_config_with_interface(state, proxy_port, controller_port, secret, file_base, None)
+}
+
+pub fn build_probe_config_with_interface(
+    state: &StoredState,
+    proxy_port: u16,
+    controller_port: u16,
+    secret: &str,
+    file_base: &Path,
+    interface: Option<&str>,
+) -> Result<String> {
     if state.nodes.is_empty() {
         bail!("没有节点可检测");
     }
@@ -299,6 +345,12 @@ pub fn build_probe_config(
     insert_str(&mut root, "log-level", "error");
     insert_bool(&mut root, "ipv6", false);
     insert_bool(&mut root, "unified-delay", true);
+    if let Some(interface) = interface {
+        insert_str(&mut root, "interface-name", interface);
+    }
+    let mut tun = Mapping::new();
+    insert_bool(&mut tun, "enable", false);
+    root.insert(Value::String("tun".into()), Value::Mapping(tun));
     insert_str(
         &mut root,
         "external-controller",
@@ -310,7 +362,22 @@ pub fn build_probe_config(
     insert_bool(&mut profile, "store-fake-ip", false);
     root.insert(Value::String("profile".into()), Value::Mapping(profile));
     let mut dns = Mapping::new();
-    insert_bool(&mut dns, "enable", false);
+    // Do not resolve node hosts through the system resolver: another client or
+    // a just-stopped TUN can leave fake-IP answers in the system DNS cache.
+    insert_bool(&mut dns, "enable", true);
+    insert_bool(&mut dns, "ipv6", false);
+    insert_bool(&mut dns, "respect-rules", false);
+    insert_str(&mut dns, "enhanced-mode", "redir-host");
+    dns.insert(
+        Value::String("default-nameserver".into()),
+        strings(&["223.5.5.5", "119.29.29.29"]),
+    );
+    let resolvers = strings(&[
+        "https://dns.alidns.com/dns-query",
+        "https://doh.pub/dns-query",
+    ]);
+    dns.insert(Value::String("nameserver".into()), resolvers.clone());
+    dns.insert(Value::String("proxy-server-nameserver".into()), resolvers);
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
     let proxies = state
         .nodes
@@ -458,6 +525,8 @@ fn root_base(
 
     let mut tun = Mapping::new();
     insert_bool(&mut tun, "enable", enable_tun);
+    #[cfg(target_os = "windows")]
+    insert_str(&mut tun, "device", "PinRoute");
     insert_str(&mut tun, "stack", "mixed");
     insert_bool(&mut tun, "auto-route", true);
     insert_bool(&mut tun, "auto-detect-interface", true);
@@ -973,6 +1042,7 @@ mod tests {
             false,
             45678,
             "reload-secret",
+            45679,
             Path::new("."),
         )
         .unwrap();
@@ -983,6 +1053,115 @@ mod tests {
         );
         assert_eq!(document["secret"].as_str(), Some("reload-secret"));
         assert_eq!(document["mixed-port"].as_u64(), Some(17890));
+        assert_eq!(document["listeners"][0]["port"].as_u64(), Some(45679));
+        assert_eq!(
+            document["listeners"][0]["proxy"].as_str(),
+            Some("PIN-CURRENT")
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core"]
+    async fn exit_listener_bypasses_ip_rules_while_normal_requests_still_follow_them() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn upstream(body: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    tokio::spawn(async move {
+                        let mut buffer = vec![0; 8192];
+                        let count = socket.read(&mut buffer).await.unwrap_or(0);
+                        if buffer[..count].starts_with(b"CONNECT ") {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                                .await;
+                            let _ = socket.read(&mut buffer).await;
+                        }
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    });
+                }
+            });
+            (port, task)
+        }
+
+        let directory = crate::test_support::TestDir::new();
+        let core = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        let (us_port, us_server) = upstream("selected-US").await;
+        let (tw_port, tw_server) = upstream("rule-TW").await;
+        let mut state = state_with_nodes();
+        state.dns_enhanced = false;
+        state.nodes = vec![node("us", "US", "US", 20), node("tw", "TW", "TW", 30)];
+        for (node, port) in state.nodes.iter_mut().zip([us_port, tw_port]) {
+            node.protocol = "http".into();
+            node.server = "127.0.0.1".into();
+            node.port = port;
+            node.proxy = serde_yaml::from_str(&format!(
+                "name: {}\ntype: http\nserver: 127.0.0.1\nport: {port}\n",
+                node.name
+            ))
+            .unwrap();
+        }
+        state.rules = vec![crate::models::RouteRule {
+            id: "ip-rule".into(),
+            match_type: MatchType::IpCidr,
+            value: "127.0.0.0/8".into(),
+            target: RuleTarget {
+                kind: TargetKind::Node,
+                value: Some("tw".into()),
+            },
+            enabled: true,
+            subscription_id: None,
+        }];
+        let ports = crate::core::ProbePorts::allocate().unwrap();
+        let exit_port = loop {
+            let port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+            if port != ports.controller_port {
+                break port;
+            }
+        };
+        let config = build_runtime_config_with_controller(
+            &state,
+            ports.proxy_port,
+            false,
+            ports.controller_port,
+            &ports.secret,
+            exit_port,
+            directory.path(),
+        )
+        .unwrap();
+        let normal_port = ports.proxy_port;
+        let running = crate::core::ProbeCore::start(&core, directory.path(), &config.yaml, ports)
+            .await
+            .unwrap();
+        let query = |port| async move {
+            reqwest::Client::builder()
+                .no_proxy()
+                .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).unwrap())
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap()
+                .get("http://127.0.0.1:9/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        };
+        assert_eq!(query(normal_port).await, "rule-TW");
+        assert_eq!(query(exit_port).await, "selected-US");
+        running.stop().await;
+        us_server.abort();
+        tw_server.abort();
     }
 
     #[test]
@@ -1052,6 +1231,7 @@ mod tests {
                         enable_tun,
                         17891,
                         "test-secret",
+                        17892,
                         Path::new("."),
                     )?;
                     let file = directory.join(format!("{policy}-{enable_tun}.yaml"));

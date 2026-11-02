@@ -38,6 +38,56 @@ pub fn validate_dependencies<'a>(
     Ok(())
 }
 
+pub fn probe_nodes(
+    state: &crate::models::StoredState,
+    requested: &HashSet<&str>,
+) -> anyhow::Result<Vec<ManagedNode>> {
+    let mut names = state
+        .nodes
+        .iter()
+        .filter(|node| requested.contains(node.id.as_str()))
+        .map(|node| node.name.clone())
+        .collect::<HashSet<_>>();
+    loop {
+        let before = names.len();
+        for node in state
+            .nodes
+            .iter()
+            .filter(|node| names.contains(&node.name))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if let Some(dialer) = node.proxy["dialer-proxy"]
+                .as_str()
+                .filter(|name| *name != "DIRECT" && !name.is_empty())
+            {
+                let dependency = state
+                    .nodes
+                    .iter()
+                    .find(|node| node.name == dialer && state.node_available(node))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "节点「{}」的前置代理「{dialer}」不存在或来源已停用",
+                            node.name
+                        )
+                    })?;
+                names.insert(dependency.name.clone());
+            }
+        }
+        if names.len() == before {
+            break;
+        }
+    }
+    let nodes = state
+        .nodes
+        .iter()
+        .filter(|node| names.contains(&node.name))
+        .cloned()
+        .collect::<Vec<_>>();
+    validate_dependencies(&nodes)?;
+    Ok(nodes)
+}
+
 pub fn build_subscription_nodes(
     subscription_id: &str,
     previous: &[ManagedNode],
@@ -291,5 +341,28 @@ mod dependency_tests {
         );
         second.proxy["dialer-proxy"] = "DIRECT".into();
         validate_dependencies([&first, &second]).unwrap();
+    }
+
+    #[test]
+    fn scanning_one_node_keeps_its_entire_dialer_chain_but_does_not_scan_dependencies() {
+        let mut state = crate::test_support::config();
+        let mut second = state.nodes[0].clone();
+        second.id = "dialer".into();
+        second.name = "Dialer".into();
+        second.proxy["name"] = "Dialer".into();
+        state.nodes[0].proxy["dialer-proxy"] = "Dialer".into();
+        state.nodes.push(second);
+        let requested = HashSet::from([state.nodes[0].id.as_str()]);
+        let selected = probe_nodes(&state, &requested).unwrap();
+        assert_eq!(selected.len(), 2);
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|node| requested.contains(node.id.as_str()))
+                .count(),
+            1
+        );
+        state.nodes[1].proxy["dialer-proxy"] = "Missing".into();
+        assert!(probe_nodes(&state, &HashSet::from([state.nodes[0].id.as_str()])).is_err());
     }
 }

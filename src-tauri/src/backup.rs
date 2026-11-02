@@ -537,7 +537,7 @@ impl AppInner {
         }
         next.normalize();
         if self.connection.lock().await.connected {
-            self.disconnect().await?;
+            self.disconnect_locked().await?;
         }
         *self.data.write().await = next;
         if let Err(error) = self.persist().await {

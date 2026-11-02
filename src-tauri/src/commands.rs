@@ -18,6 +18,13 @@ pub async fn get_snapshot(state: State<'_, AppState>) -> CommandResult<AppSnapsh
 }
 
 #[tauri::command]
+pub async fn get_network_diagnostics(
+    state: State<'_, AppState>,
+) -> CommandResult<crate::network_diagnostics::NetworkDiagnostics> {
+    state.inner.network_diagnostics().await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn get_strategy_exits(
     state: State<'_, AppState>,
     rule_ids: Option<Vec<String>>,

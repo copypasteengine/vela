@@ -4039,6 +4039,30 @@ button.node-book-empty {
   border-top: 1px solid var(--line);
 }
 
+.network-diagnostics {
+  margin-top: 16px;
+}
+
+.network-diagnostic {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.network-diagnostic > svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
+}
+
+.network-diagnostic.error {
+  color: var(--red);
+}
+
 .settings-rows > div {
   display: flex;
   align-items: center;

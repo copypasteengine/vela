@@ -573,7 +573,7 @@ pub struct ConnectionState {
     pub core_pid: Option<u32>,
     pub proxy_port: Option<u16>,
     pub started_at: Option<DateTime<Utc>>,
-    // Only a request through the current route may populate this result.
+    // Only a request through the private default-exit listener may populate this result.
     // Node scan history belongs to NodeView/StrategyExitView, never this field.
     pub exit_geo: Option<GeoInfo>,
     pub exit_checking: bool,

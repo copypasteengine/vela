@@ -109,7 +109,9 @@ export default function Overview({
             ? "等待核验"
             : "尚未检测";
   const networkHelp = connected
-    ? "通过 PinRoute 当前路由检测的出口；分流时不同网站可能使用不同出口"
+    ? snapshot.directOnly
+      ? "通过 PinRoute 核验的直连出口；其他系统 VPN 仍可能影响此地址"
+      : "所选默认地区的实测代理出口；分流规则仍决定各网站的出口"
     : "当前系统网络的出口；其他系统 VPN 仍可能影响此地址，不代表物理所在地";
   const liveReady = connected && live.trafficFresh;
   const stale =
@@ -222,10 +224,10 @@ export default function Overview({
 
       <section
         className="overview-network-panel"
-        aria-label="当前网络出口"
+        aria-label={connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}
       >
         <div className="overview-exit-heading">
-          <span title={networkHelp}>当前网络出口</span>
+          <span title={networkHelp}>{connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}</span>
         </div>
         <div className="overview-exit-identity">
           <strong className={cx("overview-country-code", (starting || !network?.countryCode) && "unknown")}>

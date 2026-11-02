@@ -1,0 +1,64 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
+import { api } from "../api";
+import type { NetworkDiagnostics } from "../types";
+import { formatRelative } from "../utils";
+import { Spinner } from "./ui";
+
+export default function NetworkDiagnosticsCard({ session }: { session?: string | null }) {
+  const [report, setReport] = useState<NetworkDiagnostics | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef(0);
+  const check = useCallback(async () => {
+    const id = ++request.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.networkDiagnostics();
+      if (request.current === id) setReport(next);
+    } catch (cause) {
+      if (request.current === id) setError(typeof cause === "string" ? cause : String(cause));
+    } finally {
+      if (request.current === id) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void check();
+    return () => { request.current += 1; };
+  }, [check, session]);
+
+  return (
+    <section className="setting-section logs-card">
+      <div className="settings-card-head">
+        <span className="settings-icon"><ShieldCheck size={19} /></span>
+        <div>
+          <h2>代理冲突检查</h2>
+          <p>Windows 检查正在运行的代理客户端、系统代理、PAC 和接管路由的虚拟网卡。关闭其他客户端的接管后可重新检查。</p>
+        </div>
+        <button className="button subtle tiny" type="button" onClick={() => void check()} disabled={loading}>
+          {loading ? <Spinner /> : <RefreshCw size={14} />}
+          {loading ? "检查中" : "重新检查"}
+        </button>
+      </div>
+      <div className="network-diagnostics" aria-live="polite" aria-busy={loading}>
+        {error ? <p className="network-diagnostic error" role="alert"><TriangleAlert size={16} /><span>{error}</span></p> : report ? (
+          <>
+            <p className="network-diagnostic">
+              <Check size={16} />
+              <span>检查于{formatRelative(report.checkedAt)}{report.outboundInterface ? ` · 检测使用网卡：${report.outboundInterface}` : ""}</span>
+            </p>
+            {!report.issues.length && <p className="network-diagnostic"><span>未发现活动代理冲突。仅安装过其他客户端不会阻止连接。</span></p>}
+            {report.issues.map((issue, index) => (
+              <p className={`network-diagnostic ${issue.level}`} key={`${index}:${issue.message}`}>
+                {issue.level === "info" ? <ShieldCheck size={16} /> : <TriangleAlert size={16} />}
+                <span>{issue.message}</span>
+              </p>
+            ))}
+          </>
+        ) : <p className="network-diagnostic"><span>正在读取网络状态…</span></p>}
+      </div>
+    </section>
+  );
+}

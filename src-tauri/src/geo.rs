@@ -90,16 +90,6 @@ fn providers() -> [Provider; 3] {
     ]
 }
 
-pub(crate) fn exit_provider_host(source: &str) -> Option<String> {
-    let provider = providers()
-        .into_iter()
-        .find(|provider| provider.name == source)?;
-    url::Url::parse(provider.url)
-        .ok()?
-        .host_str()
-        .map(str::to_owned)
-}
-
 async fn query_provider(client: &reqwest::Client, provider: &Provider) -> Result<GeoInfo> {
     let response = client
         .get(provider.url)
@@ -256,6 +246,7 @@ fn parse_asn(value: &Value) -> Option<u32> {
 pub async fn check_exit_via_proxy(proxy_url: &str) -> Result<GeoInfo> {
     let proxy = reqwest::Proxy::all(proxy_url)?;
     let client = reqwest::Client::builder()
+        .no_proxy()
         .proxy(proxy)
         .timeout(Duration::from_secs(14))
         .user_agent("PinRoute/0.1")

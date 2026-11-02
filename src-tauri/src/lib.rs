@@ -14,6 +14,7 @@ mod local_core;
 mod manual;
 mod mihomo_api;
 mod models;
+mod network_diagnostics;
 mod node_files;
 mod nodes;
 mod process;
@@ -109,6 +110,7 @@ pub fn run() {
             commands::get_connections,
             commands::close_connection,
             commands::get_kernel_status,
+            commands::get_network_diagnostics,
             commands::get_launch_settings,
             commands::set_autostart,
             commands::set_silent_start,

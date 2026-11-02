@@ -5,6 +5,7 @@ import type {
   GeoPreferences,
   GeoStatus,
   NodeConfig,
+  NetworkDiagnostics,
   ConnectionMode,
   ConnectionsSnapshot,
   DefaultFallback,
@@ -50,6 +51,7 @@ export const api = {
   connections: () => invoke<ConnectionsSnapshot>("get_connections"),
   closeConnection: (id: string, session: string) => invoke<void>("close_connection", { id, session }),
   kernelStatus: () => invoke<KernelStatus>("get_kernel_status"),
+  networkDiagnostics: () => invoke<NetworkDiagnostics>("get_network_diagnostics"),
   launchSettings: () => invoke<LaunchSettings>("get_launch_settings"),
   setAutostart: (enabled: boolean) =>
     invoke<LaunchSettings>("set_autostart", { enabled }),

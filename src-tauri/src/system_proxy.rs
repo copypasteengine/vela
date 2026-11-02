@@ -8,9 +8,20 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 #[path = "system_proxy/linux.rs"]
 mod linux;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 #[path = "system_proxy/windows.rs"]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod windows;
+
+pub fn verify_active(port: u16) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    return windows::verify_enabled(port);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = port;
+        Ok(())
+    }
+}
 
 #[cfg(target_os = "macos")]
 const BACKUP_FILE: &str = "system-proxy-backup.json";

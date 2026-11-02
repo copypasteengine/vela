@@ -2,6 +2,7 @@ import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
 import GeoSettings from "./GeoSettings";
 import PageHeader from "./PageHeader";
+import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useState } from "react";
 import {
   Check,
@@ -642,6 +643,8 @@ export default function SettingsPage({
             </div>
           </div>
         </section>
+
+        {section === "diagnostics" && <NetworkDiagnosticsCard session={snapshot.connection.startedAt} />}
 
         <section className="setting-section logs-card" hidden={section !== "diagnostics"}>
           <div className="settings-card-head">

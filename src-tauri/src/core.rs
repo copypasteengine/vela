@@ -14,21 +14,20 @@ pub struct ProbeCore {
     secret: String,
     log_path: PathBuf,
     config_path: PathBuf,
+    work_dir: PathBuf,
     api: reqwest::Client,
     log_pumps: Vec<tokio::task::JoinHandle<()>>,
 }
 
 struct ProbeFilesGuard {
-    config_path: PathBuf,
-    log_path: PathBuf,
+    work_dir: PathBuf,
     keep: bool,
 }
 
 impl Drop for ProbeFilesGuard {
     fn drop(&mut self) {
         if !self.keep {
-            let _ = std::fs::remove_file(&self.config_path);
-            let _ = std::fs::remove_file(&self.log_path);
+            let _ = std::fs::remove_dir_all(&self.work_dir);
         }
     }
 }
@@ -42,6 +41,63 @@ pub struct ProbePorts {
 #[cfg(test)]
 mod validation_tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core"]
+    async fn concurrent_probe_cores_have_separate_cache_and_selection_state() {
+        let directory = crate::test_support::TestDir::new();
+        // A corrupt parent cache must not prevent either isolated probe starting.
+        let marker = b"existing runtime cache must remain untouched";
+        std::fs::write(directory.path().join("cache.db"), marker).unwrap();
+        let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        let state = crate::test_support::config();
+        let start = || async {
+            let ports = ProbePorts::allocate().unwrap();
+            let yaml = crate::config::build_probe_config(
+                &state,
+                ports.proxy_port,
+                ports.controller_port,
+                &ports.secret,
+                directory.path(),
+            )
+            .unwrap();
+            ProbeCore::start(&core, directory.path(), &yaml, ports)
+                .await
+                .unwrap()
+        };
+        let first = start().await;
+        let second = start().await;
+        assert_ne!(first.work_dir, second.work_dir);
+        first.select_global(&state.nodes[0].name).await.unwrap();
+        second.select_global("DIRECT").await.unwrap();
+        for (probe, expected) in [(&first, state.nodes[0].name.as_str()), (&second, "DIRECT")] {
+            let response: serde_json::Value = probe
+                .api
+                .get(format!(
+                    "http://127.0.0.1:{}/proxies/GLOBAL",
+                    probe.controller_port
+                ))
+                .bearer_auth(&probe.secret)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(response["now"].as_str(), Some(expected));
+        }
+        let first_dir = first.work_dir.clone();
+        let second_dir = second.work_dir.clone();
+        first.stop().await;
+        second.stop().await;
+        assert!(!first_dir.exists() && !second_dir.exists());
+        assert_eq!(
+            std::fs::read(directory.path().join("cache.db")).unwrap(),
+            marker
+        );
+    }
 
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core"]
@@ -253,24 +309,27 @@ impl ProbeCore {
             controller_port,
             secret,
         } = ports;
-        let config_path = runtime_dir.join(format!("probe-{}.yaml", uuid::Uuid::new_v4()));
-        let log_path = runtime_dir.join(format!("probe-{}.log", uuid::Uuid::new_v4()));
+        let work_dir = runtime_dir.join(format!("probe-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir(&work_dir).await?;
+        crate::storage::restrict_dir(&work_dir)?;
+        let config_path = work_dir.join("config.yaml");
+        let log_path = work_dir.join("probe.log");
         let mut files = ProbeFilesGuard {
-            config_path: config_path.clone(),
-            log_path: log_path.clone(),
+            work_dir: work_dir.clone(),
             keep: false,
         };
         tokio::fs::write(&config_path, yaml).await?;
+        crate::storage::restrict_file(&config_path)?;
         let log = pinroute_runtime::logs::RotatingLog::open(
             &log_path,
             pinroute_runtime::logs::PROBE_POLICY,
         )?;
         let mut child = crate::process::command(core_path)
             .arg("-d")
-            .arg(runtime_dir)
+            .arg(&work_dir)
             .arg("-f")
             .arg(&config_path)
-            .current_dir(runtime_dir)
+            .current_dir(&work_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -297,6 +356,7 @@ impl ProbeCore {
             secret,
             log_path,
             config_path,
+            work_dir,
             api,
             log_pumps,
         };
@@ -359,6 +419,7 @@ impl ProbeCore {
     pub fn proxied_client(&self) -> Result<reqwest::Client> {
         let proxy = reqwest::Proxy::all(self.proxy_url())?;
         Ok(reqwest::Client::builder()
+            .no_proxy()
             .proxy(proxy)
             .timeout(Duration::from_secs(18))
             .user_agent("PinRoute/0.1")
@@ -420,6 +481,7 @@ impl ProbeCore {
         }
         let _ = tokio::fs::remove_file(&self.config_path).await;
         let _ = tokio::fs::remove_file(&self.log_path).await;
+        let _ = tokio::fs::remove_dir_all(&self.work_dir).await;
     }
 }
 

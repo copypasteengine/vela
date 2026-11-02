@@ -52,6 +52,7 @@ pub struct AppInner {
     pub exit_check_revision: AtomicU64,
     pub scan_resume_connection: AtomicBool,
     pub runtime_proxy_port: AtomicU16,
+    pub runtime_exit_probe_port: AtomicU16,
 }
 
 pub struct CoreRuntime {
@@ -159,6 +160,7 @@ impl AppState {
                 exit_check_revision: AtomicU64::new(0),
                 scan_resume_connection: AtomicBool::new(false),
                 runtime_proxy_port: AtomicU16::new(0),
+                runtime_exit_probe_port: AtomicU16::new(0),
             }),
         })
     }
@@ -191,6 +193,10 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        if name.starts_with("probe-") && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+            continue;
+        }
         if (name.starts_with("probe-") || name.starts_with("validate-"))
             && (name.ends_with(".yaml") || name.ends_with(".log"))
         {

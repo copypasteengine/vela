@@ -224,6 +224,15 @@ export interface ConnectionState {
   warning?: string | null;
 }
 
+export interface NetworkDiagnostics {
+  checkedAt: string;
+  platform: string;
+  issues: { level: "info" | "warning" | "error"; message: string }[];
+  outboundInterface?: string | null;
+  externalTun: boolean;
+  portConflict: boolean;
+}
+
 export interface CoreStatus {
   available: boolean;
   version?: string | null;
