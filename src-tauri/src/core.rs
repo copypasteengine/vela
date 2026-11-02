@@ -5,17 +5,20 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Child;
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 pub struct ProbeCore {
     child: Child,
     #[cfg(test)]
     pub proxy_port: u16,
+    #[cfg(test)]
     controller_port: u16,
+    #[cfg(test)]
     secret: String,
     log_path: PathBuf,
     config_path: PathBuf,
     work_dir: PathBuf,
+    #[cfg(test)]
     api: reqwest::Client,
     log_pumps: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -68,8 +71,7 @@ mod validation_tests {
                 .await
                 .unwrap()
         };
-        let first = start().await;
-        let second = start().await;
+        let (first, second) = tokio::join!(start(), start());
         assert_ne!(first.work_dir, second.work_dir);
         first.select_global(&state.nodes[0].name).await.unwrap();
         second.select_global("DIRECT").await.unwrap();
@@ -307,11 +309,12 @@ impl ProbeCore {
         yaml: &str,
         ports: ProbePorts,
     ) -> Result<Self> {
+        let (readiness, yaml) = crate::core_readiness::CoreReadiness::attach(yaml)?;
         tokio::fs::create_dir_all(runtime_dir).await?;
         let ProbePorts {
             proxy_port: _proxy_port,
-            controller_port,
-            secret,
+            controller_port: _controller_port,
+            secret: _secret,
         } = ports;
         let work_dir = runtime_dir.join(format!("probe-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir(&work_dir).await?;
@@ -349,6 +352,7 @@ impl ProbeCore {
         if let Some(stderr) = child.stderr.take() {
             log_pumps.push(pump_probe_log(stderr, log));
         }
+        #[cfg(test)]
         let api = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(6))
@@ -357,15 +361,18 @@ impl ProbeCore {
             child,
             #[cfg(test)]
             proxy_port: _proxy_port,
-            controller_port,
-            secret,
+            #[cfg(test)]
+            controller_port: _controller_port,
+            #[cfg(test)]
+            secret: _secret,
             log_path,
             config_path,
             work_dir,
+            #[cfg(test)]
             api,
             log_pumps,
         };
-        match probe.wait_ready().await {
+        match readiness.wait().await {
             Ok(()) => {
                 files.keep = true;
                 Ok(probe)
@@ -392,28 +399,6 @@ impl ProbeCore {
                     }
                 ))
             }
-        }
-    }
-
-    async fn wait_ready(&self) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if Instant::now() > deadline {
-                bail!("Mihomo 探测内核启动超时");
-            }
-            let response = self
-                .api
-                .get(format!("http://127.0.0.1:{}/version", self.controller_port))
-                .bearer_auth(&self.secret)
-                .send()
-                .await;
-            if response
-                .as_ref()
-                .is_ok_and(|response| response.status().is_success())
-            {
-                return Ok(());
-            }
-            sleep(Duration::from_millis(120)).await;
         }
     }
 

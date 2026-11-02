@@ -8,6 +8,7 @@ const CONFIG_FILE: &str = "local-core.yaml";
 const LOG_FILE: &str = "local-core.log";
 
 pub struct LocalCore {
+    pub readiness: crate::core_readiness::CoreReadiness,
     child: Child,
     pid: u32,
     pid_path: PathBuf,
@@ -16,6 +17,7 @@ pub struct LocalCore {
 
 impl LocalCore {
     pub fn start(core_path: &Path, runtime_dir: &Path, yaml: &str) -> Result<Self> {
+        let (readiness, yaml) = crate::core_readiness::CoreReadiness::attach(yaml)?;
         std::fs::create_dir_all(runtime_dir)?;
         let config_path = runtime_dir.join(CONFIG_FILE);
         std::fs::write(&config_path, yaml)?;
@@ -49,6 +51,7 @@ impl LocalCore {
             return Err(error).context("无法保存内核运行信息");
         }
         Ok(Self {
+            readiness,
             child,
             pid,
             pid_path,

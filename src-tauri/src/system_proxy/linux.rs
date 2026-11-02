@@ -360,8 +360,16 @@ mod audit_additional {
             use std::process::Stdio;
             use std::time::{Duration, Instant};
             let profile = dir.path().join("dconf-profile");
-            std::fs::write(&profile, "user-db:pinroute-audit\n").unwrap();
+            // dconf embeds this name in a D-Bus object path. Hyphens are
+            // invalid there and can leave older GLib versions waiting forever.
+            std::fs::write(&profile, "user-db:pinroute_audit\n").unwrap();
             std::fs::create_dir(dir.path().join("config")).unwrap();
+            let runtime = dir.path().join("runtime");
+            std::fs::create_dir(&runtime).unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
             // Activated D-Bus services can outlive the test process and inherit
             // its output handles. Files avoid waiting forever for pipe EOF.
             let log_path = dir.path().join("gsettings-session.log");
@@ -371,6 +379,7 @@ mod audit_additional {
                 .args(["--exact", "system_proxy::linux::audit_additional::native_gsettings_roundtrip_in_an_isolated_session", "--ignored", "--nocapture"])
                 .env("PINROUTE_GSETTINGS_FIXTURE", "1")
                 .env("XDG_CONFIG_HOME", dir.path().join("config"))
+                .env("XDG_RUNTIME_DIR", runtime)
                 .env("DCONF_PROFILE", profile).env("GSETTINGS_BACKEND", "dconf")
                 .stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log)
                 .process_group(0).spawn().unwrap();

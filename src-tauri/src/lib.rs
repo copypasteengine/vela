@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod core;
 mod core_manager;
+mod core_readiness;
 #[cfg(target_os = "macos")]
 mod dock_icon;
 mod geo;

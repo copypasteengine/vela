@@ -2183,6 +2183,7 @@ impl AppInner {
         *self.runtime_probe_routes.lock().unwrap() = probe_routes;
         system_proxy::restore(&self.data_dir)?;
         if enable_tun {
+            let (readiness, yaml) = crate::core_readiness::CoreReadiness::attach(&config.yaml)?;
             let helper_status =
                 helper::ensure_installed(&self.resource_dir, &core_path, &self.helper_token)
                     .await?;
@@ -2195,9 +2196,7 @@ impl AppInner {
             self.prepare_geo_runtime(&state, true).await?;
             let response = helper::request_async(
                 self.helper_token.clone(),
-                HelperCommand::Start {
-                    config: config.yaml,
-                },
+                HelperCommand::Start { config: yaml },
                 Duration::from_secs(20),
             )
             .await?;
@@ -2209,14 +2208,17 @@ impl AppInner {
                 connection.core_pid = status.pid;
             }
             self.wait_for_core(proxy_port).await?;
+            readiness.wait().await?;
         } else {
             let core = LocalCore::start(&core_path, &self.runtime_dir, &config.yaml)?;
+            let readiness = core.readiness.clone();
             let pid = core.pid();
             *self.local_core.lock().unwrap() = Some(core);
             self.connection.lock().await.core_pid = Some(pid);
             tokio::task::spawn_blocking(move || local_core::ensure_port_ready(pid, proxy_port))
                 .await
                 .map_err(|error| anyhow!("等待本地内核失败：{error}"))??;
+            readiness.wait().await?;
         }
         self.runtime_proxy_port.store(proxy_port, Ordering::SeqCst);
         self.runtime_exit_probe_port

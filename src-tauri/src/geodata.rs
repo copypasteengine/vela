@@ -453,6 +453,7 @@ mod tests {
             &config.yaml,
         )
         .unwrap();
+        core.readiness.wait().await.unwrap();
         let pid = core.pid();
         tokio::task::spawn_blocking(move || crate::local_core::ensure_port_ready(pid, proxy_port))
             .await
