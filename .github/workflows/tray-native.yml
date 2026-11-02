@@ -54,6 +54,13 @@ jobs:
       - name: Linux native menu clicks
         if: runner.os == 'Linux'
         run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/pinroute-native/config"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/pinroute-native/runtime"
+          export DCONF_PROFILE="$RUNNER_TEMP/pinroute-native/profile"
+          export GSETTINGS_BACKEND=dconf
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          echo 'user-db:pinroute_native' > "$DCONF_PROFILE"
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1200x24' bash -c 'openbox > /tmp/openbox.log 2>&1 & python scripts/verify-native-tray.py'
       - name: Upload native interaction evidence
         if: always()

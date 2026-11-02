@@ -21,6 +21,16 @@ pub fn directory() -> Option<PathBuf> {
 }
 pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
+    #[cfg(target_os = "linux")]
+    {
+        // GTK's nested popup loop processes GLib sources, while Tauri's outer
+        // event queue waits for dismissal. Inspect widgets inside that loop.
+        let rows_dir = dir.to_owned();
+        gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
+            let _ = write(&rows_dir, "native-rows.json", &json!(gtk_rows()));
+            gtk::glib::ControlFlow::Continue
+        });
+    }
     for status in [
         super::icons::Status::Disconnected,
         super::icons::Status::Connected,
@@ -121,6 +131,14 @@ fn submenu(menu: &Menu<tauri::Wry>, id: &str) -> Result<Submenu<tauri::Wry>> {
         .context("unknown submenu")
 }
 async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
+    let observer_app = app.clone();
+    let observer_dir = dir.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = tauri::async_runtime::block_on(observe(&observer_app, &observer_dir)) {
+            let _ = std::fs::write(observer_dir.join("fatal.txt"), format!("{error:#}"));
+            observer_app.exit(1);
+        }
+    });
     let inner = app.state::<AppState>().inner.clone();
     let menu = app.state::<MenuHandle>().0.clone();
     let mut last = 0;
@@ -224,12 +242,25 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                 write(dir, "ack.json", &json!({"id":id}))?;
             }
         }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+async fn observe(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
+    let inner = app.state::<AppState>().inner.clone();
+    let menu = app.state::<MenuHandle>().0.clone();
+    loop {
+        if inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(());
+        }
         let main = app
             .get_webview_window("main")
             .context("missing main window")?;
         let snapshot = inner.snapshot().await;
         let mut value = json!({
-            "pid":std::process::id(), "request":last,
+            "pid":std::process::id(),
             "visible":main.is_visible()?, "minimized":main.is_minimized()?,
             "items":items(menu.items()?)?,
             "directOnly":snapshot.direct_only, "globalProxy":snapshot.global_proxy,

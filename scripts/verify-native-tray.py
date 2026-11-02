@@ -10,13 +10,13 @@ import platform
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(os.environ.get('PINROUTE_NATIVE_EVIDENCE', ROOT / 'native-tray-evidence')).resolve()
 OUT.mkdir(parents=True, exist_ok=True)
-DATA = OUT / 'fixture'
-DATA.mkdir(exist_ok=True)
+DATA = Path(tempfile.mkdtemp(prefix='fixture-', dir=OUT))
 WINDOWS = sys.platform == 'win32'
 seq = 0
 app = None
@@ -73,6 +73,9 @@ if WINDOWS:
     user = ctypes.windll.user32
     user.SetProcessDPIAware()
     user.GetMenuItemRect.argtypes = [wintypes.HWND, wintypes.HMENU, wintypes.UINT, ctypes.POINTER(wintypes.RECT)]
+    user.GetMenuItemCount.argtypes = [wintypes.HMENU]
+    user.GetMenuItemID.argtypes = [wintypes.HMENU, ctypes.c_int]
+    user.GetMenuItemID.restype = wintypes.UINT
     user.OpenClipboard.argtypes = [wintypes.HWND]
     user.GetClipboardData.argtypes = [wintypes.UINT]
     user.GetClipboardData.restype = wintypes.HANDLE
@@ -111,7 +114,7 @@ def rect(id, group):
             return ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
     else:
         label = value.get('text', '').replace('&&', '&')
-        for row in state().get('rows', []):
+        for row in read(DATA / 'native-rows.json') or []:
             if row.get('text', '').replace('_', '') == label and row['width'] > 0:
                 return (row['x'] + row['width'] // 2, row['y'] + row['height'] // 2)
     return None
@@ -131,6 +134,13 @@ def click(id, group='', capture=None):
     else:
         subprocess.run(['xdotool', 'mousemove', '--sync', str(x), str(y), 'click', '1'], check=True)
     time.sleep(.4)
+
+
+def native_structure(group):
+    if WINDOWS:
+        handle = item(group)['hmenu']
+        return [user.GetMenuItemID(handle, i) for i in range(user.GetMenuItemCount(handle))]
+    return [(v['text'], v['x'], v['y'], v['width'], v['height']) for v in read(DATA / 'native-rows.json') or []]
 
 
 def passed(name):
@@ -161,11 +171,14 @@ def process_exists(pid):
         kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel.OpenProcess.restype = wintypes.HANDLE
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         handle = kernel.OpenProcess(0x1000, False, pid)
         if not handle:
             return False
         code = wintypes.DWORD()
-        kernel.GetExitCodeProcess(handle, ctypes.byref(code))
+        if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+            kernel.CloseHandle(handle)
+            raise ctypes.WinError()
         kernel.CloseHandle(handle)
         return code.value == 259
     try:
@@ -186,15 +199,15 @@ def proxy_settings():
                 except FileNotFoundError:
                     result[name] = None
         return result
-    return subprocess.check_output(['gsettings', 'list-recursively', 'org.gnome.system.proxy'], text=True)
+    return sorted(subprocess.check_output(['gsettings', 'list-recursively', 'org.gnome.system.proxy'], text=True).splitlines())
 
 
 def run():
     global app
     if not WINDOWS:
         # Same isolated settings for the fixture and the external observer.
-        os.environ['XDG_CONFIG_HOME'] = str(OUT / 'os-config')
-        os.environ['XDG_RUNTIME_DIR'] = str(OUT / 'os-runtime')
+        os.environ.setdefault('XDG_CONFIG_HOME', str(OUT / 'os-config'))
+        os.environ.setdefault('XDG_RUNTIME_DIR', str(OUT / 'os-runtime'))
         Path(os.environ['XDG_RUNTIME_DIR']).mkdir(mode=0o700, exist_ok=True)
     original_proxy = proxy_settings()
     exe = ROOT / 'target' / 'debug' / ('pinroute.exe' if WINDOWS else 'pinroute')
@@ -234,10 +247,12 @@ def run():
             command('popup', group='lines')
             wait(lambda: rect('auto:US', 'lines'), 'open lines menu')
             # Structure must remain stable while user is pointing at the menu.
-            before = [v['id'] for v in item('lines')['children']]
+            before = native_structure('lines')
+            position = rect('auto:US', 'lines')
             command('catalogue')
             time.sleep(2)
-            assert [v['id'] for v in item('lines')['children']] == before
+            assert native_structure('lines') == before
+            assert rect('auto:US', 'lines') == position
             screenshot('open-menu-stable')
             escape()
             wait(lambda: any('native-added-node' in v['id'] for v in item('lines')['children']), 'closed menu reconciles catalogue')
