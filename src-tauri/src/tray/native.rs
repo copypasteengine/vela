@@ -67,6 +67,15 @@ impl NativeItem {
             MenuItemKind::Icon(item) => item,
         }
     }
+    fn reattach_label(&self, next: &Entry, allow_structure: bool) -> bool {
+        // Muda 0.20 creates GTK submenu headings inside a box, while its
+        // set_text calls GtkMenuItem.set_label, which leaves that child label
+        // unchanged. Reattach only changed headings, and only after dismissal.
+        cfg!(target_os = "linux")
+            && allow_structure
+            && self.model.children.is_some()
+            && self.model.text != next.text
+    }
     fn update(&mut self, app: &AppHandle, next: &Entry, allow_structure: bool) -> Result<()> {
         // Do not resize or shift an open native menu when telemetry or a
         // long operation message arrives. Checks/availability still reconcile.
@@ -114,8 +123,16 @@ impl NativeItem {
                     .map(|child| &child.model.id)
                     .eq(entries.iter().map(|entry| &entry.id))
                 {
-                    for (child, entry) in self.children.iter_mut().zip(entries) {
-                        child.update(app, entry, allow_structure)?;
+                    for (index, (child, entry)) in self.children.iter_mut().zip(entries).enumerate()
+                    {
+                        if child.reattach_label(entry, allow_structure) {
+                            let replacement = Self::create(app, entry)?;
+                            item.remove(child.item())?;
+                            item.insert(replacement.item(), index)?;
+                            *child = replacement;
+                        } else {
+                            child.update(app, entry, allow_structure)?;
+                        }
                     }
                 } else if !allow_structure {
                     for child in &mut self.children {
@@ -194,8 +211,15 @@ impl NativeMenu {
         entries: &[Entry],
         allow_structure: bool,
     ) -> Result<()> {
-        for (item, entry) in self.items.iter_mut().zip(entries) {
-            item.update(app, entry, allow_structure)?;
+        for (index, (item, entry)) in self.items.iter_mut().zip(entries).enumerate() {
+            if item.reattach_label(entry, allow_structure) {
+                let replacement = NativeItem::create(app, entry)?;
+                self.menu.remove(item.item())?;
+                self.menu.insert(replacement.item(), index)?;
+                *item = replacement;
+            } else {
+                item.update(app, entry, allow_structure)?;
+            }
         }
         Ok(())
     }

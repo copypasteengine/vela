@@ -260,6 +260,7 @@ def run():
             wait(lambda: '操作失败' in item('activity')['text'], 'deferred notice after dismissal')
             command('popup')
             assert wait(root_width, 'menu width with long notice') <= 320
+            wait(lambda: rect('details', ''), 'actual updated details heading')
             screenshot('long-notice-root')
             escape()
             passed('compact root keeps 12 rows; long notices cannot resize the open menu')
