@@ -463,15 +463,19 @@ mod tests {
             .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")).unwrap())
             .build()
             .unwrap();
-        let body = client
+        let response = client
             .get("http://bootstrap.example/ready")
             .send()
             .await
-            .unwrap()
-            .text()
-            .await
             .unwrap();
-        assert_eq!(body, "bootstrap-proxy-works");
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert!(
+            status.is_success() && body == "bootstrap-proxy-works",
+            "bootstrap request returned {status}: {body:?}\n{}\n{}",
+            config.yaml,
+            std::fs::read_to_string(app.runtime_dir.join("local-core.log")).unwrap_or_default(),
+        );
         app.runtime_proxy_port.store(proxy_port, Ordering::SeqCst);
         app.runtime_exit_probe_port
             .store(exit_port, Ordering::SeqCst);
