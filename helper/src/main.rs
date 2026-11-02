@@ -318,6 +318,9 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
 }
 
 fn handle_client(mut stream: TcpStream, state: &State) -> Result<(), String> {
+    // Accepted sockets can inherit the listener's nonblocking flag on macOS.
+    // Read the complete request with timeouts, including delayed fragments.
+    stream.set_nonblocking(false).map_err(io_error)?;
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
         .map_err(io_error)?;
@@ -1003,6 +1006,51 @@ mod resource_tests {
                 last_error: None,
             }),
         }
+    }
+    #[test]
+    fn helper_waits_for_fragmented_requests_on_an_accepted_nonblocking_socket() {
+        let state = Arc::new(test_state());
+        let dir = state.paths.data_dir.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+        // BSD/macOS may inherit this flag from a nonblocking listener. Set it
+        // explicitly so the same delayed-body regression also runs on Linux.
+        server.set_nonblocking(true).unwrap();
+        client.write_all(b"{\"token\":\"test\",").unwrap();
+        let (finished, result) = std::sync::mpsc::channel();
+        let server_state = Arc::clone(&state);
+        let thread = thread::spawn(move || {
+            finished.send(handle_client(server, &server_state)).unwrap();
+        });
+        let early = result.recv_timeout(Duration::from_millis(50));
+        let waited = matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        let write = client.write_all(b"\"command\":\"ping\"}");
+        let _ = client.shutdown(std::net::Shutdown::Write);
+        let mut response = Vec::new();
+        let read = client.read_to_end(&mut response);
+        let handled = match early {
+            Ok(value) => value,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                result.recv_timeout(Duration::from_secs(2)).unwrap()
+            }
+            Err(error) => panic!("helper thread stopped unexpectedly: {error}"),
+        };
+        thread.join().unwrap();
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(
+            waited,
+            "helper closed a connection before the request body was complete: {handled:?}"
+        );
+        write.unwrap();
+        read.unwrap();
+        handled.unwrap();
+        let response: HelperResponse = serde_json::from_slice(&response).unwrap();
+        assert!(response.ok);
     }
     #[test]
     fn rejected_geo_chunks_never_replace_the_installed_resource() {

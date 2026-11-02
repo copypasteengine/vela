@@ -27,6 +27,14 @@
 
 本机没有 Windows 运行环境。Windows GNU 交叉检查因缺少已缓存的 `webview2-com-sys` 无法离线完成；不将本机测试通过等同于 Windows 真机端到端验证。
 
+## macOS CI 修复（构建 #21）
+
+构建 #21 的 Windows 和 Linux 测试、打包成功，macOS 在 WebDAV 条件写入回归测试中因本地服务提前关闭连接而失败，因此统一 Release 未发布。macOS 接受的套接字可能继承监听器的非阻塞状态；测试服务原来将请求尚未完整到达时的 `WouldBlock` 当成连接结束。
+
+- WebDAV 测试服务显式将已接受的连接恢复为阻塞模式，保留读取超时和原有并发版本 / 条件写入断言。
+- 辅助服务采用相同处理，避免真实 IPC 请求分段到达时被提前关闭。新增跨平台回归用例，显式设置非阻塞连接并延迟发送后半段请求；修复前复现 `Resource temporarily unavailable`，修复后通过。
+- WebDAV 两项回归连续运行 30 轮通过；本机完整 `cargo test --workspace --locked --offline -- --include-ignored` 共 108 项通过。
+
 ## Windows 复核步骤
 
 1. 新版首次使用先重新检测节点，避免沿用旧版受干扰的核验缓存。分别在断开和已连接的系统代理模式下检测同一批节点，检查地区一致性与延迟变化。

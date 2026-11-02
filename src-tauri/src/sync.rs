@@ -1194,6 +1194,9 @@ mod tests {
                             continue;
                         }
                     };
+                    // macOS can inherit the listener's nonblocking flag. Wait
+                    // for the full request instead of closing on WouldBlock.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_secs(5)))
                         .unwrap();
