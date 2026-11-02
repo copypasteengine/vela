@@ -27,8 +27,14 @@ pub fn version_output(path: &Path) -> io::Result<Output> {
 
 fn output(path: &Path, timeout: Duration) -> io::Result<Output> {
     let mut command = crate::background_command(path);
+    command.arg("-v");
+    command_output(command, timeout)
+}
+
+/// Capture a short command without letting a stalled process or inherited pipe
+/// keep its caller blocked indefinitely. Each output stream is bounded to 32 KiB.
+pub fn command_output(mut command: std::process::Command, timeout: Duration) -> io::Result<Output> {
     command
-        .arg("-v")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -54,7 +60,7 @@ fn output(path: &Path, timeout: Duration) -> io::Result<Output> {
                     if bytes.len() > OUTPUT_LIMIT {
                         Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            "version output exceeds limit",
+                            "command output exceeds limit",
                         ))
                     } else {
                         Ok(bytes)
@@ -90,7 +96,12 @@ fn output(path: &Path, timeout: Duration) -> io::Result<Output> {
         if Instant::now() >= deadline {
             break Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "version probe timed out",
+                format!(
+                    "command timed out (child exited: {}; stdout closed: {}; stderr closed: {})",
+                    child.try_wait().ok().flatten().is_some(),
+                    buffers[0].is_some(),
+                    buffers[1].is_some(),
+                ),
             ));
         }
         thread::sleep(Duration::from_millis(10));

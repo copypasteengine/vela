@@ -112,15 +112,9 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
 }
 
 fn ensure_supported() -> Result<()> {
-    let output = pinroute_runtime::background_command("gsettings")
-        .args(["writable", PROXY_SCHEMA, "mode"])
-        .output()
+    let output = gsettings(&["writable", PROXY_SCHEMA, "mode"])
         .context("当前桌面环境没有提供 gsettings，无法设置系统代理")?;
-    if !output.status.success()
-        || !String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .eq_ignore_ascii_case("true")
-    {
+    if !output.trim().eq_ignore_ascii_case("true") {
         bail!("当前桌面环境的系统代理不可写；请使用 GNOME，或切换到 TUN 模式");
     }
     Ok(())
@@ -333,10 +327,15 @@ fn set_value(schema: &str, key: &str, value: &str) -> Result<()> {
 }
 
 fn gsettings(args: &[&str]) -> Result<String> {
-    let output = pinroute_runtime::background_command("gsettings")
-        .args(args)
-        .output()
-        .context("无法执行 gsettings")?;
+    #[cfg(test)]
+    if std::env::var_os("PINROUTE_GSETTINGS_FIXTURE").is_some() {
+        eprintln!("gsettings {}", args.join(" "));
+    }
+    let mut command = pinroute_runtime::background_command("gsettings");
+    command.args(args);
+    let output =
+        pinroute_runtime::probe::command_output(command, std::time::Duration::from_secs(8))
+            .with_context(|| format!("无法执行 gsettings {}", args.join(" ")))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
