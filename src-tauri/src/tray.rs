@@ -179,12 +179,20 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                 );
                 let next_icon = icons::status(snapshot, busy, failed, active);
                 if next_icon != icon {
-                    if tray.set_icon(Some(icons::image(next_icon))).is_ok() {
+                    if tray
+                        .set_icon_with_as_template(
+                            Some(icons::image(next_icon)),
+                            cfg!(target_os = "macos"),
+                        )
+                        .is_ok()
+                    {
                         icon = next_icon;
                     }
                 }
                 if next_icon == icons::Status::Warning {
-                    entries[0].text.push_str(" · 需要关注");
+                    if let Some(details) = entries.iter_mut().find(|e| e.id == "details") {
+                        details.text = "连接详情 · 有提示".into();
+                    }
                 }
                 let allow_structure = !platform::menu_tracking(&app);
                 match menu.update(&app, &entries, allow_structure) {
@@ -193,11 +201,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                     }
                     Err(error) => eprintln!("更新托盘菜单失败：{error}"),
                 }
-                let next_tooltip = format!(
-                    "{}\n{}\n{}",
-                    entries[0].text, entries[1].text, entries[2].text
-                )
-                .replace("&&", "&");
+                let next_tooltip = model::tooltip(&entries);
                 if tooltip != next_tooltip && tray.set_tooltip(Some(&next_tooltip)).is_ok() {
                     tooltip = next_tooltip;
                 }
@@ -228,7 +232,14 @@ fn handle_event(app: &AppHandle, id: &str) {
     match binding.action {
         Action::Show(page) => {
             show_main_window(app);
-            notice(app, Some(page), None, false);
+            let feedback = state.feedback.lock().unwrap();
+            let detail = feedback.as_ref().filter(|_| id == "activity");
+            notice(
+                app,
+                Some(page),
+                detail.map(|f| f.message.clone()),
+                detail.is_some_and(|f| f.error),
+            );
         }
         Action::Quit => app.exit(0),
         Action::CopyExit => {

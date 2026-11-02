@@ -120,8 +120,17 @@ def rect(id, group):
     return None
 
 
-def click(id, group='', capture=None):
-    command('popup', group=group)
+def click(id, group='', capture=None, path=None):
+    command('popup', group='' if path else group)
+    parent = ''
+    for child in path or []:
+        x, y = wait(lambda: rect(child, parent), 'submenu entry ' + child)
+        if WINDOWS:
+            user.SetCursorPos(x, y)
+        else:
+            subprocess.run(['xdotool', 'mousemove', '--sync', str(x), str(y)], check=True)
+        time.sleep(.7)
+        parent = child
     xy = wait(lambda: rect(id, group), 'native rectangle ' + id)
     time.sleep(.35)
     if capture:
@@ -141,6 +150,18 @@ def native_structure(group):
         handle = item(group)['hmenu']
         return [user.GetMenuItemID(handle, i) for i in range(user.GetMenuItemCount(handle))]
     return [(v['text'], v['x'], v['y'], v['width'], v['height']) for v in read(DATA / 'native-rows.json') or []]
+
+
+def root_width():
+    if WINDOWS:
+        box = wintypes.RECT()
+        if user.GetMenuItemRect(None, state()['hmenu'], item('show')['index'], ctypes.byref(box)):
+            return box.right - box.left
+    else:
+        for row in read(DATA / 'native-rows.json') or []:
+            if row.get('text') == item('show')['text']:
+                return row['width']
+    return None
 
 
 def passed(name):
@@ -220,8 +241,22 @@ def run():
         app = subprocess.Popen([str(exe)], env=env, stdout=log, stderr=log)
         try:
             wait(lambda: state().get('visible') and item('policy-split'), 'fixture startup', 60)
+            assert len(state()['items']) == 12
+            command('popup')
+            before_width = wait(root_width, 'native compact menu width')
+            command('long-feedback')
+            time.sleep(2)
+            assert root_width() == before_width
+            screenshot('compact-root-stable')
+            escape()
+            wait(lambda: '操作失败' in item('activity')['text'], 'deferred notice after dismissal')
+            command('popup')
+            assert wait(root_width, 'menu width with long notice') <= 320
+            screenshot('long-notice-root')
+            escape()
+            passed('compact root keeps 12 rows; long notices cannot resize the open menu')
             for policy in ['global', 'direct', 'split']:
-                click('policy-' + policy, 'policies', 'policy-' + policy)
+                click('policy-' + policy, 'policies', 'policy-' + policy, path=['routing', 'policies'])
                 def synced():
                     s = state()
                     return (s.get('directOnly') == (policy == 'direct') and
@@ -274,7 +309,11 @@ def run():
             assert state()['visible'] is False
             passed('rejected stale choice rolls back native check; error persists without restoring window')
 
-            click('copy-exit', capture='root-menu')
+            command('popup')
+            wait(lambda: rect('show', ''), 'compact root menu')
+            screenshot('root-menu')
+            escape()
+            click('copy-exit', 'details', capture='connection-details', path=['details'])
             wait(lambda: clipboard() == '203.0.113.1', 'OS clipboard')
             passed('copy measured exit writes actual OS clipboard')
             command('close')

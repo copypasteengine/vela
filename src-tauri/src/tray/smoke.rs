@@ -122,13 +122,20 @@ fn items(handles: Vec<MenuItemKind<tauri::Wry>>) -> Result<Vec<Value>> {
         .collect()
 }
 fn submenu(menu: &Menu<tauri::Wry>, id: &str) -> Result<Submenu<tauri::Wry>> {
-    menu.items()?
-        .into_iter()
-        .find_map(|item| match item {
-            MenuItemKind::Submenu(v) if v.id().as_ref() == id => Some(v),
-            _ => None,
-        })
-        .context("unknown submenu")
+    fn find(items: Vec<MenuItemKind<tauri::Wry>>, id: &str) -> Result<Option<Submenu<tauri::Wry>>> {
+        for item in items {
+            if let MenuItemKind::Submenu(sub) = item {
+                if sub.id().as_ref() == id {
+                    return Ok(Some(sub));
+                }
+                if let Some(found) = find(sub.items()?, id)? {
+                    return Ok(Some(found));
+                }
+            }
+        }
+        Ok(None)
+    }
+    find(menu.items()?, id)?.context("unknown submenu")
 }
 async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     let observer_app = app.clone();
@@ -237,6 +244,25 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                             Some("native fixture: result arrived before click".into());
                     }
                     "dump" => {}
+                    "presentation" => {
+                        let mode = request["mode"].as_str().unwrap_or("disconnected");
+                        let mut connection = inner.connection.lock().await;
+                        connection.connected = mode != "disconnected";
+                        connection.starting = mode == "working";
+                        connection.warning = (mode == "warning").then(|| {
+                            "原生测试：这是很长的连接提示，包含节点域名、请求地址和重试原因。"
+                                .repeat(20)
+                        });
+                        connection.exit_geo = inner.direct_exit.lock().unwrap().clone();
+                        drop(connection);
+                        inner.tray_notify.notify_one();
+                    }
+                    "long-feedback" => super::feedback(
+                        app,
+                        Err(anyhow::anyhow!(
+                            "原生测试：订阅地址与节点说明非常长；".repeat(40)
+                        )),
+                    ),
                     command => anyhow::bail!("unknown fixture command: {command}"),
                 }
                 write(dir, "ack.json", &json!({"id":id}))?;
@@ -282,6 +308,28 @@ async fn observe(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
         #[cfg(target_os = "macos")]
         {
             value["platform"] = json!("macos");
+            let observed_menu = menu.clone();
+            value["nativePresentation"] = app
+                .tray_by_id("main")
+                .context("missing tray")?
+                .with_inner_tray_icon(move |native| {
+                    use sha2::Digest;
+                    let item = native.ns_status_item().unwrap();
+                    let mtm = objc2::MainThreadMarker::new().unwrap();
+                    let image = item.button(mtm).and_then(|button| button.image()).unwrap();
+                    // tray-icon attaches NSStatusItem.menu only while tracking.
+                    // Inspect the retained Tauri menu on its owning thread.
+                    fn menu_ptr(menu: &impl tauri::menu::ContextMenu) -> *mut std::ffi::c_void {
+                        menu.inner_context().ns_menu()
+                    }
+                    let menu = unsafe {
+                        &*menu_ptr(&observed_menu).cast::<objc2_app_kit::NSMenu>()
+                    };
+                    menu.update();
+                    json!({"template":image.isTemplate(), "width":menu.size().width,
+                        "height":menu.size().height, "minimumWidth":menu.minimumWidth(),
+                        "imageHash":image.TIFFRepresentation().map(|data|format!("{:x}", sha2::Sha256::digest(data.to_vec())))})
+                })?;
         }
         write(dir, "native-state.json", &value)?;
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -177,9 +177,8 @@ fn live_entries(
             format!("{kind} · 核验失败，请查看详情")
         } else if let Some(geo) = &c.exit_geo {
             format!(
-                "{kind} · {} · {} · {}",
+                "{kind} · {} · {}",
                 label(&geo.country_code, 2),
-                label(&geo.ip, 45),
                 age(geo.checked_at, now)
             )
         } else {
@@ -190,9 +189,8 @@ fn live_entries(
             .as_ref()
             .map(|geo| {
                 format!(
-                    "实测直连出口 · {} · {} · {}",
+                    "实测直连出口 · {} · {}",
                     label(&geo.country_code, 2),
-                    label(&geo.ip, 45),
                     age(geo.checked_at, now)
                 )
             })
@@ -251,10 +249,15 @@ fn live_entries(
         } else {
             !busy.any() && !foreground_scan && s.core_available
         };
-    vec![
-        Entry::info("status", format!("PinRoute · {state}")),
+    let details = vec![
         Entry::info("detail", detail),
-        Entry::info("active-route", "内核当前线路 · 未连接"),
+        Entry::info(
+            "exit-ip",
+            measured_exit(s)
+                .map(|geo| format!("IP · {}", label(&geo.ip, 45)))
+                .unwrap_or_else(|| "IP · 暂无实测结果".into()),
+        ),
+        Entry::info("active-route", "当前线路 · 未连接"),
         Entry::info(
             "traffic",
             if c.connected {
@@ -273,7 +276,30 @@ fn live_entries(
             true,
             Some(Action::Show(Page::Overview)),
         ),
-        Entry::separator("top-separator"),
+        Entry::separator("details-separator"),
+        Entry::item(
+            "verify",
+            if c.exit_checking {
+                "正在核验出口…"
+            } else if c.connected {
+                "立即核验出口"
+            } else {
+                "核验直连出口"
+            },
+            !busy.any() && !c.starting && !c.exit_checking,
+            Some(Action::Verify),
+        ),
+        Entry::item(
+            "copy-exit",
+            "复制实测出口 IP",
+            measured_exit(s).is_some(),
+            Some(Action::CopyExit),
+        ),
+        Entry::show("page-connections", "查看当前连接…", Page::Connections),
+        Entry::show("page-overview", "查看完整状态…", Page::Overview),
+    ];
+    let mut entries = vec![
+        Entry::info("status", format!("PinRoute · {state}")),
         Entry::item(
             "toggle",
             toggle_text,
@@ -284,26 +310,10 @@ fn live_entries(
                 Action::Connect
             }),
         ),
-        Entry::item(
-            "verify",
-            if c.exit_checking {
-                "正在核验出口…"
-            } else if c.connected {
-                "立即核验默认出口"
-            } else {
-                "核验本地直连出口"
-            },
-            !busy.any() && !c.starting && !c.exit_checking,
-            Some(Action::Verify),
-        ),
-        Entry::item(
-            "copy-exit",
-            "复制最近实测出口 IP",
-            false,
-            Some(Action::CopyExit),
-        ),
-        Entry::separator("routing-separator"),
-    ]
+        Entry::group("details", "连接详情", details),
+    ];
+    bound_labels(&mut entries);
+    entries
 }
 
 pub fn menu(
@@ -373,6 +383,7 @@ pub fn menu(
     ));
 
     let mut lines = Vec::new();
+    let mut maintenance = Vec::new();
     if let Some(code) = &s.selected_region {
         // A node may retain pins for older countries after its exit changes.
         // Use the exact selected-country pin, including quarantined nodes.
@@ -415,20 +426,20 @@ pub fn menu(
         if let Some(pin) = pinned.filter(|p| !nodes.iter().any(|n| n.id == p.id)) {
             lines.push(Entry::check(
                 format!("pin:{code}:{}", pin.id),
-                format!("固定但不可用 · {}", label(&pin.name, 24)),
+                format!("固定但不可用 · {}", label(&pin.name, 14)),
                 false,
                 true,
                 Action::Pin(code.clone(), Some(pin.id.clone())),
             ));
         }
-        lines.push(Entry::item(
+        maintenance.push(Entry::item(
             format!("recheck-region:{code}"),
             "重新核验当前地区",
             !busy.any() && !c.starting,
             Some(Action::RecheckRegion(code.clone())),
         ));
         if let Some(pin) = pinned.filter(|p| p.available && p.probe_error.is_some()) {
-            lines.push(Entry::item(
+            maintenance.push(Entry::item(
                 format!("recheck-node:{}", pin.id),
                 "重新核验失效固定节点",
                 !busy.any() && !c.starting,
@@ -437,19 +448,9 @@ pub fn menu(
         }
         lines.push(Entry::separator("lines-separator"));
         for node in nodes.iter().take(8) {
-            let checked = node
-                .checked_at
-                .or_else(|| node.geo.as_ref().map(|g| g.checked_at));
             lines.push(Entry::check(
                 format!("pin:{code}:{}", node.id),
-                format!(
-                    "{} · {} · {}核验",
-                    label(&node.name, 24),
-                    latency(node.latency_ms),
-                    checked
-                        .map(|at| age(at, now))
-                        .unwrap_or_else(|| "尚未".into())
-                ),
+                format!("{} · {}", label(&node.name, 16), latency(node.latency_ms)),
                 can_route,
                 pinned.is_some_and(|p| p.id == node.id),
                 Action::Pin(code.clone(), Some(node.id.clone())),
@@ -503,7 +504,7 @@ pub fn menu(
             if c.helper_installed && !c.helper_outdated {
                 "TUN · 虚拟网卡"
             } else {
-                "TUN · 需安装或更新特权助手"
+                "TUN（需安装或更新助手）"
             },
             can_manage && c.helper_installed && !c.helper_outdated,
             s.connection_mode == ConnectionMode::Tun,
@@ -515,78 +516,85 @@ pub fn menu(
         "接管与助手设置…",
         Page::Settings,
     ));
+    maintenance.push(Entry::group("subscriptions", "刷新订阅", subscriptions));
+    maintenance.push(Entry::separator("maintenance-separator"));
+    maintenance.push(Entry::show("page-nodes", "管理与核验节点…", Page::Nodes));
+    maintenance.push(Entry::show(
+        "page-subscriptions",
+        "管理订阅…",
+        Page::Subscriptions,
+    ));
     let mut entries = live_entries(s, busy, feedback, now);
     entries.extend([
+        Entry::separator("routing-separator"),
         Entry::group(
             "regions",
             format!(
-                "默认代理地区 · {}",
+                "出口地区 · {}",
                 s.selected_region.as_deref().unwrap_or("未选择")
             ),
             region_items,
         ),
         Entry::group("lines", "当前地区线路", lines),
         Entry::group(
-            "policies",
-            format!("流量策略 · {policy}"),
+            "routing",
+            "路由设置",
             vec![
-                Entry::check(
-                    "policy-split",
-                    "按规则分流",
-                    can_route,
-                    !s.direct_only && !s.global_proxy,
-                    Action::Policy(RoutingPolicy::Split),
+                Entry::group(
+                    "policies",
+                    format!("流量策略 · {policy}"),
+                    vec![
+                        Entry::check(
+                            "policy-split",
+                            "按规则分流",
+                            can_route,
+                            !s.direct_only && !s.global_proxy,
+                            Action::Policy(RoutingPolicy::Split),
+                        ),
+                        Entry::check(
+                            "policy-global",
+                            "全部使用默认代理地区",
+                            can_route,
+                            !s.direct_only && s.global_proxy,
+                            Action::Policy(RoutingPolicy::Global),
+                        ),
+                        Entry::check(
+                            "policy-direct",
+                            "全部直连（暂停代理规则）",
+                            can_route,
+                            s.direct_only,
+                            Action::Policy(RoutingPolicy::Direct),
+                        ),
+                        Entry::separator("fallback-separator"),
+                        Entry::info("fallback-heading", "分流时，未命中规则的流量"),
+                        Entry::check(
+                            "fallback-proxy",
+                            "使用默认代理地区",
+                            can_route && !s.direct_only && !s.global_proxy,
+                            s.fallback == DefaultFallback::Proxy,
+                            Action::Fallback(DefaultFallback::Proxy),
+                        ),
+                        Entry::check(
+                            "fallback-direct",
+                            "本地直连",
+                            can_route && !s.direct_only && !s.global_proxy,
+                            s.fallback == DefaultFallback::Direct,
+                            Action::Fallback(DefaultFallback::Direct),
+                        ),
+                    ],
                 ),
-                Entry::check(
-                    "policy-global",
-                    "全部使用默认代理地区",
-                    can_route,
-                    !s.direct_only && s.global_proxy,
-                    Action::Policy(RoutingPolicy::Global),
-                ),
-                Entry::check(
-                    "policy-direct",
-                    "全部直连（暂停代理规则）",
-                    can_route,
-                    s.direct_only,
-                    Action::Policy(RoutingPolicy::Direct),
-                ),
-                Entry::separator("fallback-separator"),
-                Entry::info("fallback-heading", "分流时，未命中规则的流量"),
-                Entry::check(
-                    "fallback-proxy",
-                    "使用默认代理地区",
-                    can_route && !s.direct_only && !s.global_proxy,
-                    s.fallback == DefaultFallback::Proxy,
-                    Action::Fallback(DefaultFallback::Proxy),
-                ),
-                Entry::check(
-                    "fallback-direct",
-                    "本地直连",
-                    can_route && !s.direct_only && !s.global_proxy,
-                    s.fallback == DefaultFallback::Direct,
-                    Action::Fallback(DefaultFallback::Direct),
-                ),
+                Entry::group("modes", format!("接管方式 · {transport}"), modes),
+                Entry::separator("routing-manage-separator"),
+                Entry::show("page-rules", "管理分流规则…", Page::Rules),
             ],
         ),
-        Entry::group("modes", format!("接管方式 · {transport}"), modes),
-        Entry::group("subscriptions", "刷新订阅", subscriptions),
+        Entry::group("maintenance", "核验与更新", maintenance),
         Entry::separator("window-separator"),
         Entry::show("show", "打开主窗口", Page::Overview),
-        Entry::group(
-            "pages",
-            "快捷打开",
-            vec![
-                Entry::show("page-connections", "当前连接", Page::Connections),
-                Entry::show("page-nodes", "节点与地区", Page::Nodes),
-                Entry::show("page-rules", "分流规则", Page::Rules),
-                Entry::show("page-subscriptions", "订阅管理", Page::Subscriptions),
-                Entry::show("page-settings", "设置", Page::Settings),
-            ],
-        ),
-        Entry::separator("quit-separator"),
+        Entry::show("page-settings", "设置…", Page::Settings),
         Entry::item("quit", "退出 PinRoute", true, Some(Action::Quit)),
     ]);
+    bound_labels(&mut entries);
     entries
 }
 
@@ -620,18 +628,14 @@ pub fn update_live(
     } else {
         "内核当前线路 · 等待状态更新".into()
     };
-    live.iter_mut()
-        .find(|e| e.id == "active-route")
-        .unwrap()
-        .text = route_text;
+    find_mut(&mut live, "active-route").unwrap().text = route_text;
     if s.connection.connected
         && !s.direct_only
         && s.connection.error.is_none()
         && s.connection.exit_error.is_none()
     {
         if let Some(error) = route.and_then(|r| r.error.as_ref()) {
-            live.iter_mut().find(|e| e.id == "activity").unwrap().text =
-                format!("提示 · {}", label(error, 48));
+            find_mut(&mut live, "activity").unwrap().text = format!("提示 · {}", label(error, 48));
         }
     }
     let fresh_traffic = s
@@ -639,13 +643,10 @@ pub fn update_live(
         .traffic_checked_at
         .is_some_and(|at| (now - at).num_seconds() < 5);
     if s.connection.connected && !fresh_traffic {
-        live.iter_mut().find(|e| e.id == "traffic").unwrap().text =
-            "↑ —   ↓ — · 等待流量更新".into();
+        find_mut(&mut live, "traffic").unwrap().text = "↑ —   ↓ — · 等待流量更新".into();
     }
-    live.iter_mut()
-        .find(|e| e.id == "copy-exit")
-        .unwrap()
-        .enabled = measured_exit(s).is_some();
+    find_mut(&mut live, "copy-exit").unwrap().enabled = measured_exit(s).is_some();
+    bound_labels(&mut live);
     for (entry, next) in entries.iter_mut().zip(live) {
         *entry = next;
     }
@@ -660,4 +661,63 @@ pub fn measured_exit(s: &AppSnapshot) -> Option<&crate::models::GeoInfo> {
     } else {
         s.direct_exit.as_ref()
     }
+}
+
+// Bound visual width as well as character count: CJK and other non-ASCII
+// characters occupy about two Latin columns in a native menu. Full notices
+// remain available in the main window; no arbitrary message enters the root.
+fn bound_labels(entries: &mut [Entry]) {
+    for entry in entries {
+        let text = entry.text.replace("&&", "&");
+        let mut width = 0;
+        let mut clipped = String::new();
+        for c in text.chars() {
+            let step = if c.is_ascii() { 1 } else { 2 };
+            if width + step > 48 {
+                clipped.push('…');
+                break;
+            }
+            width += step;
+            clipped.push(c);
+        }
+        entry.text = label(&clipped, usize::MAX);
+        if let Some(children) = &mut entry.children {
+            bound_labels(children);
+        }
+    }
+}
+fn find_mut<'a>(entries: &'a mut [Entry], id: &str) -> Option<&'a mut Entry> {
+    for entry in entries {
+        if entry.id == id {
+            return Some(entry);
+        }
+        if let Some(children) = &mut entry.children {
+            if let Some(found) = find_mut(children, id) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+pub fn tooltip(entries: &[Entry]) -> String {
+    let details = entries
+        .iter()
+        .find(|e| e.id == "details")
+        .and_then(|e| e.children.as_deref())
+        .unwrap_or_default();
+    std::iter::once(
+        entries
+            .first()
+            .map(|e| e.text.as_str())
+            .unwrap_or("PinRoute"),
+    )
+    .chain(
+        details
+            .iter()
+            .filter(|e| matches!(e.id.as_str(), "detail" | "active-route"))
+            .map(|e| e.text.as_str()),
+    )
+    .collect::<Vec<_>>()
+    .join("\n")
+    .replace("&&", "&")
 }

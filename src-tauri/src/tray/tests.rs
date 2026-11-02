@@ -361,3 +361,50 @@ async fn a_pending_real_subscription_download_does_not_hold_disconnect() {
             .any(|node| node["name"] == "Changed")
     );
 }
+
+#[tokio::test]
+async fn long_notices_and_ipv6_stay_out_of_the_compact_root_menu() {
+    let dir = TestDir::new();
+    let inner = app(dir.path(), config());
+    let mut snapshot = inner.snapshot().await;
+    snapshot.connection.connected = true;
+    snapshot.connection.exit_geo = Some(geo("US"));
+    snapshot.connection.exit_geo.as_mut().unwrap().ip =
+        "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".into();
+    snapshot.connection.warning = Some("域名和出口核验错误的详细信息".repeat(100));
+    let mut menu = model::menu(&snapshot, false, Some(&"W".repeat(1000)), Utc::now());
+    model::update_live(
+        &mut menu,
+        &snapshot,
+        Default::default(),
+        None,
+        None,
+        Utc::now(),
+    );
+    assert_eq!(menu.len(), 12);
+    assert!(
+        menu.iter()
+            .all(|entry| !entry.text.contains("2001:") && !entry.text.contains("详细信息"))
+    );
+    assert!(menu.iter().all(|entry| entry.text.chars().count() <= 20));
+    assert!(
+        entry(&menu, "exit-ip")
+            .text
+            .contains("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")
+    );
+    assert!(entry(&menu, "activity").text.ends_with('…'));
+    assert!(entry(&menu, "activity").text.chars().count() < 30);
+    assert!(entry(&menu, "copy-exit").enabled);
+    let ids = menu.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    snapshot.connection.connected = false;
+    model::update_live(
+        &mut menu,
+        &snapshot,
+        Default::default(),
+        None,
+        None,
+        Utc::now(),
+    );
+    assert_eq!(ids, menu.iter().map(|e| e.id.clone()).collect::<Vec<_>>());
+    assert_eq!(entry(&menu, "toggle").action, Some(Action::Connect));
+}

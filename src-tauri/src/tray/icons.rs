@@ -31,7 +31,10 @@ pub fn status(
     }
 }
 pub fn image(status: Status) -> Image<'static> {
+    #[cfg(target_os = "macos")]
     let base = tauri::include_image!("./icons/tray-template.png");
+    #[cfg(not(target_os = "macos"))]
+    let base = tauri::include_image!("./icons/128x128.png");
     let width = base.width();
     let height = base.height();
     let mut rgba = base.rgba().to_vec();

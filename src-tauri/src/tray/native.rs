@@ -68,7 +68,17 @@ impl NativeItem {
         }
     }
     fn update(&mut self, app: &AppHandle, next: &Entry, allow_structure: bool) -> Result<()> {
-        let text_changed = self.model.text != next.text;
+        // Do not resize or shift an open native menu when telemetry or a
+        // long operation message arrives. Checks/availability still reconcile.
+        // A frozen "Connect" label must never dispatch "Disconnect" (or vice
+        // versa) if another window changes the connection while this is open.
+        let mut effective = next.clone();
+        if !allow_structure && self.model.action != next.action {
+            effective.action = self.model.action.clone();
+            effective.enabled = false;
+        }
+        let next = &effective;
+        let text_changed = allow_structure && self.model.text != next.text;
         let enabled_changed = self.model.enabled != next.enabled;
         match &self.handle {
             MenuItemKind::MenuItem(item) => {
@@ -136,7 +146,11 @@ impl NativeItem {
             }
             _ => {}
         }
+        let displayed_text = self.model.text.clone();
         self.model = next.clone();
+        if !allow_structure {
+            self.model.text = displayed_text;
+        }
         Ok(())
     }
     fn bindings(&self, bindings: &mut HashMap<String, Binding>) {
