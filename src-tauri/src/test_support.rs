@@ -147,11 +147,9 @@ pub fn country_database() -> Vec<u8> {
 pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInner> {
     use crate::models::{ConnectionState, KernelStatus, ScanState};
     use crate::state::{AppInner, CoreRuntime};
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicU16, AtomicU64},
-        },
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU16, AtomicU64},
     };
     use tokio::sync::{Mutex, RwLock};
     let data_dir = dir.to_owned();

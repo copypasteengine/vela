@@ -286,3 +286,78 @@ async fn recheck_region_includes_changed_country_pin_and_deduplicates_queue() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn a_pending_real_subscription_download_does_not_hold_disconnect() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = TestDir::new();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (entered, received) = tokio::sync::oneshot::channel();
+    let (release, wait_release) = tokio::sync::oneshot::channel();
+    let origin = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+        }
+        entered.send(()).unwrap();
+        wait_release.await.unwrap();
+        let body = b"proxies:\n  - {name: Changed, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: secret}\n";
+        socket
+            .write_all(&crate::test_support::http_response("200 OK", "", body))
+            .await
+            .unwrap();
+    });
+    let mut data = config();
+    data.subscriptions.push(serde_json::from_value(serde_json::json!({
+        "enabled":false,"id":"slow","name":"Slow fixture","url":format!("http://127.0.0.1:{port}/sub"),
+        "createdAt":Utc::now(),"updatedAt":null,"nodeCount":0,"lastError":null
+    })).unwrap());
+    let inner = app(dir.path(), data);
+    inner.connection.lock().await.connected = true;
+    let worker = inner.clone();
+    let download =
+        tokio::spawn(async move { execute(&worker, Action::Refresh("slow".into())).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), received)
+        .await
+        .unwrap()
+        .unwrap();
+    let disconnected = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        execute(&inner, Action::Disconnect),
+    )
+    .await;
+    release.send(()).unwrap();
+    disconnected
+        .expect("download must not block disconnect")
+        .unwrap();
+    download.await.unwrap().unwrap();
+    origin.await.unwrap();
+    assert!(!inner.connection.lock().await.connected);
+    assert!(
+        inner.data.read().await.subscriptions[0]
+            .updated_at
+            .is_some()
+    );
+    assert!(
+        inner
+            .data
+            .read()
+            .await
+            .nodes
+            .iter()
+            .any(|node| node.name == "Changed")
+    );
+    let persisted: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("state.json")).unwrap()).unwrap();
+    assert!(
+        persisted["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["name"] == "Changed")
+    );
+}

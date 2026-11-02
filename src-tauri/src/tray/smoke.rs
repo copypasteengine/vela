@@ -8,9 +8,12 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tauri::{Manager, menu::{Menu, MenuItemKind, Submenu}};
 #[cfg(windows)]
 use tauri::menu::ContextMenu;
+use tauri::{
+    Manager,
+    menu::{Menu, MenuItemKind, Submenu},
+};
 
 pub struct MenuHandle(pub Menu<tauri::Wry>);
 pub fn directory() -> Option<PathBuf> {
@@ -18,6 +21,20 @@ pub fn directory() -> Option<PathBuf> {
 }
 pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
+    for status in [
+        super::icons::Status::Disconnected,
+        super::icons::Status::Connected,
+        super::icons::Status::Working,
+        super::icons::Status::Warning,
+    ] {
+        let image = super::icons::image(status);
+        std::fs::write(dir.join(format!("icon-{status:?}.rgba")), image.rgba())?;
+        write(
+            dir,
+            "icon-size.json",
+            &json!([image.width(), image.height()]),
+        )?;
+    }
     let mut data = crate::test_support::config();
     let geo: crate::models::GeoInfo = serde_json::from_value(json!({
         "ip":"203.0.113.1", "countryCode":"US", "country":"United States",
@@ -172,11 +189,34 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                         core.readiness.wait().await?;
                         write(dir, "core.json", &json!({"pid":core.pid(), "port":proxy}))?;
                         *inner.local_core.lock().unwrap() = Some(core);
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        if std::env::var("PINROUTE_TRAY_SMOKE_PROXY").as_deref() == Ok("1") {
+                            anyhow::ensure!(
+                                std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+                                "native system-proxy fixture requires a disposable GitHub runner"
+                            );
+                            crate::system_proxy::apply(proxy, &inner.data_dir)?;
+                            inner
+                                .runtime_proxy_port
+                                .store(proxy, std::sync::atomic::Ordering::SeqCst);
+                        }
                     }
                     "quarantine" => {
                         inner.data.write().await.nodes[0].probe_error =
                             Some("native fixture: exit country changed".into());
                         inner.persist().await?;
+                    }
+                    "reject-pin" => {
+                        // Simulate a probe result arriving between rendering and
+                        // clicking. The backend must reject this stale choice.
+                        let mut data = inner.data.write().await;
+                        let node = data
+                            .nodes
+                            .iter_mut()
+                            .find(|n| n.id == "native-added-node")
+                            .unwrap();
+                        node.probe_error =
+                            Some("native fixture: result arrived before click".into());
                     }
                     "dump" => {}
                     command => anyhow::bail!("unknown fixture command: {command}"),
@@ -229,7 +269,7 @@ fn gtk_rows() -> Vec<Value> {
                     if let Some((x, y)) = widget.translate_coordinates(window, 0, 0) {
                         let (wx, wy) = window.position();
                         let a = widget.allocation();
-                        rows.push(json!({"text":item.label(),"x":wx+x,"y":wy+y,"width":a.width(),"height":a.height()}));
+                        rows.push(json!({"text":item.label().map(|s| s.to_string()),"x":wx+x,"y":wy+y,"width":a.width(),"height":a.height()}));
                     }
                 }
             }

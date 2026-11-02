@@ -175,8 +175,28 @@ def process_exists(pid):
         return False
 
 
+def proxy_settings():
+    if WINDOWS:
+        import winreg
+        result = {}
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Internet Settings') as key:
+            for name in ['ProxyEnable', 'ProxyServer', 'ProxyOverride', 'AutoConfigURL']:
+                try:
+                    result[name] = winreg.QueryValueEx(key, name)
+                except FileNotFoundError:
+                    result[name] = None
+        return result
+    return subprocess.check_output(['gsettings', 'list-recursively', 'org.gnome.system.proxy'], text=True)
+
+
 def run():
     global app
+    if not WINDOWS:
+        # Same isolated settings for the fixture and the external observer.
+        os.environ['XDG_CONFIG_HOME'] = str(OUT / 'os-config')
+        os.environ['XDG_RUNTIME_DIR'] = str(OUT / 'os-runtime')
+        Path(os.environ['XDG_RUNTIME_DIR']).mkdir(mode=0o700, exist_ok=True)
+    original_proxy = proxy_settings()
     exe = ROOT / 'target' / 'debug' / ('pinroute.exe' if WINDOWS else 'pinroute')
     env = dict(os.environ, PINROUTE_TRAY_SMOKE_DIR=str(DATA))
     with (OUT / 'app.log').open('w', encoding='utf-8') as log:
@@ -223,6 +243,18 @@ def run():
             wait(lambda: any('native-added-node' in v['id'] for v in item('lines')['children']), 'closed menu reconciles catalogue')
             passed('open menu structure frozen; changes reconcile after dismissal')
 
+            command('close')
+            wait(lambda: state().get('visible') is False, 'hide before failing action')
+            command('reject-pin')
+            click('pin:US:native-added-node', 'lines')
+            wait(lambda: '操作失败' in item('activity').get('text', ''), 'failed action feedback')
+            assert not item('pin:US:native-added-node')['checked']
+            assert item('auto:US')['checked']
+            time.sleep(6)
+            assert '操作失败' in item('activity')['text']
+            assert state()['visible'] is False
+            passed('rejected stale choice rolls back native check; error persists without restoring window')
+
             click('copy-exit', capture='root-menu')
             wait(lambda: clipboard() == '203.0.113.1', 'OS clipboard')
             passed('copy measured exit writes actual OS clipboard')
@@ -240,6 +272,9 @@ def run():
 
             command('start-core')
             core = read(DATA / 'core.json')
+            if os.environ.get('PINROUTE_TRAY_SMOKE_PROXY') == '1':
+                assert proxy_settings() != original_proxy, 'system proxy was not applied'
+                assert list(DATA.glob('*proxy*backup*')), 'missing proxy recovery backup'
             assert process_exists(core['pid'])
             with socket.create_connection(('127.0.0.1', core['port']), timeout=2):
                 pass
@@ -253,7 +288,8 @@ def run():
             except OSError:
                 pass
             assert not list(DATA.glob('*proxy*backup*'))
-            passed('native Quit exits cleanly, stops real Mihomo, removes PID and closes listener')
+            assert proxy_settings() == original_proxy, 'native Quit did not restore OS proxy settings'
+            passed('native Quit exits cleanly, restores OS proxy settings, stops real Mihomo, removes PID and closes listener')
         except BaseException:
             screenshot('failure')
             raise
@@ -265,7 +301,7 @@ def run():
                 except subprocess.TimeoutExpired:
                     app.kill()
     report = dict(platform=platform.platform(), checks=checks, result='PASS',
-                  scope='Actual tray menu object via native context popup; OS pointer input; isolated settings; real core. Notification-area icon discovery and live system-proxy mutation are outside this fixture.')
+                  scope='Actual tray menu object via native context popup; OS pointer input; isolated app settings; real core; system proxy apply/restore on disposable CI runner. Notification-area icon discovery is outside this fixture.')
     (OUT / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
 
 

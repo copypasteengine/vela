@@ -17,6 +17,8 @@ jobs:
         os: [windows-2022, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      PINROUTE_TRAY_SMOKE_PROXY: '1'
     defaults:
       run:
         shell: bash
@@ -36,6 +38,7 @@ jobs:
         with:
           workspaces: .
           shared-key: native-tray
+          cache-on-failure: true
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
