@@ -357,21 +357,44 @@ mod audit_additional {
     fn native_gsettings_roundtrip_in_an_isolated_session() {
         let dir = crate::test_support::TestDir::new();
         if std::env::var_os("PINROUTE_GSETTINGS_FIXTURE").is_none() {
+            use std::os::unix::process::CommandExt;
+            use std::process::Stdio;
+            use std::time::{Duration, Instant};
             let profile = dir.path().join("dconf-profile");
             std::fs::write(&profile, "user-db:pinroute-audit\n").unwrap();
             std::fs::create_dir(dir.path().join("config")).unwrap();
-            let output = pinroute_runtime::background_command("dbus-run-session")
+            // Activated D-Bus services can outlive the test process and inherit
+            // its output handles. Files avoid waiting forever for pipe EOF.
+            let log_path = dir.path().join("gsettings-session.log");
+            let log = std::fs::File::create(&log_path).unwrap();
+            let mut child = pinroute_runtime::background_command("dbus-run-session")
                 .arg("--").arg(std::env::current_exe().unwrap())
                 .args(["--exact", "system_proxy::linux::audit_additional::native_gsettings_roundtrip_in_an_isolated_session", "--ignored", "--nocapture"])
                 .env("PINROUTE_GSETTINGS_FIXTURE", "1")
                 .env("XDG_CONFIG_HOME", dir.path().join("config"))
                 .env("DCONF_PROFILE", profile).env("GSETTINGS_BACKEND", "dconf")
-                .output().unwrap();
+                .stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log)
+                .process_group(0).spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break Some(status);
+                }
+                if Instant::now() >= deadline {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            // Also reap an activated service retaining the temporary session.
+            let _ = pinroute_runtime::background_command("kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            let output = std::fs::read_to_string(log_path).unwrap();
             assert!(
-                output.status.success(),
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
+                status.is_some_and(|status| status.success()),
+                "native gsettings test failed or exceeded 120 seconds:\n{output}"
             );
             return;
         }

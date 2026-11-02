@@ -72,7 +72,13 @@ pub fn selected_exit(state: &StoredState) -> Result<ExitSelection> {
             .region_pins
             .get(&code)
             .and_then(|id| state.node(id))
-            .is_some_and(|n| !state.node_available(n) || n.geo.as_ref().is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&code)) || n.probe_error.is_some())
+            .is_some_and(|n| {
+                !state.node_available(n)
+                    || n.geo
+                        .as_ref()
+                        .is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&code))
+                    || n.probe_error.is_some()
+            })
             && !state.block_unavailable_regions
         {
             bail!("{code} 的固定节点暂不可用或地区已变化，请重新核验、更换节点或解除固定");
@@ -448,7 +454,13 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
                         .region_pins
                         .get(&code)
                         .and_then(|id| state.node(id))
-                        .is_some_and(|n| !state.node_available(n) || n.geo.as_ref().is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&code)) || n.probe_error.is_some())
+                        .is_some_and(|n| {
+                            !state.node_available(n)
+                                || n.geo
+                                    .as_ref()
+                                    .is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&code))
+                                || n.probe_error.is_some()
+                        })
                     {
                         bail!("{code} 的固定线路暂不可用，请核验或更换线路");
                     }
@@ -1102,44 +1114,18 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core"]
     async fn exit_listener_bypasses_ip_rules_while_normal_requests_still_follow_them() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        async fn upstream(body: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let task = tokio::spawn(async move {
-                loop {
-                    let (mut socket, _) = listener.accept().await.unwrap();
-                    tokio::spawn(async move {
-                        let mut buffer = vec![0; 8192];
-                        let count = socket.read(&mut buffer).await.unwrap_or(0);
-                        if buffer[..count].starts_with(b"CONNECT ") {
-                            let _ = socket
-                                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                                .await;
-                            let _ = socket.read(&mut buffer).await;
-                        }
-                        let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = socket.write_all(response.as_bytes()).await;
-                    });
-                }
-            });
-            (port, task)
-        }
+        use crate::test_support::{HttpFixture, http_response};
 
         let directory = crate::test_support::TestDir::new();
         let core = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources/bin")
             .join(crate::core_manager::binary_name());
-        let (us_port, us_server) = upstream("selected-US").await;
-        let (tw_port, tw_server) = upstream("rule-TW").await;
+        let us_server = HttpFixture::new(|_| http_response("200 OK", "", b"selected-US")).await;
+        let tw_server = HttpFixture::new(|_| http_response("200 OK", "", b"rule-TW")).await;
         let mut state = state_with_nodes();
         state.dns_enhanced = false;
         state.nodes = vec![node("us", "US", "US", 20), node("tw", "TW", "TW", 30)];
-        for (node, port) in state.nodes.iter_mut().zip([us_port, tw_port]) {
+        for (node, port) in state.nodes.iter_mut().zip([us_server.port, tw_server.port]) {
             node.protocol = "http".into();
             node.server = "127.0.0.1".into();
             node.port = port;
@@ -1199,8 +1185,6 @@ mod tests {
         assert_eq!(query(normal_port).await, "rule-TW");
         assert_eq!(query(exit_port).await, "selected-US");
         running.stop().await;
-        us_server.abort();
-        tw_server.abort();
     }
 
     #[test]
