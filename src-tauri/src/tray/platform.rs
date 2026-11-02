@@ -110,9 +110,17 @@ pub fn tracking_on_main() -> bool {
     unsafe extern "system" {
         fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
     }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
     let mut info: GuiThreadInfo = unsafe { std::mem::zeroed() };
     info.size = std::mem::size_of::<GuiThreadInfo>() as u32;
-    unsafe { GetGUIThreadInfo(0, &mut info) != 0 && (info.flags & (4 | 8 | 16)) != 0 }
+    // A zero thread ID queries the global foreground thread, which can differ
+    // from the menu's UI thread during focus changes. Inspect our own popup.
+    unsafe {
+        GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0 && (info.flags & (4 | 8 | 16)) != 0
+    }
 }
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn tracking_on_main() -> bool {
