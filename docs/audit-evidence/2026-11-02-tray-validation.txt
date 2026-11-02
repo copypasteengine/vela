@@ -27,3 +27,34 @@ PASS: Chrome + Rust backend; retained tray startup navigation, tray event naviga
 
 pinroute-tray-final-build.log
 ✓ built in 846ms
+
+Final native validation (9b290a250fa460277872f1d2f8f350cec64f1958)
+https://github.com/copypasteengine/pinroute/actions/runs/41459625802 — success
+
+linux
+2026-11-02T14:14:42.2147774Z test result: ok. 153 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.96s
+2026-11-02T14:14:42.6811245Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+2026-11-02T14:14:43.1088215Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+2026-11-02T14:15:54.9746983Z PASS: pointer clicks, exclusive native checkboxes and persisted routing settings
+2026-11-02T14:15:54.9747895Z PASS: unavailable TUN helper action is disabled
+2026-11-02T14:15:57.2302961Z PASS: fixed node check, quarantine disables selection, auto selection releases stale pin
+2026-11-02T14:15:59.9969043Z PASS: open menu structure frozen; changes reconcile after dismissal
+2026-11-02T14:16:07.2562850Z PASS: rejected stale choice rolls back native check; error persists without restoring window
+2026-11-02T14:16:08.3654884Z PASS: copy measured exit writes actual OS clipboard
+2026-11-02T14:16:25.6867345Z PASS: close hides app; native Show click restores hidden and minimized main window
+2026-11-02T14:16:27.1948205Z PASS: native Quit exits cleanly, restores OS proxy settings, stops real Mihomo, removes PID and closes listener
+
+windows
+2026-11-02T14:16:40.5867062Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+2026-11-02T14:16:40.7029409Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+2026-11-02T14:17:52.8320751Z PASS: pointer clicks, exclusive native checkboxes and persisted routing settings
+2026-11-02T14:17:52.8323077Z PASS: unavailable TUN helper action is disabled
+2026-11-02T14:17:54.8180324Z PASS: fixed node check, quarantine disables selection, auto selection releases stale pin
+2026-11-02T14:17:57.4755808Z PASS: open menu structure frozen; changes reconcile after dismissal
+2026-11-02T14:18:04.6670901Z PASS: rejected stale choice rolls back native check; error persists without restoring window
+2026-11-02T14:18:05.5910195Z PASS: copy measured exit writes actual OS clipboard
+2026-11-02T14:18:07.7040311Z PASS: close hides app; native Show click restores hidden and minimized main window
+2026-11-02T14:18:19.8749679Z PASS: native Quit exits cleanly, restores OS proxy settings, stops real Mihomo, removes PID and closes listener
+
+macOS local regression: application 156 + helper 5 + runtime 5 = 166 passed.
+Frontend production build and Chrome + Rust backend integration passed.
