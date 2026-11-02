@@ -66,6 +66,10 @@ impl HttpFixture {
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/subscription", self.port)
     }
+    pub async fn stop(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
 }
 impl Drop for HttpFixture {
     fn drop(&mut self) {

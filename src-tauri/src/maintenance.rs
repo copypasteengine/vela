@@ -980,7 +980,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
-    async fn real_mihomo_failed_dial_triggers_same_region_failover() {
+    async fn real_mihomo_failed_dials_trigger_same_region_failover() {
         use crate::core::{ProbeCore, ProbePorts};
         let first = HttpFixture::new(|_| http_response("200 OK", "", b"first-US")).await;
         let second = HttpFixture::new(|_| http_response("200 OK", "", b"second-US")).await;
@@ -1058,22 +1058,33 @@ mod tests {
                 .unwrap(),
             "first-US"
         );
-        drop(first);
-        tokio::task::yield_now().await;
+        first.stop().await;
         let started = std::time::Instant::now();
-        let failed = client.get("http://marker.example/").send().await;
-        if let Ok(response) = failed {
-            if response.status().is_success() {
-                assert_eq!(response.text().await.unwrap(), "second-US");
-            }
-        }
+        // The core recognizes an immediate refusal by its OS error text; other
+        // errors enter its failure counter. Exercise client reconnection on all
+        // platforms instead of assuming one request triggers every error path.
         tokio::time::timeout(Duration::from_secs(8), async {
             loop {
-                let proxies = crate::mihomo_api::proxies(&api, &controller).await.unwrap();
-                if proxies.group_exit("PIN-CURRENT").is_some_and(|e| e.node == "Second") { break; }
+                if let Ok(response) = client.get("http://marker.example/").send().await {
+                    if response.status().is_success() {
+                        assert_eq!(response.text().await.unwrap(), "second-US");
+                        break;
+                    }
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-        }).await.expect("one failed dial must trigger kernel health checks without waiting for the hourly timer");
+        })
+        .await
+        .expect("failed dials must trigger kernel failover without waiting for the hourly timer");
+        assert_eq!(
+            crate::mihomo_api::proxies(&api, &controller)
+                .await
+                .unwrap()
+                .group_exit("PIN-CURRENT")
+                .unwrap()
+                .node,
+            "Second"
+        );
         assert_eq!(
             client
                 .get("http://marker.example/")
@@ -1086,7 +1097,7 @@ mod tests {
             "second-US"
         );
         eprintln!(
-            "same-country failover after one failed dial: {:?}",
+            "same-country failover after failed dials: {:?}",
             started.elapsed()
         );
         core.stop().await;

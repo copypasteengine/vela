@@ -2949,6 +2949,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "chrono",
+ "embed-resource",
  "flate2",
  "futures-util",
  "if-addrs",

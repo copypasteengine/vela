@@ -31,6 +31,8 @@ mod telemetry;
 #[cfg(test)]
 mod test_support;
 mod tray;
+#[cfg(all(test, target_os = "windows"))]
+mod windows_manifest_tests;
 
 use pinroute_ipc::HelperCommand;
 use state::AppState;
