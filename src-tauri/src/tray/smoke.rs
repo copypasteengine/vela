@@ -319,6 +319,7 @@ fn observe_on_main(
     let tracking = super::platform::tracking_on_main();
     let mut value = json!({
         "pid":std::process::id(),
+        "observedAt":chrono::Utc::now(),
         "visible":main.is_visible()?, "minimized":main.is_minimized()?,
         "items":items(menu.items()?)?,
         "directOnly":data.direct_only, "globalProxy":data.global_proxy,

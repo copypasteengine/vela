@@ -41,36 +41,77 @@ pub fn start_menu_updates(update: impl FnMut() -> bool + 'static) -> anyhow::Res
 #[cfg(target_os = "windows")]
 mod windows_timer {
     use std::{cell::RefCell, collections::HashMap};
+    type Hwnd = *mut std::ffi::c_void;
     thread_local! {
         static CALLBACKS: RefCell<HashMap<usize, Box<dyn FnMut() -> bool>>> = RefCell::new(HashMap::new());
     }
     #[link(name = "user32")]
     unsafe extern "system" {
+        fn CreateWindowExW(
+            extended_style: u32,
+            class: *const u16,
+            name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            parent: Hwnd,
+            menu: Hwnd,
+            instance: Hwnd,
+            parameter: Hwnd,
+        ) -> Hwnd;
+        fn DestroyWindow(window: Hwnd) -> i32;
         fn SetTimer(
-            window: *mut std::ffi::c_void,
+            window: Hwnd,
             id: usize,
             millis: u32,
-            callback: Option<unsafe extern "system" fn(*mut std::ffi::c_void, u32, usize, u32)>,
+            callback: Option<unsafe extern "system" fn(Hwnd, u32, usize, u32)>,
         ) -> usize;
-        fn KillTimer(window: *mut std::ffi::c_void, id: usize) -> i32;
+        fn KillTimer(window: Hwnd, id: usize) -> i32;
     }
-    unsafe extern "system" fn tick(_: *mut std::ffi::c_void, _: u32, id: usize, _: u32) {
+    unsafe extern "system" fn tick(window: Hwnd, _: u32, id: usize, _: u32) {
         // Do not borrow the map across native calls, which can pump messages.
-        if let Some(mut update) = CALLBACKS.with(|items| items.borrow_mut().remove(&id)) {
+        if let Some(mut update) =
+            CALLBACKS.with(|items| items.borrow_mut().remove(&(window as usize)))
+        {
             if update() {
-                CALLBACKS.with(|items| items.borrow_mut().insert(id, update));
+                CALLBACKS.with(|items| items.borrow_mut().insert(window as usize, update));
             } else {
                 unsafe {
-                    KillTimer(std::ptr::null_mut(), id);
+                    KillTimer(window, id);
+                    DestroyWindow(window);
                 }
             }
         }
     }
     pub fn start(update: Box<dyn FnMut() -> bool>) -> anyhow::Result<()> {
-        // Created on the UI thread; TrackPopupMenu dispatches WM_TIMER there.
-        let id = unsafe { SetTimer(std::ptr::null_mut(), 0, 200, Some(tick)) };
-        anyhow::ensure!(id != 0, "无法初始化托盘状态更新");
-        CALLBACKS.with(|items| items.borrow_mut().insert(id, update));
+        // Popup loops can defer thread-only timers (a null HWND). A dedicated
+        // message-only window keeps WM_TIMER dispatching on this same UI thread
+        // and gives each updater its own timer namespace and lifetime.
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                std::ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                -3isize as Hwnd, // HWND_MESSAGE
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        anyhow::ensure!(!window.is_null(), "无法初始化托盘状态更新窗口");
+        if unsafe { SetTimer(window, 1, 200, Some(tick)) } == 0 {
+            unsafe { DestroyWindow(window) };
+            anyhow::bail!("无法初始化托盘状态更新");
+        }
+        CALLBACKS.with(|items| items.borrow_mut().insert(window as usize, update));
         Ok(())
     }
 }
