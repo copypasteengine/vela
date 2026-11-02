@@ -18,6 +18,71 @@ impl Drop for TestDir {
     }
 }
 
+/// Loopback HTTP origin or proxy fixture. Child requests are aborted with the server.
+pub struct HttpFixture {
+    pub port: u16,
+    task: tokio::task::JoinHandle<()>,
+}
+impl HttpFixture {
+    pub async fn new(handler: impl Fn(String) -> Vec<u8> + Send + Sync + 'static) -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handler = std::sync::Arc::new(handler);
+        let task = tokio::spawn(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    socket = listener.accept() => {
+                        let (mut socket, _) = socket.unwrap(); let handler = handler.clone();
+                        tasks.spawn(async move {
+                            loop {
+                                let mut header = Vec::new();
+                                while !header.ends_with(b"\r\n\r\n") {
+                                    let Ok(byte) = socket.read_u8().await else { return; };
+                                    if header.is_empty() && !byte.is_ascii_alphabetic() { return; }
+                                    header.push(byte); if header.len() > 16384 { return; }
+                                }
+                                if header.starts_with(b"CONNECT ") {
+                                    if socket.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() { return; }
+                                    continue;
+                                }
+                                let response = handler(String::from_utf8(header).unwrap());
+                                if socket.write_all(&response).await.is_err() { return; }
+                                // Streaming fixtures keep the socket open so tests can
+                                // verify that the core closes an established connection.
+                                if !response.windows(b"Connection: keep-alive\r\n".len()).any(|v| v == b"Connection: keep-alive\r\n") { break; }
+                            }
+                        });
+                    }
+                    _ = tasks.join_next(), if !tasks.is_empty() => {}
+                }
+            }
+        });
+        Self { port, task }
+    }
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/subscription", self.port)
+    }
+}
+impl Drop for HttpFixture {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub fn http_response(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+    let mut response = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
+        body.len()
+    )
+    .into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
 pub fn config() -> StoredState {
     let proxy = serde_yaml::from_str("name: Test\ntype: ss\nserver: example.com\nport: 443\ncipher: aes-128-gcm\npassword: test-secret\n").unwrap();
     let node = build_manual_node(parsed_from_config(proxy).unwrap(), &[], None);
@@ -70,4 +135,196 @@ pub fn country_database() -> Vec<u8> {
     bytes.extend_from_slice(&[1, 4]);
     text(&mut bytes, "en");
     bytes
+}
+
+// Backend integration fixture: real files, locks, crypto, HTTP and Mihomo;
+// only GUI event delivery and the OS credential store are replaced.
+pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInner> {
+    use crate::models::{ConnectionState, KernelStatus, ScanState};
+    use crate::state::{AppInner, CoreRuntime};
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU16, AtomicU64},
+        },
+    };
+    use tokio::sync::{Mutex, RwLock};
+    let data_dir = dir.to_owned();
+    let resource_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let runtime_dir = data_dir.join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let core_resolution = crate::core_manager::CoreResolution {
+        path: Some(
+            resource_dir
+                .join("bin")
+                .join(crate::core_manager::binary_name()),
+        ),
+        version: None,
+        source: "fixture".into(),
+        warning: None,
+    };
+    let startup_warning = None;
+    let sync_settings = Default::default();
+    let core_user_dir = data_dir.join("core");
+    let helper_token = "synthetic-helper-token-not-used".into();
+    Arc::new(AppInner {
+        app_handle: None,
+        #[cfg(test)]
+        test_secrets: BTreeMap::from([
+            ("encryption-password", "audit-password".into()),
+            ("webdav-password", "secret".into()),
+        ]),
+        data_dir,
+        resource_dir,
+        runtime_dir,
+        data: RwLock::new(data),
+        snapshot_revision: AtomicU64::new(0),
+        scan: Mutex::new(ScanState::default()),
+        connection: Mutex::new(ConnectionState {
+            warning: startup_warning,
+            ..ConnectionState::default()
+        }),
+        config_apply: Mutex::new(()),
+        subscription_refresh: Mutex::new(()),
+        verification_queue: Mutex::new(Default::default()),
+        maintenance_notify: tokio::sync::Notify::new(),
+        shutting_down: AtomicBool::new(false),
+        exit_ready: AtomicBool::new(false),
+        storage_write: Mutex::new(()),
+        geo_status: Mutex::new(Default::default()),
+        geo_cancel: AtomicBool::new(false),
+        pending_restore: Mutex::new(None),
+        sync_settings: Mutex::new(sync_settings),
+        sync_status: Mutex::new(Default::default()),
+        sync_operation: Mutex::new(()),
+        sync_notify: tokio::sync::Notify::new(),
+        local_core: std::sync::Mutex::new(None),
+        runtime_controller: std::sync::Mutex::new(None),
+        runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
+        controller_monitor: std::sync::Mutex::new(None),
+        kernel_status: std::sync::Mutex::new(KernelStatus::default()),
+        direct_exit: std::sync::Mutex::new(None),
+        helper_token,
+        core: std::sync::RwLock::new(CoreRuntime {
+            path: core_resolution.path,
+            version: core_resolution.version,
+            source: core_resolution.source,
+            latest_version: None,
+            checked_at: None,
+            error: core_resolution.warning,
+        }),
+        core_user_dir,
+        core_check_running: AtomicBool::new(false),
+        core_install_running: AtomicBool::new(false),
+        scan_cancel: AtomicBool::new(false),
+        heartbeat_revision: AtomicU64::new(0),
+        exit_check_lock: Mutex::new(()),
+        exit_check_revision: AtomicU64::new(0),
+        scan_resume_connection: AtomicBool::new(false),
+        runtime_proxy_port: AtomicU16::new(0),
+        runtime_exit_probe_port: AtomicU16::new(0),
+    })
+}
+
+/// A test-only HTTP transport lets Chrome exercise the production Rust state
+/// and React build together without changing the user's Tauri data directory.
+#[tokio::test]
+#[ignore = "started by scripts/verify-audit-fixes.mjs"]
+async fn browser_backend() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(port_file) = std::env::var_os("PINROUTE_BROWSER_FIXTURE_PORT") else {
+        return;
+    };
+    let dir = TestDir::new();
+    let mut data = StoredState::default();
+    data.direct_only = true;
+    data.rules = (0..120)
+        .map(|i| {
+            serde_json::from_value(serde_json::json!({
+                "id":format!("rule-{i}"), "matchType":"domain", "value":format!("old-{i}.example"),
+                "target":{"kind":"direct"}, "enabled":true,
+            }))
+            .unwrap()
+        })
+        .collect();
+    let app = app(dir.path(), data);
+    app.persist().await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::fs::write(port_file, listener.local_addr().unwrap().port().to_string()).unwrap();
+    loop {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await.unwrap());
+            assert!(header.len() < 16384);
+        }
+        let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
+        let count = header
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("content-length:")
+                    .map(|v| v.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        assert!(count < 16384);
+        let mut bytes = vec![0; count];
+        socket.read_exact(&mut bytes).await.unwrap();
+        let mut shutdown = false;
+        let body = if header.starts_with("options ") {
+            "null".into()
+        } else {
+            let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let value = match request["command"].as_str().unwrap() {
+                "get_snapshot" => serde_json::to_value(app.snapshot().await).unwrap(),
+                "check_helper" => serde_json::json!({"snapshot":app.snapshot().await}),
+                "get_kernel_status" => serde_json::json!({"traffic":null,"connections":null}),
+                "get_launch_settings" => {
+                    serde_json::json!({"autostartEnabled":false,"silentStart":true})
+                }
+                "get_geo_status" => serde_json::to_value(app.geo_status().await).unwrap(),
+                "set_maintenance_preferences" => serde_json::to_value(
+                    app.set_maintenance_preferences(
+                        serde_json::from_value(request["args"]["preferences"].clone()).unwrap(),
+                    )
+                    .await
+                    .unwrap(),
+                )
+                .unwrap(),
+                "get_rules" => serde_json::to_value(
+                    app.rules(serde_json::from_value(request["args"]["query"].clone()).unwrap())
+                        .await,
+                )
+                .unwrap(),
+                "fixture_update_rules" => {
+                    let prefix = request["args"]["prefix"].as_str().unwrap().to_owned();
+                    app.transact_routing_data(|data| {
+                        for (i, rule) in data.rules.iter_mut().enumerate() {
+                            rule.value = format!("{prefix}-{i}.example");
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                    serde_json::to_value(app.snapshot().await).unwrap()
+                }
+                "fixture_background_scan" => {
+                    let mut scan = app.scan.lock().await;
+                    scan.running = request["args"]["running"].as_bool().unwrap_or(false);
+                    scan.background = true;
+                    serde_json::Value::Null
+                }
+                "fixture_shutdown" => {
+                    shutdown = true;
+                    serde_json::Value::Null
+                }
+                other => panic!("unexpected browser command: {other}"),
+            };
+            serde_json::to_string(&value).unwrap()
+        };
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        if shutdown {
+            break;
+        }
+    }
 }

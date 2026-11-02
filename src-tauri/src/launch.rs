@@ -45,12 +45,73 @@ pub fn set_autostart(enabled: bool) -> Result<()> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let executable = if enabled {
+            linux_autostart_executable(&executable, std::env::var_os("APPIMAGE"))?
+        } else {
+            executable
+        };
         set_linux_autostart(&executable, enabled)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
     {
         let _ = (executable, enabled);
         anyhow::bail!("当前系统暂不支持登录时自动启动")
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_autostart_executable(
+    current: &std::path::Path,
+    appimage: Option<std::ffi::OsString>,
+) -> Result<std::path::PathBuf> {
+    let Some(appimage) = appimage else {
+        return Ok(current.to_owned());
+    };
+    let path = std::path::PathBuf::from(appimage);
+    anyhow::ensure!(
+        path.is_absolute() && path.is_file(),
+        "AppImage 原始文件不存在，请重新启动应用后设置自动启动"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o111 != 0,
+            "AppImage 原始文件不可执行"
+        );
+    }
+    Ok(path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn appimage_autostart_survives_unmount_and_rejects_missing_originals() {
+        let dir = crate::test_support::TestDir::new();
+        let original = dir.path().join("PinRoute app.AppImage");
+        std::fs::write(&original, "#!/bin/sh\nprintf 'restarted'\n").unwrap();
+        std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mount = dir.path().join(".mount_pinroute/usr/bin");
+        std::fs::create_dir_all(&mount).unwrap();
+        let current = mount.join("pinroute");
+        std::fs::write(&current, "fixture").unwrap();
+        let target = linux_autostart_executable(&current, Some(original.clone().into())).unwrap();
+        std::fs::remove_dir_all(dir.path().join(".mount_pinroute")).unwrap();
+        let restarted = std::process::Command::new(&target)
+            .arg("--autostart")
+            .output()
+            .unwrap();
+        assert!(restarted.status.success());
+        assert_eq!(restarted.stdout, b"restarted");
+        assert_eq!(
+            linux_autostart_executable(&original, None).unwrap(),
+            original
+        );
+        std::fs::remove_file(original).unwrap();
+        assert!(linux_autostart_executable(&current, Some(target.into())).is_err());
     }
 }
 

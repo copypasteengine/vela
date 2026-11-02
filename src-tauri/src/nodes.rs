@@ -99,19 +99,41 @@ pub fn build_subscription_nodes(
     other_nodes: &[ManagedNode],
     mut parsed: Vec<ParsedProxy>,
 ) -> anyhow::Result<Vec<ManagedNode>> {
-    let names = assign_import_names(&mut parsed, other_nodes, None)?;
     let previous_by_id = previous
         .iter()
         .map(|node| (node.id.as_str(), node))
         .collect::<HashMap<_, _>>();
     let mut seen_counts: HashMap<String, usize> = HashMap::new();
+    let ids = parsed
+        .iter()
+        .map(|node| {
+            let fingerprint = node.fingerprint();
+            let occurrence = seen_counts.entry(fingerprint.clone()).or_insert(0);
+            let stable_source = format!("{}|{}|{}", subscription_id, fingerprint, *occurrence);
+            *occurrence += 1;
+            stable_id("sub", &stable_source)
+        })
+        .collect::<Vec<_>>();
+    // Reserve old names before assigning any new ones. In particular a removed
+    // node's name must not be reused to silently satisfy an external dialer.
+    let mut used = other_nodes
+        .iter()
+        .chain(previous)
+        .map(|n| n.name.clone())
+        .collect();
+    let names = parsed
+        .iter()
+        .zip(&ids)
+        .map(|(node, id)| {
+            previous_by_id.get(id.as_str()).map_or_else(
+                || unique_name(&clean_name(&node.name, &node.server), &mut used),
+                |prior| prior.name.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    rewrite_import_dialers(&mut parsed, &names)?;
     let mut nodes = Vec::with_capacity(parsed.len());
-    for (parsed_node, name) in parsed.into_iter().zip(names) {
-        let fingerprint = parsed_node.fingerprint();
-        let occurrence = seen_counts.entry(fingerprint.clone()).or_insert(0);
-        let stable_source = format!("{}|{}|{}", subscription_id, fingerprint, *occurrence);
-        *occurrence += 1;
-        let id = stable_id("sub", &stable_source);
+    for ((parsed_node, name), id) in parsed.into_iter().zip(names).zip(ids) {
         let prior = previous_by_id.get(id.as_str()).copied();
         let proxy = rename_proxy(parsed_node.proxy, &name);
         let verified =
@@ -145,7 +167,6 @@ fn assign_import_names(
     name_override: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
     let mut used = existing.iter().map(|node| node.name.clone()).collect();
-    let mut original_names: HashMap<String, Vec<String>> = HashMap::new();
     let names = parsed
         .iter()
         .map(|node| {
@@ -153,14 +174,21 @@ fn assign_import_names(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&node.name);
-            let name = unique_name(&clean_name(desired, &node.server), &mut used);
-            original_names
-                .entry(node.name.clone())
-                .or_default()
-                .push(name.clone());
-            name
+            unique_name(&clean_name(desired, &node.server), &mut used)
         })
         .collect::<Vec<_>>();
+    rewrite_import_dialers(parsed, &names)?;
+    Ok(names)
+}
+
+fn rewrite_import_dialers(parsed: &mut [ParsedProxy], names: &[String]) -> anyhow::Result<()> {
+    let mut original_names: HashMap<String, Vec<String>> = HashMap::new();
+    for (node, name) in parsed.iter().zip(names) {
+        original_names
+            .entry(node.name.clone())
+            .or_default()
+            .push(name.clone());
+    }
     for node in parsed {
         let Some(target) = node.proxy["dialer-proxy"].as_str().map(str::to_owned) else {
             continue;
@@ -177,7 +205,7 @@ fn assign_import_names(
             node.proxy["dialer-proxy"] = matches[0].clone().into();
         }
     }
-    Ok(names)
+    Ok(())
 }
 
 pub fn build_manual_nodes(
@@ -542,5 +570,185 @@ mod dependency_tests {
         );
         state.nodes[1].proxy["dialer-proxy"] = "Missing".into();
         assert!(probe_nodes(&state, &HashSet::from([state.nodes[0].id.as_str()])).is_err());
+    }
+}
+
+#[cfg(test)]
+mod audit_additional {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core"]
+    async fn real_mihomo_chain_keeps_the_same_upstream_after_subscription_reordering() {
+        use crate::core::{ProbeCore, ProbePorts};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        async fn upstream(body: &'static str) -> (u16, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    tokio::spawn(async move {
+                        let mut connects = 0;
+                        loop {
+                            let mut header = Vec::new();
+                            while !header.ends_with(b"\r\n\r\n") {
+                                match socket.read_u8().await {
+                                    Ok(byte) => header.push(byte),
+                                    Err(_) => return,
+                                }
+                                if header.len() > 8192 {
+                                    return;
+                                }
+                            }
+                            if header.starts_with(b"CONNECT ") {
+                                connects += 1;
+                                if socket
+                                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            } else {
+                                let body = format!("{body}:{connects}");
+                                let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            (port, task)
+        }
+        let dir = crate::test_support::TestDir::new();
+        let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        let (a_port, a_task) = upstream("A").await;
+        let (b_port, b_task) = upstream("B").await;
+        let source = |port| {
+            crate::manual::parsed_from_config(
+                serde_yaml::from_str(&format!(
+                    "name: Gateway\ntype: http\nserver: 127.0.0.1\nport: {port}\n"
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let before =
+            build_subscription_nodes("source", &[], &[], vec![source(a_port), source(b_port)])
+                .unwrap();
+        let mut dependent = build_manual_node(parsed("Dependent", "127.0.0.1"), &before, None);
+        dependent.port = 9;
+        dependent.proxy["port"] = 9.into();
+        dependent.proxy["dialer-proxy"] = before[0].name.clone().into();
+        let after = build_subscription_nodes(
+            "source",
+            &before,
+            &[dependent.clone()],
+            vec![source(b_port), source(a_port)],
+        )
+        .unwrap();
+        for mut nodes in [before, after] {
+            nodes.push(dependent.clone());
+            let state = crate::models::StoredState {
+                nodes,
+                ..Default::default()
+            };
+            let ports = ProbePorts::allocate().unwrap();
+            let yaml = crate::config::build_probe_config(
+                &state,
+                ports.proxy_port,
+                ports.controller_port,
+                &ports.secret,
+                dir.path(),
+            )
+            .unwrap();
+            let running = ProbeCore::start(&core, dir.path(), &yaml, ports)
+                .await
+                .unwrap();
+            running.select_global("Dependent").await.unwrap();
+            let response = running
+                .proxied_client()
+                .unwrap()
+                .get("http://127.0.0.1:9/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            running.stop().await;
+            assert_eq!(
+                response, "A:2",
+                "two HTTP CONNECT layers must still use upstream A"
+            );
+        }
+        a_task.abort();
+        b_task.abort();
+    }
+
+    #[test]
+    fn refresh_keeps_suffixes_and_does_not_rebind_a_removed_dialer() {
+        let existing = build_manual_node(parsed("Gateway", "existing.example"), &[], None);
+        let first = build_subscription_nodes(
+            "source",
+            &[],
+            &[existing],
+            vec![parsed("Gateway", "a.example")],
+        )
+        .unwrap();
+        assert_eq!(first[0].name, "Gateway (2)");
+        let mut dependent =
+            build_manual_node(parsed("Dependent", "downstream.example"), &first, None);
+        dependent.proxy["dialer-proxy"] = first[0].name.clone().into();
+        let after = build_subscription_nodes(
+            "source",
+            &first,
+            &[dependent.clone()],
+            vec![parsed("Gateway", "a.example")],
+        )
+        .unwrap();
+        assert_eq!(after[0].name, first[0].name);
+        validate_dependencies(after.iter().chain([&dependent])).unwrap();
+        let replaced = build_subscription_nodes(
+            "source",
+            &first,
+            &[dependent.clone()],
+            vec![parsed("Gateway", "b.example")],
+        )
+        .unwrap();
+        assert!(validate_dependencies(replaced.iter().chain([&dependent])).is_err());
+    }
+    fn parsed(name: &str, server: &str) -> ParsedProxy {
+        crate::manual::parsed_from_config(
+            serde_yaml::from_str(&format!(
+                "name: {name}\ntype: http\nserver: {server}\nport: 443\n"
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn audit_refresh_must_keep_external_dialer_bound_to_the_same_node() {
+        let a = parsed("Gateway", "a.example");
+        let b = parsed("Gateway", "b.example");
+        let before =
+            build_subscription_nodes("source", &[], &[], vec![a.clone(), b.clone()]).unwrap();
+        let mut dependent =
+            build_manual_node(parsed("Dependent", "downstream.example"), &before, None);
+        dependent.proxy["dialer-proxy"] = before[0].name.clone().into();
+        let after =
+            build_subscription_nodes("source", &before, &[dependent.clone()], vec![b, a]).unwrap();
+        validate_dependencies(after.iter().chain(std::iter::once(&dependent))).unwrap();
+        let resolved = after
+            .iter()
+            .find(|n| Some(n.name.as_str()) == dependent.proxy["dialer-proxy"].as_str())
+            .unwrap();
+        assert_eq!(
+            resolved.id, before[0].id,
+            "same dialer name silently changed from {} to {}",
+            before[0].server, resolved.server
+        );
     }
 }

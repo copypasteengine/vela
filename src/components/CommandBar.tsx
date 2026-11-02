@@ -125,6 +125,7 @@ export default function CommandBar({
     !directOnly && snapshot.fallback === "direct" && !globalProxy;
   const starting = snapshot.connection.starting;
   const scanning = snapshot.scan.running;
+  const blockingScan = scanning && !snapshot.scan.background;
   const modeLabel = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
   const connecting = starting || busyAction === "connect";
   const disconnecting = connected && busyAction === "disconnect";
@@ -185,7 +186,7 @@ export default function CommandBar({
         {RegionPanel && (expanded || mounted) && (
           <RegionPanel regions={snapshot.regions} selected={snapshot.selectedRegion}
             active={expanded}
-            busy={Boolean(busyAction) || scanning || starting} directOnly={directOnly}
+            busy={Boolean(busyAction) || blockingScan || starting} directOnly={directOnly}
             onSelect={onSelectRegion} onClosed={close} />
         )}
       </div>
@@ -276,7 +277,7 @@ export default function CommandBar({
         disabled={
           Boolean(busyAction) ||
           starting ||
-          (!connected && (scanning || !snapshot.coreAvailable))
+          (!connected && (blockingScan || !snapshot.coreAvailable))
         }
         onClick={connected ? onDisconnect : onConnect}
         title={
@@ -284,7 +285,7 @@ export default function CommandBar({
             ? "断开连接并恢复系统设置"
             : !snapshot.coreAvailable
               ? "找不到内置 Mihomo 内核"
-              : scanning
+              : blockingScan
                 ? "请等待节点检测完成"
                 : connecting
                   ? `正在启动${modeLabel}`
@@ -292,7 +293,7 @@ export default function CommandBar({
                     ? "正在断开并恢复系统设置"
                     : busyAction
                       ? "正在处理其它操作"
-                      : `以${modeLabel}方式接管网络`
+                      : scanning ? "暂停后台核验并连接，未完成节点稍后继续" : `以${modeLabel}方式接管网络`
         }
       >
         <span className="connect-icon">
@@ -319,9 +320,9 @@ export default function CommandBar({
                 ? "恢复系统设置"
                 : connected
                   ? `${modeLabel}已接管`
-                  : scanning
+                  : blockingScan
                     ? "正在测速"
-                    : `启动${modeLabel}`}
+                    : scanning ? "可先连接" : `启动${modeLabel}`}
           </small>
         </span>
       </button>

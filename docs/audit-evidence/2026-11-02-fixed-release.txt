@@ -1,0 +1,1 @@
+PASS: actual release workflow pins new tags, accepts matching reruns, refuses mismatched asset replacement.

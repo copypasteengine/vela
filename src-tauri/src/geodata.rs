@@ -11,7 +11,6 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
-use tauri::Emitter;
 use tokio::io::AsyncWriteExt;
 
 const MAX_BYTES: usize = 128 * 1024 * 1024;
@@ -50,6 +49,7 @@ pub struct GeoStatus {
     pub size: u64,
     pub error: Option<String>,
     pub source: Option<String>,
+    pub pending_apply: bool,
 }
 pub fn path(data_dir: &Path) -> PathBuf {
     data_dir.join("resources/Country.mmdb")
@@ -84,9 +84,7 @@ impl AppInner {
         snapshot
     }
     async fn publish_geo(&self) {
-        let _ = self
-            .app_handle
-            .emit("pinroute://geo", self.geo_status().await);
+        self.emit("pinroute://geo", self.geo_status().await);
     }
     pub async fn refresh_geo_metadata(&self) {
         let file = path(&self.data_dir);
@@ -148,16 +146,11 @@ impl AppInner {
         })
     }
     pub async fn require_geo_ready(&self, data: &crate::models::StoredState) -> Result<bool> {
-        let paused = data.rule_pause_reasons();
+        let paused = self.runtime_rule_pause_reasons(data);
         let needed = data
             .rules
             .iter()
             .any(|r| r.match_type == MatchType::GeoIp && !paused.contains_key(&r.id));
-        if needed && !path(&self.data_dir).is_file() {
-            bail!(
-                "IP 归属国规则需要 GeoIP 数据库。请在设置 → 网络与资源中下载或导入；也可关闭 GeoIP，明确暂停相关规则。"
-            );
-        }
         if needed {
             inspect(&tokio::fs::read(path(&self.data_dir)).await?)?;
         }
@@ -212,8 +205,11 @@ impl AppInner {
             if let Err(e) = result {
                 inner.geo_status.lock().await.error = Some(e.to_string());
             }
-            inner.geo_status.lock().await.busy = false;
             inner.refresh_geo_metadata().await;
+            if inner.geo_status.lock().await.available {
+                inner.activate_geo_update().await;
+            }
+            inner.geo_status.lock().await.busy = false;
             inner.publish_geo().await;
         });
         Ok(self.geo_status().await)
@@ -306,24 +302,63 @@ impl AppInner {
             status.error = result.as_ref().err().map(ToString::to_string);
         }
         self.refresh_geo_metadata().await;
+        if result.is_ok() {
+            self.activate_geo_update().await;
+        }
         self.publish_geo().await;
         result?;
         Ok(self.geo_status().await)
     }
+
+    async fn activate_geo_update(&self) {
+        let _config = self.config_apply.lock().await;
+        if !self.connection.lock().await.connected {
+            self.geo_status.lock().await.pending_apply = false;
+            return;
+        }
+        if self.scan.lock().await.running {
+            self.geo_status.lock().await.pending_apply = true;
+            return;
+        }
+        let result = self.reload_runtime_config().await;
+        let mut status = self.geo_status.lock().await;
+        status.pending_apply = result.is_err();
+        if let Err(error) = result {
+            status.error = Some(format!("数据库已保存，当前路由尚未启用新库：{error}"));
+        } else if status
+            .error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("数据库已保存，当前路由尚未启用新库"))
+        {
+            status.error = None;
+        }
+    }
+
     pub fn start_geo_monitor(self: &Arc<Self>) {
         let inner = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             inner.refresh_geo_metadata().await;
+            let mut next_download_check = tokio::time::Instant::now();
             loop {
                 let prefs = inner.data.read().await.geoip.clone();
                 let status = inner.geo_status().await;
                 let stale = status
                     .updated_at
                     .is_none_or(|at| (Utc::now() - at).num_days() >= 7);
-                if prefs.enabled && prefs.auto_update && stale && !status.busy {
+                if status.pending_apply && !status.busy {
+                    inner.activate_geo_update().await;
+                    inner.publish_geo().await;
+                }
+                if prefs.enabled
+                    && prefs.auto_update
+                    && stale
+                    && !status.busy
+                    && tokio::time::Instant::now() >= next_download_check
+                {
+                    next_download_check = tokio::time::Instant::now() + Duration::from_secs(3600);
                     let _ = inner.start_geo_download().await;
                 }
-                tokio::time::sleep(Duration::from_secs(3600)).await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
             }
         });
     }
@@ -332,6 +367,166 @@ impl AppInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local HTTP sockets"]
+    async fn first_import_without_geo_can_proxy_the_database_download_and_activate_rules() {
+        use crate::{
+            core::{ProbePorts, ProbeRoute},
+            test_support::{HttpFixture, TestDir, http_response},
+        };
+        let upstream = HttpFixture::new(|request| {
+            if request.lines().next().unwrap().contains("/database") {
+                http_response("200 OK", "", &crate::test_support::country_database())
+            } else {
+                http_response("200 OK", "", b"bootstrap-proxy-works")
+            }
+        })
+        .await;
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), Default::default());
+        let content = format!(
+            "proxies:\n  - {{name: Bootstrap, type: http, server: 127.0.0.1, port: {}}}\nrules:\n  - GEOIP,CN,DIRECT\n",
+            upstream.port
+        );
+        let result = app
+            .add_subscription(
+                serde_json::from_value(serde_json::json!({"content":content,"importRules":true}))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.snapshot.subscriptions.len(), 1);
+        assert_eq!(result.snapshot.rule_count, 1);
+        assert!(!path(dir.path()).exists());
+        app.cancel_scan().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.scan.lock().await.running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        {
+            let mut data = app.data.write().await;
+            data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":Utc::now()})).unwrap());
+            data.nodes[0].probe_error = None;
+            data.selected_region = Some("US".into());
+            data.fallback = crate::models::DefaultFallback::Proxy;
+            data.geoip.via_proxy = true;
+            data.geoip.url = "http://download.example/database".into();
+        }
+        let state = app.effective_routing_state(&*app.data.read().await);
+        assert!(
+            app.runtime_rule_pause_reasons(&state)
+                .values()
+                .any(|reason| reason.contains("等待 GeoIP"))
+        );
+        app.prepare_geo_runtime(&state, false).await.unwrap();
+        let ports = ProbePorts::allocate().unwrap();
+        let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+        let controller = crate::mihomo_api::ControllerInfo {
+            port: ports.controller_port,
+            secret: ports.secret.clone(),
+        };
+        let mut config = crate::config::build_runtime_config_with_controller(
+            &state,
+            ports.proxy_port,
+            false,
+            ports.controller_port,
+            &ports.secret,
+            exit_port,
+            &app.runtime_dir,
+        )
+        .unwrap();
+        assert!(!config.yaml.contains("GEOIP,CN"));
+        let routes = ProbeRoute::allocate(
+            &controller,
+            &[ports.proxy_port, ports.controller_port, exit_port],
+            4,
+        )
+        .unwrap();
+        config.yaml = ProbeRoute::attach(&config.yaml, &routes).unwrap();
+        let proxy_port = ports.proxy_port;
+        let core = crate::local_core::LocalCore::start(
+            &app.core_path().unwrap(),
+            &app.runtime_dir,
+            &config.yaml,
+        )
+        .unwrap();
+        let pid = core.pid();
+        tokio::task::spawn_blocking(move || crate::local_core::ensure_port_ready(pid, proxy_port))
+            .await
+            .unwrap()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")).unwrap())
+            .build()
+            .unwrap();
+        let body = client
+            .get("http://bootstrap.example/ready")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(body, "bootstrap-proxy-works");
+        app.runtime_proxy_port.store(proxy_port, Ordering::SeqCst);
+        app.runtime_exit_probe_port
+            .store(exit_port, Ordering::SeqCst);
+        *app.runtime_controller.lock().unwrap() = Some(controller.clone());
+        *app.runtime_probe_routes.lock().unwrap() = routes;
+        {
+            let mut connection = app.connection.lock().await;
+            connection.connected = true;
+            connection.proxy_port = Some(proxy_port);
+        }
+        app.start_geo_download().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.geo_status.lock().await.busy || !path(dir.path()).exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Wait for the activation transaction, not just the download's final byte.
+        let _guard = app.config_apply.lock().await;
+        let rules: serde_json::Value = crate::mihomo_api::client()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{}/rules", controller.port))
+            .bearer_auth(controller.secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            rules["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["type"] == "GeoIP"
+                    && r["payload"]
+                        .as_str()
+                        .is_some_and(|v| v.eq_ignore_ascii_case("CN"))),
+            "{rules}"
+        );
+        let error = app.geo_status.lock().await.error.clone();
+        assert!(error.is_none(), "{error:?}");
+        assert!(
+            !app.runtime_rule_pause_reasons(&app.data.read().await.clone())
+                .values()
+                .any(|r| r.contains("GeoIP"))
+        );
+        drop(_guard);
+        tokio::task::spawn_blocking(move || core.stop())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     #[test]
     fn validates_country_database_and_rejects_damaged_or_wrong_files() {
         let bytes = crate::test_support::country_database();

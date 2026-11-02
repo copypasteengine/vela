@@ -1,4 +1,5 @@
 pub mod logs;
+pub mod probe;
 
 #[cfg(windows)]
 pub fn process_exists(pid: u32) -> bool {

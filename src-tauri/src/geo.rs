@@ -3,7 +3,7 @@ use chrono::Utc;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-use crate::core::ProbeCore;
+use crate::core::ProbeRoute;
 use crate::models::{GeoInfo, ManagedNode};
 
 pub struct ProbeResult {
@@ -12,7 +12,87 @@ pub struct ProbeResult {
     pub error: Option<String>,
 }
 
-pub async fn probe_node(probe: &ProbeCore, node: &ManagedNode) -> ProbeResult {
+/// The configuration and DNS name can be unchanged while the real public exit
+/// rotates. Send a new request through Mihomo before reusing location metadata.
+pub async fn probe_node_incremental<F: std::future::Future<Output = ()>>(
+    probe: &ProbeRoute,
+    node: &ManagedNode,
+    on_change: impl FnOnce() -> F,
+) -> ProbeResult {
+    probe_incremental_with(
+        probe,
+        node,
+        &["https://api.ipify.org", "https://api.ip.sb/ip"],
+        &providers(),
+        on_change,
+    )
+    .await
+}
+
+async fn probe_incremental_with<F: std::future::Future<Output = ()>>(
+    probe: &ProbeRoute,
+    node: &ManagedNode,
+    ip_urls: &[&str],
+    providers: &[Provider],
+    on_change: impl FnOnce() -> F,
+) -> ProbeResult {
+    let mut on_change = Some(on_change);
+    if let Some(previous) = &node.geo {
+        if (0..24).contains(
+            &Utc::now()
+                .signed_duration_since(previous.checked_at)
+                .num_hours(),
+        ) {
+            if let Ok(client) = probe.proxied_client() {
+                if probe.select_global(&node.name).await.is_ok() {
+                    let started = Instant::now();
+                    for url in ip_urls {
+                        let result = async {
+                            let response = client
+                                .get(*url)
+                                .timeout(Duration::from_secs(8))
+                                .send()
+                                .await?
+                                .error_for_status()?;
+                            let bytes = crate::http::limited_body(response, 1024).await?;
+                            let ip = std::str::from_utf8(&bytes)?
+                                .trim()
+                                .parse::<std::net::IpAddr>()?;
+                            Ok::<_, anyhow::Error>(ip)
+                        }
+                        .await;
+                        if let Ok(ip) = result {
+                            if previous.ip.parse::<std::net::IpAddr>().ok() == Some(ip) {
+                                return ProbeResult {
+                                    geo: Some(previous.clone()),
+                                    latency_ms: Some(
+                                        started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+                                    ),
+                                    error: None,
+                                };
+                            }
+                            if let Some(notify) = on_change.take() {
+                                notify().await;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    probe_with_providers(probe, node, providers).await
+}
+
+pub async fn probe_node(probe: &ProbeRoute, node: &ManagedNode) -> ProbeResult {
+    probe_with_providers(probe, node, &providers()).await
+}
+
+async fn probe_with_providers(
+    probe: &ProbeRoute,
+    node: &ManagedNode,
+    providers: &[Provider],
+) -> ProbeResult {
     let mut errors = Vec::new();
     let latency = match probe.delay(&node.name).await {
         Ok(value) => Some(value),
@@ -42,8 +122,8 @@ pub async fn probe_node(probe: &ProbeCore, node: &ManagedNode) -> ProbeResult {
     };
     let started = Instant::now();
     let mut geo = None;
-    for provider in providers() {
-        match query_provider(&client, &provider).await {
+    for provider in providers {
+        match query_provider(&client, provider).await {
             Ok(result) => {
                 geo = Some(result);
                 break;
@@ -88,6 +168,179 @@ fn providers() -> [Provider; 3] {
             parse: parse_ipwho,
         },
     ]
+}
+
+#[cfg(test)]
+mod incremental_tests {
+    use super::*;
+    use crate::{
+        core::{ProbeCore, ProbePorts},
+        test_support::{HttpFixture, TestDir, http_response},
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local sockets"]
+    async fn parallel_mihomo_routes_do_not_cross_and_same_hostname_exit_rotation_is_detected() {
+        let dir = TestDir::new();
+        let mut fixtures = Vec::new();
+        let mut exits = Vec::new();
+        let mut lookups = Vec::new();
+        let mut nodes = Vec::new();
+        for i in 0..4 {
+            let exit = Arc::new(Mutex::new((
+                format!("203.0.113.{}", i + 1),
+                "US".to_owned(),
+            )));
+            let queries = Arc::new(AtomicUsize::new(0));
+            let (e, q) = (exit.clone(), queries.clone());
+            let fixture = HttpFixture::new(move |request| {
+                if request.starts_with("CONNECT") {
+                    return http_response("502 Bad Gateway", "", b"test has no TLS target");
+                }
+                let (ip, country) = e.lock().unwrap().clone();
+                if request.lines().next().unwrap().contains("/geo") {
+                    q.fetch_add(1, Ordering::SeqCst);
+                    http_response(
+                        "200 OK",
+                        "",
+                        serde_json::json!({"ip":ip,"country_code":country})
+                            .to_string()
+                            .as_bytes(),
+                    )
+                } else {
+                    http_response("200 OK", "", ip.as_bytes())
+                }
+            })
+            .await;
+            let proxy = serde_yaml::from_str(&format!(
+                "name: Lane-{i}\ntype: http\nserver: unchanged.vendor.example\nport: {}\n",
+                fixture.port
+            ))
+            .unwrap();
+            let mut node = crate::nodes::build_manual_node(
+                crate::manual::parsed_from_config(proxy).unwrap(),
+                &nodes,
+                None,
+            );
+            node.geo = Some(
+                geo_from(
+                    format!("203.0.113.{}", i + 1),
+                    "US".into(),
+                    "US".into(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    "fixture",
+                )
+                .unwrap(),
+            );
+            nodes.push(node);
+            fixtures.push(fixture);
+            exits.push(exit);
+            lookups.push(queries);
+        }
+        let state = crate::models::StoredState {
+            nodes: nodes.clone(),
+            ..Default::default()
+        };
+        let ports = ProbePorts::allocate().unwrap();
+        let yaml = crate::config::build_probe_config(
+            &state,
+            ports.proxy_port,
+            ports.controller_port,
+            &ports.secret,
+            dir.path(),
+        )
+        .unwrap();
+        let mut yaml: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        // The production DNS path is still Mihomo's; the fixture maps the stable
+        // vendor hostname locally while its public exit changes behind it.
+        yaml["hosts"] = serde_yaml::from_str("unchanged.vendor.example: 127.0.0.1").unwrap();
+        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        let (core, routes) = ProbeCore::start_parallel(
+            &binary,
+            dir.path(),
+            &serde_yaml::to_string(&yaml).unwrap(),
+            ports,
+            4,
+        )
+        .await
+        .unwrap();
+        let providers = [Provider {
+            name: "fixture",
+            url: "http://lookup.example/geo",
+            parse: parse_ipsb,
+        }];
+        for _ in 0..3 {
+            let results =
+                futures_util::future::join_all(routes.iter().zip(&nodes).map(|(route, node)| {
+                    probe_incremental_with(
+                        route,
+                        node,
+                        &["http://lookup.example/ip"],
+                        &providers,
+                        || async {},
+                    )
+                }))
+                .await;
+            for (i, result) in results.into_iter().enumerate() {
+                assert!(result.geo.is_some(), "lane {i}: {:?}", result.error);
+                assert_eq!(result.geo.unwrap().ip, format!("203.0.113.{}", i + 1));
+                assert_eq!(
+                    lookups[i].load(Ordering::SeqCst),
+                    0,
+                    "unchanged exit should reuse metadata"
+                );
+            }
+        }
+        *exits[1].lock().unwrap() = ("198.51.100.22".into(), "JP".into());
+        let notifications = AtomicUsize::new(0);
+        let changed = probe_incremental_with(
+            &routes[1],
+            &nodes[1],
+            &["http://lookup.example/ip"],
+            &providers,
+            || async {
+                assert_eq!(
+                    lookups[1].load(Ordering::SeqCst),
+                    0,
+                    "quarantine must precede country lookup"
+                );
+                notifications.fetch_add(1, Ordering::SeqCst);
+            },
+        )
+        .await;
+        let changed = changed.geo.expect("changed exit must be queried again");
+        assert_eq!(
+            (&*changed.ip, &*changed.country_code),
+            ("198.51.100.22", "JP")
+        );
+        assert_eq!(lookups[1].load(Ordering::SeqCst), 1);
+        assert_eq!(notifications.load(Ordering::SeqCst), 1);
+        nodes[0].geo.as_mut().unwrap().checked_at = Utc::now() - chrono::Duration::hours(25);
+        let stale = probe_incremental_with(
+            &routes[0],
+            &nodes[0],
+            &["http://lookup.example/ip"],
+            &providers,
+            || async {},
+        )
+        .await;
+        assert!(stale.geo.is_some());
+        assert_eq!(
+            lookups[0].load(Ordering::SeqCst),
+            1,
+            "same IP does not cache country data forever"
+        );
+        core.stop().await;
+    }
 }
 
 async fn query_provider(client: &reqwest::Client, provider: &Provider) -> Result<GeoInfo> {

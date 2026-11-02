@@ -409,10 +409,7 @@ fn status(state: &State) -> HelperStatus {
 }
 
 fn inspect_core_version(path: &Path) -> Option<String> {
-    let output = pinroute_runtime::background_command(path)
-        .arg("-v")
-        .output()
-        .ok()?;
+    let output = pinroute_runtime::probe::version_output(path).ok()?;
     if !output.status.success() {
         return None;
     }

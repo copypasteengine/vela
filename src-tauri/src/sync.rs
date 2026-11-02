@@ -12,7 +12,6 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tauri::Emitter;
 use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -571,9 +570,15 @@ impl AppInner {
         snapshot
     }
     async fn publish_sync(&self) {
-        let _ = self
-            .app_handle
-            .emit("pinroute://sync", self.sync_status().await);
+        self.emit("pinroute://sync", self.sync_status().await);
+    }
+
+    async fn sync_secret(&self, key: &'static str) -> Result<Zeroizing<String>> {
+        #[cfg(test)]
+        if let Some(value) = self.test_secrets.get(key) {
+            return Ok(Zeroizing::new(value.clone()));
+        }
+        tokio::task::spawn_blocking(move || secret(key)).await?
     }
     pub async fn configure_sync(&self, input: SyncInput) -> Result<SyncStatus> {
         let _guard = self
@@ -695,7 +700,7 @@ impl AppInner {
                 let mut url = url::Url::parse(&prefs.webdav_url)?;
                 let path = format!("{}/", url.path().trim_end_matches('/'));
                 url.set_path(&path);
-                let password = tokio::task::spawn_blocking(|| secret("webdav-password")).await??;
+                let password = self.sync_secret("webdav-password").await?;
                 Ok(Store::Dav(Dav {
                     client: reqwest::Client::builder()
                         .no_proxy()
@@ -747,7 +752,7 @@ impl AppInner {
     }
     async fn cloud_archive(&self, store: &Store, version: &CloudVersion) -> Result<Archive> {
         let bytes = store.read(&version.id).await?;
-        let password = tokio::task::spawn_blocking(|| secret("encryption-password")).await??;
+        let password = self.sync_secret("encryption-password").await?;
         let archive =
             tokio::task::spawn_blocking(move || backup::decrypt(&bytes, &password)).await??;
         ensure!(
@@ -765,7 +770,7 @@ impl AppInner {
         parents: Vec<String>,
     ) -> Result<(CloudVersion, Index)> {
         let data = self.data.read().await.clone();
-        let password = tokio::task::spawn_blocking(|| secret("encryption-password")).await??;
+        let password = self.sync_secret("encryption-password").await?;
         let file_base = self.runtime_dir.clone();
         let (version, bytes) = tokio::task::spawn_blocking(move || {
             let archive = backup::archive(&data, false, true, parents, &file_base)?;
@@ -842,8 +847,13 @@ impl AppInner {
                 .iter()
                 .find(|v| Some(v.id.as_str()) == revision.as_deref())
                 .context("云端版本已变化，请重新同步后选择")?;
-            self.stage_cloud(&store, provider, selected).await?;
-            return Ok(());
+            if self
+                .stage_cloud(&store, provider, selected, &current_hash)
+                .await?
+            {
+                return Ok(());
+            }
+            return self.preserve_sync_conflict().await;
         }
         if resolution.as_deref() == Some("local")
             || heads.is_empty()
@@ -893,13 +903,21 @@ impl AppInner {
                 return Ok(());
             }
             if base.as_ref().is_some_and(|b| b.local_hash == current_hash) {
-                self.stage_cloud_archive(provider, head, archive).await?;
-                return Ok(());
+                if self
+                    .stage_cloud_archive(provider, head, archive, &current_hash)
+                    .await?
+                {
+                    return Ok(());
+                }
             }
         }
+        self.preserve_sync_conflict().await
+    }
+
+    async fn preserve_sync_conflict(&self) -> Result<()> {
         // Preserve a durable local encrypted version before asking the user to resolve a branch.
         let data = self.data.read().await.clone();
-        let password = tokio::task::spawn_blocking(|| secret("encryption-password")).await??;
+        let password = self.sync_secret("encryption-password").await?;
         let file_base = self.runtime_dir.clone();
         let bytes = tokio::task::spawn_blocking(move || {
             backup::encrypt(
@@ -927,16 +945,23 @@ impl AppInner {
         store: &Store,
         provider: Provider,
         version: &CloudVersion,
-    ) -> Result<()> {
-        self.stage_cloud_archive(provider, version, self.cloud_archive(store, version).await?)
-            .await
+        expected_local_hash: &str,
+    ) -> Result<bool> {
+        self.stage_cloud_archive(
+            provider,
+            version,
+            self.cloud_archive(store, version).await?,
+            expected_local_hash,
+        )
+        .await
     }
     async fn stage_cloud_archive(
         &self,
         provider: Provider,
         version: &CloudVersion,
         archive: Archive,
-    ) -> Result<()> {
+        expected_local_hash: &str,
+    ) -> Result<bool> {
         let parents = self
             .sync_status
             .lock()
@@ -945,7 +970,7 @@ impl AppInner {
             .iter()
             .map(|head| head.id.clone())
             .collect();
-        let preview = self
+        let Some(preview) = self
             .stage_restore_with_context(
                 archive,
                 if provider == Provider::Webdav {
@@ -959,8 +984,12 @@ impl AppInner {
                     revision: version.id.clone(),
                     parents,
                 }),
+                Some(expected_local_hash),
             )
-            .await?;
+            .await?
+        else {
+            return Ok(false);
+        };
         let pending = self.pending_restore.lock().await;
         ensure!(
             pending
@@ -972,7 +1001,7 @@ impl AppInner {
         status.state = "pending".into();
         status.message = Some("云端配置已就绪，确认预览后应用；当前连接保持不变".into());
         status.pending_preview = Some(preview);
-        Ok(())
+        Ok(true)
     }
     async fn record_base(
         &self,
@@ -1198,6 +1227,14 @@ mod tests {
         thread: Option<std::thread::JoinHandle<()>>,
         files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         conditions: Arc<Mutex<Vec<String>>>,
+        paused_read: Arc<
+            Mutex<
+                Option<(
+                    tokio::sync::oneshot::Sender<()>,
+                    std::sync::mpsc::Receiver<()>,
+                )>,
+            >,
+        >,
     }
     impl Fixture {
         fn new(conflict: Option<CloudVersion>, weak: bool) -> Self {
@@ -1207,6 +1244,13 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let files = Arc::new(Mutex::new(HashMap::<String, Vec<u8>>::new()));
             let conditions = Arc::new(Mutex::new(Vec::new()));
+            let paused_read = Arc::new(Mutex::new(
+                None::<(
+                    tokio::sync::oneshot::Sender<()>,
+                    std::sync::mpsc::Receiver<()>,
+                )>,
+            ));
+            let pause = paused_read.clone();
             let (s, f, c) = (stop.clone(), files.clone(), conditions.clone());
             let thread = std::thread::spawn(move || {
                 let mut conflict = conflict;
@@ -1324,6 +1368,12 @@ mod tests {
                         "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
+                    if method == "GET" && path.ends_with(".prbackup") {
+                        if let Some((started, resume)) = pause.lock().unwrap().take() {
+                            let _ = started.send(());
+                            resume.recv_timeout(Duration::from_secs(15)).unwrap();
+                        }
+                    }
                     // The client rejects weak ETags from the headers and may
                     // close before consuming the body. That is a valid abort.
                     let _ = stream
@@ -1337,7 +1387,19 @@ mod tests {
                 thread: Some(thread),
                 files,
                 conditions,
+                paused_read,
             }
+        }
+        fn pause_next_archive_read(
+            &self,
+        ) -> (
+            tokio::sync::oneshot::Receiver<()>,
+            std::sync::mpsc::Sender<()>,
+        ) {
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+            *self.paused_read.lock().unwrap() = Some((started_tx, resume_rx));
+            (started_rx, resume_tx)
         }
         fn store(&self) -> Store {
             Store::Dav(Dav {
@@ -1356,6 +1418,127 @@ mod tests {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
             self.thread.take().unwrap().join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn real_webdav_download_detects_local_edits_and_preserves_encrypted_conflict() {
+        let fixture = Fixture::new(None, false);
+        let store = fixture.store();
+        let root_dir = TestDir::new();
+        let base_data = crate::models::StoredState::default();
+        let base_archive =
+            backup::archive(&base_data, false, true, vec![], root_dir.path()).unwrap();
+        let cloud_version = |a: &Archive| CloudVersion {
+            id: a.revision.clone(),
+            parents: a.parents.clone(),
+            created_at: a.created_at,
+            hash: a.content_hash.clone(),
+        };
+        let base = cloud_version(&base_archive);
+        store
+            .commit(
+                base.clone(),
+                backup::encrypt(&base_archive, "audit-password").unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut remote_data = base_data.clone();
+        remote_data.rules.push(serde_json::from_value(serde_json::json!({
+            "id":"remote", "matchType":"domain", "value":"remote.example", "target":{"kind":"direct"}, "enabled":true,
+        })).unwrap());
+        let remote = backup::archive(
+            &remote_data,
+            false,
+            true,
+            vec![base.id.clone()],
+            root_dir.path(),
+        )
+        .unwrap();
+        store
+            .commit(
+                cloud_version(&remote),
+                backup::encrypt(&remote, "audit-password").unwrap(),
+            )
+            .await
+            .unwrap();
+
+        for edit in [false, true] {
+            let local_dir = TestDir::new();
+            let app = crate::test_support::app(local_dir.path(), base_data.clone());
+            {
+                let mut settings = app.sync_settings.lock().await;
+                settings.preferences.webdav_url = fixture.url.clone();
+                settings.preferences.webdav_username = "test".into();
+                settings.bases.insert(
+                    Provider::Webdav,
+                    Base {
+                        revision: base.id.clone(),
+                        local_hash: base.hash.clone(),
+                    },
+                );
+            }
+            app.persist().await.unwrap();
+            let (started, resume) = fixture.pause_next_archive_read();
+            let task_app = app.clone();
+            let task =
+                tokio::spawn(async move { task_app.sync_now(Provider::Webdav, None, None).await });
+            tokio::time::timeout(Duration::from_secs(5), started)
+                .await
+                .unwrap()
+                .unwrap();
+            if edit {
+                app.save_rule(None, serde_json::from_value(serde_json::json!({
+                    "matchType":"domain", "value":"local.example", "target":{"kind":"direct"}, "enabled":true,
+                })).unwrap()).await.unwrap();
+            }
+            resume.send(()).unwrap();
+            let status = tokio::time::timeout(Duration::from_secs(10), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if edit {
+                assert_eq!(status.state, "conflict");
+                assert!(status.pending_preview.is_none());
+                assert!(app.pending_restore.lock().await.is_none());
+                let file = std::fs::read_dir(local_dir.path().join("sync-conflicts"))
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .path();
+                let preserved =
+                    backup::decrypt(&std::fs::read(file).unwrap(), "audit-password").unwrap();
+                assert_eq!(preserved.config.rules[0].value, "local.example");
+                assert_eq!(app.data.read().await.rules[0].value, "local.example");
+            } else {
+                assert_eq!(status.state, "pending");
+                assert_eq!(
+                    app.pending_restore
+                        .lock()
+                        .await
+                        .as_ref()
+                        .unwrap()
+                        .archive
+                        .config
+                        .rules[0]
+                        .value,
+                    "remote.example"
+                );
+                assert!(app.data.read().await.rules.is_empty());
+                // The same optimistic check also protects edits after preview.
+                app.save_rule(None, serde_json::from_value(serde_json::json!({
+                    "matchType":"domain", "value":"after-preview.example", "target":{"kind":"direct"}, "enabled":true,
+                })).unwrap()).await.unwrap();
+                assert!(
+                    app.apply_restore(status.pending_preview.unwrap().token)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("预览后")
+                );
+            }
         }
     }
 

@@ -1,0 +1,1094 @@
+use crate::{
+    app::{build_imported_rules, subscription_rule_note},
+    models::{ActionResult, ManagedNode, StoredState, SubscriptionSource},
+    nodes,
+    state::AppInner,
+    subscription::{fetch_subscription_conditional, parse_subscription_bundle},
+};
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MaintenancePreferences {
+    pub subscriptions_enabled: bool,
+    pub subscription_hours: u32,
+    pub verification_enabled: bool,
+    pub verification_minutes: u32,
+}
+impl Default for MaintenancePreferences {
+    fn default() -> Self {
+        Self {
+            subscriptions_enabled: true,
+            subscription_hours: 6,
+            verification_enabled: true,
+            verification_minutes: 60,
+        }
+    }
+}
+impl MaintenancePreferences {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=168).contains(&self.subscription_hours),
+            "订阅更新间隔需为 1–168 小时"
+        );
+        ensure!(
+            (15..=10080).contains(&self.verification_minutes),
+            "出口复核间隔需为 15–10080 分钟"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RefreshMetadata {
+    pub checked_at: Option<DateTime<Utc>>,
+    pub failures: u32,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub content_hash: Option<String>,
+    pub fetched_at: Option<DateTime<Utc>>,
+    pub note: Option<String>,
+}
+
+fn subscription_due(
+    source: &SubscriptionSource,
+    prefs: &MaintenancePreferences,
+    now: DateTime<Utc>,
+) -> bool {
+    if !prefs.subscriptions_enabled
+        || !source.enabled
+        || source.url.is_none()
+        || source.content.is_some()
+    {
+        return false;
+    }
+    let minutes = if source.refresh.failures > 0 {
+        (15_i64 * (1_i64 << source.refresh.failures.saturating_sub(1).min(5))).min(360)
+    } else {
+        i64::from(prefs.subscription_hours.clamp(1, 168)) * 60
+    };
+    source
+        .refresh
+        .checked_at
+        .or(source.updated_at)
+        .is_none_or(|at| now < at || now.signed_duration_since(at).num_minutes() >= minutes)
+}
+
+pub(crate) fn verification_due(node: &ManagedNode, minutes: u32, now: DateTime<Utc>) -> bool {
+    let retry = node.probe_error.is_some();
+    let minutes = if retry {
+        15
+    } else {
+        i64::from(minutes.clamp(15, 10080))
+    };
+    let checked = node.checked_at;
+    checked.is_none_or(|at| now < at || now.signed_duration_since(at).num_minutes() >= minutes)
+}
+
+pub(crate) fn due_nodes(data: &StoredState, limit: usize) -> Vec<String> {
+    let now = Utc::now();
+    let mut nodes = data
+        .nodes
+        .iter()
+        .filter(|n| {
+            data.node_available(n)
+                && verification_due(n, data.maintenance.verification_minutes, now)
+        })
+        .collect::<Vec<_>>();
+    // Failed nodes wait before retrying; fresh and never-checked nodes cannot be
+    // starved by a broken node at the start of a large subscription.
+    nodes.sort_by_key(|n| n.checked_at);
+    nodes
+        .into_iter()
+        .take(limit)
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+pub(crate) fn verification_routing_key(data: &StoredState) -> Vec<u8> {
+    let nodes = data
+        .nodes
+        .iter()
+        .map(|n| {
+            (
+                &n.id,
+                n.geo.as_ref().map(|g| &g.country_code),
+                n.probe_error.is_some(),
+            )
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_vec(&(nodes, &data.selected_region, &data.region_pins))
+        .expect("serializable routing state")
+}
+
+fn same_source(a: &SubscriptionSource, b: &SubscriptionSource) -> bool {
+    a.url == b.url
+        && a.content == b.content
+        && a.import_rules == b.import_rules
+        && a.enabled == b.enabled
+}
+
+impl AppInner {
+    pub async fn set_maintenance_preferences(
+        self: &Arc<Self>,
+        preferences: MaintenancePreferences,
+    ) -> Result<ActionResult> {
+        preferences.validate()?;
+        let _guard = self.config_apply.lock().await;
+        let old = self.data.read().await.maintenance.clone();
+        self.data.write().await.maintenance = preferences;
+        if let Err(e) = self.persist().await {
+            self.data.write().await.maintenance = old;
+            return Err(e);
+        }
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some("自动更新设置已保存".into()),
+        })
+    }
+
+    pub async fn refresh_subscription(self: &Arc<Self>, id: String) -> Result<ActionResult> {
+        self.refresh_subscription_impl(id, false).await
+    }
+
+    async fn refresh_subscription_impl(
+        self: &Arc<Self>,
+        id: String,
+        background: bool,
+    ) -> Result<ActionResult> {
+        let _refresh = self
+            .subscription_refresh
+            .try_lock()
+            .context("已有订阅正在更新，请稍候")?;
+        self.ensure_not_scanning().await?;
+        let source = self
+            .data
+            .read()
+            .await
+            .subscriptions
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+            .context("订阅不存在")?;
+        let result = self.refresh_source(&source, background).await;
+        if let Err(error) = &result {
+            let _config = self.config_apply.lock().await;
+            let mut data = self.data.write().await;
+            if let Some(item) = data
+                .subscriptions
+                .iter_mut()
+                .find(|s| s.id == id && same_source(s, &source))
+            {
+                item.last_error = Some(error.to_string());
+                item.refresh.checked_at = Some(Utc::now());
+                item.refresh.failures = item.refresh.failures.saturating_add(1);
+            }
+            drop(data);
+            self.persist().await?;
+        }
+        let note = result?;
+        {
+            let data = self.data.read().await;
+            let mut queue = self.verification_queue.lock().await;
+            for node in data.nodes.iter().filter(|n| {
+                data.node_available(n)
+                    && (n.subscription_id.as_deref() == Some(source.id.as_str())
+                        || n.checked_at.is_none())
+            }) {
+                if !queue.contains(&node.id) {
+                    queue.push_back(node.id.clone());
+                }
+            }
+        }
+        let scan_note = match self.start_queued_verification().await {
+            Ok(count) if count > 0 => format!("；正在分批检查真实出口，本批 {count} 个节点"),
+            Ok(_) => {
+                if source.enabled {
+                    "；出口检查已排队，等待当前操作完成".into()
+                } else {
+                    "；来源已停用，未安排出口检查".into()
+                }
+            }
+            Err(error) => format!("；节点已保存，出口检查等待重试：{error}"),
+        };
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(format!("{note}{scan_note}")),
+        })
+    }
+
+    async fn refresh_source(
+        self: &Arc<Self>,
+        source: &SubscriptionSource,
+        conditional: bool,
+    ) -> Result<String> {
+        let port = {
+            let connection = self.connection.lock().await;
+            connection
+                .connected
+                .then_some(connection.proxy_port)
+                .flatten()
+        };
+        let fetched = if let Some(content) = &source.content {
+            crate::subscription::FetchedSubscription {
+                content: content.clone(),
+                host: String::new(),
+                usage: source.usage.clone(),
+                etag: None,
+                last_modified: None,
+                not_modified: false,
+            }
+        } else {
+            let can_revalidate = conditional
+                && source.refresh.content_hash.is_some()
+                && source
+                    .refresh
+                    .fetched_at
+                    .is_some_and(|at| (0..24).contains(&(Utc::now() - at).num_hours()));
+            fetch_subscription_conditional(
+                source.url.as_deref().context("订阅没有下载地址")?,
+                source.refresh.etag.as_deref().filter(|_| can_revalidate),
+                source
+                    .refresh
+                    .last_modified
+                    .as_deref()
+                    .filter(|_| can_revalidate),
+                port,
+            )
+            .await?
+        };
+        let hash = if fetched.not_modified {
+            source.refresh.content_hash.clone()
+        } else {
+            Some(format!("{:x}", Sha256::digest(fetched.content.as_bytes())))
+        };
+        let unchanged =
+            fetched.not_modified || (hash.is_some() && hash == source.refresh.content_hash);
+        let parsed = if unchanged {
+            None
+        } else {
+            let parsed = parse_subscription_bundle(&fetched.content)?;
+            ensure!(
+                parsed.proxies.len() <= 2000,
+                "订阅包含超过 2000 个节点，已拒绝导入"
+            );
+            Some(parsed)
+        };
+        let _config = self.config_apply.lock().await;
+        self.ensure_not_scanning().await?;
+        let current = self.data.read().await.clone();
+        let latest = current
+            .subscriptions
+            .iter()
+            .find(|s| s.id == source.id)
+            .context("订阅已删除，已丢弃下载结果")?;
+        ensure!(
+            same_source(latest, source),
+            "订阅设置已改变，已丢弃过期下载结果，请重试"
+        );
+        let mut next = current.clone();
+        let mut note = "订阅内容未变化".to_string();
+        if let Some(parsed) = parsed {
+            let previous = current
+                .nodes
+                .iter()
+                .filter(|n| n.subscription_id.as_deref() == Some(&source.id))
+                .cloned()
+                .collect::<Vec<_>>();
+            let others = current
+                .nodes
+                .iter()
+                .filter(|n| n.subscription_id.as_deref() != Some(&source.id))
+                .cloned()
+                .collect::<Vec<_>>();
+            let replacement = nodes::build_subscription_nodes(
+                &source.id,
+                &previous,
+                &others,
+                parsed.proxies.clone(),
+            )?;
+            let old_ids = previous
+                .iter()
+                .map(|n| n.id.clone())
+                .collect::<HashSet<_>>();
+            let new_ids = replacement
+                .iter()
+                .map(|n| n.id.clone())
+                .collect::<HashSet<_>>();
+            let added = new_ids.difference(&old_ids).count();
+            let removed = old_ids.difference(&new_ids).count();
+            // Retain stable order as well as IDs, so a server-side reorder does not reload routing.
+            let mut remaining = replacement
+                .iter()
+                .cloned()
+                .map(|n| (n.id.clone(), n))
+                .collect::<HashMap<_, _>>();
+            next.nodes = current
+                .nodes
+                .iter()
+                .filter_map(|node| {
+                    if node.subscription_id.as_deref() == Some(&source.id) {
+                        remaining.remove(&node.id)
+                    } else {
+                        Some(node.clone())
+                    }
+                })
+                .collect();
+            for node in replacement {
+                if let Some(node) = remaining.remove(&node.id) {
+                    next.nodes.push(node);
+                }
+            }
+            nodes::invalidate_changed_verification(&current.nodes, &mut next.nodes);
+            nodes::validate_dependencies(&next.nodes)?;
+            let old_signatures = nodes::verification_signatures(&current.nodes);
+            let new_signatures = nodes::verification_signatures(&next.nodes);
+            let changed = next
+                .nodes
+                .iter()
+                .filter(|n| {
+                    old_signatures.contains_key(&n.id)
+                        && old_signatures.get(&n.id) != new_signatures.get(&n.id)
+                })
+                .count();
+            if old_signatures != new_signatures {
+                self.validate_complete_nodes(&next.nodes).await?;
+            }
+            let old_enabled = current
+                .rules
+                .iter()
+                .filter(|r| r.subscription_id.as_deref() == Some(&source.id))
+                .map(|r| (r.id.clone(), r.enabled))
+                .collect::<HashMap<_, _>>();
+            let (rules, invalid) = if source.import_rules {
+                build_imported_rules(&source.id, &parsed.rules, &old_enabled)
+            } else {
+                (Vec::new(), 0)
+            };
+            let item = next
+                .subscriptions
+                .iter_mut()
+                .find(|s| s.id == source.id)
+                .unwrap();
+            item.node_count = new_ids.len();
+            item.rule_count = rules.len();
+            item.rule_import_note = source
+                .import_rules
+                .then(|| subscription_rule_note(&parsed, rules.len(), invalid))
+                .flatten();
+            next.rules
+                .retain(|r| r.subscription_id.as_deref() != Some(&source.id));
+            next.rules.extend(rules);
+            next.normalize();
+            if crate::backup::full_config_hash(&current) != crate::backup::full_config_hash(&next) {
+                next.subscriptions
+                    .iter_mut()
+                    .find(|s| s.id == source.id)
+                    .unwrap()
+                    .updated_at = Some(Utc::now());
+                note = format!(
+                    "订阅已更新：新增 {added}、参数变化 {changed}、移除 {removed} 个节点；规则已同步"
+                );
+            }
+        }
+        let item = next
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.id == source.id)
+            .unwrap();
+        item.last_error = None;
+        if fetched.usage.is_some() {
+            item.usage = fetched.usage;
+        }
+        item.refresh = RefreshMetadata {
+            checked_at: Some(Utc::now()),
+            failures: 0,
+            etag: fetched.etag.or_else(|| {
+                fetched
+                    .not_modified
+                    .then(|| source.refresh.etag.clone())
+                    .flatten()
+            }),
+            last_modified: fetched.last_modified.or_else(|| {
+                fetched
+                    .not_modified
+                    .then(|| source.refresh.last_modified.clone())
+                    .flatten()
+            }),
+            content_hash: hash,
+            note: Some(note.clone()),
+            fetched_at: if fetched.not_modified {
+                source.refresh.fetched_at
+            } else {
+                Some(Utc::now())
+            },
+        };
+        self.transact_routing_data_locked(|data| {
+            *data = next;
+            Ok(())
+        })
+        .await?;
+        Ok(note)
+    }
+
+    pub fn start_maintenance_monitor(self: &Arc<Self>) {
+        let inner = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {},
+                _ = inner.maintenance_notify.notified() => {},
+            }
+            while !inner.shutting_down.load(Ordering::SeqCst) {
+                let _ = inner.maintenance_tick().await;
+                // Drain large imports promptly instead of idling a minute
+                // between batches. The timer still drives ordinary schedules.
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => {},
+                    _ = inner.maintenance_notify.notified() => {},
+                }
+            }
+        });
+    }
+
+    pub(crate) async fn maintenance_tick(self: &Arc<Self>) -> Result<()> {
+        if self.shutting_down.load(Ordering::SeqCst)
+            || self.core_install_running.load(Ordering::SeqCst)
+            || self.scan.lock().await.running
+        {
+            return Ok(());
+        }
+        {
+            let connection = self.connection.lock().await;
+            if connection.starting {
+                return Ok(());
+            }
+        }
+        let due = {
+            let data = self.data.read().await;
+            data.subscriptions
+                .iter()
+                .filter(|s| subscription_due(s, &data.maintenance, Utc::now()))
+                .min_by_key(|s| s.refresh.checked_at.or(s.updated_at))
+                .map(|s| s.id.clone())
+        };
+        if let Some(id) = due {
+            let _ = self.refresh_subscription_impl(id, true).await;
+        }
+        if self.scan.lock().await.running {
+            return Ok(());
+        }
+        self.start_queued_verification().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn schedule_active_verification(
+        self: &Arc<Self>,
+        proxies: &crate::mihomo_api::ProxiesResponse,
+    ) {
+        {
+            let data = self.data.read().await;
+            let mut queue = self.verification_queue.lock().await;
+            for name in proxies.proxies.keys().filter(|name| {
+                *name == "PIN-CURRENT" || name.starts_with("REGION-") || name.starts_with("NODE-")
+            }) {
+                let Some(exit) = proxies.group_exit(name) else {
+                    continue;
+                };
+                if let Some(node) = data
+                    .nodes
+                    .iter()
+                    .find(|n| n.name == exit.node && data.node_available(n))
+                {
+                    if node
+                        .checked_at
+                        .is_none_or(|at| (Utc::now() - at).num_seconds() >= 60)
+                    {
+                        queue.retain(|id| id != &node.id);
+                        queue.push_front(node.id.clone());
+                    }
+                }
+            }
+        }
+        let _ = self.start_queued_verification().await;
+    }
+
+    pub(crate) async fn start_queued_verification(self: &Arc<Self>) -> Result<usize> {
+        let targets = {
+            let data = self.data.read().await;
+            let mut queue = self.verification_queue.lock().await;
+            queue.retain(|id| data.node(id).is_some_and(|n| data.node_available(n)));
+            let mut targets = queue.iter().take(8).cloned().collect::<Vec<_>>();
+            if data.maintenance.verification_enabled {
+                for id in due_nodes(&data, 8) {
+                    if targets.len() == 8 {
+                        break;
+                    }
+                    if !targets.contains(&id) {
+                        targets.push(id);
+                    }
+                }
+            }
+            targets
+        };
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        if self.start_scan_mode(Some(targets.clone()), true).await? {
+            self.verification_queue
+                .lock()
+                .await
+                .retain(|id| !targets.contains(id));
+            Ok(targets.len())
+        } else {
+            Ok(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{HttpFixture, TestDir, http_response};
+    use std::sync::{Mutex, atomic::AtomicUsize};
+
+    fn source(url: String) -> SubscriptionSource {
+        serde_json::from_value(serde_json::json!({"id":"source", "name":"fixture", "url":url, "createdAt":Utc::now(), "updatedAt":null, "nodeCount":0, "lastError":null, "importRules":true})).unwrap()
+    }
+    fn yaml(password: &str, rule: &str) -> String {
+        format!(
+            "proxies:\n  - {{name: Stable, type: ss, server: stable.vendor.example, port: 443, cipher: aes-128-gcm, password: {password}}}\nrules:\n  - DOMAIN,{rule},DIRECT\n  - GEOIP,CN,DIRECT\n"
+        )
+    }
+    #[test]
+    fn scheduling_bounds_retries_and_distinguishes_ip_checks_from_country_cache() {
+        let now = Utc::now();
+        let mut s = source("https://example.test".into());
+        let prefs = MaintenancePreferences::default();
+        assert!(subscription_due(&s, &prefs, now));
+        s.refresh.checked_at = Some(now - chrono::Duration::hours(5));
+        assert!(!subscription_due(&s, &prefs, now));
+        s.refresh.failures = 2;
+        s.refresh.checked_at = Some(now - chrono::Duration::minutes(29));
+        assert!(!subscription_due(&s, &prefs, now));
+        assert!(subscription_due(
+            &s,
+            &prefs,
+            now + chrono::Duration::minutes(2)
+        ));
+        s.enabled = false;
+        assert!(!subscription_due(&s, &prefs, now));
+        let mut node = crate::test_support::config().nodes.remove(0);
+        node.checked_at = Some(now);
+        assert!(!verification_due(&node, 60, now));
+        assert!(verification_due(
+            &node,
+            60,
+            now + chrono::Duration::hours(1)
+        ));
+        node.probe_error = Some("offline".into());
+        assert!(!verification_due(
+            &node,
+            60,
+            now + chrono::Duration::minutes(14)
+        ));
+        assert!(verification_due(
+            &node,
+            60,
+            now + chrono::Duration::minutes(15)
+        ));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local HTTP server"]
+    async fn real_http_refresh_reuses_304_but_invalidates_same_endpoint_credentials_and_preserves_rules()
+     {
+        let count = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (calls, headers) = (count.clone(), requests.clone());
+        let server = HttpFixture::new(move |request| {
+            headers.lock().unwrap().push(request);
+            match calls.fetch_add(1, Ordering::SeqCst) {
+                0 => http_response(
+                    "200 OK",
+                    "ETag: \"v1\"\r\n",
+                    yaml("old", "old.example").as_bytes(),
+                ),
+                1 => http_response(
+                    "304 Not Modified",
+                    "subscription-userinfo: upload=3; download=7; total=100\r\n",
+                    b"",
+                ),
+                _ => http_response(
+                    "200 OK",
+                    "ETag: \"v2\"\r\n",
+                    yaml("new", "old.example").as_bytes(),
+                ),
+            }
+        })
+        .await;
+        let dir = TestDir::new();
+        let mut state = StoredState::default();
+        state.subscriptions.push(source(server.url()));
+        let app = crate::test_support::app(dir.path(), state);
+        let get_source = || async { app.data.read().await.subscriptions[0].clone() };
+        app.refresh_source(&get_source().await, true).await.unwrap();
+        let node_id = app.data.read().await.nodes[0].id.clone();
+        {
+            let mut data = app.data.write().await;
+            data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1", "countryCode":"US", "country":"US", "source":"fixture", "checkedAt":Utc::now()})).unwrap());
+            data.nodes[0].checked_at = Some(Utc::now());
+            data.rules[0].enabled = false;
+        }
+        let before = app.data.read().await.clone();
+        let note = app.refresh_source(&get_source().await, true).await.unwrap();
+        assert_eq!(note, "订阅内容未变化");
+        let after = app.data.read().await.clone();
+        assert_eq!(
+            before.nodes[0].geo.as_ref().unwrap().ip,
+            after.nodes[0].geo.as_ref().unwrap().ip
+        );
+        assert_eq!(
+            crate::backup::config_hash(&before, dir.path()),
+            crate::backup::config_hash(&after, dir.path())
+        );
+        assert_eq!(
+            after.subscriptions[0]
+                .usage
+                .as_ref()
+                .unwrap()
+                .download_bytes,
+            7
+        );
+        assert!(
+            requests.lock().unwrap()[1]
+                .to_ascii_lowercase()
+                .contains("if-none-match: \"v1\"")
+        );
+        app.refresh_source(&get_source().await, true).await.unwrap();
+        let after = app.data.read().await;
+        assert_eq!(after.nodes[0].id, node_id);
+        assert_eq!(after.nodes[0].proxy["password"].as_str(), Some("new"));
+        assert!(after.nodes[0].geo.is_none() && after.nodes[0].checked_at.is_none());
+        assert!(!after.rules[0].enabled);
+        assert_eq!(after.rules.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn refresh_does_not_restore_a_source_deleted_during_download() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/sub",
+            listener.local_addr().unwrap().port()
+        );
+        let (received, wait_received) = tokio::sync::oneshot::channel();
+        let (release, wait_release) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                header.push(socket.read_u8().await.unwrap());
+            }
+            received.send(()).unwrap();
+            wait_release.await.unwrap();
+            socket
+                .write_all(&http_response(
+                    "200 OK",
+                    "",
+                    yaml("old", "old.example").as_bytes(),
+                ))
+                .await
+                .unwrap();
+        });
+        let dir = TestDir::new();
+        let mut data = StoredState::default();
+        let original = source(url);
+        data.subscriptions.push(original.clone());
+        let app = crate::test_support::app(dir.path(), data);
+        let refreshing = app.clone();
+        let task = tokio::spawn(async move { refreshing.refresh_source(&original, false).await });
+        tokio::time::timeout(Duration::from_secs(5), wait_received)
+            .await
+            .unwrap()
+            .unwrap();
+        app.delete_subscription("source".into()).await.unwrap();
+        release.send(()).unwrap();
+        assert!(
+            task.await
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("订阅已删除")
+        );
+        server.await.unwrap();
+        let data = app.data.read().await;
+        assert!(data.subscriptions.is_empty() && data.nodes.is_empty() && data.rules.is_empty());
+        assert!(
+            crate::storage::load_state(dir.path())
+                .await
+                .unwrap()
+                .subscriptions
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local probe ports"]
+    async fn user_region_selection_preempts_background_scan_and_preserves_unfinished_queue() {
+        let dir = TestDir::new();
+        let mut data = crate::test_support::config();
+        data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":Utc::now()})).unwrap());
+        let id = data.nodes[0].id.clone();
+        let app = crate::test_support::app(dir.path(), data);
+        assert!(
+            app.start_scan_mode(Some(vec![id.clone()]), true)
+                .await
+                .unwrap()
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            app.select_region(crate::models::SelectRegionInput { code: "US".into() }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!result.snapshot.scan.running);
+        assert_eq!(result.snapshot.selected_region.as_deref(), Some("US"));
+        assert!(
+            app.verification_queue.lock().await.contains(&id),
+            "cancelled background work must resume later"
+        );
+        assert!(
+            app.data.read().await.nodes[0].probe_error.is_none(),
+            "user interruption must not mark a node failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn background_scan_defers_live_tun_without_disconnect_and_keeps_queue() {
+        let dir = TestDir::new();
+        let mut data = crate::test_support::config();
+        data.connection_mode = crate::models::ConnectionMode::Tun;
+        let id = data.nodes[0].id.clone();
+        let app = crate::test_support::app(dir.path(), data);
+        app.connection.lock().await.connected = true;
+        app.verification_queue.lock().await.push_back(id.clone());
+        assert_eq!(app.start_queued_verification().await.unwrap(), 0);
+        assert!(app.connection.lock().await.connected);
+        assert!(!app.scan.lock().await.running);
+        assert_eq!(app.verification_queue.lock().await.front(), Some(&id));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
+    async fn real_mihomo_quarantine_uses_same_country_then_rejects_instead_of_crossing_regions() {
+        use crate::core::{ProbeCore, ProbePorts, ProbeRoute};
+        let dir = TestDir::new();
+        let mut fixtures = Vec::new();
+        let foreign_calls = Arc::new(AtomicUsize::new(0));
+        let mut data = StoredState::default();
+        for (i, country) in ["US", "US", "JP"].into_iter().enumerate() {
+            let count = foreign_calls.clone();
+            let fixture = HttpFixture::new(move |request| {
+                if i == 0 && request.lines().next().unwrap().contains("/stream") {
+                    return b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: keep-alive\r\n\r\nstream-start".to_vec();
+                }
+                if i == 2 {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+                http_response("200 OK", "", format!("exit-{country}-{i}").as_bytes())
+            })
+            .await;
+            let proxy = serde_yaml::from_str(&format!(
+                "name: Node-{i}\ntype: http\nserver: 127.0.0.1\nport: {}\n",
+                fixture.port
+            ))
+            .unwrap();
+            let mut node = nodes::build_manual_node(
+                crate::manual::parsed_from_config(proxy).unwrap(),
+                &data.nodes,
+                None,
+            );
+            node.geo = Some(serde_json::from_value(serde_json::json!({"ip":format!("203.0.113.{}",i+1),"countryCode":country,"country":country,"source":"fixture","checkedAt":Utc::now()})).unwrap());
+            node.checked_at = Some(Utc::now());
+            node.latency_ms = Some(if i == 2 { 1 } else { 10 + i as u32 });
+            data.nodes.push(node);
+            fixtures.push(fixture);
+        }
+        data.selected_region = Some("US".into());
+        data.fallback = crate::models::DefaultFallback::Proxy;
+        let app = crate::test_support::app(dir.path(), data.clone());
+        let ports = ProbePorts::allocate().unwrap();
+        let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+        let controller = crate::mihomo_api::ControllerInfo {
+            port: ports.controller_port,
+            secret: ports.secret.clone(),
+        };
+        let mut config = crate::config::build_runtime_config_with_controller(
+            &data,
+            ports.proxy_port,
+            false,
+            controller.port,
+            &controller.secret,
+            exit_port,
+            &app.runtime_dir,
+        )
+        .unwrap();
+        let routes = ProbeRoute::allocate(
+            &controller,
+            &[ports.proxy_port, controller.port, exit_port],
+            4,
+        )
+        .unwrap();
+        config.yaml = ProbeRoute::attach(&config.yaml, &routes).unwrap();
+        let core = ProbeCore::start(
+            &app.core_path().unwrap(),
+            &app.runtime_dir,
+            &config.yaml,
+            ports,
+        )
+        .await
+        .unwrap();
+        app.runtime_proxy_port
+            .store(core.proxy_port, Ordering::SeqCst);
+        app.runtime_exit_probe_port
+            .store(exit_port, Ordering::SeqCst);
+        *app.runtime_controller.lock().unwrap() = Some(controller.clone());
+        *app.runtime_probe_routes.lock().unwrap() = routes;
+        {
+            let mut c = app.connection.lock().await;
+            c.connected = true;
+            c.proxy_port = Some(core.proxy_port);
+        }
+        let client = core.proxied_client().unwrap();
+        assert_eq!(
+            client
+                .get("http://marker.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "exit-US-0"
+        );
+        let mut stream = client
+            .get("http://marker.example/stream")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            stream.chunk().await.unwrap().unwrap().as_ref(),
+            b"stream-start"
+        );
+        app.quarantine_node(&data.nodes[0].id, "fixture changed exit")
+            .await;
+        let ended = tokio::time::timeout(Duration::from_secs(2), stream.chunk())
+            .await
+            .expect("quarantine must close the already-established stream");
+        assert!(ended.is_err() || ended.unwrap().is_none());
+        let connection = app.connection.lock().await.clone();
+        assert!(connection.connected, "{:?}", connection.error);
+        assert_eq!(
+            client
+                .get("http://marker.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "exit-US-1"
+        );
+        // A whole-batch setup failure must enforce the same quarantine path.
+        // Keep the actual serving core alive, but make a separate probe fail to start.
+        app.runtime_probe_routes.lock().unwrap().clear();
+        app.core.write().unwrap().path = Some(dir.path().join("missing-probe-binary"));
+        assert!(
+            app.start_scan_mode(Some(vec![data.nodes[1].id.clone()]), true)
+                .await
+                .unwrap()
+        );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while app.scan.lock().await.running {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let failed = app.data.read().await.nodes[1].clone();
+        assert!(
+            failed
+                .probe_error
+                .as_deref()
+                .unwrap()
+                .contains("本轮核验未完成")
+        );
+        assert!(failed.checked_at.is_some());
+        tokio::time::timeout(Duration::from_secs(1), app.maintenance_notify.notified())
+            .await
+            .unwrap();
+        assert!(app.connection.lock().await.connected);
+        let result = client.get("http://marker.example/").send().await;
+        assert!(result.is_err() || !result.unwrap().status().is_success());
+        assert_eq!(
+            foreign_calls.load(Ordering::SeqCst),
+            0,
+            "a faster JP node must never replace a US exit"
+        );
+        let proxies =
+            crate::mihomo_api::proxies(&crate::mihomo_api::client().unwrap(), &controller)
+                .await
+                .unwrap();
+        assert_eq!(proxies.group_exit("PIN-CURRENT").unwrap().node, "REJECT");
+        // Fixed-node routing also blocks instead of silently becoming automatic.
+        let mut pinned = data.clone();
+        pinned.block_unavailable_regions = true;
+        pinned
+            .region_pins
+            .insert("US".into(), pinned.nodes[0].id.clone());
+        pinned.nodes[0].probe_error = Some("unverified".into());
+        let yaml = crate::config::build_runtime_config_with_controller(
+            &pinned,
+            core.proxy_port,
+            false,
+            controller.port,
+            &controller.secret,
+            exit_port,
+            &app.runtime_dir,
+        )
+        .unwrap()
+        .yaml;
+        let yaml: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(
+            yaml["proxy-groups"][0]["proxies"][0].as_str(),
+            Some("REJECT")
+        );
+        core.stop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
+    async fn real_mihomo_failed_dial_triggers_same_region_failover() {
+        use crate::core::{ProbeCore, ProbePorts};
+        let first = HttpFixture::new(|_| http_response("200 OK", "", b"first-US")).await;
+        let second = HttpFixture::new(|_| http_response("200 OK", "", b"second-US")).await;
+        let dir = TestDir::new();
+        let mut data = StoredState::default();
+        for (name, port) in [("First", first.port), ("Second", second.port)] {
+            let proxy = serde_yaml::from_str(&format!(
+                "name: {name}\ntype: http\nserver: 127.0.0.1\nport: {port}\n"
+            ))
+            .unwrap();
+            let mut node = nodes::build_manual_node(
+                crate::manual::parsed_from_config(proxy).unwrap(),
+                &data.nodes,
+                None,
+            );
+            node.geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":Utc::now()})).unwrap());
+            data.nodes.push(node);
+        }
+        data.selected_region = Some("US".into());
+        data.fallback = crate::models::DefaultFallback::Proxy;
+        let ports = ProbePorts::allocate().unwrap();
+        let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+        let controller = crate::mihomo_api::ControllerInfo {
+            port: ports.controller_port,
+            secret: ports.secret.clone(),
+        };
+        let config = crate::config::build_runtime_config_with_controller(
+            &data,
+            ports.proxy_port,
+            false,
+            controller.port,
+            &controller.secret,
+            exit_port,
+            dir.path(),
+        )
+        .unwrap();
+        let mut yaml: serde_yaml::Value = serde_yaml::from_str(&config.yaml).unwrap();
+        yaml["proxy-groups"][0]["url"] = "http://health.example/".into();
+        // A long timer proves this switch comes from the dial failure, not a scheduled test.
+        yaml["proxy-groups"][0]["interval"] = 3600.into();
+        yaml["proxy-groups"][0]["lazy"] = false.into();
+        let core_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        let core = ProbeCore::start(
+            &core_path,
+            dir.path(),
+            &serde_yaml::to_string(&yaml).unwrap(),
+            ports,
+        )
+        .await
+        .unwrap();
+        let api = crate::mihomo_api::client().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        api.put(format!(
+            "http://127.0.0.1:{}/proxies/PIN-CURRENT",
+            controller.port
+        ))
+        .bearer_auth(&controller.secret)
+        .json(&serde_json::json!({"name":"First"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        let client = core.proxied_client().unwrap();
+        assert_eq!(
+            client
+                .get("http://marker.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "first-US"
+        );
+        drop(first);
+        tokio::task::yield_now().await;
+        let started = std::time::Instant::now();
+        let failed = client.get("http://marker.example/").send().await;
+        if let Ok(response) = failed {
+            if response.status().is_success() {
+                assert_eq!(response.text().await.unwrap(), "second-US");
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let proxies = crate::mihomo_api::proxies(&api, &controller).await.unwrap();
+                if proxies.group_exit("PIN-CURRENT").is_some_and(|e| e.node == "Second") { break; }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.expect("one failed dial must trigger kernel health checks without waiting for the hourly timer");
+        assert_eq!(
+            client
+                .get("http://marker.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "second-US"
+        );
+        eprintln!(
+            "same-country failover after one failed dial: {:?}",
+            started.elapsed()
+        );
+        core.stop().await;
+    }
+}

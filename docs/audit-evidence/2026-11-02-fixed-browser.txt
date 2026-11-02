@@ -1,0 +1,1 @@
+PASS: Chrome + Rust backend; same-count rule updates, page retention, stale-response rejection, stable polling, no JS exceptions.

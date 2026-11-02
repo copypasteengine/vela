@@ -1,6 +1,7 @@
 import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
 import GeoSettings from "./GeoSettings";
+import MaintenanceSettings from "./MaintenanceSettings";
 import PageHeader from "./PageHeader";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useState } from "react";
@@ -263,6 +264,7 @@ export default function SettingsPage({
       </section>
 
       <div className="settings-board">
+        {section === "network" && <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />}
         {section === "network" && <GeoSettings busy={controlsDisabled} onAction={onAction} onToast={onToast} />}
         {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} />}
         <section className="setting-section" hidden={section !== "network"}>

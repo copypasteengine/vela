@@ -1,0 +1,49 @@
+
+running 6 tests
+
+thread 'system_proxy::linux::audit_additional::audit_partial_apply_must_restore_original_endpoint_and_mode' (6864803) panicked at src-tauri/src/system_proxy/linux.rs:319:13:
+assertion `left == right` failed: org.gnome.system.proxy.mode remains changed after rollback
+  left: "'manual'"
+ right: "'auto'"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'subscription::audit_additional::audit_xhttp_link_must_preserve_transport' (6864802) panicked at src-tauri/src/subscription.rs:1606:9:
+assertion `left == right` failed: xhttp was silently converted to TCP
+  left: None
+ right: Some("xhttp")
+
+thread 'subscription::audit_additional::audit_hysteria2_userpass_must_preserve_complete_auth' (6864801) panicked at src-tauri/src/subscription.rs:1611:9:
+assertion `left == right` failed
+  left: Some("alice")
+ right: Some("alice:secret")
+subscription::audit_additional::audit_xhttp_link_must_preserve_transport --- FAILED
+system_proxy::linux::audit_additional::audit_partial_apply_must_restore_original_endpoint_and_mode --- FAILED
+subscription::audit_additional::audit_hysteria2_userpass_must_preserve_complete_auth --- FAILED
+
+thread 'nodes::audit_additional::audit_refresh_must_keep_external_dialer_bound_to_the_same_node' (6864800) panicked at src-tauri/src/nodes.rs:564:9:
+assertion `left == right` failed: same dialer name silently changed from a.example to b.example
+  left: "sub-4e519acafc0e57fe449beac7"
+ right: "sub-f45d746e64befd5d20c886b9"
+nodes::audit_additional::audit_refresh_must_keep_external_dialer_bound_to_the_same_node --- FAILED
+
+thread 'backup::audit_additional::audit_generated_backup_must_be_restorable_with_multiple_subscriptions' (6864798) panicked at src-tauri/src/backup.rs:772:9:
+export succeeded but restore rejected it: Some(配置数量超过限制)
+backup::audit_additional::audit_generated_backup_must_be_restorable_with_multiple_subscriptions --- FAILED
+
+thread 'core_manager::audit_additional::audit_core_version_probe_should_have_a_deadline' (6864799) panicked at src-tauri/src/core_manager.rs:571:9:
+version probe blocked for 6.259024292s; startup / config lock stayed blocked
+core_manager::audit_additional::audit_core_version_probe_should_have_a_deadline --- FAILED
+
+failures:
+
+failures:
+    backup::audit_additional::audit_generated_backup_must_be_restorable_with_multiple_subscriptions
+    core_manager::audit_additional::audit_core_version_probe_should_have_a_deadline
+    nodes::audit_additional::audit_refresh_must_keep_external_dialer_bound_to_the_same_node
+    subscription::audit_additional::audit_hysteria2_userpass_must_preserve_complete_auth
+    subscription::audit_additional::audit_xhttp_link_must_preserve_transport
+    system_proxy::linux::audit_additional::audit_partial_apply_must_restore_original_endpoint_and_mode
+
+test result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 117 filtered out; finished in 6.26s
+
+error: test failed, to rerun pass `-p pinroute --lib`

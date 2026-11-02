@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex, RwLock};
 
 pub struct AppState {
@@ -20,7 +20,9 @@ pub struct AppState {
 }
 
 pub struct AppInner {
-    pub app_handle: AppHandle,
+    pub app_handle: Option<AppHandle>,
+    #[cfg(test)]
+    pub test_secrets: BTreeMap<&'static str, String>,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
     pub runtime_dir: PathBuf,
@@ -29,6 +31,9 @@ pub struct AppInner {
     pub scan: Mutex<ScanState>,
     pub connection: Mutex<ConnectionState>,
     pub config_apply: Mutex<()>,
+    pub subscription_refresh: Mutex<()>,
+    pub verification_queue: Mutex<std::collections::VecDeque<String>>,
+    pub maintenance_notify: tokio::sync::Notify,
     pub shutting_down: AtomicBool,
     pub exit_ready: AtomicBool,
     pub storage_write: Mutex<()>,
@@ -41,6 +46,7 @@ pub struct AppInner {
     pub sync_notify: tokio::sync::Notify,
     pub local_core: std::sync::Mutex<Option<LocalCore>>,
     pub runtime_controller: std::sync::Mutex<Option<ControllerInfo>>,
+    pub runtime_probe_routes: std::sync::Mutex<Vec<crate::core::ProbeRoute>>,
     pub controller_monitor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub kernel_status: std::sync::Mutex<KernelStatus>,
     pub direct_exit: std::sync::Mutex<Option<GeoInfo>>,
@@ -121,7 +127,9 @@ impl AppState {
         let core_user_dir = core_manager::user_core_dir(&data_dir);
         Ok(Self {
             inner: Arc::new(AppInner {
-                app_handle: app.clone(),
+                app_handle: Some(app.clone()),
+                #[cfg(test)]
+                test_secrets: BTreeMap::new(),
                 data_dir,
                 resource_dir,
                 runtime_dir,
@@ -133,6 +141,9 @@ impl AppState {
                     ..ConnectionState::default()
                 }),
                 config_apply: Mutex::new(()),
+                subscription_refresh: Mutex::new(()),
+                verification_queue: Mutex::new(Default::default()),
+                maintenance_notify: tokio::sync::Notify::new(),
                 shutting_down: AtomicBool::new(false),
                 exit_ready: AtomicBool::new(false),
                 storage_write: Mutex::new(()),
@@ -145,6 +156,7 @@ impl AppState {
                 sync_notify: tokio::sync::Notify::new(),
                 local_core: std::sync::Mutex::new(None),
                 runtime_controller: std::sync::Mutex::new(None),
+                runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
                 controller_monitor: std::sync::Mutex::new(None),
                 kernel_status: std::sync::Mutex::new(KernelStatus::default()),
                 direct_exit: std::sync::Mutex::new(None),
@@ -212,6 +224,12 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
 }
 
 impl AppInner {
+    pub(crate) fn emit(&self, event: &str, payload: impl serde::Serialize + Clone) {
+        if let Some(app) = &self.app_handle {
+            let _ = app.emit(event, payload);
+        }
+    }
+
     pub async fn persist(&self) -> Result<()> {
         let _write = self.storage_write.lock().await;
         let state = self.data.read().await.clone();
@@ -227,7 +245,9 @@ impl AppInner {
         let scan = self.scan.lock().await;
         let connection = self.connection.lock().await;
         let direct_exit = self.direct_exit.lock().unwrap().clone();
-        self.snapshot_from(&data, scan.clone(), connection.clone(), direct_exit)
+        let mut snapshot = self.snapshot_from(&data, scan.clone(), connection.clone(), direct_exit);
+        snapshot.pending_verifications = self.verification_queue.lock().await.len();
+        snapshot
     }
 
     pub fn core_path(&self) -> Option<PathBuf> {
@@ -294,13 +314,12 @@ impl AppInner {
             .nodes
             .iter()
             .map(|node| {
-                let country_code = node
-                    .geo
-                    .as_ref()
-                    .map(|geo| geo.country_code.to_ascii_uppercase());
-                let region_pinned = country_code.as_ref().is_some_and(|code| {
-                    data.region_pins.get(code).is_some_and(|id| id == &node.id)
-                });
+                let pinned_region = data
+                    .region_pins
+                    .iter()
+                    .find(|(_, id)| **id == node.id)
+                    .map(|(code, _)| code.clone());
+                let region_pinned = pinned_region.is_some();
                 NodeView {
                     available: data.node_available(node),
                     id: node.id.clone(),
@@ -320,14 +339,19 @@ impl AppInner {
                     checked_at: node.checked_at,
                     probe_error: node.probe_error.clone(),
                     selected: region_pinned
-                        && country_code.as_deref() == data.selected_region.as_deref(),
+                        && pinned_region.as_deref() == data.selected_region.as_deref(),
                     region_pinned,
+                    pinned_region,
                 }
             })
             .collect::<Vec<_>>();
 
         let mut region_nodes: BTreeMap<String, Vec<&crate::models::ManagedNode>> = BTreeMap::new();
-        for node in data.nodes.iter().filter(|node| data.node_available(node)) {
+        for node in data
+            .nodes
+            .iter()
+            .filter(|node| data.node_available(node) && node.probe_error.is_none())
+        {
             if let Some(geo) = &node.geo {
                 region_nodes
                     .entry(geo.country_code.to_ascii_uppercase())
@@ -358,6 +382,18 @@ impl AppInner {
             })
             .collect::<Vec<_>>();
 
+        let mut pending_geo_by_source = HashMap::<&str, usize>::new();
+        if data.geoip.enabled && !crate::geodata::path(&self.data_dir).is_file() {
+            for rule in data
+                .rules
+                .iter()
+                .filter(|r| r.enabled && r.match_type == crate::models::MatchType::GeoIp)
+            {
+                if let Some(source) = rule.subscription_id.as_deref() {
+                    *pending_geo_by_source.entry(source).or_default() += 1;
+                }
+            }
+        }
         let subscriptions = data
             .subscriptions
             .iter()
@@ -390,8 +426,14 @@ impl AppInner {
                     last_error: source.last_error.clone(),
                     import_rules: source.import_rules,
                     rule_count: source.rule_count,
-                    rule_import_note: source.rule_import_note.clone(),
+                    rule_import_note: {
+                        let waiting = pending_geo_by_source.get(source.id.as_str()).copied().unwrap_or(0);
+                        if waiting > 0 { Some(format!("{}；{waiting} 条 IP 归属国规则等待数据库，可先连接代理再到设置下载", source.rule_import_note.as_deref().unwrap_or("规则已保留"))) }
+                        else { source.rule_import_note.clone() }
+                    },
                     traffic,
+                    checked_at: source.refresh.checked_at,
+                    refresh_note: source.refresh.note.clone(),
                 }
             })
             .collect::<Vec<_>>();
@@ -410,7 +452,9 @@ impl AppInner {
             .count();
         let core = self.core_status(data);
         AppSnapshot {
+            pending_verifications: 0,
             revision: self.snapshot_revision.fetch_add(1, Ordering::SeqCst) + 1,
+            rules_revision: rules_revision(data, &paused),
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             data_dir: self.data_dir.to_string_lossy().to_string(),
@@ -438,8 +482,33 @@ impl AppInner {
             dns_enhanced: data.dns_enhanced,
             ipv6_enabled: data.ipv6_enabled,
             theme: data.theme,
+            maintenance: data.maintenance.clone(),
         }
     }
+}
+
+fn rules_revision(data: &StoredState, paused: &HashMap<String, String>) -> String {
+    use sha2::{Digest, Sha256};
+    // Hash only data that can change rule rows, their labels or effective state.
+    // Sorting the pause map makes identical snapshots produce identical keys.
+    let paused: BTreeMap<_, _> = paused.iter().collect();
+    let sources = data
+        .subscriptions
+        .iter()
+        .map(|s| (&s.id, &s.name, s.enabled))
+        .collect::<Vec<_>>();
+    let nodes = data
+        .nodes
+        .iter()
+        .map(|n| (&n.id, &n.name, n.geo.as_ref().map(|g| &g.country_code)))
+        .collect::<Vec<_>>();
+    format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&(&data.rules, paused, sources, nodes))
+                .expect("serializable rule state")
+        )
+    )
 }
 
 fn tracing_note(message: &str) {
@@ -449,6 +518,31 @@ fn tracing_note(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::migrate_legacy_data;
+
+    #[test]
+    fn rule_content_version_changes_without_count_changes_but_ignores_probe_latency() {
+        let mut state = crate::test_support::config();
+        state.rules.push(serde_json::from_value(serde_json::json!({
+            "id":"r", "matchType":"domain", "value":"before.example", "target":{"kind":"direct"}, "enabled":true,
+        })).unwrap());
+        let revision = super::rules_revision(&state, &state.rule_pause_reasons());
+        state.nodes[0].latency_ms = Some(45);
+        assert_eq!(
+            revision,
+            super::rules_revision(&state, &state.rule_pause_reasons())
+        );
+        state.rules[0].value = "after.example".into();
+        assert_ne!(
+            revision,
+            super::rules_revision(&state, &state.rule_pause_reasons())
+        );
+        let revision = super::rules_revision(&state, &state.rule_pause_reasons());
+        state.direct_only = true;
+        assert_ne!(
+            revision,
+            super::rules_revision(&state, &state.rule_pause_reasons())
+        );
+    }
 
     #[test]
     fn migrates_legacy_application_data() {

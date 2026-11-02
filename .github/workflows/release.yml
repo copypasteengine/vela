@@ -62,7 +62,10 @@ jobs:
           sudo apt-get install -y \
             build-essential \
             curl \
+            dbus-x11 \
+            dconf-cli \
             file \
+            gsettings-desktop-schemas \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libssl-dev \
@@ -213,10 +216,21 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Create the exact ref atomically, then verify even tags without a release.
+          # An existing ref makes POST fail; the following read must still succeed.
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
+            -f "ref=refs/tags/${TAG}" -f "sha=${GITHUB_SHA}" >/dev/null 2>&1 || \
+            echo "Tag creation did not succeed; verifying the existing tag."
+          release_commit="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha)"
+          if [ "$release_commit" != "$GITHUB_SHA" ]; then
+            echo "Release tag does not match the build commit; refusing to publish assets." >&2
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --clobber
           else
             gh release create "$TAG" artifacts/* \
+              --target "$GITHUB_SHA" \
               --title "PinRoute $VERSION" \
               --generate-notes
           fi

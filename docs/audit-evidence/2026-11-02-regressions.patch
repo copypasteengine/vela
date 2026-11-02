@@ -1,0 +1,146 @@
+diff --git a/src-tauri/src/backup.rs b/src-tauri/src/backup.rs
+--- a/src-tauri/src/backup.rs
++++ b/src-tauri/src/backup.rs
+@@ -741,3 +741,34 @@
+         assert_ne!(config_hash(&data, Path::new(".")), original);
+     }
+ }
++
++#[cfg(test)]
++mod audit_additional {
++    use super::*;
++
++    #[test]
++    fn audit_generated_backup_must_be_restorable_with_multiple_subscriptions() {
++        let mut state = crate::test_support::config();
++        let original = state.nodes.remove(0);
++        for (source_id, count) in [("source-a", 1000), ("source-b", 1001)] {
++            state.subscriptions.push(serde_json::from_value(serde_json::json!({
++                "id": source_id, "name": source_id, "url": null,
++                "createdAt": Utc::now(), "updatedAt": null,
++                "nodeCount": count, "lastError": null
++            })).unwrap());
++            for i in 0..count {
++                let mut node = original.clone();
++                node.id = format!("{source_id}-{i}");
++                node.name = node.id.clone();
++                node.proxy["name"] = node.name.clone().into();
++                node.subscription_id = Some(source_id.into());
++                node.manual = false;
++                state.nodes.push(node);
++            }
++        }
++        let archive = archive(&state, false, false, vec![], Path::new(".")).unwrap();
++        let encrypted = encrypt(&archive, "audit-password").unwrap();
++        let result = decrypt(&encrypted, "audit-password");
++        assert!(result.is_ok(), "export succeeded but restore rejected it: {:?}", result.err());
++    }
++}
+diff --git a/src-tauri/src/nodes.rs b/src-tauri/src/nodes.rs
+--- a/src-tauri/src/nodes.rs
++++ b/src-tauri/src/nodes.rs
+@@ -544,3 +544,23 @@
+         assert!(probe_nodes(&state, &HashSet::from([state.nodes[0].id.as_str()])).is_err());
+     }
+ }
++
++#[cfg(test)]
++mod audit_additional {
++    use super::*;
++    fn parsed(name: &str, server: &str) -> ParsedProxy {
++        crate::manual::parsed_from_config(serde_yaml::from_str(&format!("name: {name}\ntype: http\nserver: {server}\nport: 443\n")).unwrap()).unwrap()
++    }
++    #[test]
++    fn audit_refresh_must_keep_external_dialer_bound_to_the_same_node() {
++        let a=parsed("Gateway", "a.example");
++        let b=parsed("Gateway", "b.example");
++        let before=build_subscription_nodes("source", &[], &[], vec![a.clone(),b.clone()]).unwrap();
++        let mut dependent=build_manual_node(parsed("Dependent", "downstream.example"), &before, None);
++        dependent.proxy["dialer-proxy"]=before[0].name.clone().into();
++        let after=build_subscription_nodes("source", &before, &[dependent.clone()], vec![b,a]).unwrap();
++        validate_dependencies(after.iter().chain(std::iter::once(&dependent))).unwrap();
++        let resolved=after.iter().find(|n| Some(n.name.as_str())==dependent.proxy["dialer-proxy"].as_str()).unwrap();
++        assert_eq!(resolved.id,before[0].id,"same dialer name silently changed from {} to {}",before[0].server,resolved.server);
++    }
++}
+diff --git a/src-tauri/src/subscription.rs b/src-tauri/src/subscription.rs
+--- a/src-tauri/src/subscription.rs
++++ b/src-tauri/src/subscription.rs
+@@ -1595,3 +1595,19 @@
+         assert_eq!(bundle.rules.len(), 4);
+     }
+ }
++
++#[cfg(test)]
++mod audit_additional {
++    use super::*;
++    #[test]
++    fn audit_xhttp_link_must_preserve_transport() {
++        let Ok(nodes) = parse_share_links("vless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@example.com:443?security=tls&type=xhttp&host=cdn.example&path=%2Fgateway&mode=packet-up#XHTTP") else { return; };
++        // An explicit unsupported-transport error is also safe; silent TCP is not.
++        assert_eq!(nodes[0].proxy["network"].as_str(),Some("xhttp"),"xhttp was silently converted to TCP");
++    }
++    #[test]
++    fn audit_hysteria2_userpass_must_preserve_complete_auth() {
++        let nodes=parse_share_links("hysteria2://alice:secret@example.com:443#HY2").unwrap();
++        assert_eq!(nodes[0].proxy["password"].as_str(),Some("alice:secret"));
++    }
++}
+diff --git a/src-tauri/src/system_proxy/linux.rs b/src-tauri/src/system_proxy/linux.rs
+--- a/src-tauri/src/system_proxy/linux.rs
++++ b/src-tauri/src/system_proxy/linux.rs
+@@ -295,3 +295,28 @@
+     }
+     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+ }
++
++#[cfg(test)]
++mod audit_additional {
++    use super::*;
++    #[test]
++    fn audit_partial_apply_must_restore_original_endpoint_and_mode() {
++        let settings=MANAGED_KEYS.iter().map(|(schema,key)|SettingValue{schema:(*schema).into(),key:(*key).into(),value:match *key {"mode"=>"'auto'".into(),"host"=>"'old.proxy'".into(),"port"=>"8080".into(),_=>"false".into()}}).collect::<Vec<_>>();
++        let backup=LinuxProxyBackup{version:1,applied_port:7890,settings:settings.clone()};
++        let mut current=settings.clone();
++        // gsettings succeeded until setting HTTP host; the following port write failed.
++        for value in &mut current {
++            if value.key=="mode" {value.value="'manual'".into();}
++            if value.schema.ends_with(".http") && value.key=="enabled" {value.value="true".into();}
++            if value.schema.ends_with(".http") && value.key=="host" {value.value="'127.0.0.1'".into();}
++        }
++        for restored in restore_plan(&backup,&current) {
++            let slot = current.iter_mut().find(|v|v.schema==restored.schema && v.key==restored.key).unwrap();
++            *slot=restored;
++        }
++        for original in settings {
++            let actual=current.iter().find(|v|v.schema==original.schema && v.key==original.key).unwrap();
++            assert_eq!(actual.value,original.value,"{}.{} remains changed after rollback",original.schema,original.key);
++        }
++    }
++}
+diff --git a/src-tauri/src/core_manager.rs b/src-tauri/src/core_manager.rs
+--- a/src-tauri/src/core_manager.rs
++++ b/src-tauri/src/core_manager.rs
+@@ -553,3 +553,22 @@
+         assert!(result.is_none());
+     }
+ }
++
++#[cfg(all(test, unix))]
++mod audit_additional {
++    use super::*;
++    use std::os::unix::fs::PermissionsExt;
++
++    #[test]
++    fn audit_core_version_probe_should_have_a_deadline() {
++        let dir = crate::test_support::TestDir::new();
++        let path = dir.path().join("slow-core");
++        // Finite fixture: proves blocking without leaving a hung process behind.
++        std::fs::write(&path, "#!/bin/sh\nexec sleep 6\n").unwrap();
++        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
++        let started = std::time::Instant::now();
++        let _ = inspect_core(&path);
++        assert!(started.elapsed() < Duration::from_secs(5),
++            "version probe blocked for {:?}; startup / config lock stayed blocked", started.elapsed());
++    }
++}

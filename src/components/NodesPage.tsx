@@ -358,9 +358,9 @@ function NodeRow({
       </div>
       <div className="node-place">
         <strong title={node.geo ? locationLine(node) : undefined}>
-          {node.geo ? locationLine(node) : node.probeError ? "核验失败" : "等待检测"}
+          {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}` : node.probeError ? "核验失败" : "等待检测"}
         </strong>
-        {!node.geo && <span title={node.probeError || undefined}>
+        {(!node.geo || node.probeError) && <span title={node.probeError || undefined}>
           {node.probeError || "尚未核验真实归属地"}
         </span>}
       </div>
@@ -386,22 +386,22 @@ function NodeRow({
         >
           {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
         </button>
-        {regionCode !== "unscanned" && (
+        {(regionCode !== "unscanned" || node.regionPinned) && (
           <button
             type="button"
             className={cx("node-icon-action", node.regionPinned && "active")}
-            disabled={disabled || (!node.available && !node.regionPinned)}
+            disabled={disabled || ((!node.available || Boolean(node.probeError)) && !node.regionPinned)}
             onClick={() =>
-              onSetRegionPin(regionCode, node.regionPinned ? null : node.id)
+              onSetRegionPin(node.pinnedRegion || regionCode, node.regionPinned ? null : node.id)
             }
             title={
               node.regionPinned
-                ? `${regionCode} 地区已固定到这条线路，点击恢复自动`
+                ? `${node.pinnedRegion || regionCode} 地区已固定到这条线路，点击恢复自动`
                 : `将 ${regionCode} 地区的自动选择锁定到这条线路`
             }
             aria-label={
               node.regionPinned
-                ? `取消 ${regionCode} 地区固定线路`
+                ? `取消 ${node.pinnedRegion || regionCode} 地区固定线路`
                 : `将 ${node.name} 固定为 ${regionCode} 地区线路`
             }
           >

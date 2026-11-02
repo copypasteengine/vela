@@ -22,6 +22,7 @@ pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
         .nodes
         .iter()
         .filter(|node| state.node_available(node))
+        .filter(|node| node.probe_error.is_none())
         .filter(|node| {
             node.geo
                 .as_ref()
@@ -29,10 +30,21 @@ pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
         })
         .cloned()
         .collect::<Vec<_>>();
+    let now = chrono::Utc::now();
     nodes.sort_by(|left, right| {
-        left.latency_ms
-            .unwrap_or(u32::MAX)
-            .cmp(&right.latency_ms.unwrap_or(u32::MAX))
+        let freshness = |node: &ManagedNode| {
+            node.checked_at
+                .or_else(|| node.geo.as_ref().map(|g| g.checked_at))
+                .map(|at| (now - at).num_minutes().max(0) / 15)
+                .unwrap_or(i64::MAX)
+        };
+        freshness(left)
+            .cmp(&freshness(right))
+            .then_with(|| {
+                left.latency_ms
+                    .unwrap_or(u32::MAX)
+                    .cmp(&right.latency_ms.unwrap_or(u32::MAX))
+            })
             .then_with(|| left.name.cmp(&right.name))
     });
     nodes
@@ -44,6 +56,7 @@ pub fn pinned_node_for_region(state: &StoredState, code: &str) -> Option<Managed
     state
         .node(node_id)
         .filter(|node| state.node_available(node))
+        .filter(|node| node.probe_error.is_none())
         .and_then(|node| {
             node.geo
                 .as_ref()
@@ -59,12 +72,13 @@ pub fn selected_exit(state: &StoredState) -> Result<ExitSelection> {
             .region_pins
             .get(&code)
             .and_then(|id| state.node(id))
-            .is_some_and(|n| !state.node_available(n) || n.geo.is_none())
+            .is_some_and(|n| !state.node_available(n) || n.geo.as_ref().is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&code)) || n.probe_error.is_some())
+            && !state.block_unavailable_regions
         {
-            bail!("{code} 的固定节点来源已停用，请解除固定或启用来源");
+            bail!("{code} 的固定节点暂不可用或地区已变化，请重新核验、更换节点或解除固定");
         }
         let nodes = nodes_for_region(state, &code);
-        if nodes.is_empty() {
+        if nodes.is_empty() && !state.block_unavailable_regions {
             bail!("{code} 地区暂无已检测节点，请重新检测或选择其它地区");
         }
         return Ok(ExitSelection { code, nodes });
@@ -147,10 +161,12 @@ fn build_runtime_config_inner(
 
     if !state.direct_only {
         let selection = selected_exit(state)?;
-        groups.push(match pinned_node_for_region(state, &selection.code) {
-            Some(node) => selector_group("PIN-CURRENT", &[node.name.clone()]),
-            None => url_test_group("PIN-CURRENT", &node_names(&selection.nodes)),
-        });
+        groups.push(region_group(
+            state,
+            "PIN-CURRENT",
+            &selection.code,
+            &selection.nodes,
+        ));
     }
 
     // A normal mixed-port request follows user rules, including GeoIP rules for
@@ -195,7 +211,7 @@ fn build_runtime_config_inner(
                         .ok_or_else(|| anyhow!("地区规则缺少国家代码"))?
                         .to_ascii_uppercase();
                     let nodes = nodes_for_region(state, &code);
-                    if nodes.is_empty() {
+                    if nodes.is_empty() && !state.block_unavailable_regions {
                         bail!(
                             "规则 {} 指向的 {} 地区暂无已检测节点，请先检测节点",
                             rule.value,
@@ -209,10 +225,7 @@ fn build_runtime_config_inner(
                             .and_then(Value::as_str)
                             .is_some_and(|name| name == group_name)
                     }) {
-                        groups.push(match pinned_node_for_region(state, &code) {
-                            Some(node) => selector_group(&group_name, &[node.name.clone()]),
-                            None => url_test_group(&group_name, &node_names(&nodes)),
-                        });
+                        groups.push(region_group(state, &group_name, &code, &nodes));
                     }
                     group_name
                 }
@@ -225,11 +238,19 @@ fn build_runtime_config_inner(
                     let node = state
                         .node(node_id)
                         .ok_or_else(|| anyhow!("规则 {} 指向的节点已不存在", rule.value))?;
-                    if node.geo.is_none() {
+                    let eligible = node.geo.is_some() && node.probe_error.is_none();
+                    if !eligible && !state.block_unavailable_regions {
                         bail!("规则 {} 指向的节点还没有验证真实归属地", rule.value);
                     }
                     let group_name = format!("NODE-{}", rule.id);
-                    groups.push(selector_group(&group_name, &[node.name.clone()]));
+                    groups.push(selector_group(
+                        &group_name,
+                        &[if eligible {
+                            node.name.clone()
+                        } else {
+                            "REJECT".into()
+                        }],
+                    ));
                     group_name
                 }
             };
@@ -392,6 +413,10 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
     if state.direct_only {
         return Ok(());
     }
+    if state.block_unavailable_regions {
+        anyhow::ensure!(state.selected_region.is_some(), "请先选择一个地区");
+        return Ok(());
+    }
     if state.nodes.is_empty() {
         bail!("没有可用节点，请先导入订阅或手动添加节点");
     }
@@ -423,7 +448,7 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
                         .region_pins
                         .get(&code)
                         .and_then(|id| state.node(id))
-                        .is_some_and(|n| !state.node_available(n) || n.geo.is_none())
+                        .is_some_and(|n| !state.node_available(n) || n.geo.as_ref().is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&code)) || n.probe_error.is_some())
                     {
                         bail!("{code} 的固定线路暂不可用，请核验或更换线路");
                     }
@@ -434,7 +459,7 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
                 TargetKind::Node => {
                     let node_id = rule.target.value.as_deref().unwrap_or_default();
                     match state.node(node_id) {
-                        Some(node) if node.geo.is_some() => {}
+                        Some(node) if node.geo.is_some() && node.probe_error.is_none() => {}
                         Some(_) => bail!("规则 {} 指向的节点还没有验证真实归属地", rule.value),
                         None => bail!("规则 {} 指向的节点不存在", rule.value),
                     }
@@ -553,12 +578,26 @@ fn selector_group(name: &str, proxies: &[String]) -> Value {
     Value::Mapping(group)
 }
 
+fn region_group(state: &StoredState, name: &str, country: &str, nodes: &[ManagedNode]) -> Value {
+    if let Some(node) = pinned_node_for_region(state, country) {
+        return selector_group(name, &[node.name]);
+    }
+    // A fixed node never silently becomes an automatic route. Empty regions
+    // reject traffic while their nodes are being reverified.
+    if nodes.is_empty() || state.region_pins.contains_key(country) {
+        return selector_group(name, &["REJECT".into()]);
+    }
+    url_test_group(name, &node_names(nodes))
+}
+
 fn url_test_group(name: &str, proxies: &[String]) -> Value {
     let mut group = Mapping::new();
     insert_str(&mut group, "name", name);
     insert_str(&mut group, "type", "url-test");
     insert_str(&mut group, "url", HEALTH_CHECK_URL);
-    insert_num(&mut group, "interval", 300u64);
+    insert_num(&mut group, "interval", 60u64);
+    insert_num(&mut group, "timeout", 3000u64);
+    insert_num(&mut group, "max-failed-times", 1u64);
     insert_num(&mut group, "tolerance", 100u64);
     insert_bool(&mut group, "lazy", true);
     group.insert(

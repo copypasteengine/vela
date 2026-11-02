@@ -112,6 +112,7 @@ export default function SubscriptionsPage({
         <Info size={14} />
         <span>订阅内容会转换为本地节点与规则，原始 YAML 不会直接运行。</span>
       </div>
+      {snapshot.pendingVerifications > 0 && <div className="inline-notice" role="status"><RefreshCw size={15} />还有 {snapshot.pendingVerifications} 个节点等待后台分批核验；已完成核验的地区可先使用。</div>}
 
       {scanning && (
         <div className="inline-notice">
@@ -125,7 +126,7 @@ export default function SubscriptionsPage({
           <div className="ledger-heading">
             <div>
               <h2>订阅源</h2>
-              <p>刷新节点；规则仅在开启导入后同步。</p>
+              <p>差异更新节点与规则；刷新后分批核对真实出口。</p>
             </div>
             <span className="ledger-count">
               {snapshot.subscriptions.length} 条
@@ -181,6 +182,7 @@ export default function SubscriptionsPage({
                     </span>
                     <div className="source-meta">
                       <span>更新于 {formatRelative(source.updatedAt)}</span>
+                      {source.checkedAt && <span>检查于 {formatRelative(source.checkedAt)}</span>}
                       <span>创建于 {dateTime(source.createdAt)}</span>
                     </div>
                     {source.traffic && (
@@ -191,6 +193,7 @@ export default function SubscriptionsPage({
                         {source.ruleImportNote}
                       </p>
                     )}
+                    {source.refreshNote && <p className="source-rule-note">{source.refreshNote}</p>}
                     <div className="source-rule-switch"><span>参与出口</span><Switch checked={source.enabled} onChange={(enabled) => { if (enabled) void onSetSubscriptionEnabled(source.id, true); else { setPauseError(null); setPausingSource(source); } }} disabled={controlsDisabled} label={`${source.name} 参与出口`} /><small>{source.enabled ? "节点按地区共同参与自动选择" : "来源已停用，保留节点与规则"}</small></div>
                     <div className="source-rule-switch">
                       <span>订阅规则</span>

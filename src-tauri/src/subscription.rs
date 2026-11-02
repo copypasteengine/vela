@@ -50,6 +50,9 @@ pub struct FetchedSubscription {
     pub content: String,
     pub host: String,
     pub usage: Option<SubscriptionUsage>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub not_modified: bool,
 }
 
 // Reading is shared by node refresh and rule import. Only the caller that
@@ -75,33 +78,71 @@ pub async fn read_subscription_bundle(
 }
 
 pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription> {
+    fetch_subscription_conditional(url, None, None, None).await
+}
+
+pub async fn fetch_subscription_conditional(
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    proxy_port: Option<u16>,
+) -> Result<FetchedSubscription> {
     let parsed = Url::parse(url).context("订阅链接格式不正确")?;
     if !matches!(parsed.scheme(), "http" | "https") {
         bail!("订阅链接必须是 http 或 https");
     }
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
         .user_agent(USER_AGENT)
-        .timeout(std::time::Duration::from_secs(35))
-        .build()?;
-    let mut response = client
-        .get(parsed.as_str())
-        .header("Accept", "*/*")
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                anyhow!("订阅下载超时，请检查网络或稍后重试")
-            } else if error.is_connect() {
-                anyhow!("无法连接订阅服务器，请检查链接或网络")
-            } else {
-                anyhow!("无法下载订阅：{error}")
-            }
-        })?;
-    if !response.status().is_success() {
+        .timeout(std::time::Duration::from_secs(35));
+    if let Some(port) = proxy_port {
+        builder = builder.proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?);
+    }
+    let client = builder.build()?;
+    let mut request = client.get(parsed.as_str()).header("Accept", "*/*");
+    if let Some(etag) = etag {
+        request = request.header("If-None-Match", etag);
+    }
+    if let Some(modified) = last_modified {
+        request = request.header("If-Modified-Since", modified);
+    }
+    let mut response = request.send().await.map_err(|error| {
+        if error.is_timeout() {
+            anyhow!("订阅下载超时，请检查网络或稍后重试")
+        } else if error.is_connect() {
+            anyhow!("无法连接订阅服务器，请检查链接或网络")
+        } else {
+            anyhow!("无法下载订阅：{error}")
+        }
+    })?;
+    let not_modified = response.status() == reqwest::StatusCode::NOT_MODIFIED;
+    if not_modified && etag.is_none() && last_modified.is_none() {
+        bail!("订阅服务器返回了无对应本地版本的 304 响应");
+    }
+    if !response.status().is_success() && !not_modified {
         bail!("订阅服务器返回 HTTP {}", response.status());
     }
     let usage = parse_response_usage(response.headers());
+    let etag = response
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let last_modified = response
+        .headers()
+        .get("last-modified")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    if not_modified {
+        return Ok(FetchedSubscription {
+            content: String::new(),
+            host: parsed.host_str().unwrap_or("订阅").into(),
+            usage,
+            etag,
+            last_modified,
+            not_modified,
+        });
+    }
     const MAX_BYTES: usize = 12 * 1024 * 1024;
     if response
         .content_length()
@@ -124,6 +165,9 @@ pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription> {
         content: text,
         host: parsed.host_str().unwrap_or("订阅").to_string(),
         usage,
+        etag,
+        last_modified,
+        not_modified,
     })
 }
 
@@ -753,7 +797,7 @@ fn parse_vmess(line: &str) -> Result<ParsedProxy> {
         &get("path"),
         &get("type"),
         tls,
-    );
+    )?;
     let alpn = get("alpn");
     if !alpn.is_empty() {
         insert_alpn(&mut proxy, &alpn);
@@ -854,7 +898,26 @@ fn parse_url_proxy(line: &str, protocol: &str) -> Result<ParsedProxy> {
         .or_else(|| query.get("serviceName"))
         .map(String::as_str)
         .unwrap_or("");
-    apply_network(&mut proxy, network, host, path, "", tls);
+    let header_type = query.get("headerType").map(String::as_str).unwrap_or("");
+    apply_network(&mut proxy, network, host, path, header_type, tls)?;
+    if network.eq_ignore_ascii_case("xhttp") {
+        anyhow::ensure!(protocol == "vless", "XHTTP 分享链接只支持 VLESS");
+        anyhow::ensure!(
+            query.get("extra").is_none_or(|value| value.is_empty()),
+            "XHTTP extra 参数暂不支持自动转换，请使用完整 Mihomo YAML 导入"
+        );
+        if let Some(mode) = query.get("mode") {
+            anyhow::ensure!(
+                matches!(
+                    mode.as_str(),
+                    "auto" | "packet-up" | "stream-up" | "stream-one"
+                ),
+                "不支持的 XHTTP mode：{mode}"
+            );
+            proxy.get_mut(Value::String("xhttp-opts".into())).unwrap()["mode"] =
+                mode.clone().into();
+        }
+    }
     if protocol == "vless" {
         if let Some(packet_encoding) = query.get("packetEncoding") {
             insert_str(&mut proxy, "packet-encoding", packet_encoding);
@@ -873,7 +936,14 @@ fn parse_hysteria2(line: &str) -> Result<ParsedProxy> {
     let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
     let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
     let password = if !url.username().is_empty() {
-        decode_component(url.username()).unwrap_or_default()
+        let username = decode_component(url.username()).context("Hysteria2 认证编码无效")?;
+        match url.password() {
+            Some(password) => format!(
+                "{username}:{}",
+                decode_component(password).context("Hysteria2 认证编码无效")?
+            ),
+            None => username,
+        }
     } else {
         query.get("auth").cloned().unwrap_or_default()
     };
@@ -1117,8 +1187,8 @@ fn apply_network(
     host: &str,
     path: &str,
     header_type: &str,
-    tls: bool,
-) {
+    _tls: bool,
+) -> Result<()> {
     let network = network.to_ascii_lowercase();
     let network =
         if matches!(network.as_str(), "" | "tcp") && header_type.eq_ignore_ascii_case("http") {
@@ -1175,21 +1245,29 @@ fn apply_network(
             proxy.insert(Value::String("http-opts".into()), Value::Mapping(opts));
         }
         "httpupgrade" => {
-            insert_str(proxy, "network", "httpupgrade");
+            insert_str(proxy, "network", "ws");
+            let mut opts = Mapping::new();
+            insert_bool(&mut opts, "v2ray-http-upgrade", true);
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
+            if !host.is_empty() {
+                let mut headers = Mapping::new();
+                insert_str(&mut headers, "Host", host);
+                opts.insert(Value::String("headers".into()), Value::Mapping(headers));
+            }
+            proxy.insert(Value::String("ws-opts".into()), Value::Mapping(opts));
+        }
+        "xhttp" => {
+            insert_str(proxy, "network", "xhttp");
             let mut opts = Mapping::new();
             insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
             if !host.is_empty() {
                 insert_str(&mut opts, "host", host);
             }
-            proxy.insert(
-                Value::String("http-upgrade-opts".into()),
-                Value::Mapping(opts),
-            );
+            proxy.insert(Value::String("xhttp-opts".into()), Value::Mapping(opts));
         }
-        _ => {
-            let _ = tls;
-        }
+        _ => bail!("不支持的分享链接传输方式：{network}；请使用完整 Mihomo YAML 导入"),
     }
+    Ok(())
 }
 
 fn base_proxy(protocol: &str, name: &str, server: &str, port: u16) -> Mapping {
@@ -1373,6 +1451,7 @@ mod tests {
             rule_count: 0,
             rule_import_note: None,
             usage: None,
+            refresh: Default::default(),
         };
         assert!(read_subscription_bundle(&source).await.is_err());
         let (parsed, _) = read_subscription_bundle(&source).await.unwrap();
@@ -1593,5 +1672,66 @@ rules:
         let bundle = parse_subscription_bundle(text).unwrap();
         assert_eq!(bundle.duplicate_rules, 1);
         assert_eq!(bundle.rules.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod audit_additional {
+    use super::*;
+    #[test]
+    fn rejects_unknown_transports_and_decodes_auth_exactly_once() {
+        let prefix = "vless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@example.com:443";
+        assert!(parse_share_links(&format!("{prefix}?type=unknown")).is_err());
+        assert!(parse_share_links(&format!("{prefix}?type=xhttp&extra=%7B%7D")).is_err());
+        for (userinfo, expected) in [
+            ("alice:secret", "alice:secret"),
+            ("alice%3Asecret", "alice:secret"),
+            ("a%40b:p%3Aa%25ss", "a@b:p:a%ss"),
+            ("plain%253Apass", "plain%3Apass"),
+        ] {
+            let nodes =
+                parse_share_links(&format!("hysteria2://{userinfo}@example.com:443")).unwrap();
+            assert_eq!(nodes[0].proxy["password"].as_str(), Some(expected));
+        }
+        let nodes = parse_share_links(&format!(
+            "{prefix}?type=tcp&headerType=http&host=cdn.example&path=%2Fgateway"
+        ))
+        .unwrap();
+        assert_eq!(nodes[0].proxy["network"].as_str(), Some("http"));
+        assert_eq!(
+            nodes[0].proxy["http-opts"]["path"][0].as_str(),
+            Some("/gateway")
+        );
+    }
+    #[test]
+    fn audit_xhttp_link_must_preserve_transport() {
+        let Ok(nodes) = parse_share_links(
+            "vless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@example.com:443?security=tls&type=xhttp&host=cdn.example&path=%2Fgateway&mode=packet-up#XHTTP",
+        ) else {
+            return;
+        };
+        // An explicit unsupported-transport error is also safe; silent TCP is not.
+        assert_eq!(
+            nodes[0].proxy["network"].as_str(),
+            Some("xhttp"),
+            "xhttp was silently converted to TCP"
+        );
+        assert_eq!(
+            nodes[0].proxy["xhttp-opts"]["host"].as_str(),
+            Some("cdn.example")
+        );
+        assert_eq!(
+            nodes[0].proxy["xhttp-opts"]["path"].as_str(),
+            Some("/gateway")
+        );
+        assert_eq!(
+            nodes[0].proxy["xhttp-opts"]["mode"].as_str(),
+            Some("packet-up")
+        );
+    }
+    #[test]
+    fn audit_hysteria2_userpass_must_preserve_complete_auth() {
+        let nodes = parse_share_links("hysteria2://alice:secret@example.com:443#HY2").unwrap();
+        assert_eq!(nodes[0].proxy["password"].as_str(), Some("alice:secret"));
     }
 }

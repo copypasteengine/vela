@@ -12,6 +12,7 @@ mod helper;
 mod http;
 mod launch;
 mod local_core;
+mod maintenance;
 mod manual;
 mod mihomo_api;
 mod models;
@@ -56,6 +57,7 @@ pub fn run() {
             inner.start_core_update_monitor();
             inner.start_geo_monitor();
             inner.start_sync_monitor();
+            inner.start_maintenance_monitor();
             app.manage(state);
             #[cfg(target_os = "macos")]
             crate::dock_icon::apply();
@@ -128,6 +130,7 @@ pub fn run() {
             commands::quit_app,
             commands::add_subscription,
             commands::refresh_subscription,
+            commands::set_maintenance_preferences,
             commands::delete_subscription,
             commands::set_subscription_rule_import,
             commands::add_manual_node,

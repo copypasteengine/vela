@@ -9,6 +9,7 @@ use tokio::time::{Instant, sleep};
 
 pub struct ProbeCore {
     child: Child,
+    #[cfg(test)]
     pub proxy_port: u16,
     controller_port: u16,
     secret: String,
@@ -211,6 +212,9 @@ mod validation_tests {
         let links = format!(
             "vmess://{vmess}\nvless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@127.0.0.1:443?type=h2&path=/audit&host=audit.example&security=tls&sni=audit.example#link-vless-h2\ntrojan://test-password@127.0.0.1:443?sni=audit.example#link-trojan"
         );
+        let links = format!(
+            "{links}\nvless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@127.0.0.1:443?security=tls&type=xhttp&host=cdn.example&path=%2Fgateway&mode=packet-up#link-xhttp\nvless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@127.0.0.1:443?type=tcp&headerType=http&host=cdn.example&path=%2Fgateway#link-http-header\nvless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@127.0.0.1:443?type=httpupgrade&host=cdn.example&path=%2Fgateway#link-upgrade\nhysteria2://alice:secret@127.0.0.1:443#link-hy2-userpass"
+        );
         for parsed in crate::subscription::parse_share_links(&links).unwrap() {
             nodes.push(crate::nodes::build_manual_node(parsed, &nodes, None));
         }
@@ -305,7 +309,7 @@ impl ProbeCore {
     ) -> Result<Self> {
         tokio::fs::create_dir_all(runtime_dir).await?;
         let ProbePorts {
-            proxy_port,
+            proxy_port: _proxy_port,
             controller_port,
             secret,
         } = ports;
@@ -351,7 +355,8 @@ impl ProbeCore {
             .build()?;
         let probe = Self {
             child,
-            proxy_port,
+            #[cfg(test)]
+            proxy_port: _proxy_port,
             controller_port,
             secret,
             log_path,
@@ -412,65 +417,45 @@ impl ProbeCore {
         }
     }
 
-    pub fn proxy_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.proxy_port)
+    #[cfg(test)]
+    pub fn route(&self) -> ProbeRoute {
+        ProbeRoute {
+            proxy_port: self.proxy_port,
+            controller_port: self.controller_port,
+            secret: self.secret.clone(),
+            api: self.api.clone(),
+            group: "GLOBAL".into(),
+        }
     }
-
+    #[cfg(test)]
     pub fn proxied_client(&self) -> Result<reqwest::Client> {
-        let proxy = reqwest::Proxy::all(self.proxy_url())?;
-        Ok(reqwest::Client::builder()
-            .no_proxy()
-            .proxy(proxy)
-            .timeout(Duration::from_secs(18))
-            .user_agent("PinRoute/0.1")
-            .build()?)
+        self.route().proxied_client()
+    }
+    #[cfg(test)]
+    pub async fn select_global(&self, name: &str) -> Result<()> {
+        self.route().select_global(name).await
     }
 
-    pub async fn select_global(&self, node_name: &str) -> Result<()> {
-        let response = self
-            .api
-            .put(format!(
-                "http://127.0.0.1:{}/proxies/GLOBAL",
-                self.controller_port
-            ))
-            .bearer_auth(&self.secret)
-            .json(&json!({ "name": node_name }))
-            .send()
-            .await
-            .context("切换探测节点失败")?;
-        if !response.status().is_success() {
-            bail!(
-                "切换探测节点失败：HTTP {} {}",
-                response.status(),
-                response.text().await.unwrap_or_default()
-            );
-        }
-        Ok(())
-    }
-
-    pub async fn delay(&self, node_name: &str) -> Result<u32> {
-        let encoded = utf8_percent_encode(node_name, NON_ALPHANUMERIC).to_string();
-        let url = format!(
-            "http://127.0.0.1:{}/proxies/{encoded}/delay?timeout=6000&url={}",
-            self.controller_port,
-            utf8_percent_encode("https://www.gstatic.com/generate_204", NON_ALPHANUMERIC)
-        );
-        let response = self
-            .api
-            .get(url)
-            .bearer_auth(&self.secret)
-            .send()
-            .await
-            .context("延迟检测请求失败")?;
-        if !response.status().is_success() {
-            bail!("延迟检测失败：HTTP {}", response.status());
-        }
-        let value: serde_json::Value = response.json().await?;
-        value
-            .get("delay")
-            .and_then(serde_json::Value::as_u64)
-            .map(|value| value as u32)
-            .ok_or_else(|| anyhow!("节点没有返回延迟数据"))
+    /// Independent Mihomo listeners and select groups keep parallel probes from
+    /// changing one another's route. One core owns DNS, chains and all protocols.
+    pub async fn start_parallel(
+        core_path: &Path,
+        runtime_dir: &Path,
+        yaml: &str,
+        ports: ProbePorts,
+        concurrency: usize,
+    ) -> Result<(Self, Vec<ProbeRoute>)> {
+        let routes = ProbeRoute::allocate(
+            &crate::mihomo_api::ControllerInfo {
+                port: ports.controller_port,
+                secret: ports.secret.clone(),
+            },
+            &[ports.proxy_port, ports.controller_port],
+            concurrency,
+        )?;
+        let yaml = ProbeRoute::attach(yaml, &routes)?;
+        let core = Self::start(core_path, runtime_dir, &yaml, ports).await?;
+        Ok((core, routes))
     }
 
     pub async fn stop(mut self) {
@@ -619,4 +604,133 @@ pub fn find_core_path(resource_dir: &Path) -> Option<PathBuf> {
             .join(name),
     ];
     candidates.into_iter().find(|path| path.is_file())
+}
+
+#[derive(Clone)]
+pub struct ProbeRoute {
+    proxy_port: u16,
+    controller_port: u16,
+    secret: String,
+    api: reqwest::Client,
+    group: String,
+}
+impl ProbeRoute {
+    pub fn allocate(
+        controller: &crate::mihomo_api::ControllerInfo,
+        excluded: &[u16],
+        concurrency: usize,
+    ) -> Result<Vec<Self>> {
+        let mut reservations = Vec::new();
+        let mut routes = Vec::new();
+        for _ in 0..concurrency.clamp(1, 4) {
+            let socket = loop {
+                let socket = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+                if !excluded.contains(&socket.local_addr()?.port()) {
+                    break socket;
+                }
+            };
+            routes.push(Self {
+                proxy_port: socket.local_addr()?.port(),
+                controller_port: controller.port,
+                secret: controller.secret.clone(),
+                api: crate::mihomo_api::client()?,
+                group: format!("PIN-PROBE-{}", uuid::Uuid::new_v4().simple()),
+            });
+            reservations.push(socket);
+        }
+        Ok(routes)
+    }
+    pub fn attach(yaml: &str, routes: &[Self]) -> Result<String> {
+        let mut document: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+        let mut names = document["proxies"]
+            .as_sequence()
+            .context("探测配置缺少节点")?
+            .iter()
+            .map(|n| n["name"].clone())
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            names.push("REJECT".into());
+        }
+        let mut groups = document["proxy-groups"]
+            .as_sequence()
+            .cloned()
+            .unwrap_or_default();
+        let mut listeners = document["listeners"]
+            .as_sequence()
+            .cloned()
+            .unwrap_or_default();
+        for route in routes {
+            groups.push(serde_yaml::to_value(
+                json!({"name":route.group,"type":"select","proxies":names}),
+            )?);
+            listeners.push(serde_yaml::to_value(json!({"name":route.group,"type":"mixed","listen":"127.0.0.1","port":route.proxy_port,"proxy":route.group}))?);
+        }
+        document["proxy-groups"] = serde_yaml::Value::Sequence(groups);
+        document["listeners"] = serde_yaml::Value::Sequence(listeners);
+        // Explicit listener proxies bypass user routing, including direct rules.
+        // The ordinary mixed port retains its original mode and rules.
+        Ok(serde_yaml::to_string(&document)?)
+    }
+
+    pub fn proxy_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.proxy_port)
+    }
+
+    pub fn proxied_client(&self) -> Result<reqwest::Client> {
+        let proxy = reqwest::Proxy::all(self.proxy_url())?;
+        Ok(reqwest::Client::builder()
+            .no_proxy()
+            .proxy(proxy)
+            .timeout(Duration::from_secs(18))
+            .user_agent("PinRoute/0.1")
+            .build()?)
+    }
+
+    pub async fn select_global(&self, node_name: &str) -> Result<()> {
+        let response = self
+            .api
+            .put(format!(
+                "http://127.0.0.1:{}/proxies/{}",
+                self.controller_port,
+                utf8_percent_encode(&self.group, NON_ALPHANUMERIC)
+            ))
+            .bearer_auth(&self.secret)
+            .json(&json!({ "name": node_name }))
+            .send()
+            .await
+            .context("切换探测节点失败")?;
+        if !response.status().is_success() {
+            bail!(
+                "切换探测节点失败：HTTP {} {}",
+                response.status(),
+                response.text().await.unwrap_or_default()
+            );
+        }
+        Ok(())
+    }
+
+    pub async fn delay(&self, node_name: &str) -> Result<u32> {
+        let encoded = utf8_percent_encode(node_name, NON_ALPHANUMERIC).to_string();
+        let url = format!(
+            "http://127.0.0.1:{}/proxies/{encoded}/delay?timeout=6000&url={}",
+            self.controller_port,
+            utf8_percent_encode("https://www.gstatic.com/generate_204", NON_ALPHANUMERIC)
+        );
+        let response = self
+            .api
+            .get(url)
+            .bearer_auth(&self.secret)
+            .send()
+            .await
+            .context("延迟检测请求失败")?;
+        if !response.status().is_success() {
+            bail!("延迟检测失败：HTTP {}", response.status());
+        }
+        let value: serde_json::Value = response.json().await?;
+        value
+            .get("delay")
+            .and_then(serde_json::Value::as_u64)
+            .map(|value| value as u32)
+            .ok_or_else(|| anyhow!("节点没有返回延迟数据"))
+    }
 }

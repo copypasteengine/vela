@@ -174,14 +174,17 @@ export default function RulesPage({
 
   useEffect(() => {
     setOffset(0);
+  }, [fetchRules]);
+
+  useEffect(() => {
     const timer = window.setTimeout(
       () => {
-        void fetchRules(0);
+        void fetchRules(offset);
       },
       query.trim() ? 240 : 0,
     );
     return () => { window.clearTimeout(timer); requestSequence.current += 1; };
-  }, [fetchRules, query]);
+  }, [fetchRules, query, offset, snapshot.rulesRevision]);
 
   useEffect(() => {
     if (!snapshot.connection.connected) {
@@ -355,7 +358,6 @@ export default function RulesPage({
                       onClick={() => {
                         const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
                         setOffset(nextOffset);
-                        void fetchRules(nextOffset);
                       }}
                       aria-label="上一页"
                     >
@@ -367,7 +369,6 @@ export default function RulesPage({
                       onClick={() => {
                         const nextOffset = offset + RULE_PAGE_SIZE;
                         setOffset(nextOffset);
-                        void fetchRules(nextOffset);
                       }}
                       aria-label="下一页"
                     >

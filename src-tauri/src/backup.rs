@@ -88,6 +88,7 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         s.last_error = None;
         s.updated_at = None;
         s.rule_import_note = None;
+        s.refresh = Default::default();
     }
     if !device {
         let defaults = StoredState::default();
@@ -99,6 +100,7 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         config.silent_start = defaults.silent_start;
         config.core_auto_check = defaults.core_auto_check;
         config.core_auto_update = defaults.core_auto_update;
+        config.maintenance = defaults.maintenance;
     }
     config
 }
@@ -201,6 +203,7 @@ fn derive(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
 }
 pub fn encrypt(archive: &Archive, password: &str) -> Result<Vec<u8>> {
     ensure!(password.chars().count() >= 8, "备份密码至少 8 位");
+    validate_archive(archive)?;
     let plain = Zeroizing::new(serde_json::to_vec(archive)?);
     ensure!(plain.len() <= MAX_ARCHIVE / 2, "配置包超过 12 MB");
     let salt: [u8; 16] = rand::random();
@@ -266,10 +269,8 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
         "配置版本标识无效"
     );
     ensure!(
-        archive.config.nodes.len() <= 2000
-            && archive.config.rules.len() <= 20000
-            && archive.config.subscriptions.len() <= 200,
-        "配置数量超过限制"
+        serde_json::to_vec(archive)?.len() <= MAX_ARCHIVE / 2,
+        "配置包超过 12 MB"
     );
     ensure!(
         archive.parents.len() <= 2000
@@ -279,7 +280,6 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
                 .all(|p| uuid::Uuid::parse_str(p).is_ok() && p != &archive.revision),
         "配置父版本无效"
     );
-    ensure!(archive.warnings.len() <= 2000, "配置警告过多");
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     let source_ids = archive
@@ -354,7 +354,6 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
     for id in archive.config.region_pins.values() {
         ensure!(ids.contains(id), "固定线路引用了不存在的节点");
     }
-    ensure!(archive.attachments.len() <= 2000, "附件数量超过限制");
     let mut attachment_size = 0;
     for (id, bytes) in &archive.attachments {
         ensure!(
@@ -453,7 +452,9 @@ impl AppInner {
             .map(Some)
     }
     pub async fn stage_restore(&self, archive: Archive, source: String) -> Result<RestorePreview> {
-        self.stage_restore_with_context(archive, source, None).await
+        self.stage_restore_with_context(archive, source, None, None)
+            .await?
+            .context("本机配置已变化，请重新预览")
     }
 
     pub(crate) async fn stage_restore_with_context(
@@ -461,10 +462,14 @@ impl AppInner {
         archive: Archive,
         source: String,
         cloud: Option<crate::sync::CloudRestore>,
-    ) -> Result<RestorePreview> {
+        expected_local_hash: Option<&str>,
+    ) -> Result<Option<RestorePreview>> {
         let _config = self.config_apply.lock().await;
         validate_archive(&archive)?;
         let data = self.data.read().await;
+        if expected_local_hash.is_some_and(|hash| config_hash(&data, &self.runtime_dir) != hash) {
+            return Ok(None);
+        }
         let token = uuid::Uuid::new_v4().to_string();
         let mut warnings = archive.warnings.clone();
         warnings.push("恢复后不会自动连接；节点将在本机重新核验。".into());
@@ -488,7 +493,7 @@ impl AppInner {
             source,
             cloud,
         });
-        Ok(preview)
+        Ok(Some(preview))
     }
     pub async fn apply_restore(self: &Arc<Self>, token: String) -> Result<ActionResult> {
         let _guard = self.config_apply.lock().await;
@@ -523,6 +528,7 @@ impl AppInner {
             next.silent_start = old.silent_start;
             next.core_auto_check = old.core_auto_check;
             next.core_auto_update = old.core_auto_update;
+            next.maintenance = old.maintenance.clone();
         }
         for (id, bytes) in &pending.archive.attachments {
             storage::atomic_write(
@@ -543,7 +549,7 @@ impl AppInner {
             node.probe_error = None;
         }
         if !next.nodes.is_empty() {
-            self.validate_imported_nodes(&next.nodes).await?;
+            self.validate_complete_nodes(&next.nodes).await?;
         }
         next.normalize();
         if self.connection.lock().await.connected {
@@ -739,5 +745,127 @@ mod tests {
         assert!(!portable.allow_lan && portable.nodes[0].checked_at.is_none());
         data.nodes[0].proxy["password"] = serde_yaml::Value::String("new-secret".into());
         assert_ne!(config_hash(&data, Path::new(".")), original);
+    }
+}
+
+#[cfg(test)]
+mod audit_additional {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core"]
+    async fn complete_restore_uses_real_mihomo_and_discards_broken_old_nodes() {
+        let dir = crate::test_support::TestDir::new();
+        let mut old = crate::test_support::config();
+        old.nodes[0].name = "Broken".into();
+        old.nodes[0].proxy["name"] = "Broken".into();
+        old.nodes[0].proxy["certificate"] = dir
+            .path()
+            .join("deleted.pem")
+            .to_string_lossy()
+            .to_string()
+            .into();
+        let app = crate::test_support::app(dir.path(), old.clone());
+        app.persist().await.unwrap();
+        let mut good = crate::test_support::config();
+        good.nodes[0].subscription_id = Some("restored-source".into());
+        good.nodes[0].manual = false;
+        good.subscriptions.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"restored-source", "name":"restored", "url":null, "createdAt":Utc::now(),
+                "updatedAt":null, "nodeCount":1, "lastError":null, "enabled":false,
+            }))
+            .unwrap(),
+        );
+        // The old import-as-merge validator actually fails on the missing old file.
+        assert!(
+            app.validate_imported_nodes(&good.nodes)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Broken")
+        );
+        let bytes = encrypt(
+            &archive(&good, false, true, vec![], dir.path()).unwrap(),
+            "audit-password",
+        )
+        .unwrap();
+        let preview = app
+            .stage_restore(
+                decrypt(&bytes, "audit-password").unwrap(),
+                "integration fixture".into(),
+            )
+            .await
+            .unwrap();
+        app.apply_restore(preview.token).await.unwrap();
+        let loaded = storage::load_state(dir.path()).await.unwrap();
+        assert_eq!(loaded.nodes.len(), 1);
+        assert_eq!(loaded.nodes[0].id, good.nodes[0].id);
+        assert!(!app.scan.lock().await.running);
+        assert_eq!(app.snapshots().await.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn archive_limits_allow_many_sources_and_reject_oversize_before_export() {
+        let mut data = StoredState::default();
+        for i in 0..201 {
+            data.subscriptions.push(
+                serde_json::from_value(serde_json::json!({
+                    "id":format!("source-{i}"), "name":"source", "url":null,
+                    "createdAt":Utc::now(), "updatedAt":null, "nodeCount":0, "lastError":null,
+                }))
+                .unwrap(),
+            );
+        }
+        let mut backup = archive(&data, false, false, vec![], Path::new(".")).unwrap();
+        let bytes = encrypt(&backup, "audit-password").unwrap();
+        assert_eq!(
+            decrypt(&bytes, "audit-password")
+                .unwrap()
+                .config
+                .subscriptions
+                .len(),
+            201
+        );
+        backup.config.subscriptions[0].content = Some("x".repeat(MAX_ARCHIVE / 2));
+        assert!(
+            encrypt(&backup, "audit-password")
+                .unwrap_err()
+                .to_string()
+                .contains("12 MB")
+        );
+    }
+
+    #[test]
+    fn audit_generated_backup_must_be_restorable_with_multiple_subscriptions() {
+        let mut state = crate::test_support::config();
+        let original = state.nodes.remove(0);
+        for (source_id, count) in [("source-a", 1000), ("source-b", 1001)] {
+            state.subscriptions.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": source_id, "name": source_id, "url": null,
+                    "createdAt": Utc::now(), "updatedAt": null,
+                    "nodeCount": count, "lastError": null
+                }))
+                .unwrap(),
+            );
+            for i in 0..count {
+                let mut node = original.clone();
+                node.id = format!("{source_id}-{i}");
+                node.name = node.id.clone();
+                node.proxy["name"] = node.name.clone().into();
+                node.subscription_id = Some(source_id.into());
+                node.manual = false;
+                state.nodes.push(node);
+            }
+        }
+        let archive = archive(&state, false, false, vec![], Path::new(".")).unwrap();
+        let encrypted = encrypt(&archive, "audit-password").unwrap();
+        let result = decrypt(&encrypted, "audit-password");
+        assert!(
+            result.is_ok(),
+            "export succeeded but restore rejected it: {:?}",
+            result.err()
+        );
     }
 }

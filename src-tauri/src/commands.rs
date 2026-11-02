@@ -110,6 +110,18 @@ pub async fn add_subscription(
 }
 
 #[tauri::command]
+pub async fn set_maintenance_preferences(
+    state: State<'_, AppState>,
+    preferences: crate::maintenance::MaintenancePreferences,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_maintenance_preferences(preferences)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn refresh_subscription(
     state: State<'_, AppState>,
     subscription_id: String,

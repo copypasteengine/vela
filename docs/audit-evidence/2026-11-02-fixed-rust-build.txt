@@ -1,0 +1,4 @@
+    Blocking waiting for file lock on build directory
+   Compiling pinroute-helper v0.1.0 (/Users/xyl/proxy/helper)
+   Compiling pinroute v0.1.0 (/Users/xyl/proxy/src-tauri)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.39s

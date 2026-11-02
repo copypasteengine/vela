@@ -35,7 +35,7 @@ export default function GeoSettings({ busy, onAction, onToast }: {
   const blocked = busy || localBusy || Boolean(status?.busy);
   return <section className="setting-section geo-settings">
     <div className="settings-card-head"><span className="settings-icon"><Globe2 size={19} /></span><div><h2>GeoIP 数据库</h2><p>为“IP 归属国”规则提供目标地址归属信息。</p></div></div>
-    <p className="settings-explanation">未使用这类规则时无需下载。代理连接、地区选择和在线出口核验不依赖此文件。关闭后保留规则，并明确标记为暂停。</p>
+    <p className="settings-explanation">缺少数据库时，订阅和节点仍可正常导入，IP 归属国规则会保留并暂停。先连接代理，再选择“当前 PinRoute 连接”下载；节点出口地区核验不依赖此文件。</p>
     {!draft ? <p role="status">{error || "正在读取数据库状态…"}</p> : <>
       <div className="form-grid">
         <div className="field"><span>使用方式</span><Select ariaLabel="GeoIP 使用方式" value={draft.enabled ? "onDemand" : "off"} onChange={(v) => setDraft({ ...draft, enabled: v === "onDemand" })} options={[{ value: "onDemand", label: "按需使用 · 推荐" }, { value: "off", label: "关闭 · 暂停相关规则" }]} disabled={blocked} /></div>
@@ -51,6 +51,7 @@ export default function GeoSettings({ busy, onAction, onToast }: {
         <div><span>本地更新</span><strong>{status?.updatedAt ? formatRelative(status.updatedAt) : "—"}</strong></div>
       </div>
       {status?.busy && <div className="resource-progress" role="status"><Spinner /><span>正在下载 {formatBytes(status.received)}{status.total ? ` / ${formatBytes(status.total)}` : ""}</span><button className="text-button" onClick={() => void api.cancelGeo()}><X size={13} />取消</button></div>}
+      {status?.pendingApply && <p className="settings-explanation" role="status">数据库已保存，等待当前核验完成或路由恢复后自动应用。</p>}
       {(error || status?.error) && <div className="form-error" role="alert">{error || status?.error}</div>}
       <div className="settings-actions">
         <button className="button subtle tiny" disabled={blocked} onClick={() => void savePreferences(draft)}>保存设置</button>
@@ -62,7 +63,7 @@ export default function GeoSettings({ busy, onAction, onToast }: {
         <button className="button subtle tiny" disabled={blocked} onClick={() => void operate(api.importGeo)}><FolderInput size={14} />导入本地数据库</button>
         <button className="button subtle tiny" onClick={() => void api.openGeoDir().catch((e) => onToast(String(e), "error"))}><FolderOpen size={14} />打开目录</button>
       </div>
-      <small className="settings-explanation">下载不会自动启用已关闭的 GeoIP；完成后可保存使用方式。连接期间更新的文件在下次连接或应用路由配置时使用。支持 MMDB 和兼容 MetaDB。只有依赖规则生效时才准备内核资源；下载失败不会替换有效文件。</small>
+      <small className="settings-explanation">数据库就绪后，按需使用的规则会自动尝试应用到当前连接；已关闭的 GeoIP 保持关闭。支持 MMDB 和兼容 MetaDB。下载失败保留有效旧文件。</small>
     </>}
   </section>;
 }

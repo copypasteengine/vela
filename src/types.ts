@@ -42,9 +42,12 @@ export interface NodeView {
   probeError?: string | null;
   selected: boolean;
   regionPinned: boolean;
+  pinnedRegion?: string | null;
 }
 
 export interface SubscriptionView {
+  checkedAt?: string | null;
+  refreshNote?: string | null;
   enabled: boolean;
   id: string;
   name: string;
@@ -196,6 +199,7 @@ export interface RulePage {
 
 export interface ScanState {
   running: boolean;
+  background: boolean;
   total: number;
   done: number;
   failed: number;
@@ -249,6 +253,9 @@ export interface CoreStatus {
 }
 
 export interface Snapshot {
+  pendingVerifications: number;
+  maintenance: MaintenancePreferences;
+  rulesRevision: string;
   revision: number;
   version: string;
   platform: string;
@@ -277,6 +284,13 @@ export interface Snapshot {
   dnsEnhanced: boolean;
   ipv6Enabled: boolean;
   theme: ThemePreference;
+}
+
+export interface MaintenancePreferences {
+  subscriptionsEnabled: boolean;
+  subscriptionHours: number;
+  verificationEnabled: boolean;
+  verificationMinutes: number;
 }
 
 export type ActionErrorHandler = (message: string) => void;
@@ -316,7 +330,7 @@ export interface RuleInput {
 }
 
 export interface GeoPreferences { enabled: boolean; autoUpdate: boolean; url: string; viaProxy: boolean; }
-export interface GeoStatus { revision: number; preferences: GeoPreferences; available: boolean; busy: boolean; received: number; total?: number | null; databaseType?: string | null; builtAt?: string | null; updatedAt?: string | null; size: number; error?: string | null; source?: string | null; }
+export interface GeoStatus { revision: number; preferences: GeoPreferences; available: boolean; busy: boolean; pendingApply: boolean; received: number; total?: number | null; databaseType?: string | null; builtAt?: string | null; updatedAt?: string | null; size: number; error?: string | null; source?: string | null; }
 export type NodeConfig = Record<string, unknown>;
 
 export interface RestorePreview { token: string; createdAt: string; subscriptions: number; nodes: number; rules: number; currentSubscriptions: number; currentNodes: number; currentRules: number; devicePreferences: boolean; warnings: string[]; source: string; }

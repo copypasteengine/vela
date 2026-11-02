@@ -110,11 +110,16 @@ pub fn resolve_core(data_dir: &Path, resource_dir: &Path) -> CoreResolution {
     }
 }
 
+pub async fn resolve_core_async(data_dir: &Path, resource_dir: &Path) -> Result<CoreResolution> {
+    let data_dir = data_dir.to_owned();
+    let resource_dir = resource_dir.to_owned();
+    tokio::task::spawn_blocking(move || resolve_core(&data_dir, &resource_dir))
+        .await
+        .context("内核检测任务失败")
+}
+
 pub fn inspect_core(path: &Path) -> Option<String> {
-    let output = pinroute_runtime::background_command(path)
-        .arg("-v")
-        .output()
-        .ok()?;
+    let output = pinroute_runtime::probe::version_output(path).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -176,7 +181,11 @@ pub async fn install_release(data_dir: &Path, release: &CoreRelease) -> Result<P
     let temporary = directory.join(format!("{}.{}.tmp", binary_name(), uuid::Uuid::new_v4()));
     std::fs::write(&temporary, binary)?;
     set_executable(&temporary)?;
-    if inspect_core(&temporary).is_none() {
+    let check_path = temporary.clone();
+    if tokio::task::spawn_blocking(move || inspect_core(&check_path))
+        .await?
+        .is_none()
+    {
         let _ = std::fs::remove_file(&temporary);
         bail!("下载的 Mihomo 内核无法执行，未替换当前版本");
     }
@@ -551,5 +560,27 @@ mod tests {
         let result = super::inspect_core(&path);
         std::fs::remove_file(path).unwrap();
         assert!(result.is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod audit_additional {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn audit_core_version_probe_should_have_a_deadline() {
+        let dir = crate::test_support::TestDir::new();
+        let path = dir.path().join("slow-core");
+        // Finite fixture: proves blocking without leaving a hung process behind.
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 6\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = std::time::Instant::now();
+        let _ = inspect_core(&path);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "version probe blocked for {:?}; startup / config lock stayed blocked",
+            started.elapsed()
+        );
     }
 }

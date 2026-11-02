@@ -133,7 +133,11 @@ pub async fn save_state(data_dir: &Path, state: &StoredState) -> Result<()> {
     if old.as_deref() == Some(&bytes) {
         return Ok(());
     }
-    if let Some(old) = old.filter(|v| decode(v).is_ok()) {
+    if let Some(old) = old.filter(|v| {
+        decode(v).is_ok_and(|previous| {
+            crate::backup::full_config_hash(&previous) != crate::backup::full_config_hash(&config)
+        })
+    }) {
         let dir = data_dir.join("snapshots");
         atomic_write(
             &dir.join(format!(
@@ -279,10 +283,27 @@ mod tests {
     async fn snapshots_are_bounded_and_cache_updates_do_not_create_them() {
         let dir = TestDir::new();
         let mut data = config();
+        data.subscriptions.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "source", "name": "fixture", "url": "https://example.test/sub",
+                "createdAt": chrono::Utc::now(), "nodeCount": 0
+            }))
+            .unwrap(),
+        );
         save_state(dir.path(), &data).await.unwrap();
         data.nodes[0].latency_ms = Some(20);
+        data.subscriptions[0].refresh.checked_at = Some(chrono::Utc::now());
+        data.subscriptions[0].refresh.etag = Some("v1".into());
+        data.subscriptions[0].last_error = Some("temporary network failure".into());
         save_state(dir.path(), &data).await.unwrap();
         assert!(!dir.path().join("snapshots").exists());
+        assert_eq!(
+            load_state(dir.path()).await.unwrap().subscriptions[0]
+                .refresh
+                .etag
+                .as_deref(),
+            Some("v1")
+        );
         for i in 0..23 {
             data.nodes[0].proxy["password"] = format!("secret-{i}").into();
             save_state(dir.path(), &data).await.unwrap();

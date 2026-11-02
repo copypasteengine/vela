@@ -31,6 +31,12 @@ pub struct StoredState {
     pub core_auto_check: bool,
     pub core_auto_update: bool,
     pub geoip: crate::geodata::GeoPreferences,
+    pub maintenance: crate::maintenance::MaintenancePreferences,
+    /// Runtime-only: missing resources pause rules without changing user intent.
+    #[serde(skip)]
+    pub geoip_unavailable: bool,
+    #[serde(skip)]
+    pub block_unavailable_regions: bool,
 }
 
 impl Default for StoredState {
@@ -57,6 +63,9 @@ impl Default for StoredState {
             core_auto_check: true,
             core_auto_update: false,
             geoip: Default::default(),
+            maintenance: Default::default(),
+            geoip_unavailable: false,
+            block_unavailable_regions: false,
         }
     }
 }
@@ -96,11 +105,10 @@ impl StoredState {
             .into_iter()
             .filter_map(|(code, node_id)| {
                 let code = code.trim().to_ascii_uppercase();
-                let node = self.nodes.iter().find(|node| node.id == node_id)?;
-                node.geo
-                    .as_ref()
-                    .is_none_or(|geo| geo.country_code.eq_ignore_ascii_case(&code))
-                    .then_some((code, node_id))
+                self.nodes.iter().find(|node| node.id == node_id)?;
+                // A verified country change must not silently unpin a user's
+                // fixed route. The runtime blocks this pin until corrected.
+                Some((code, node_id))
             })
             .collect();
         if let Some(code) = self.selected_region.clone() {
@@ -151,7 +159,7 @@ impl StoredState {
     pub fn node_available(&self, node: &ManagedNode) -> bool {
         self.source_enabled(node.subscription_id.as_deref())
     }
-    fn base_rule_pause_reason(&self, rule: &RouteRule) -> Option<String> {
+    fn base_rule_pause_reason(&self, rule: &RouteRule, geoip_unavailable: bool) -> Option<String> {
         if !rule.enabled {
             Some("规则已停用".into())
         } else if !self.source_enabled(rule.subscription_id.as_deref()) {
@@ -162,6 +170,8 @@ impl StoredState {
             Some("全局模式下暂停".into())
         } else if rule.match_type == MatchType::GeoIp && !self.geoip.enabled {
             Some("GeoIP 已关闭".into())
+        } else if rule.match_type == MatchType::GeoIp && geoip_unavailable {
+            Some("等待 GeoIP 数据库；可先连接代理再下载".into())
         } else if rule.target.kind == TargetKind::Node
             && rule
                 .target
@@ -192,10 +202,17 @@ impl StoredState {
     }
     /// Resolve once per config/snapshot, never scan all earlier rules per row.
     pub fn rule_pause_reasons(&self) -> std::collections::HashMap<String, String> {
+        self.rule_pause_reasons_with_geo(self.geoip_unavailable)
+    }
+
+    pub fn rule_pause_reasons_with_geo(
+        &self,
+        geoip_unavailable: bool,
+    ) -> std::collections::HashMap<String, String> {
         let mut paused = std::collections::HashMap::new();
         let mut first = std::collections::HashMap::<String, (usize, &RouteRule)>::new();
         for (index, rule) in self.ordered_rules().into_iter().enumerate() {
-            if let Some(reason) = self.base_rule_pause_reason(rule) {
+            if let Some(reason) = self.base_rule_pause_reason(rule, geoip_unavailable) {
                 paused.insert(rule.id.clone(), reason);
                 continue;
             }
@@ -262,6 +279,8 @@ pub struct SubscriptionSource {
     pub rule_import_note: Option<String>,
     #[serde(default)]
     pub usage: Option<SubscriptionUsage>,
+    #[serde(default)]
+    pub refresh: crate::maintenance::RefreshMetadata,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -553,6 +572,7 @@ pub enum ManualProtocol {
 #[serde(rename_all = "camelCase")]
 pub struct ScanState {
     pub running: bool,
+    pub background: bool,
     pub total: usize,
     pub done: usize,
     pub failed: usize,
@@ -603,6 +623,7 @@ pub struct NodeView {
     pub probe_error: Option<String>,
     pub selected: bool,
     pub region_pinned: bool,
+    pub pinned_region: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -620,6 +641,8 @@ pub struct SubscriptionView {
     pub rule_count: usize,
     pub rule_import_note: Option<String>,
     pub traffic: Option<SubscriptionTrafficView>,
+    pub checked_at: Option<DateTime<Utc>>,
+    pub refresh_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -741,7 +764,9 @@ pub struct CoreStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
+    pub pending_verifications: usize,
     pub revision: u64,
+    pub rules_revision: String,
     pub version: String,
     pub platform: String,
     pub data_dir: String,
@@ -769,6 +794,7 @@ pub struct AppSnapshot {
     pub dns_enhanced: bool,
     pub ipv6_enabled: bool,
     pub theme: ThemePreference,
+    pub maintenance: crate::maintenance::MaintenancePreferences,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -999,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn normalize_removes_region_pin_when_node_country_changes() {
+    fn normalize_preserves_pin_intent_and_blocks_when_node_country_changes() {
         let mut state = StoredState::default();
         state.nodes.push(ManagedNode {
             id: "jp-node".into(),
@@ -1027,6 +1053,18 @@ mod tests {
         });
         state.region_pins.insert("US".into(), "jp-node".into());
         state.normalize();
-        assert!(state.region_pins.is_empty());
+        assert!(state.region_pins.contains_key("US"));
+        state.selected_region = Some("US".into());
+        let mut other = state.nodes[0].clone();
+        other.id = "us-alternative".into();
+        other.name = "Other US".into();
+        other.geo.as_mut().unwrap().country_code = "US".into();
+        state.nodes.push(other);
+        assert!(
+            crate::config::validate_for_connect(&state)
+                .unwrap_err()
+                .to_string()
+                .contains("固定节点")
+        );
     }
 }

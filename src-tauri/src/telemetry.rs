@@ -8,7 +8,6 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::Emitter;
 use tokio::time::sleep;
 
 pub fn enrich_connections(
@@ -25,7 +24,11 @@ pub fn enrich_connections(
                     (
                         geo.country_code.to_ascii_uppercase(),
                         geo.ip.clone(),
-                        geo.checked_at,
+                        if node.probe_error.is_none() {
+                            node.checked_at.unwrap_or(geo.checked_at)
+                        } else {
+                            geo.checked_at
+                        },
                     )
                 }),
             )
@@ -215,7 +218,7 @@ impl AppInner {
                                 download_bps: sample.down,
                             };
                             inner.kernel_status.lock().unwrap().traffic = Some(traffic.clone());
-                            let _ = inner.app_handle.emit("kernel-traffic", &traffic);
+                            inner.emit("kernel-traffic", &traffic);
                         }
                         ControllerEvent::Connections(raw) => {
                             let mut snapshot = {
@@ -233,7 +236,7 @@ impl AppInner {
                             }
                             inner.kernel_status.lock().unwrap().connections =
                                 Some(snapshot.clone());
-                            let _ = inner.app_handle.emit("kernel-connections", &snapshot);
+                            inner.emit("kernel-connections", &snapshot);
                         }
                     }
                 }
