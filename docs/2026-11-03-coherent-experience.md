@@ -25,7 +25,7 @@
 
 ## 平台验证与边界
 
-整体收敛提交 `d2b8dd6` 的 Windows / Linux 构建、回归和各 9 组原生鼠标交互均通过：[工作流 41489212232](https://github.com/copypasteengine/pinroute/actions/runs/41489212232)。用户随后发现的菜单保持展开时状态滞后问题，另见 [实时状态补充](2026-11-03-tray-live-status.md)。
+整体收敛提交 `d2b8dd6` 的 Windows / Linux 构建、回归和各 9 组原生鼠标交互均通过：[工作流 41489212232](https://github.com/copypasteengine/pinroute/actions/runs/41489212232)。菜单保持展开时的实时状态与操作同步也已修复，后续提交 `40f1813` 的两平台构建、回归和各 10 组原生鼠标交互通过：[工作流 41500926672](https://github.com/copypasteengine/pinroute/actions/runs/41500926672)，详见 [实时状态补充](2026-11-03-tray-live-status.md)。
 
 本轮真实转发使用本地可控代理和 Mihomo；浏览器联调替换 IPC 传输，异常及连接状态使用明确的测试夹具。未通过个人订阅制造跨区或外部服务故障，也未改动个人订阅内容。图标检查不覆盖所有桌面主题；Linux/Windows 测试打开的是托盘所用的实际原生菜单，通知区域的系统入口发现不在自动化范围内。
 
