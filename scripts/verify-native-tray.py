@@ -97,12 +97,18 @@ def screenshot(name):
 
 
 def escape():
-    if WINDOWS:
-        user.keybd_event(0x1b, 0, 0, 0)
-        user.keybd_event(0x1b, 0, 2, 0)
-    else:
-        subprocess.run(['xdotool', 'key', 'Escape'], check=True)
-    time.sleep(.4)
+    # Windows dismisses one submenu level per Escape. Observe the native
+    # tracking state so catalogue assertions start only after the root closes.
+    for _ in range(3):
+        if WINDOWS:
+            user.keybd_event(0x1b, 0, 0, 0)
+            user.keybd_event(0x1b, 0, 2, 0)
+        else:
+            subprocess.run(['xdotool', 'key', 'Escape'], check=True)
+        time.sleep(.4)
+        if state().get('menuTracking') is False:
+            return
+    wait(lambda: state().get('menuTracking') is False, 'native menus fully dismissed', 3)
 
 
 def rect(id, group, native_handle=None):
