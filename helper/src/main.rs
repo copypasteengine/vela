@@ -1024,15 +1024,17 @@ mod resource_tests {
         fs::remove_dir_all(state.paths.data_dir).unwrap();
     }
     fn test_state() -> State {
+        static NEXT_DIRECTORY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "pinroute-helper-test-{}-{}",
+            "pinroute-helper-test-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::SeqCst),
         ));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         State {
             lifecycle: Mutex::new(()),
             stopping: Arc::new(AtomicBool::new(false)),
