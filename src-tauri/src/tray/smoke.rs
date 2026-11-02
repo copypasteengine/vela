@@ -16,6 +16,8 @@ use tauri::{
 };
 
 pub struct MenuHandle(pub Menu<tauri::Wry>);
+#[cfg(target_os = "macos")]
+static DISMISS_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn directory() -> Option<PathBuf> {
     std::env::var_os("PINROUTE_TRAY_SMOKE_DIR").map(PathBuf::from)
 }
@@ -70,6 +72,38 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     .build()?;
     super::setup(app)?;
     super::show_main_window(app);
+    let observer_app = app.clone();
+    let observer_dir = dir.to_owned();
+    // Retain the Tauri menu in app state and resolve its stable native pointer
+    // before tracking starts; Muda borrows its platform wrapper during popup.
+    #[cfg(target_os = "macos")]
+    let observed_ns_menu = {
+        fn menu_ptr(menu: &impl tauri::menu::ContextMenu) -> usize {
+            menu.inner_context().ns_menu() as usize
+        }
+        menu_ptr(&app.state::<MenuHandle>().0)
+    };
+    super::platform::start_menu_updates(move || {
+        if observer_app
+            .state::<AppState>()
+            .inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
+        if let Err(error) = observe_on_main(
+            &observer_app,
+            &observer_dir,
+            #[cfg(target_os = "macos")]
+            observed_ns_menu,
+        ) {
+            let _ = std::fs::write(observer_dir.join("fatal.txt"), format!("{error:#}"));
+            observer_app.exit(1);
+            return false;
+        }
+        true
+    })?;
     let app = app.clone();
     let dir = dir.to_owned();
     tauri::async_runtime::spawn(async move {
@@ -138,14 +172,6 @@ fn submenu(menu: &Menu<tauri::Wry>, id: &str) -> Result<Submenu<tauri::Wry>> {
     find(menu.items()?, id)?.context("unknown submenu")
 }
 async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
-    let observer_app = app.clone();
-    let observer_dir = dir.to_owned();
-    tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = tauri::async_runtime::block_on(observe(&observer_app, &observer_dir)) {
-            let _ = std::fs::write(observer_dir.join("fatal.txt"), format!("{error:#}"));
-            observer_app.exit(1);
-        }
-    });
     let inner = app.state::<AppState>().inner.clone();
     let menu = app.state::<MenuHandle>().0.clone();
     let mut last = 0;
@@ -184,6 +210,8 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                             }
                         });
                     }
+                    #[cfg(target_os = "macos")]
+                    "dismiss-menu" => DISMISS_MENU.store(true, std::sync::atomic::Ordering::SeqCst),
                     "close" => app.get_webview_window("main").unwrap().close()?,
                     "minimize" => app.get_webview_window("main").unwrap().minimize()?,
                     "catalogue" => {
@@ -247,8 +275,9 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                     "presentation" => {
                         let mode = request["mode"].as_str().unwrap_or("disconnected");
                         let mut connection = inner.connection.lock().await;
-                        connection.connected = mode != "disconnected";
+                        connection.connected = matches!(mode, "connected" | "warning");
                         connection.starting = mode == "working";
+                        connection.error = (mode == "failed").then(|| "原生测试：连接失败".into());
                         connection.warning = (mode == "warning").then(|| {
                             "原生测试：这是很长的连接提示，包含节点域名、请求地址和重试原因。"
                                 .repeat(20)
@@ -271,45 +300,51 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
-async fn observe(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
+fn observe_on_main(
+    app: &tauri::AppHandle,
+    dir: &Path,
+    #[cfg(target_os = "macos")] observed_ns_menu: usize,
+) -> Result<()> {
     let inner = app.state::<AppState>().inner.clone();
     let menu = app.state::<MenuHandle>().0.clone();
-    loop {
-        if inner
-            .shutting_down
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return Ok(());
-        }
-        let main = app
-            .get_webview_window("main")
-            .context("missing main window")?;
-        let snapshot = inner.snapshot().await;
-        let mut value = json!({
-            "pid":std::process::id(),
-            "visible":main.is_visible()?, "minimized":main.is_minimized()?,
-            "items":items(menu.items()?)?,
-            "directOnly":snapshot.direct_only, "globalProxy":snapshot.global_proxy,
-            "selectedRegionPin":snapshot.selected_region_pin,
-            "menuTracking":super::platform::menu_tracking(app),
-        });
-        #[cfg(windows)]
-        {
-            value["hmenu"] = json!(menu.hpopupmenu()?);
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            app.run_on_main_thread(move || {
-                let _ = tx.send(gtk_rows());
-            })?;
-            value["rows"] = json!(rx.await?);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            value["platform"] = json!("macos");
-            let observed_menu = menu.clone();
-            value["nativePresentation"] = app
+    let main = app
+        .get_webview_window("main")
+        .context("missing main window")?;
+    let Ok(data) = inner.data.try_read() else {
+        return Ok(());
+    };
+    let Ok(connection) = inner.connection.try_lock() else {
+        return Ok(());
+    };
+    let tracking = super::platform::tracking_on_main();
+    let mut value = json!({
+        "pid":std::process::id(),
+        "visible":main.is_visible()?, "minimized":main.is_minimized()?,
+        "items":items(menu.items()?)?,
+        "directOnly":data.direct_only, "globalProxy":data.global_proxy,
+        "selectedRegionPin":data.selected_region.as_ref().and_then(|code| data.region_pins.get(code)),
+        "connected":connection.connected, "starting":connection.starting,
+        "menuTracking":tracking,
+        "toggleAction":match app.state::<super::TrayState>().bindings.lock().unwrap().get("toggle").map(|binding| &binding.action) {
+            Some(super::model::Action::Connect) => "connect",
+            Some(super::model::Action::Disconnect) => "disconnect",
+            _ => "unknown",
+        },
+    });
+    drop(connection);
+    drop(data);
+    #[cfg(windows)]
+    {
+        value["hmenu"] = json!(menu.hpopupmenu()?);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        value["rows"] = json!(gtk_rows());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        value["platform"] = json!("macos");
+        value["nativePresentation"] = app
                 .tray_by_id("main")
                 .context("missing tray")?
                 .with_inner_tray_icon(move |native| {
@@ -319,21 +354,16 @@ async fn observe(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                     let image = item.button(mtm).and_then(|button| button.image()).unwrap();
                     // tray-icon attaches NSStatusItem.menu only while tracking.
                     // Inspect the retained Tauri menu on its owning thread.
-                    fn menu_ptr(menu: &impl tauri::menu::ContextMenu) -> *mut std::ffi::c_void {
-                        menu.inner_context().ns_menu()
-                    }
-                    let menu = unsafe {
-                        &*menu_ptr(&observed_menu).cast::<objc2_app_kit::NSMenu>()
-                    };
-                    menu.update();
+                    let menu = unsafe { &*(observed_ns_menu as *const objc2_app_kit::NSMenu) };
+                if DISMISS_MENU.swap(false, std::sync::atomic::Ordering::SeqCst) { menu.cancelTracking(); }
+                    if !tracking { menu.update(); }
                     json!({"template":image.isTemplate(), "width":menu.size().width,
                         "height":menu.size().height, "minimumWidth":menu.minimumWidth(),
                         "imageHash":image.TIFFRepresentation().map(|data|format!("{:x}", sha2::Sha256::digest(data.to_vec())))})
                 })?;
-        }
-        write(dir, "native-state.json", &value)?;
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    write(dir, "native-state.json", &value)?;
+    Ok(())
 }
 #[cfg(target_os = "linux")]
 fn gtk_rows() -> Vec<Value> {

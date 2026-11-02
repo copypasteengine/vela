@@ -116,99 +116,112 @@ pub fn setup(app: &AppHandle) -> Result<()> {
         .on_menu_event(|app, event| handle_event(app, event.id().as_ref()))
         .build(app)?;
     start_route_updates(app.clone());
-    let app = app.clone();
-    // Native popup loops can defer main-thread menu setters until dismissal
-    // (notably on Windows). Keep those waits off Tokio's network workers.
-    tauri::async_runtime::spawn_blocking(move || {
-        tauri::async_runtime::block_on(async move {
-            let inner = app.state::<AppState>().inner.clone();
-            let mut cache = data::SnapshotCache::new(&inner).await;
-            let mut menu = menu;
-            let mut entries = entries;
-            let mut tooltip = String::new();
-            let mut icon = icons::Status::Disconnected;
-            let mut previous_key = None;
-            let mut catalogue_at = Instant::now();
-            loop {
-                if inner.shutting_down.load(Ordering::SeqCst) {
-                    break;
-                }
-                let state = app.state::<TrayState>();
-                let (snapshot, changed) = cache.refresh(&inner).await;
-                let (feedback, failed) = {
-                    let mut value = state.feedback.lock().unwrap();
-                    if value
-                        .as_ref()
-                        .is_some_and(|v| v.until.is_some_and(|until| until <= Instant::now()))
-                    {
-                        *value = None;
-                    }
-                    (
-                        value
-                            .as_ref()
-                            .filter(|v| v.error)
-                            .map(|v| v.message.clone()),
-                        value.as_ref().is_some_and(|v| v.error),
-                    )
-                };
-                let busy = state.operations.lock().unwrap().busy();
-                let key = (
-                    busy,
-                    snapshot.scan.running,
-                    snapshot.scan.background,
-                    snapshot.connection.connected,
-                    snapshot.connection.starting,
-                    snapshot.connection.helper_installed,
-                    snapshot.connection.helper_outdated,
-                );
-                if changed
-                    || previous_key != Some(key)
-                    || catalogue_at.elapsed() >= Duration::from_secs(30)
-                {
-                    entries = model::menu(snapshot, busy, feedback.as_deref(), chrono::Utc::now());
-                    catalogue_at = Instant::now();
-                    previous_key = Some(key);
-                }
-                let route = state.route.lock().unwrap().clone();
-                let active =
-                    route.current(snapshot, inner.exit_check_revision.load(Ordering::SeqCst));
-                model::update_live(
-                    &mut entries,
-                    snapshot,
-                    busy,
-                    feedback.as_deref(),
-                    active,
-                    chrono::Utc::now(),
-                );
-                let next_icon = icons::status(snapshot, busy, failed, active);
-                if next_icon != icon {
-                    if tray
-                        .set_icon_with_as_template(
-                            Some(icons::image(next_icon)),
-                            cfg!(target_os = "macos"),
-                        )
-                        .is_ok()
-                    {
-                        icon = next_icon;
-                    }
-                }
-                let allow_structure = !platform::menu_tracking(&app);
-                match menu.update(&app, &entries, allow_structure) {
-                    Ok(()) => {
-                        *state.bindings.lock().unwrap() = menu.bindings();
-                    }
-                    Err(error) => eprintln!("更新托盘菜单失败：{error}"),
-                }
-                let next_tooltip = model::tooltip(snapshot, active);
-                if tooltip != next_tooltip && tray.set_tooltip(Some(&next_tooltip)).is_ok() {
-                    tooltip = next_tooltip;
-                }
-                tokio::select! {
-                    _ = state.wake.notified() => {}, _ = inner.tray_notify.notified() => {},
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
-                }
+    struct Presentation {
+        entries: Vec<model::Entry>,
+        icon: icons::Status,
+        tooltip: String,
+    }
+    let pending = Arc::new(Mutex::new(None::<Presentation>));
+    let native_pending = pending.clone();
+    let native_app = app.clone();
+    let native_inner = app.state::<AppState>().inner.clone();
+    let mut native_menu = menu;
+    let mut icon = icons::Status::Disconnected;
+    let mut tooltip = String::new();
+    platform::start_menu_updates(move || {
+        if native_inner.shutting_down.load(Ordering::SeqCst) {
+            return false;
+        }
+        let Some(next) = native_pending.lock().unwrap().take() else {
+            return true;
+        };
+        if next.icon != icon
+            && tray
+                .set_icon_with_as_template(Some(icons::image(next.icon)), cfg!(target_os = "macos"))
+                .is_ok()
+        {
+            icon = next.icon;
+        }
+        match native_menu.update(&native_app, &next.entries, !platform::tracking_on_main()) {
+            Ok(()) => {
+                *native_app.state::<TrayState>().bindings.lock().unwrap() = native_menu.bindings()
             }
-        })
+            Err(error) => eprintln!("更新托盘菜单失败：{error}"),
+        }
+        if tooltip != next.tooltip && tray.set_tooltip(Some(&next.tooltip)).is_ok() {
+            tooltip = next.tooltip;
+        }
+        true
+    })?;
+    let app = app.clone();
+    // Compute the latest presentation off the UI thread. Coalesce pending
+    // snapshots; native timers apply only changed properties during popup loops.
+    tauri::async_runtime::spawn(async move {
+        let inner = app.state::<AppState>().inner.clone();
+        let mut cache = data::SnapshotCache::new(&inner).await;
+        let mut entries = entries;
+        let mut previous_key = None;
+        let mut catalogue_at = Instant::now();
+        loop {
+            if inner.shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
+            let state = app.state::<TrayState>();
+            let (snapshot, changed) = cache.refresh(&inner).await;
+            let (feedback, failed) = {
+                let mut value = state.feedback.lock().unwrap();
+                if value
+                    .as_ref()
+                    .is_some_and(|v| v.until.is_some_and(|until| until <= Instant::now()))
+                {
+                    *value = None;
+                }
+                (
+                    value
+                        .as_ref()
+                        .filter(|v| v.error)
+                        .map(|v| v.message.clone()),
+                    value.as_ref().is_some_and(|v| v.error),
+                )
+            };
+            let busy = state.operations.lock().unwrap().busy();
+            let key = (
+                busy,
+                snapshot.scan.running,
+                snapshot.scan.background,
+                snapshot.connection.connected,
+                snapshot.connection.starting,
+                snapshot.connection.helper_installed,
+                snapshot.connection.helper_outdated,
+            );
+            if changed
+                || previous_key != Some(key)
+                || catalogue_at.elapsed() >= Duration::from_secs(30)
+            {
+                entries = model::menu(snapshot, busy, feedback.as_deref(), chrono::Utc::now());
+                catalogue_at = Instant::now();
+                previous_key = Some(key);
+            }
+            let route = state.route.lock().unwrap().clone();
+            let active = route.current(snapshot, inner.exit_check_revision.load(Ordering::SeqCst));
+            model::update_live(
+                &mut entries,
+                snapshot,
+                busy,
+                feedback.as_deref(),
+                active,
+                chrono::Utc::now(),
+            );
+            *pending.lock().unwrap() = Some(Presentation {
+                entries: entries.clone(),
+                icon: icons::status(snapshot, busy, failed, active),
+                tooltip: model::tooltip(snapshot, active),
+            });
+            tokio::select! {
+                _ = state.wake.notified() => {}, _ = inner.tray_notify.notified() => {},
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
     });
     Ok(())
 }

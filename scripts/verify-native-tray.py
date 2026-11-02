@@ -110,7 +110,7 @@ def rect(id, group, native_handle=None):
     if not value:
         return None
     if WINDOWS:
-        hmenu = native_handle or (item(group)['hmenu'] if group else state()['hmenu'])
+        hmenu = native_handle or (user.GetSubMenu(state()['hmenu'], item(group)['index']) if group else state()['hmenu'])
         box = wintypes.RECT()
         if user.GetMenuItemRect(None, hmenu, value['index'], ctypes.byref(box)) and box.right > box.left:
             return ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
@@ -122,11 +122,13 @@ def rect(id, group, native_handle=None):
     return None
 
 
-def click(id, group='', capture=None, path=None):
-    command('popup', group='' if path else group)
+def popup_path(path):
+    # Open the root and hover its real children, as a tray user does. Standalone
+    # submenu popups hold an extra Muda borrow for the entire tracking loop.
+    command('popup')
     parent = ''
-    native_handle = state()['hmenu'] if WINDOWS and path else None
-    for child in path or []:
+    native_handle = state()['hmenu'] if WINDOWS else None
+    for child in path:
         x, y = wait(lambda: rect(child, parent, native_handle), 'submenu entry ' + child)
         if WINDOWS:
             user.SetCursorPos(x, y)
@@ -139,10 +141,19 @@ def click(id, group='', capture=None, path=None):
             native_handle = user.GetSubMenu(native_handle, item(child)['index'])
             assert native_handle, 'missing attached submenu ' + child
         parent = child
+    return native_handle
+
+
+def click(id, group='', capture=None, path=None):
+    native_handle = popup_path(path or ([group] if group else []))
     xy = wait(lambda: rect(id, group, native_handle), 'native rectangle ' + id)
     time.sleep(.35)
     if capture:
         screenshot(capture)
+    click_position(xy)
+
+
+def click_position(xy):
     x, y = xy
     if WINDOWS:
         user.SetCursorPos(x, y)
@@ -155,7 +166,7 @@ def click(id, group='', capture=None, path=None):
 
 def native_structure(group):
     if WINDOWS:
-        handle = item(group)['hmenu']
+        handle = user.GetSubMenu(state()['hmenu'], item(group)['index'])
         return [user.GetMenuItemID(handle, i) for i in range(user.GetMenuItemCount(handle))]
     return [(v['text'], v['x'], v['y'], v['width'], v['height']) for v in read(DATA / 'native-rows.json') or []]
 
@@ -250,6 +261,22 @@ def run():
         try:
             wait(lambda: state().get('visible') and item('policy-split'), 'fixture startup', 60)
             assert len(state()['items']) == 11
+            command('presentation', mode='working')
+            wait(lambda: '正在连接' in item('status')['text'], 'connecting before popup')
+            command('popup')
+            wait(lambda: state().get('menuTracking'), 'native tracking loop')
+            before_toggle = wait(lambda: rect('toggle', ''), 'connecting action rectangle')
+            before_width = root_width()
+            command('presentation', mode='connected')
+            wait(lambda: '已连接' in item('status')['text'] and item('toggle')['text'] == '断开连接' and item('toggle')['enabled'], 'connection completes while menu remains open', 8)
+            assert state()['menuTracking'] is True
+            assert state()['toggleAction'] == 'disconnect'
+            assert rect('toggle', '') == before_toggle
+            assert root_width() == before_width
+            screenshot('live-connected-menu')
+            click_position(before_toggle)
+            wait(lambda: state().get('connected') is False, 'live action actually disconnects')
+            passed('open menu follows connection completion without moving rows; updated action really disconnects')
             command('popup')
             before_width = wait(root_width, 'native compact menu width')
             command('long-feedback')
@@ -257,7 +284,7 @@ def run():
             assert root_width() == before_width
             screenshot('compact-root-stable')
             escape()
-            wait(lambda: '需要关注' in item('status')['text'], 'deferred notice after dismissal')
+            wait(lambda: '需要关注' in item('status')['text'], 'short notice after dismissal')
             command('popup')
             assert wait(root_width, 'menu width with long notice') <= 320
             wait(lambda: rect('status', ''), 'actual status heading')
@@ -292,7 +319,7 @@ def run():
             wait(lambda: item('auto:US').get('checked') and state().get('selectedRegionPin') is None, 'release stale pin')
             passed('fixed node check, quarantine disables selection, auto selection releases stale pin')
 
-            command('popup', group='lines')
+            popup_path(['lines'])
             wait(lambda: rect('auto:US', 'lines'), 'open lines menu')
             # Structure must remain stable while user is pointing at the menu.
             before = native_structure('lines')

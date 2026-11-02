@@ -77,17 +77,18 @@ impl NativeItem {
             && self.model.text != next.text
     }
     fn update(&mut self, app: &AppHandle, next: &Entry, allow_structure: bool) -> Result<()> {
-        // Do not resize or shift an open native menu when telemetry or a
-        // long operation message arrives. Checks/availability still reconcile.
-        // A frozen "Connect" label must never dispatch "Disconnect" (or vice
-        // versa) if another window changes the connection while this is open.
+        // Keep the catalogue and long labels fixed under the pointer. The two
+        // bounded root controls remain live, with their action and availability
+        // committed on this same UI turn so the displayed action stays truthful.
+        let live_label = matches!(next.id.as_str(), "status" | "toggle");
+        let allow_label = allow_structure || live_label;
         let mut effective = next.clone();
-        if !allow_structure && self.model.action != next.action {
+        if !allow_label && self.model.action != next.action {
             effective.action = self.model.action.clone();
             effective.enabled = false;
         }
         let next = &effective;
-        let text_changed = allow_structure && self.model.text != next.text;
+        let text_changed = allow_label && self.model.text != next.text;
         let enabled_changed = self.model.enabled != next.enabled;
         match &self.handle {
             MenuItemKind::MenuItem(item) => {
@@ -165,7 +166,7 @@ impl NativeItem {
         }
         let displayed_text = self.model.text.clone();
         self.model = next.clone();
-        if !allow_structure {
+        if !allow_label {
             self.model.text = displayed_text;
         }
         Ok(())
@@ -202,6 +203,18 @@ impl NativeMenu {
             .collect::<Result<Vec<_>>>()?;
         for item in &items {
             menu.append(item.item())?;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            fn reserve_status_width(menu: &impl tauri::menu::ContextMenu) {
+                let native = menu.inner_context().ns_menu();
+                // Reserve room for every short connection-state label so
+                // AppKit does not shrink the popup when connection completes.
+                unsafe {
+                    (&*native.cast::<objc2_app_kit::NSMenu>()).setMinimumWidth(200.0);
+                }
+            }
+            reserve_status_width(&menu);
         }
         Ok(Self { menu, items })
     }
