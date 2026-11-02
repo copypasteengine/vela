@@ -249,7 +249,7 @@ def run():
         app = subprocess.Popen([str(exe)], env=env, stdout=log, stderr=log)
         try:
             wait(lambda: state().get('visible') and item('policy-split'), 'fixture startup', 60)
-            assert len(state()['items']) == 12
+            assert len(state()['items']) == 11
             command('popup')
             before_width = wait(root_width, 'native compact menu width')
             command('long-feedback')
@@ -257,15 +257,15 @@ def run():
             assert root_width() == before_width
             screenshot('compact-root-stable')
             escape()
-            wait(lambda: '操作失败' in item('activity')['text'], 'deferred notice after dismissal')
+            wait(lambda: '需要关注' in item('status')['text'], 'deferred notice after dismissal')
             command('popup')
             assert wait(root_width, 'menu width with long notice') <= 320
-            wait(lambda: rect('details', ''), 'actual updated details heading')
+            wait(lambda: rect('status', ''), 'actual status heading')
             screenshot('long-notice-root')
             escape()
-            passed('compact root keeps 12 rows; long notices cannot resize the open menu')
+            passed('compact root keeps 11 rows; long notices cannot resize the open menu')
             for policy in ['global', 'direct', 'split']:
-                click('policy-' + policy, 'policies', 'policy-' + policy, path=['routing', 'policies'])
+                click('policy-' + policy, 'policies', 'policy-' + policy, path=['policies'])
                 def synced():
                     s = state()
                     return (s.get('directOnly') == (policy == 'direct') and
@@ -279,8 +279,8 @@ def run():
                 click('policy-' + policy, 'policies')
                 wait(synced, 'selected choice remains checked ' + policy)
             passed('pointer clicks, exclusive native checkboxes and persisted routing settings')
-            assert item('mode-tun')['enabled'] is False
-            passed('unavailable TUN helper action is disabled')
+            assert all(not child.get('children') for row in state()['items'] for child in row.get('children') or [])
+            passed('every tray choice uses at most one submenu level')
 
             pins = [v for v in item('lines')['children'] if v['id'].startswith('pin:')]
             pin = pins[0]['id']
@@ -310,11 +310,11 @@ def run():
             wait(lambda: state().get('visible') is False, 'hide before failing action')
             command('reject-pin')
             click('pin:US:native-added-node', 'lines')
-            wait(lambda: '操作失败' in item('activity').get('text', ''), 'failed action feedback')
+            wait(lambda: '需要关注' in item('status').get('text', ''), 'failed action feedback')
             assert not item('pin:US:native-added-node')['checked']
             assert item('auto:US')['checked']
             time.sleep(6)
-            assert '操作失败' in item('activity')['text']
+            assert '需要关注' in item('status')['text']
             assert state()['visible'] is False
             passed('rejected stale choice rolls back native check; error persists without restoring window')
 
@@ -322,9 +322,9 @@ def run():
             wait(lambda: rect('show', ''), 'compact root menu')
             screenshot('root-menu')
             escape()
-            click('copy-exit', 'details', capture='connection-details', path=['details'])
-            wait(lambda: clipboard() == '203.0.113.1', 'OS clipboard')
-            passed('copy measured exit writes actual OS clipboard')
+            click('status')
+            wait(lambda: state().get('visible') and not state().get('minimized'), 'status opens overview')
+            passed('status click opens the overview for actionable details')
             command('close')
             wait(lambda: state().get('visible') is False, 'close hides main window')
             assert app.poll() is None

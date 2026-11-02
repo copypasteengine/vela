@@ -144,7 +144,10 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                         *value = None;
                     }
                     (
-                        value.as_ref().map(|v| v.message.clone()),
+                        value
+                            .as_ref()
+                            .filter(|v| v.error)
+                            .map(|v| v.message.clone()),
                         value.as_ref().is_some_and(|v| v.error),
                     )
                 };
@@ -189,11 +192,6 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                         icon = next_icon;
                     }
                 }
-                if next_icon == icons::Status::Warning {
-                    if let Some(details) = entries.iter_mut().find(|e| e.id == "details") {
-                        details.text = "连接详情 · 有提示".into();
-                    }
-                }
                 let allow_structure = !platform::menu_tracking(&app);
                 match menu.update(&app, &entries, allow_structure) {
                     Ok(()) => {
@@ -201,7 +199,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                     }
                     Err(error) => eprintln!("更新托盘菜单失败：{error}"),
                 }
-                let next_tooltip = model::tooltip(&entries);
+                let next_tooltip = model::tooltip(snapshot, active);
                 if tooltip != next_tooltip && tray.set_tooltip(Some(&next_tooltip)).is_ok() {
                     tooltip = next_tooltip;
                 }
@@ -233,7 +231,7 @@ fn handle_event(app: &AppHandle, id: &str) {
         Action::Show(page) => {
             show_main_window(app);
             let feedback = state.feedback.lock().unwrap();
-            let detail = feedback.as_ref().filter(|_| id == "activity");
+            let detail = feedback.as_ref().filter(|_| id == "status");
             notice(
                 app,
                 Some(page),
@@ -242,23 +240,6 @@ fn handle_event(app: &AppHandle, id: &str) {
             );
         }
         Action::Quit => app.exit(0),
-        Action::CopyExit => {
-            let inner = app.state::<AppState>().inner.clone();
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                use tauri_plugin_clipboard_manager::ClipboardExt;
-                let snapshot = inner.snapshot().await;
-                let result = model::measured_exit(&snapshot)
-                    .ok_or_else(|| anyhow::anyhow!("暂无可复制的实测出口"))
-                    .and_then(|geo| {
-                        app.clipboard()
-                            .write_text(geo.ip.clone())
-                            .map_err(Into::into)
-                    })
-                    .map(|_| "已复制最近实测出口 IP".to_string());
-                feedback(&app, result);
-            });
-        }
         action => {
             let Some(id) = state.operations.lock().unwrap().begin(&action) else {
                 return;
@@ -282,12 +263,6 @@ async fn execute(inner: &Arc<AppInner>, action: Action) -> Result<String> {
     let result = match action {
         Action::Connect => inner.connect().await?,
         Action::Disconnect => inner.disconnect().await?,
-        Action::Verify => {
-            inner.refresh_network_exit().await?;
-            return Ok("出口核验已完成".into());
-        }
-        Action::RecheckRegion(code) => return queue_verification(inner, Some(code), None).await,
-        Action::RecheckNode(id) => return queue_verification(inner, None, Some(id)).await,
         Action::Region(code) => inner.select_region(SelectRegionInput { code }).await?,
         Action::Pin(region, node_id) => {
             inner
@@ -295,10 +270,7 @@ async fn execute(inner: &Arc<AppInner>, action: Action) -> Result<String> {
                 .await?
         }
         Action::Policy(policy) => inner.set_routing_policy(policy).await?,
-        Action::Fallback(fallback) => inner.set_fallback(fallback).await?,
-        Action::Mode(mode) => inner.set_connection_mode(mode).await?,
-        Action::Refresh(id) => inner.refresh_subscription(id).await?,
-        Action::Show(_) | Action::Quit | Action::CopyExit => anyhow::bail!("无效的后台托盘操作"),
+        Action::Show(_) | Action::Quit => anyhow::bail!("无效的后台托盘操作"),
     };
     Ok(result.message.unwrap_or_else(|| "设置已更新".into()))
 }
@@ -338,44 +310,6 @@ fn feedback(app: &AppHandle, result: Result<String>) {
     state.wake.notify_one();
     // The menu retains errors for review. Background failures do not steal focus.
     notice(app, None, Some(message), error);
-}
-async fn queue_verification(
-    inner: &Arc<AppInner>,
-    region: Option<String>,
-    node_id: Option<String>,
-) -> Result<String> {
-    let ids = {
-        let data = inner.data.read().await;
-        data.nodes
-            .iter()
-            .filter(|node| {
-                data.node_available(node)
-                    && (node_id.as_deref() == Some(&node.id)
-                        || region.as_ref().is_some_and(|code| {
-                            node.geo
-                                .as_ref()
-                                .is_some_and(|g| g.country_code.eq_ignore_ascii_case(code))
-                                || data.region_pins.get(code) == Some(&node.id)
-                        }))
-            })
-            .map(|node| node.id.clone())
-            .collect::<Vec<_>>()
-    };
-    anyhow::ensure!(!ids.is_empty(), "没有可复核的节点，请检查节点来源是否启用");
-    {
-        let mut queue = inner.verification_queue.lock().await;
-        for id in ids.iter().rev() {
-            queue.retain(|existing| existing != id);
-            queue.push_front(id.clone());
-        }
-    }
-    inner.maintenance_notify.notify_one();
-    inner.tray_notify.notify_one();
-    inner.start_queued_verification().await?;
-    Ok(format!(
-        "已安排 {} 个节点重新核验，进度可在托盘查看",
-        ids.len()
-    ))
 }
 fn start_route_updates(app: AppHandle) {
     tauri::async_runtime::spawn(async move {

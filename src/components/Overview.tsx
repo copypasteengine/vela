@@ -31,6 +31,7 @@ import type { Page } from "./CommandBar";
 import PageHeader from "./PageHeader";
 import RoutingPolicySwitch from "./RoutingPolicySwitch";
 import { Modal, Spinner } from "./ui";
+import { interactionState, routingNoticeDestination } from "../experience";
 
 export default function Overview({
   snapshot,
@@ -60,8 +61,7 @@ export default function Overview({
   const [showDetails, setShowDetails] = useState(false);
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
-  const scanning = snapshot.scan.running;
-  const disabled = busy !== null || starting || scanning;
+  const { foregroundScan: scanning, routingBusy: disabled } = interactionState(snapshot, busy);
   const policy: RoutingPolicy = snapshot.directOnly
     ? "direct"
     : snapshot.globalProxy
@@ -274,8 +274,8 @@ export default function Overview({
             <>
               <AlertCircle size={14} aria-hidden="true" />
               <span>{message}</span>
-              <button type="button" onClick={() => setShowDetails(true)}>
-                查看详情
+              <button type="button" onClick={() => snapshot.connection.routingWarning ? onNavigate(routingNoticeDestination(snapshot)) : setShowDetails(true)}>
+                {snapshot.connection.routingWarning ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}` : "查看详情"}
               </button>
             </>
           ) : (

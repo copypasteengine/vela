@@ -1,3 +1,4 @@
+import { interactionState, maintenanceMessage } from "../experience";
 import { usePageState } from "../usePageState";
 import PageHeader from "./PageHeader";
 import { lazy, Suspense, useMemo, useState } from "react";
@@ -45,8 +46,7 @@ export default function NodesPage({
   };
   const [editor, setEditor] = useState<string | null>(null);
   const scanning = snapshot.scan.running;
-  const controlsDisabled =
-    busy !== null || scanning || snapshot.connection.starting;
+  const { routingBusy: controlsDisabled, backgroundScan } = interactionState(snapshot, busy);
   const regions = useMemo(
     () =>
       [...snapshot.regions].sort(
@@ -149,11 +149,11 @@ export default function NodesPage({
       </PageHeader>
 
       {scanning && (
-        <div className="scan-strip">
-          <Spinner size={16} />
+        <div className={cx("scan-strip", backgroundScan && "background-maintenance")} role="status">
+          {backgroundScan ? <RefreshCw size={16} /> : <Spinner size={16} />}
           <div>
-            <strong>{snapshot.scan.current || snapshot.scan.message}</strong>
-            <span>正在使用节点自身线路验证真实出口</span>
+            <strong>{backgroundScan ? "正在后台更新线路资料" : snapshot.scan.current || snapshot.scan.message}</strong>
+            <span>{backgroundScan ? "已核验线路可继续使用，操作时会自动暂停维护。" : "正在使用节点自身线路验证真实出口"}</span>
           </div>
           <div className="scan-count">
             {snapshot.scan.done}/{snapshot.scan.total}
@@ -168,13 +168,15 @@ export default function NodesPage({
         </div>
       )}
 
+      {!scanning && maintenanceMessage(snapshot) && <div className="maintenance-note" role="status"><RefreshCw size={14} aria-hidden="true" /><span>{maintenanceMessage(snapshot)}</span></div>}
+
       <section className="node-toolbar">
         <label className="node-search">
           <Search size={16} />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索名称、城市、IP 或服务器"
+            placeholder="搜索名称、城市或服务器"
             aria-label="搜索节点"
           />
           {query && (

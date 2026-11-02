@@ -226,6 +226,7 @@ export interface ConnectionState {
   trafficCheckedAt?: string | null;
   error?: string | null;
   warning?: string | null;
+  routingWarning?: string | null;
 }
 
 export interface NetworkDiagnostics {

@@ -92,6 +92,14 @@ try {
         if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
         if (command.startsWith('plugin:')) return;
         const result = await (await fetch('http://127.0.0.1:${backendPort}', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, args }) })).json();
+        if (command === 'set_maintenance_preferences' && window.holdMaintenance) {
+          window.holdMaintenance = false;
+          return new Promise(resolve => { window.releaseMaintenance = () => resolve(result); });
+        }
+        if (command === 'disconnect' && window.holdDisconnect) {
+          window.holdDisconnect = false;
+          return new Promise(resolve => { window.releaseDisconnect = () => resolve(result); });
+        }
         if (command === 'get_rules') {
           window.ruleCalls++;
           if (window.holdNextRules) { window.holdNextRules = false; return new Promise(resolve => { window.releaseOldRules = () => resolve(result); }); }
@@ -125,14 +133,28 @@ try {
   const calls = await evaluate("window.ruleCalls");
   await pause(4000);
   assert.equal(await evaluate("window.ruleCalls"), calls, "unchanged rules must not refetch on snapshot polling");
+  await evaluate(`document.querySelector('.toast-close')?.click()`);
   await invoke("fixture_background_scan", { running: true });
   await until(`document.querySelector('.connect-control').textContent.includes('可先连接')`);
   assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), false, "background checks must allow connecting with verified nodes");
+  // Background maintenance leaves safe everyday actions available on all pages.
+  for (const [page, selector] of [
+    ["概览", '.policy-switch button'], ["连接", 'input'], ["节点", '[aria-label="搜索节点"]'],
+    ["规则", '.page-heading button'], ["订阅", '[aria-label="手动添加节点"]'], ["设置", '[aria-label="设置分类"] button'],
+  ]) {
+    await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
+    await until(`document.querySelector(${JSON.stringify(selector)})`);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(selector)}).disabled`), false, `${page} must remain usable during maintenance`);
+    assert.equal(await evaluate(`!!document.querySelector('.app-banner.warning')`), false);
+  }
   await invoke("fixture_background_scan", { running: false });
   await until(`!document.querySelector('.connect-control').textContent.includes('可先连接')`);
+  assert.equal(await evaluate(`!!document.querySelector('.toast')`), false, "background batch must not toast on completion");
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
+  await until(`document.body.textContent.includes('latest-50.example')`);
   assert.deepEqual(errors, []);
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
-  await writeFile(join(evidenceDir, "2026-11-02-rules-fixed.png"), Buffer.from(screenshot.data, "base64"));
+  await writeFile(join(evidenceDir, "2026-11-03-rules.png"), Buffer.from(screenshot.data, "base64"));
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
@@ -149,11 +171,57 @@ try {
   assert.equal((await invoke("get_snapshot")).maintenance.verificationMinutes, 30);
   assert.deepEqual(errors, []);
   const settingsScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
-  await writeFile(join(evidenceDir, "2026-11-02-maintenance-settings.png"), Buffer.from(settingsScreenshot.data, "base64"));
+  await writeFile(join(evidenceDir, "2026-11-03-maintenance.png"), Buffer.from(settingsScreenshot.data, "base64"));
+  // A slow maintenance response must neither block disconnect nor clear its busy state.
+  await invoke("fixture_connection", { connected: true });
+  await until(`document.querySelector('.connect-control').textContent.includes('断开')`);
+  await evaluate(`window.holdMaintenance = true; window.holdDisconnect = true; document.querySelector('[aria-label="自动刷新订阅"]').click()`);
+  await until(`window.releaseMaintenance`);
+  assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), false);
+  await evaluate(`document.querySelector('.connect-control').click()`);
+  await until(`window.releaseDisconnect`);
+  await evaluate(`window.releaseMaintenance()`);
+  await pause(100);
+  assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), true, "stale completion must not unlock a pending disconnect");
+  await evaluate(`window.releaseDisconnect()`);
+  await until(`!document.querySelector('.connect-control').disabled`);
+  assert.equal((await invoke("get_snapshot")).connection.connected, false);
+  await evaluate(`document.querySelector('.toast-close')?.click()`);
+
+  // Current impact has a direct recovery action and clears when health returns.
+  await invoke("fixture_connection", { connected: true, warning: "US 暂无已核验线路，相关代理请求已阻断。可在节点页核验或更换地区。" });
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('概览')).click()`);
+  await until(`document.querySelector('.overview-notice').textContent.includes('查看线路')`);
+  await evaluate(`document.querySelector('.overview-notice button').click()`);
+  await until(`document.querySelector('.nodes-page')`);
+  await invoke("fixture_connection", { connected: false });
+  await until(`!document.querySelector('.app-banner.warning')`);
+  await invoke("fixture_background_scan", { running: true, background: false });
+  await until(`document.querySelector('.scan-strip:not(.background-maintenance)')`);
+  assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), true);
+  await invoke("fixture_background_scan", { running: false, background: false });
+  await until(`document.querySelector('.toast')?.textContent.includes('检测完成')`);
+  await evaluate(`document.querySelector('.toast-close').click()`);
+
+  // Inspect all six screens at the supported minimum and standard desktop sizes.
+  for (const [theme, width, height] of [["light", 1200, 780], ["dark", 1000, 680]]) {
+    await invoke("set_theme", { theme });
+    await until(`document.documentElement.dataset.theme === '${theme}'`);
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    for (const [page, name] of [["概览","overview"],["连接","connections"],["节点","nodes"],["规则","rules"],["订阅","subscriptions"],["设置","settings"]]) {
+      await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
+      await until(`document.querySelector('[data-page="${name}"]')`);
+      await pause(120);
+      assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, `${name} ${theme} overflow`);
+      const shot = await cdp("Page.captureScreenshot", { format: "png" });
+      await writeFile(join(evidenceDir, `2026-11-03-${name}-${theme}.png`), Buffer.from(shot.data, "base64"));
+    }
+  }
+  assert.deepEqual(errors, []);
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);
   assert.equal(backend.exitCode, 0, backendLog);
-  console.log("PASS: Chrome + Rust backend; retained tray startup navigation, tray event navigation and error feedback, same-count rule updates, page retention, stale-response rejection, stable polling, background checks allow connecting, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
+  console.log("PASS: Chrome + Rust backend; retained tray startup navigation, tray event navigation and error feedback, same-count rule updates, page retention, stale-response rejection, stable polling, all six pages usable during background maintenance, quiet background completion, foreground feedback, disconnect supersedes slow work, recovered routing warning clears, two desktop sizes and themes, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
 } finally {
   socket?.close();
   chrome?.kill(); backend?.kill(); server?.close();

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { Snapshot } from "../types";
 import { countryMark, countryName, cx, selectedRegion } from "../utils";
+import { interactionState } from "../experience";
 
 export type Page =
   "overview" | "connections" | "nodes" | "rules" | "subscriptions" | "settings";
@@ -126,9 +127,10 @@ export default function CommandBar({
   const starting = snapshot.connection.starting;
   const scanning = snapshot.scan.running;
   const blockingScan = scanning && !snapshot.scan.background;
+  const { canDisconnect } = interactionState(snapshot, busyAction);
   const modeLabel = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
   const connecting = starting || busyAction === "connect";
-  const disconnecting = connected && busyAction === "disconnect";
+  const disconnecting = busyAction === "disconnect";
   const controlBusy = connecting || disconnecting;
   const routeTitle = directOnly
     ? code ? `${countryName(code)} · 预设` : "代理地区尚未预设"
@@ -275,9 +277,7 @@ export default function CommandBar({
           disconnecting && "disconnecting",
         )}
         disabled={
-          Boolean(busyAction) ||
-          starting ||
-          (!connected && (blockingScan || !snapshot.coreAvailable))
+          connected ? !canDisconnect : Boolean(busyAction) || starting || blockingScan || !snapshot.coreAvailable
         }
         onClick={connected ? onDisconnect : onConnect}
         title={

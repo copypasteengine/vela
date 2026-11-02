@@ -37,6 +37,10 @@ pub fn enrich_connections(
     let connections = snapshot
         .connections
         .into_iter()
+        .filter(|connection| {
+            !connection.metadata.inbound_name.starts_with("PIN-PROBE-")
+                && connection.metadata.inbound_name != "pinroute-exit-check"
+        })
         .map(|connection| {
             let metadata = connection.metadata;
             let exit_node = connection
@@ -139,7 +143,9 @@ mod tests {
                 {"id": "proxy", "chains": ["Unverified node", "PIN-CURRENT"], "metadata": {"sniffHost": "example.org"}},
                 {"id": "direct", "chains": ["DIRECT"]},
                 {"id": "reject", "chains": ["REJECT"]},
-                {"id": "unknown", "chains": []}
+                {"id": "unknown", "chains": []},
+                {"id": "probe", "chains": ["Unverified node"], "metadata": {"inboundName":"PIN-PROBE-0"}},
+                {"id": "exit-check", "chains": ["Unverified node"], "metadata": {"inboundName":"pinroute-exit-check"}}
             ]
         })).unwrap();
         let session = Utc::now();
@@ -150,6 +156,11 @@ mod tests {
         assert_eq!(snapshot.upload_total, 12);
         assert_eq!(snapshot.download_total, 42);
         let rows = snapshot.connections;
+        assert_eq!(
+            rows.len(),
+            4,
+            "private maintenance requests are not user connections"
+        );
         assert_eq!(rows[0].exit_kind, "proxy");
         assert_eq!(rows[0].exit_node.as_deref(), Some("Unverified node"));
         assert_eq!(rows[0].country_code, None);

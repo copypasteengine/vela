@@ -3,7 +3,7 @@ use super::{
     model::{self, Action, Entry},
 };
 use crate::{
-    models::{ConnectionMode, DefaultFallback, RoutingPolicy},
+    models::{DefaultFallback, RoutingPolicy},
     test_support::{TestDir, app, config},
 };
 use chrono::Utc;
@@ -40,7 +40,6 @@ async fn scanning_keeps_disconnect_available_and_background_connect_can_preempt(
     let menu = model::menu(&s, false, None, Utc::now());
     assert!(entry(&menu, "toggle").enabled);
     assert_eq!(entry(&menu, "toggle").action, Some(Action::Disconnect));
-    assert!(!entry(&menu, "mode-tun").enabled);
     assert!(!entry(&model::menu(&s, true, None, Utc::now()), "toggle").enabled);
 }
 #[tokio::test]
@@ -51,19 +50,13 @@ async fn selected_country_is_never_presented_as_a_measured_exit() {
     s.connection.connected = true;
     s.fallback = DefaultFallback::Direct;
     s.direct_exit = Some(geo("CN"));
-    let menu = model::menu(&s, false, None, Utc::now());
-    assert!(entry(&menu, "detail").text.contains("尚未核验"));
-    assert!(!entry(&menu, "detail").text.contains("CN"));
+    assert!(model::tooltip(&s, None).contains("尚未核验"));
+    assert!(!model::tooltip(&s, None).contains("CN"));
     s.connection.exit_geo = Some(geo("US"));
-    let menu = model::menu(&s, false, None, Utc::now());
-    assert!(entry(&menu, "detail").text.contains("US"));
-    assert!(entry(&menu, "detail").text.contains("刚刚"));
+    assert!(model::tooltip(&s, None).contains("US"));
+    assert!(model::tooltip(&s, None).contains("刚刚"));
     s.connection.exit_error = Some("failed".into());
-    assert!(
-        entry(&model::menu(&s, false, None, Utc::now()), "detail")
-            .text
-            .contains("核验失败")
-    );
+    assert!(model::tooltip(&s, None).contains("尚未核验"));
 }
 #[tokio::test]
 async fn a_quarantined_pin_stays_visible_and_auto_selection_can_release_it() {
@@ -107,12 +100,6 @@ async fn tray_actions_commit_real_settings_and_failed_pin_preserves_them() {
     execute(&inner, Action::Policy(RoutingPolicy::Direct))
         .await
         .unwrap();
-    execute(&inner, Action::Fallback(DefaultFallback::Proxy))
-        .await
-        .unwrap();
-    execute(&inner, Action::Mode(ConnectionMode::SystemProxy))
-        .await
-        .unwrap();
     execute(&inner, Action::Pin("US".into(), Some(id.clone())))
         .await
         .unwrap();
@@ -130,8 +117,6 @@ async fn tray_actions_commit_real_settings_and_failed_pin_preserves_them() {
     assert!(inner.data.read().await.region_pins.is_empty());
     let menu = model::menu(&inner.snapshot().await, false, None, Utc::now());
     assert_eq!(entry(&menu, "policy-direct").checked, Some(true));
-    assert!(!entry(&menu, "fallback-proxy").enabled);
-    assert!(!entry(&menu, "mode-tun").enabled);
 }
 #[test]
 fn external_menu_labels_cannot_inject_mnemonics_or_extra_lines() {
@@ -140,23 +125,17 @@ fn external_menu_labels_cannot_inject_mnemonics_or_extra_lines() {
 }
 
 #[test]
-fn maintenance_allows_disconnect_and_cannot_overwrite_its_completion() {
+fn duplicate_tray_actions_and_stale_completions_are_ignored() {
     use super::operations::Operations;
-    for action in [Action::Verify, Action::Refresh("source".into())] {
-        let mut operations = Operations::default();
-        let maintenance = operations.begin(&action).unwrap();
-        assert!(operations.busy().can_disconnect());
-        assert!(operations.begin(&Action::Connect).is_none());
-        let disconnect = operations.begin(&Action::Disconnect).unwrap();
-        assert!(operations.begin(&Action::Disconnect).is_none());
-        assert!(operations.finish(disconnect));
-        assert!(operations.busy().maintenance);
-        assert!(!operations.finish(maintenance));
-        assert!(!operations.busy().any());
-        let next = operations.begin(&Action::Connect).unwrap();
-        assert!(operations.begin(&Action::Disconnect).is_none());
-        assert!(operations.finish(next));
-    }
+    let mut operations = Operations::default();
+    let first = operations.begin(&Action::Disconnect).unwrap();
+    assert!(operations.begin(&Action::Disconnect).is_none());
+    assert!(operations.finish(first));
+    let second = operations.begin(&Action::Connect).unwrap();
+    assert!(!operations.finish(first));
+    assert!(operations.busy().any());
+    assert!(operations.finish(second));
+    assert!(!operations.busy().any());
 }
 
 #[tokio::test]
@@ -168,8 +147,7 @@ async fn direct_exit_warning_priority_and_stale_telemetry_are_truthful() {
     s.direct_exit = Some(geo("CN"));
     let mut menu = model::menu(&s, false, None, Utc::now());
     model::update_live(&mut menu, &s, Busy::default(), None, None, Utc::now());
-    assert!(entry(&menu, "detail").text.contains("CN"));
-    assert!(entry(&menu, "copy-exit").enabled);
+    assert!(model::tooltip(&s, None).contains("CN"));
     s.connection.connected = true;
     s.connection.error = Some("连接已失效".into());
     s.connection.upload_bps = Some(123456);
@@ -184,10 +162,7 @@ async fn direct_exit_warning_priority_and_stale_telemetry_are_truthful() {
         delay_ms: None,
         error: Some("无可用线路".into()),
     };
-    let busy = Busy {
-        maintenance: true,
-        ..Default::default()
-    };
+    let busy = Busy::default();
     model::update_live(
         &mut menu,
         &s,
@@ -196,10 +171,9 @@ async fn direct_exit_warning_priority_and_stale_telemetry_are_truthful() {
         Some(&route),
         Utc::now(),
     );
-    assert!(entry(&menu, "activity").text.contains("连接已失效"));
+    assert!(entry(&menu, "status").text.contains("需要关注"));
     assert!(entry(&menu, "toggle").enabled);
-    assert!(entry(&menu, "traffic").text.contains("等待流量更新"));
-    assert!(!entry(&menu, "copy-exit").enabled);
+    assert!(model::tooltip(&s, None).contains("尚未核验"));
     assert_eq!(
         icons::status(&s, busy, false, Some(&route)),
         icons::Status::Warning
@@ -261,33 +235,6 @@ async fn actual_route_is_rejected_after_session_revision_or_freshness_changes() 
 }
 
 #[tokio::test]
-async fn recheck_region_includes_changed_country_pin_and_deduplicates_queue() {
-    let dir = TestDir::new();
-    let mut data = config();
-    data.nodes[0].geo = Some(geo("CA"));
-    data.nodes[0].probe_error = Some("changed country".into());
-    let id = data.nodes[0].id.clone();
-    data.region_pins.insert("US".into(), id.clone());
-    let inner = app(dir.path(), data);
-    // Foreground scan leaves requests queued until its safe completion point.
-    inner.scan.lock().await.running = true;
-    for _ in 0..2 {
-        execute(&inner, Action::RecheckRegion("US".into()))
-            .await
-            .unwrap();
-    }
-    assert_eq!(
-        *inner.verification_queue.lock().await,
-        std::collections::VecDeque::from([id])
-    );
-    assert!(
-        execute(&inner, Action::RecheckRegion("JP".into()))
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn a_pending_real_subscription_download_does_not_hold_disconnect() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let dir = TestDir::new();
@@ -319,8 +266,7 @@ async fn a_pending_real_subscription_download_does_not_hold_disconnect() {
     let inner = app(dir.path(), data);
     inner.connection.lock().await.connected = true;
     let worker = inner.clone();
-    let download =
-        tokio::spawn(async move { execute(&worker, Action::Refresh("slow".into())).await });
+    let download = tokio::spawn(async move { worker.refresh_subscription("slow".into()).await });
     tokio::time::timeout(std::time::Duration::from_secs(5), received)
         .await
         .unwrap()
@@ -381,20 +327,21 @@ async fn long_notices_and_ipv6_stay_out_of_the_compact_root_menu() {
         None,
         Utc::now(),
     );
-    assert_eq!(menu.len(), 12);
+    assert_eq!(menu.len(), 11);
+    assert!(
+        menu.iter()
+            .filter_map(|e| e.children.as_ref())
+            .flatten()
+            .all(|e| e.children.is_none()),
+        "tray choices must be at most one submenu deep"
+    );
     assert!(
         menu.iter()
             .all(|entry| !entry.text.contains("2001:") && !entry.text.contains("详细信息"))
     );
     assert!(menu.iter().all(|entry| entry.text.chars().count() <= 20));
-    assert!(
-        entry(&menu, "exit-ip")
-            .text
-            .contains("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")
-    );
-    assert!(entry(&menu, "activity").text.ends_with('…'));
-    assert!(entry(&menu, "activity").text.chars().count() < 30);
-    assert!(entry(&menu, "copy-exit").enabled);
+    assert!(model::tooltip(&snapshot, None).contains("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"));
+    assert!(entry(&menu, "status").text.contains("需要关注"));
     let ids = menu.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
     snapshot.connection.connected = false;
     model::update_live(

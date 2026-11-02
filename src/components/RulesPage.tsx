@@ -1,3 +1,4 @@
+import { interactionState } from "../experience";
 import { usePageState, usePageScroll } from "../usePageState";
 import PageHeader from "./PageHeader";
 import {
@@ -100,7 +101,7 @@ export default function RulesPage({
   const [sourceFilter, setSourceFilter] = usePageState<RuleSourceFilter>("rules.source", "all");
   const [enabledFilter, setEnabledFilter] = usePageState<EnabledFilter>("rules.enabled", "all");
   const [matchTypeFilter, setMatchTypeFilter] = usePageState<"all" | MatchType>("rules.match", "all");
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = usePageState("rules.offset", 0);
   const [loadingRules, setLoadingRules] = useState(false);
   const [rulesError, setRulesError] = useState<string | null>(null);
   const [strategyExits, setStrategyExits] =
@@ -109,8 +110,7 @@ export default function RulesPage({
   const requestSequence = useRef(0);
   const globalProxy = snapshot.globalProxy;
   const directOnly = snapshot.directOnly;
-  const controlsDisabled =
-    busy !== null || snapshot.connection.starting || snapshot.scan.running;
+  const { routingBusy: controlsDisabled } = interactionState(snapshot, busy);
   const fallbackDirect = snapshot.fallback === "direct";
   const visibleRules = rulePage?.items || [];
   const strategyKey = [
@@ -172,9 +172,13 @@ export default function RulesPage({
     [enabledFilter, matchTypeFilter, query, sourceFilter],
   );
 
+  const previousFilters = useRef(fetchRules);
   useEffect(() => {
-    setOffset(0);
-  }, [fetchRules]);
+    if (previousFilters.current !== fetchRules) {
+      previousFilters.current = fetchRules;
+      setOffset(0);
+    }
+  }, [fetchRules, setOffset]);
 
   useEffect(() => {
     const timer = window.setTimeout(

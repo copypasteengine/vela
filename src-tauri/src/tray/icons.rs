@@ -18,11 +18,12 @@ pub fn status(
     if failed
         || s.connection.error.is_some()
         || s.connection.warning.is_some()
+        || s.connection.routing_warning.is_some()
         || s.connection.exit_error.is_some()
         || (s.connection.connected && !s.direct_only && route.is_some_and(|r| r.error.is_some()))
     {
         Status::Warning
-    } else if busy.any() || s.connection.starting || s.connection.exit_checking {
+    } else if busy.any() || s.connection.starting {
         Status::Working
     } else if s.connection.connected {
         Status::Connected

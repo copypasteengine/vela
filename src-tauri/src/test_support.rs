@@ -192,6 +192,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         config_apply: Mutex::new(()),
         subscription_refresh: Mutex::new(()),
         verification_queue: Mutex::new(Default::default()),
+        verification_retry_after: Mutex::new(None),
         maintenance_notify: tokio::sync::Notify::new(),
         shutting_down: AtomicBool::new(false),
         exit_ready: AtomicBool::new(false),
@@ -287,6 +288,23 @@ async fn browser_backend() {
                     serde_json::json!({"autostartEnabled":false,"silentStart":true})
                 }
                 "get_geo_status" => serde_json::to_value(app.geo_status().await).unwrap(),
+                "set_theme" => serde_json::to_value(
+                    app.set_theme(
+                        serde_json::from_value(request["args"]["theme"].clone()).unwrap(),
+                    )
+                    .await
+                    .unwrap(),
+                )
+                .unwrap(),
+                "disconnect" => serde_json::to_value(app.disconnect().await.unwrap()).unwrap(),
+                "fixture_connection" => {
+                    let mut connection = app.connection.lock().await;
+                    connection.connected = request["args"]["connected"].as_bool().unwrap_or(false);
+                    connection.started_at = connection.connected.then(chrono::Utc::now);
+                    connection.routing_warning =
+                        request["args"]["warning"].as_str().map(str::to_owned);
+                    serde_json::Value::Null
+                }
                 "set_maintenance_preferences" => serde_json::to_value(
                     app.set_maintenance_preferences(
                         serde_json::from_value(request["args"]["preferences"].clone()).unwrap(),
@@ -315,7 +333,17 @@ async fn browser_backend() {
                 "fixture_background_scan" => {
                     let mut scan = app.scan.lock().await;
                     scan.running = request["args"]["running"].as_bool().unwrap_or(false);
-                    scan.background = true;
+                    scan.background = request["args"]["background"].as_bool().unwrap_or(true);
+                    scan.total = 12;
+                    scan.done = if scan.running { 3 } else { 12 };
+                    scan.message = Some(
+                        if scan.running {
+                            "正在核验线路"
+                        } else {
+                            "检测完成：成功 12 个，失败 0 个"
+                        }
+                        .into(),
+                    );
                     serde_json::Value::Null
                 }
                 "fixture_shutdown" => {

@@ -603,6 +603,7 @@ pub struct ConnectionState {
     pub traffic_checked_at: Option<DateTime<Utc>>,
     pub error: Option<String>,
     pub warning: Option<String>,
+    pub routing_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

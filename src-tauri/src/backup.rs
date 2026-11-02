@@ -496,7 +496,7 @@ impl AppInner {
         Ok(Some(preview))
     }
     pub async fn apply_restore(self: &Arc<Self>, token: String) -> Result<ActionResult> {
-        let _guard = self.config_apply.lock().await;
+        let _guard = self.lock_config_after_background_scan().await?;
         self.ensure_not_scanning().await?;
         let _sync_guard = self
             .sync_operation

@@ -493,6 +493,8 @@ impl ProbeCore {
             secret: self.secret.clone(),
             api: self.api.clone(),
             group: "GLOBAL".into(),
+            selected: Default::default(),
+            selection_gate: Default::default(),
         }
     }
     #[cfg(test)]
@@ -719,6 +721,8 @@ pub struct ProbeRoute {
     secret: String,
     api: reqwest::Client,
     group: String,
+    selected: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    selection_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 impl ProbeRoute {
     pub fn allocate(
@@ -728,6 +732,7 @@ impl ProbeRoute {
     ) -> Result<Vec<Self>> {
         let mut reservations = Vec::new();
         let mut routes = Vec::new();
+        let selection_gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
         for _ in 0..concurrency.clamp(1, 4) {
             let socket = loop {
                 let socket = std::net::TcpListener::bind(("127.0.0.1", 0))?;
@@ -741,6 +746,8 @@ impl ProbeRoute {
                 secret: controller.secret.clone(),
                 api: crate::mihomo_api::client()?,
                 group: format!("PIN-PROBE-{}", uuid::Uuid::new_v4().simple()),
+                selected: Default::default(),
+                selection_gate: selection_gate.clone(),
             });
             reservations.push(socket);
         }
@@ -766,8 +773,18 @@ impl ProbeRoute {
             .cloned()
             .unwrap_or_default();
         for route in routes {
+            let mut lane_names = names.clone();
+            if let Some(selected) = route.selected.lock().unwrap().as_deref() {
+                if let Some(index) = lane_names
+                    .iter()
+                    .position(|name| name.as_str() == Some(selected))
+                {
+                    let selected = lane_names.remove(index);
+                    lane_names.insert(0, selected);
+                }
+            }
             groups.push(serde_yaml::to_value(
-                json!({"name":route.group,"type":"select","proxies":names}),
+                json!({"name":route.group,"type":"select","proxies":lane_names}),
             )?);
             listeners.push(serde_yaml::to_value(json!({"name":route.group,"type":"mixed","listen":"127.0.0.1","port":route.proxy_port,"proxy":route.group}))?);
         }
@@ -793,6 +810,7 @@ impl ProbeRoute {
     }
 
     pub async fn select_global(&self, node_name: &str) -> Result<()> {
+        let _selection = self.lock_selection().await;
         let response = self
             .api
             .put(format!(
@@ -812,7 +830,12 @@ impl ProbeRoute {
                 response.text().await.unwrap_or_default()
             );
         }
+        *self.selected.lock().unwrap() = Some(node_name.to_owned());
         Ok(())
+    }
+
+    pub async fn lock_selection(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.selection_gate.lock().await
     }
 
     pub async fn delay(&self, node_name: &str) -> Result<u32> {

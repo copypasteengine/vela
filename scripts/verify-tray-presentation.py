@@ -23,16 +23,14 @@ with (native.OUT / 'app.log').open('w') as log:
         native.wait(lambda: native.state().get('nativePresentation'), 'native fixture startup', 40)
         samples = []
         for mode, expected in [('disconnected', '未连接'), ('connected', '已连接'),
-                               ('working', '正在连接'), ('warning', '已连接'), ('disconnected', '未连接')]:
+                               ('working', '正在连接'), ('warning', '需要关注'), ('disconnected', '未连接')]:
             native.command('presentation', mode=mode)
             native.wait(lambda: expected in native.item('status')['text'], 'status ' + mode)
-            if mode == 'warning':
-                native.wait(lambda: '有提示' in native.item('details')['text'], 'warning update')
             sample = native.state()
             image = sample['nativePresentation']
             assert image['template'] is True, (mode, image)
             assert image['imageHash']
-            assert len(sample['items']) == 12
+            assert len(sample['items']) == 11
             assert image['width'] <= 260, image
             samples.append(dict(mode=mode, **image))
             (native.OUT / f'{mode}.json').write_text(json.dumps(sample, ensure_ascii=False, indent=2))
@@ -40,11 +38,10 @@ with (native.OUT / 'app.log').open('w') as log:
         assert samples[0]['imageHash'] == samples[-1]['imageHash'], samples
         baseline_width = samples[-1]['width']
         native.command('long-feedback')
-        native.wait(lambda: '操作失败' in native.item('activity')['text'], 'long error notice')
-        assert native.state()['nativePresentation']['width'] == baseline_width
-        assert native.item('activity')['text'].endswith('…')
+        native.wait(lambda: '需要关注' in native.item('status')['text'], 'long error notice')
+        assert native.state()['nativePresentation']['width'] <= 260
         checks = ['four different native images retain template rendering through status transitions',
-                  'root has 12 rows, stays compact across statuses, and long errors do not widen it']
+                  'root has 11 rows, stays compact across statuses, and long errors do not widen it']
         report = dict(result='PASS', samples=samples, checks=checks,
                       scope='Actual NSStatusItem NSImage.isTemplate and NSMenu.size; no simulated menu clicks or screenshots.')
         (native.OUT / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))

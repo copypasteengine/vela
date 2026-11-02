@@ -14,29 +14,22 @@ pub struct ProbeResult {
 
 /// The configuration and DNS name can be unchanged while the real public exit
 /// rotates. Send a new request through Mihomo before reusing location metadata.
-pub async fn probe_node_incremental<F: std::future::Future<Output = ()>>(
-    probe: &ProbeRoute,
-    node: &ManagedNode,
-    on_change: impl FnOnce() -> F,
-) -> ProbeResult {
+pub async fn probe_node_incremental(probe: &ProbeRoute, node: &ManagedNode) -> ProbeResult {
     probe_incremental_with(
         probe,
         node,
         &["https://api.ipify.org", "https://api.ip.sb/ip"],
         &providers(),
-        on_change,
     )
     .await
 }
 
-async fn probe_incremental_with<F: std::future::Future<Output = ()>>(
+async fn probe_incremental_with(
     probe: &ProbeRoute,
     node: &ManagedNode,
     ip_urls: &[&str],
     providers: &[Provider],
-    on_change: impl FnOnce() -> F,
 ) -> ProbeResult {
-    let mut on_change = Some(on_change);
     if let Some(previous) = &node.geo {
         if (0..24).contains(
             &Utc::now()
@@ -70,9 +63,6 @@ async fn probe_incremental_with<F: std::future::Future<Output = ()>>(
                                     ),
                                     error: None,
                                 };
-                            }
-                            if let Some(notify) = on_change.take() {
-                                notify().await;
                             }
                             break;
                         }
@@ -281,13 +271,7 @@ mod incremental_tests {
         for _ in 0..3 {
             let results =
                 futures_util::future::join_all(routes.iter().zip(&nodes).map(|(route, node)| {
-                    probe_incremental_with(
-                        route,
-                        node,
-                        &["http://lookup.example/ip"],
-                        &providers,
-                        || async {},
-                    )
+                    probe_incremental_with(route, node, &["http://lookup.example/ip"], &providers)
                 }))
                 .await;
             for (i, result) in results.into_iter().enumerate() {
@@ -301,20 +285,11 @@ mod incremental_tests {
             }
         }
         *exits[1].lock().unwrap() = ("198.51.100.22".into(), "JP".into());
-        let notifications = AtomicUsize::new(0);
         let changed = probe_incremental_with(
             &routes[1],
             &nodes[1],
             &["http://lookup.example/ip"],
             &providers,
-            || async {
-                assert_eq!(
-                    lookups[1].load(Ordering::SeqCst),
-                    0,
-                    "quarantine must precede country lookup"
-                );
-                notifications.fetch_add(1, Ordering::SeqCst);
-            },
         )
         .await;
         let changed = changed.geo.expect("changed exit must be queried again");
@@ -323,14 +298,12 @@ mod incremental_tests {
             ("198.51.100.22", "JP")
         );
         assert_eq!(lookups[1].load(Ordering::SeqCst), 1);
-        assert_eq!(notifications.load(Ordering::SeqCst), 1);
         nodes[0].geo.as_mut().unwrap().checked_at = Utc::now() - chrono::Duration::hours(25);
         let stale = probe_incremental_with(
             &routes[0],
             &nodes[0],
             &["http://lookup.example/ip"],
             &providers,
-            || async {},
         )
         .await;
         assert!(stale.geo.is_some());

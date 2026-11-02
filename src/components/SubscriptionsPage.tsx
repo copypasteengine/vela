@@ -1,9 +1,9 @@
+import { interactionState, maintenanceMessage } from "../experience";
 import PageHeader from "./PageHeader";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import {
   Check,
   Pencil,
-  Info,
   Link2,
   Plus,
   RefreshCw,
@@ -79,9 +79,7 @@ export default function SubscriptionsPage({
   const [deletingNode, setDeletingNode] = useState<NodeView | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const manualNodes = snapshot.nodes.filter((node) => node.manual);
-  const scanning = snapshot.scan.running;
-  const controlsDisabled =
-    busy !== null || scanning || snapshot.connection.starting;
+  const { routingBusy: controlsDisabled, foregroundScan } = interactionState(snapshot, busy);
 
   return (
     <div className="page subscriptions-page">
@@ -91,7 +89,7 @@ export default function SubscriptionsPage({
           type="button"
           onClick={() => setManualModal(true)}
           disabled={controlsDisabled}
-          title={scanning ? "节点检测完成后再修改节点" : undefined}
+          title={foregroundScan ? "节点检测完成后再修改节点" : undefined}
           aria-label="手动添加节点"
         >
           <Server size={16} />
@@ -101,20 +99,16 @@ export default function SubscriptionsPage({
           type="button"
           onClick={() => setSubscriptionModal(true)}
           disabled={controlsDisabled}
-          title={scanning ? "节点检测完成后再修改订阅" : undefined}
+          title={foregroundScan ? "节点检测完成后再修改订阅" : undefined}
         >
           <Plus size={16} />
           添加订阅
         </button>
       </PageHeader>
 
-      <div className="subscription-schema-note">
-        <Info size={14} />
-        <span>订阅内容会转换为本地节点与规则，原始 YAML 不会直接运行。</span>
-      </div>
-      {snapshot.pendingVerifications > 0 && <div className="inline-notice" role="status"><RefreshCw size={15} />还有 {snapshot.pendingVerifications} 个节点等待后台分批核验；已完成核验的地区可先使用。</div>}
+      {maintenanceMessage(snapshot) && <div className="maintenance-note" role="status"><RefreshCw size={14} aria-hidden="true" /><span>{maintenanceMessage(snapshot)}</span></div>}
 
-      {scanning && (
+      {foregroundScan && (
         <div className="inline-notice">
           <TriangleAlert size={15} />
           节点检测正在进行，完成前暂时不能修改订阅或手动节点。
