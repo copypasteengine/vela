@@ -76,6 +76,8 @@ if WINDOWS:
     user.GetMenuItemCount.argtypes = [wintypes.HMENU]
     user.GetMenuItemID.argtypes = [wintypes.HMENU, ctypes.c_int]
     user.GetMenuItemID.restype = wintypes.UINT
+    user.GetSubMenu.argtypes = [wintypes.HMENU, ctypes.c_int]
+    user.GetSubMenu.restype = wintypes.HMENU
     user.OpenClipboard.argtypes = [wintypes.HWND]
     user.GetClipboardData.argtypes = [wintypes.UINT]
     user.GetClipboardData.restype = wintypes.HANDLE
@@ -103,12 +105,12 @@ def escape():
     time.sleep(.4)
 
 
-def rect(id, group):
+def rect(id, group, native_handle=None):
     value = item(id)
     if not value:
         return None
     if WINDOWS:
-        hmenu = item(group)['hmenu'] if group else state()['hmenu']
+        hmenu = native_handle or (item(group)['hmenu'] if group else state()['hmenu'])
         box = wintypes.RECT()
         if user.GetMenuItemRect(None, hmenu, value['index'], ctypes.byref(box)) and box.right > box.left:
             return ((box.left + box.right) // 2, (box.top + box.bottom) // 2)
@@ -123,15 +125,21 @@ def rect(id, group):
 def click(id, group='', capture=None, path=None):
     command('popup', group='' if path else group)
     parent = ''
+    native_handle = state()['hmenu'] if WINDOWS and path else None
     for child in path or []:
-        x, y = wait(lambda: rect(child, parent), 'submenu entry ' + child)
+        x, y = wait(lambda: rect(child, parent, native_handle), 'submenu entry ' + child)
         if WINDOWS:
             user.SetCursorPos(x, y)
         else:
             subprocess.run(['xdotool', 'mousemove', '--sync', str(x), str(y)], check=True)
         time.sleep(.7)
+        if WINDOWS:
+            # Muda has separate handles for a submenu attached to its parent
+            # and for that submenu opened as an independent context popup.
+            native_handle = user.GetSubMenu(native_handle, item(child)['index'])
+            assert native_handle, 'missing attached submenu ' + child
         parent = child
-    xy = wait(lambda: rect(id, group), 'native rectangle ' + id)
+    xy = wait(lambda: rect(id, group, native_handle), 'native rectangle ' + id)
     time.sleep(.35)
     if capture:
         screenshot(capture)

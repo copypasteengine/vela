@@ -338,6 +338,16 @@ async fn observe(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
 #[cfg(target_os = "linux")]
 fn gtk_rows() -> Vec<Value> {
     use gtk::prelude::*;
+    fn label(widget: &gtk::Widget) -> Option<String> {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            return Some(label.text().to_string());
+        }
+        widget
+            .downcast_ref::<gtk::Container>()?
+            .children()
+            .iter()
+            .find_map(label)
+    }
     fn walk(widget: &gtk::Widget, rows: &mut Vec<Value>) {
         if !widget.is_visible() {
             return;
@@ -348,7 +358,13 @@ fn gtk_rows() -> Vec<Value> {
                     if let Some((x, y)) = widget.translate_coordinates(window, 0, 0) {
                         let (wx, wy) = window.position();
                         let a = widget.allocation();
-                        rows.push(json!({"text":item.label().map(|s| s.to_string()),"x":wx+x,"y":wy+y,"width":a.width(),"height":a.height()}));
+                        // Submenu headings use a box containing a label and
+                        // arrow, so GtkMenuItem.label() is None for those rows.
+                        let text = item
+                            .label()
+                            .map(|s| s.to_string())
+                            .or_else(|| label(widget));
+                        rows.push(json!({"text":text,"x":wx+x,"y":wy+y,"width":a.width(),"height":a.height()}));
                     }
                 }
             }
