@@ -54,6 +54,19 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     }))?;
     data.nodes[0].geo = Some(geo.clone());
     data.nodes[0].latency_ms = Some(42);
+    if !dir.join("state.json").exists() {
+        data.theme = crate::models::ThemePreference::Dark;
+        tauri::async_runtime::block_on(crate::storage::save_state(dir, &data))?;
+    }
+    // Exercise the same persisted-config/native-theme startup path as the
+    // production app. On restart, preserve the configuration saved by commands.
+    let data = AppState::load_config(app, dir)?;
+    let main = app.get_webview_window("main").context("missing main window")?;
+    write(dir, "startup-theme.json", &json!({
+        "preference":data.theme,
+        "theme":format!("{:?}", main.theme()?).to_lowercase(),
+        "visible":main.is_visible()?,
+    }))?;
     let mut inner = crate::test_support::app(dir, data);
     Arc::get_mut(&mut inner).unwrap().app_handle = Some(app.clone());
     *inner.direct_exit.lock().unwrap() = Some(geo);
@@ -188,6 +201,9 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
             if id > last {
                 last = id;
                 match request["command"].as_str().unwrap_or_default() {
+                    "theme" => {
+                        inner.set_theme(serde_json::from_value(request["theme"].clone())?).await?;
+                    }
                     "popup" => {
                         let host = app.get_webview_window("tray-test-host").unwrap();
                         host.show()?;
@@ -322,6 +338,9 @@ fn observe_on_main(
         "pid":std::process::id(),
         "observedAt":chrono::Utc::now(),
         "visible":main.is_visible()?, "minimized":main.is_minimized()?,
+        "themePreference":data.theme,
+        "theme":format!("{:?}", main.theme()?).to_lowercase(),
+        "systemTheme":format!("{:?}", app.get_webview_window("tray-test-host").context("missing test host")?.theme()?).to_lowercase(),
         "items":items(menu.items()?)?,
         "directOnly":data.direct_only, "globalProxy":data.global_proxy,
         "defaultExitMode":data.default_exit_mode,
@@ -338,6 +357,7 @@ fn observe_on_main(
     #[cfg(windows)]
     {
         value["hmenu"] = json!(menu.hpopupmenu()?);
+        value["hwnd"] = json!(main.hwnd()?.0 as usize);
     }
     #[cfg(target_os = "linux")]
     {

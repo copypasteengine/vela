@@ -92,6 +92,45 @@ if WINDOWS:
     kernel.GlobalLock.argtypes = [wintypes.HANDLE]
     kernel.GlobalLock.restype = ctypes.c_void_p
     kernel.GlobalUnlock.argtypes = [wintypes.HANDLE]
+    dwm = ctypes.windll.dwmapi
+    dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    dwm.DwmGetWindowAttribute.restype = ctypes.c_long
+
+
+def titlebar_theme():
+    dark = wintypes.BOOL()
+    result = dwm.DwmGetWindowAttribute(state()['hwnd'], 20, ctypes.byref(dark), ctypes.sizeof(dark))
+    assert result == 0, f'DwmGetWindowAttribute failed: {result}'
+    return 'dark' if dark.value else 'light'
+
+
+def verify_windows_themes(exe, env, log):
+    global app, last_state
+
+    def assert_theme(preference, startup=False):
+        expected = state()['systemTheme'] if preference == 'system' else preference
+        wait(lambda: state().get('themePreference') == preference
+             and state().get('theme') == expected and titlebar_theme() == expected,
+             f'{preference} native title bar')
+        assert read(DATA / 'state.json')['theme'] == preference
+        if startup:
+            initial = read(DATA / 'startup-theme.json')
+            assert initial == dict(preference=preference, theme=expected, visible=False), initial
+        screenshot(f'theme-{preference}-' + ('startup' if startup else 'changed'))
+
+    assert_theme('dark', startup=True)
+    for preference in ['light', 'system', 'dark']:
+        command('theme', theme=preference)
+        assert_theme(preference)
+        click('quit')
+        assert app.wait(timeout=30) == 0
+        for name in ['request.json', 'ack.json', 'native-state.json', 'startup-theme.json', 'observer-stage.json']:
+            (DATA / name).unlink(missing_ok=True)
+        last_state = {}
+        app = subprocess.Popen([str(exe)], env=env, stdout=log, stderr=log)
+        wait(lambda: state().get('visible') and item('policy-split'), 'theme restart', 60)
+        assert_theme(preference, startup=True)
+    passed('Native theme restored before show; Windows DWM title bar matches saved dark/light/system preference after startup and process restart; manual changes persist')
 
 
 def screenshot(name):
@@ -294,6 +333,8 @@ def run():
         app = subprocess.Popen([str(exe)], env=env, stdout=log, stderr=log)
         try:
             wait(lambda: state().get('visible') and item('policy-split'), 'fixture startup', 60)
+            if WINDOWS:
+                verify_windows_themes(exe, env, log)
             assert len(state()['items']) == 11
             command('presentation', mode='working')
             wait(lambda: '正在连接' in item('status')['text'], 'connecting before popup')
@@ -404,6 +445,8 @@ def run():
             click('show')
             wait(lambda: state().get('visible') and not state().get('minimized'), 'restore minimized window')
             screenshot('restored-window')
+            if WINDOWS:
+                assert titlebar_theme() == 'dark', 'restored window lost its saved native theme'
             passed('close hides app; native Show click restores hidden and minimized main window')
 
             command('start-core')

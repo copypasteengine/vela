@@ -78,6 +78,14 @@ pub struct CoreRuntime {
 }
 
 impl AppState {
+    pub(crate) fn load_config(app: &AppHandle, data_dir: &std::path::Path) -> Result<StoredState> {
+        let data = tauri::async_runtime::block_on(storage::load_state(data_dir))?;
+        // The main window is still hidden. Restore its native theme before it
+        // can be shown, including silent starts later opened from the tray.
+        crate::theme::apply(app, data.theme)?;
+        Ok(data)
+    }
+
     pub fn new(app: &AppHandle) -> Result<Self> {
         let data_dir = app.path().app_data_dir().context("无法确定应用数据目录")?;
         migrate_legacy_data(&data_dir)?;
@@ -96,7 +104,7 @@ impl AppState {
         let mut startup_warning = crate::system_proxy::restore(&data_dir)
             .err()
             .map(|error| format!("启动时清理系统代理失败：{error}"));
-        let data = tauri::async_runtime::block_on(storage::load_state(&data_dir))?;
+        let data = Self::load_config(app, &data_dir)?;
         let recovering = data_dir.join("recovery-notice.txt").exists();
         if let Ok(notice) = std::fs::read_to_string(data_dir.join("recovery-notice.txt")) {
             startup_warning = Some(notice);

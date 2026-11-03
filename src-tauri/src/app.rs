@@ -1526,8 +1526,13 @@ impl AppInner {
 
     pub async fn set_theme(&self, theme: ThemePreference) -> Result<ActionResult> {
         let _config = self.config_apply.lock().await;
+        let previous = self.data.read().await.theme;
         self.data.write().await.theme = theme;
-        self.persist().await?;
+        if let Err(error) = self.persist().await {
+            self.data.write().await.theme = previous;
+            return Err(error);
+        }
+        self.apply_native_theme(theme)?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(

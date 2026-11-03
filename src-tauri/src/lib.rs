@@ -37,6 +37,7 @@ mod sync;
 mod sync_credentials;
 mod system_proxy;
 mod telemetry;
+mod theme;
 #[cfg(any(test, feature = "tray-smoke"))]
 mod test_support;
 mod tray;

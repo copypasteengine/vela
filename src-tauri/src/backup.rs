@@ -562,6 +562,7 @@ impl AppInner {
         if self.connection.lock().await.connected {
             self.disconnect_locked().await?;
         }
+        let restored_theme = next.theme;
         *self.data.write().await = next;
         if let Err(error) = self.persist().await {
             *self.data.write().await = old;
@@ -569,6 +570,7 @@ impl AppInner {
             return Err(error.context("恢复写入失败，已保留原配置"));
         }
         *self.pending_restore.lock().await = None;
+        self.apply_native_theme(restored_theme)?;
         let sync_warning = self.sync_after_restore(pending.cloud).await.err();
         if let Some(error) = &sync_warning {
             self.report_restore_sync_error(error).await;

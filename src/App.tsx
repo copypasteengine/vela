@@ -91,9 +91,8 @@ export default function App() {
       document
         .querySelector('meta[name="theme-color"]')
         ?.setAttribute("content", resolved === "dark" ? "#0b0e0c" : "#f4f2eb");
-      void getCurrentWindow()
-        .setTheme(preference === "system" ? null : preference)
-        .catch(() => undefined);
+      // The backend owns the native window theme, including startup and
+      // backup restore. Never overwrite it with an unloaded snapshot's default.
     };
     applyTheme();
     media.addEventListener("change", applyTheme);

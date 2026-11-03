@@ -87,6 +87,7 @@ try {
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1200, height: 780, deviceScaleFactor: 1, mobile: false });
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
     window.ruleCalls = 0; window.fullUpdates = 0; window.liveUpdates = 0;
+    window.nativeThemeCalls = 0;
     window.callbacks = {}; window.callbackId = 0;
     window.eventHandlers = {};
     window.pendingTrayNotice = { id: 1, page: 'nodes', message: '托盘启动跳转已保留', error: false };
@@ -95,6 +96,7 @@ try {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback(fn) { const id = ++window.callbackId; window.callbacks[id] = fn; return id; },
       async invoke(command, args) {
+        if (command === 'plugin:window|set_theme') { window.nativeThemeCalls++; throw new Error('Native theme belongs to the backend'); }
         if (command === 'plugin:event|listen') { window.eventHandlers[args.event] = args.handler; return args.handler; }
         if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
         if (command.startsWith('plugin:')) return;
@@ -439,6 +441,20 @@ try {
   console.log("PASS: WebDAV draft test, cleanup, missing encryption password recovery, saved credentials reused for sync; DNS test leaves settings untouched; subscription preview/apply and rule reasons; diagnostic filtering and private report.");
   assert.equal(errors.length, 0, JSON.stringify(errors));
   console.log("PASS: delta polling, 215-node pagination and search reset, DNS option saved, cancel connection, 405-connection pagination/details/search");
+  assert.equal(await evaluate('window.nativeThemeCalls'), 0, 'web UI must not overwrite native theme');
+  for (const preference of ['dark', 'light', 'system']) {
+    await invoke('set_theme', { theme: preference });
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    await evaluate('window.beforeThemeReload = true');
+    await cdp('Page.reload');
+    await until(`!window.beforeThemeReload && document.querySelector('.command-nav-item')`);
+    await until(`document.documentElement.dataset.theme === '${preference === 'system' ? 'light' : preference}'`);
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    await until(`document.documentElement.dataset.theme === '${preference === 'system' ? 'dark' : preference}'`);
+    assert.equal(await evaluate('window.nativeThemeCalls'), 0);
+  }
+  console.log('PASS: saved theme survives web UI reload; system preference follows media changes; explicit preferences remain fixed; no frontend native-theme overrides');
+  assert.equal(errors.length, 0, JSON.stringify(errors));
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);
   assert.equal(backend.exitCode, 0, backendLog);
