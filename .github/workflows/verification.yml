@@ -17,8 +17,6 @@ jobs:
   browser:
     runs-on: ubuntu-22.04
     timeout-minutes: 40
-    env:
-      PINROUTE_AUDIT_EVIDENCE_DIR: ${{ runner.temp }}/pinroute-browser-evidence
     steps:
       - uses: actions/checkout@v7
       - name: Install desktop dependencies
@@ -36,6 +34,8 @@ jobs:
       - run: npm run prepare:sidecars
       - run: npm run test:full
       - run: npm run test:ui
+        env:
+          PINROUTE_AUDIT_EVIDENCE_DIR: ${{ runner.temp }}/pinroute-browser-evidence
       - uses: actions/upload-artifact@v7
         if: always()
         with:
