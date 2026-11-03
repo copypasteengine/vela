@@ -8,6 +8,8 @@ import {
 } from "react";
 import { AlertTriangle, Power, ShieldCheck, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type {
   ActionResult,
@@ -31,6 +33,7 @@ import SettingsPage from "./components/SettingsPage";
 import { Modal, Toast } from "./components/ui";
 import { cx } from "./utils";
 import { useKernelLive } from "./useKernelLive";
+import { connectionNotice, routingNoticeDestination } from "./experience";
 
 type ToastState = {
   id: number;
@@ -56,7 +59,8 @@ export default function App() {
   const pageScrollRef = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef<Partial<Record<Page, number>>>({});
   const scanWasRunning = useRef(false);
-  const actionInFlight = useRef(false);
+  const actionInFlight = useRef<string | null>(null);
+  const actionRevision = useRef(0);
   const live = useKernelLive(
     snapshot?.connection.connected ?? false,
     snapshot?.connection.startedAt,
@@ -102,7 +106,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    const running = snapshot?.scan.running ?? false;
+    const running = Boolean(snapshot?.scan.running && !snapshot.scan.background);
     if (scanWasRunning.current && !running) {
       const message = snapshot?.scan.message || "节点检测已结束";
       const tone = message.includes("取消")
@@ -115,7 +119,7 @@ export default function App() {
       showToast(message, tone);
     }
     scanWasRunning.current = running;
-  }, [snapshot?.scan.message, snapshot?.scan.running, showToast]);
+  }, [snapshot?.scan.message, snapshot?.scan.running, snapshot?.scan.background, showToast]);
 
   const refresh = useCallback(async () => {
     try {
@@ -128,6 +132,25 @@ export default function App() {
       return null;
     }
   }, [acceptSnapshot]);
+
+  useEffect(() => {
+    let active = true;
+    let latest = 0;
+    const receive = async () => {
+      const notice = await invoke<{
+        id: number; page: Page | null; message: string | null; error: boolean;
+      } | null>("take_tray_notice");
+      if (!active || !notice || notice.id <= latest) return;
+      latest = notice.id;
+      if (notice.page) setPage(notice.page);
+      if (notice.message) showToast(notice.message, notice.error ? "error" : "success");
+      await refresh();
+    };
+    const stop = listen("pinroute://tray", () => { void receive().catch(() => undefined); });
+    // Drain after registering so an action during webview startup is retained.
+    void stop.then(() => { if (active) return receive(); }).catch(() => undefined);
+    return () => { active = false; void stop.then(unlisten => unlisten()).catch(() => undefined); };
+  }, [refresh, showToast]);
 
   useEffect(() => {
     let active = true;
@@ -161,24 +184,27 @@ export default function App() {
       action: () => AsyncActionResult,
       options?: { silent?: boolean; onError?: ActionErrorHandler },
     ): Promise<boolean> => {
-      if (actionInFlight.current) return false;
-      actionInFlight.current = true;
+      if (actionInFlight.current && (label !== "disconnect" || actionInFlight.current === "disconnect")) return false;
+      const revision = ++actionRevision.current;
+      actionInFlight.current = label;
       setBusy(label);
       try {
         const result = await action();
         acceptSnapshot(result.snapshot);
-        if (result.message && !options?.silent)
+        if (revision === actionRevision.current && result.message && !options?.silent)
           showToast(result.message, "success");
         return true;
       } catch (error) {
         const message = humanError(error);
         options?.onError?.(message);
-        showToast(message, "error");
+        if (revision === actionRevision.current) showToast(message, "error");
         await refresh();
         return false;
       } finally {
-        actionInFlight.current = false;
-        setBusy(null);
+        if (revision === actionRevision.current) {
+          actionInFlight.current = null;
+          setBusy(null);
+        }
       }
     },
     [acceptSnapshot, refresh, showToast],
@@ -329,6 +355,11 @@ export default function App() {
     [runAction],
   );
 
+  const selectAutoExit = useCallback(
+    () => runAction("exit:auto", () => api.setDefaultExitMode("auto")),
+    [runAction],
+  );
+
   const setRegionPin = useCallback(
     async (region: string, nodeId: string | null) => {
       await runAction(`pin:${region}:${nodeId || "auto"}`, () =>
@@ -458,6 +489,7 @@ export default function App() {
     snapshot.connection.error && snapshot.connection.error !== dismissedError
       ? snapshot.connection.error
       : null;
+  const warning = connectionNotice(snapshot);
   const overviewShowsNotice =
     page === "overview" &&
     (snapshot.nodes.length > 0 ||
@@ -524,10 +556,11 @@ export default function App() {
             </button>
           </div>
         )}
-        {!overviewShowsNotice && snapshot.connection.warning && (
+        {!overviewShowsNotice && warning && (
           <div className="app-banner warning">
             <AlertTriangle size={16} />
-            <span>{snapshot.connection.warning}</span>
+            <span>{warning}</span>
+            {snapshot.connection.routingWarning && page !== routingNoticeDestination(snapshot) && <button type="button" onClick={() => setPage(routingNoticeDestination(snapshot))}>查看{routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}</button>}
           </div>
         )}
         <div className="page-scroll" ref={pageScrollRef} onScroll={(event) => { scrollPositions.current[page] = event.currentTarget.scrollTop; }}>
@@ -544,7 +577,7 @@ export default function App() {
                 onRefreshNetworkExit={refreshNetworkExit}
                 onToast={showToast}
                 notice={
-                  connectionError || startupError || snapshot.connection.warning
+                  connectionError || startupError || warning
                 }
                 noticeTone={
                   connectionError || startupError ? "error" : "warning"
@@ -623,6 +656,7 @@ export default function App() {
         regionsOpen={regionsOpen}
         onRegionsOpenChange={setRegionsOpen}
         onSelectRegion={selectRegion}
+        onSelectAuto={selectAutoExit}
       />
 
       {toast && (

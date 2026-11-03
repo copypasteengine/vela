@@ -126,8 +126,13 @@ pub(crate) fn verification_routing_key(data: &StoredState) -> Vec<u8> {
             )
         })
         .collect::<Vec<_>>();
-    serde_json::to_vec(&(nodes, &data.selected_region, &data.region_pins))
-        .expect("serializable routing state")
+    serde_json::to_vec(&(
+        nodes,
+        data.default_exit_mode,
+        &data.selected_region,
+        &data.region_pins,
+    ))
+    .expect("serializable routing state")
 }
 
 fn same_source(a: &SubscriptionSource, b: &SubscriptionSource) -> bool {
@@ -169,7 +174,11 @@ impl AppInner {
             .subscription_refresh
             .try_lock()
             .context("已有订阅正在更新，请稍候")?;
-        self.ensure_not_scanning().await?;
+        if background {
+            self.ensure_not_scanning().await?;
+        } else {
+            self.prepare_user_edit().await?;
+        }
         let source = self
             .data
             .read()
@@ -283,7 +292,11 @@ impl AppInner {
             );
             Some(parsed)
         };
-        let _config = self.config_apply.lock().await;
+        let _config = if conditional {
+            self.config_apply.lock().await
+        } else {
+            self.lock_config_after_background_scan().await?
+        };
         self.ensure_not_scanning().await?;
         let current = self.data.read().await.clone();
         let latest = current
@@ -494,34 +507,47 @@ impl AppInner {
         self: &Arc<Self>,
         proxies: &crate::mihomo_api::ProxiesResponse,
     ) {
+        // A heartbeat observes routing; it must not enqueue the same in-flight
+        // nodes again or turn every configured group into a one-minute scan.
+        if self.scan.lock().await.running {
+            return;
+        }
+        let active = self
+            .kernel_status
+            .lock()
+            .unwrap()
+            .connections
+            .as_ref()
+            .map(|s| {
+                s.connections
+                    .iter()
+                    .filter_map(|c| c.exit_node.clone())
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
         {
             let data = self.data.read().await;
+            if !data.maintenance.verification_enabled {
+                return;
+            }
             let mut queue = self.verification_queue.lock().await;
-            for name in proxies.proxies.keys().filter(|name| {
-                *name == "PIN-CURRENT" || name.starts_with("REGION-") || name.starts_with("NODE-")
-            }) {
-                let Some(exit) = proxies.group_exit(name) else {
-                    continue;
-                };
-                if let Some(node) = data
-                    .nodes
-                    .iter()
-                    .find(|n| n.name == exit.node && data.node_available(n))
-                {
-                    if node
-                        .checked_at
-                        .is_none_or(|at| (Utc::now() - at).num_seconds() >= 60)
-                    {
-                        queue.retain(|id| id != &node.id);
-                        queue.push_front(node.id.clone());
-                    }
-                }
+            for id in active_verification_targets(&data, proxies, &active, Utc::now()) {
+                queue.retain(|queued| queued != &id);
+                queue.push_front(id);
             }
         }
         let _ = self.start_queued_verification().await;
     }
 
     pub(crate) async fn start_queued_verification(self: &Arc<Self>) -> Result<usize> {
+        if self
+            .verification_retry_after
+            .lock()
+            .await
+            .is_some_and(|at| tokio::time::Instant::now() < at)
+        {
+            return Ok(0);
+        }
         let targets = {
             let data = self.data.read().await;
             let mut queue = self.verification_queue.lock().await;
@@ -543,15 +569,35 @@ impl AppInner {
             return Ok(0);
         }
         if self.start_scan_mode(Some(targets.clone()), true).await? {
-            self.verification_queue
-                .lock()
-                .await
-                .retain(|id| !targets.contains(id));
             Ok(targets.len())
         } else {
             Ok(0)
         }
     }
+}
+
+fn active_verification_targets(
+    data: &StoredState,
+    proxies: &crate::mihomo_api::ProxiesResponse,
+    active: &HashSet<String>,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    if !data.maintenance.verification_enabled {
+        return Vec::new();
+    }
+    let default = (!data.direct_only)
+        .then(|| proxies.group_exit("PIN-CURRENT"))
+        .flatten();
+    data.nodes
+        .iter()
+        .filter(|node| {
+            data.node_available(node)
+                && (active.contains(&node.name)
+                    || default.as_ref().is_some_and(|exit| exit.node == node.name))
+                && verification_due(node, data.maintenance.verification_minutes, now)
+        })
+        .map(|node| node.id.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -791,6 +837,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn active_checks_obey_preferences_and_do_not_requeue_inflight_work() {
+        let now = Utc::now();
+        let mut data = crate::test_support::config();
+        data.nodes[0].name = "Used".into();
+        data.nodes[0].checked_at = Some(now - chrono::Duration::minutes(2));
+        let mut idle = data.nodes[0].clone();
+        idle.id = "idle".into();
+        idle.name = "Idle".into();
+        idle.checked_at = Some(now - chrono::Duration::hours(2));
+        data.nodes.push(idle);
+        let proxies = serde_json::from_value(serde_json::json!({"proxies":{
+            "PIN-CURRENT":{"now":"Used"}, "REGION-JP":{"now":"Idle"},
+            "Used":{"type":"Http"}, "Idle":{"type":"Http"}
+        }}))
+        .unwrap();
+        assert!(active_verification_targets(&data, &proxies, &HashSet::new(), now).is_empty());
+        data.nodes[0].checked_at = Some(now - chrono::Duration::hours(2));
+        assert_eq!(
+            active_verification_targets(&data, &proxies, &HashSet::new(), now),
+            vec![data.nodes[0].id.clone()]
+        );
+        assert_eq!(
+            active_verification_targets(&data, &proxies, &HashSet::from(["Idle".into()]), now)
+                .len(),
+            2
+        );
+        data.maintenance.verification_enabled = false;
+        assert!(
+            active_verification_targets(&data, &proxies, &HashSet::from(["Idle".into()]), now)
+                .is_empty()
+        );
+        data.maintenance.verification_enabled = true;
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), data);
+        app.scan.lock().await.running = true;
+        app.schedule_active_verification(&proxies).await;
+        assert!(app.verification_queue.lock().await.is_empty());
+        app.scan.lock().await.running = false;
+        app.cancel_scan().await.unwrap();
+        app.verification_queue.lock().await.push_back("idle".into());
+        assert_eq!(app.start_queued_verification().await.unwrap(), 0);
+        assert_eq!(app.verification_queue.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn disconnect_cancels_live_scans_without_automatic_reconnect() {
+        for background in [false, true] {
+            let dir = TestDir::new();
+            let app = crate::test_support::app(dir.path(), crate::test_support::config());
+            {
+                let mut scan = app.scan.lock().await;
+                scan.running = true;
+                scan.background = background;
+            }
+            app.scan_resume_connection.store(true, Ordering::SeqCst);
+            let worker = app.clone();
+            let finish = tokio::spawn(async move {
+                while !worker.scan_cancel.load(Ordering::SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!worker.scan_resume_connection.load(Ordering::SeqCst));
+                let _config = worker.config_apply.lock().await;
+                worker.scan.lock().await.running = false;
+            });
+            tokio::time::timeout(Duration::from_secs(2), app.disconnect())
+                .await
+                .unwrap()
+                .unwrap();
+            finish.await.unwrap();
+            assert!(!app.connection.lock().await.connected);
+            assert!(app.data.read().await.nodes[0].probe_error.is_none());
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
     async fn real_mihomo_quarantine_uses_same_country_then_rejects_instead_of_crossing_regions() {
         use crate::core::{ProbeCore, ProbePorts, ProbeRoute};
@@ -865,7 +986,7 @@ mod tests {
         app.runtime_exit_probe_port
             .store(exit_port, Ordering::SeqCst);
         *app.runtime_controller.lock().unwrap() = Some(controller.clone());
-        *app.runtime_probe_routes.lock().unwrap() = routes;
+        *app.runtime_probe_routes.lock().unwrap() = routes.clone();
         {
             let mut c = app.connection.lock().await;
             c.connected = true;
@@ -892,6 +1013,33 @@ mod tests {
             stream.chunk().await.unwrap().unwrap().as_ref(),
             b"stream-start"
         );
+        // An IP rotation within the verified country must not close an active stream.
+        let mut rotated = data.nodes[0].geo.clone().unwrap();
+        rotated.ip = "198.51.100.42".into();
+        app.apply_probe_result(
+            &data.nodes[0],
+            crate::geo::ProbeResult {
+                geo: Some(rotated),
+                latency_ms: Some(12),
+                error: None,
+            },
+            true,
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), stream.chunk())
+                .await
+                .is_err()
+        );
+        assert!(app.connection.lock().await.routing_warning.is_none());
+        assert_eq!(
+            app.data.read().await.nodes[0].geo.as_ref().unwrap().ip,
+            "198.51.100.42"
+        );
+        // Keep distinct private lanes selected across the following quarantine reload.
+        for (i, route) in routes.iter().enumerate() {
+            route.select_global(&data.nodes[i % 2].name).await.unwrap();
+        }
         app.quarantine_node(&data.nodes[0].id, "fixture changed exit")
             .await;
         let ended = tokio::time::timeout(Duration::from_secs(2), stream.chunk())
@@ -911,15 +1059,33 @@ mod tests {
                 .unwrap(),
             "exit-US-1"
         );
-        // A whole-batch setup failure must enforce the same quarantine path.
-        // Keep the actual serving core alive, but make a separate probe fail to start.
-        app.runtime_probe_routes.lock().unwrap().clear();
-        app.core.write().unwrap().path = Some(dir.path().join("missing-probe-binary"));
-        assert!(
-            app.start_scan_mode(Some(vec![data.nodes[1].id.clone()]), true)
+        for (i, route) in routes.iter().enumerate() {
+            let marker = route
+                .proxied_client()
+                .unwrap()
+                .get("http://marker.example/")
+                .send()
                 .await
                 .unwrap()
-        );
+                .text()
+                .await
+                .unwrap();
+            assert_eq!(
+                marker,
+                format!("exit-US-{}", i % 2),
+                "reload changed probe lane {i}"
+            );
+        }
+        // Probe infrastructure failure preserves the known healthy serving route.
+        app.runtime_probe_routes.lock().unwrap().clear();
+        let core_path = app.core_path().unwrap();
+        app.core.write().unwrap().path = Some(dir.path().join("missing-probe-binary"));
+        let checked_before = app.data.read().await.nodes[1].checked_at;
+        app.verification_queue
+            .lock()
+            .await
+            .push_back(data.nodes[1].id.clone());
+        assert!(app.start_queued_verification().await.unwrap() > 0);
         tokio::time::timeout(Duration::from_secs(10), async {
             while app.scan.lock().await.running {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -928,18 +1094,53 @@ mod tests {
         .await
         .unwrap();
         let failed = app.data.read().await.nodes[1].clone();
+        assert!(failed.probe_error.is_none());
+        assert_eq!(failed.checked_at, checked_before);
         assert!(
-            failed
-                .probe_error
+            app.verification_queue
+                .lock()
+                .await
+                .contains(&data.nodes[1].id)
+        );
+        assert_eq!(
+            app.start_queued_verification().await.unwrap(),
+            0,
+            "setup failure must back off"
+        );
+        assert!(app.connection.lock().await.routing_warning.is_none());
+        assert_eq!(
+            client
+                .get("http://marker.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "exit-US-1"
+        );
+        app.core.write().unwrap().path = Some(core_path);
+        // An actual failed node probe still blocks when the final US route is gone.
+        app.apply_probe_result(
+            &failed,
+            crate::geo::ProbeResult {
+                geo: None,
+                latency_ms: None,
+                error: Some("fixture unreachable".into()),
+            },
+            true,
+        )
+        .await;
+        assert!(app.connection.lock().await.connected);
+        assert!(
+            app.connection
+                .lock()
+                .await
+                .routing_warning
                 .as_deref()
                 .unwrap()
-                .contains("本轮核验未完成")
+                .contains("US")
         );
-        assert!(failed.checked_at.is_some());
-        tokio::time::timeout(Duration::from_secs(1), app.maintenance_notify.notified())
-            .await
-            .unwrap();
-        assert!(app.connection.lock().await.connected);
         let result = client.get("http://marker.example/").send().await;
         assert!(result.is_err() || !result.unwrap().status().is_success());
         assert_eq!(
@@ -975,15 +1176,189 @@ mod tests {
             yaml["proxy-groups"][0]["proxies"][0].as_str(),
             Some("REJECT")
         );
+        // Recovery reinstates actual routing and clears only the resolved warning.
+        app.apply_probe_result(
+            &failed,
+            crate::geo::ProbeResult {
+                geo: failed.geo.clone(),
+                latency_ms: Some(11),
+                error: None,
+            },
+            true,
+        )
+        .await;
+        app.reload_runtime_config().await.unwrap();
+        app.refresh_routing_warning().await;
+        assert!(app.connection.lock().await.routing_warning.is_none());
+        assert_eq!(
+            client
+                .get("http://marker.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "exit-US-1"
+        );
+        // Another eligible US candidate does not override the user's fixed-node intent.
+        app.data
+            .write()
+            .await
+            .region_pins
+            .insert("US".into(), data.nodes[0].id.clone());
+        app.refresh_routing_warning().await;
+        assert!(app.connection.lock().await.routing_warning.is_some());
+        app.data.write().await.direct_only = true;
+        app.refresh_routing_warning().await;
+        assert!(app.connection.lock().await.routing_warning.is_none());
         core.stop().await;
     }
 
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
     async fn real_mihomo_failed_dials_trigger_same_region_failover() {
+        failed_dial_failover(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
+    async fn auto_country_change_keeps_default_stream_but_closes_region_stream() {
+        use crate::core::{ProbeCore, ProbePorts};
+        use crate::models::{DefaultExitMode, DefaultFallback, MatchType, RouteRule, RuleTarget};
+        let fixture = HttpFixture::new(|request| {
+            if request.lines().next().unwrap().contains("/stream") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: keep-alive\r\n\r\nstream-start".to_vec()
+            } else { http_response("200 OK", "", b"available-exit") }
+        }).await;
+        let mut data = StoredState::default();
+        let proxy = serde_yaml::from_str(&format!(
+            "name: Rotating\ntype: http\nserver: 127.0.0.1\nport: {}\n",
+            fixture.port
+        ))
+        .unwrap();
+        let mut node =
+            nodes::build_manual_node(crate::manual::parsed_from_config(proxy).unwrap(), &[], None);
+        node.geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":Utc::now()})).unwrap());
+        data.nodes.push(node.clone());
+        data.default_exit_mode = DefaultExitMode::Auto;
+        data.fallback = DefaultFallback::Proxy;
+        data.rules.push(RouteRule {
+            id: "us-rule".into(),
+            match_type: MatchType::Domain,
+            value: "region.example".into(),
+            target: RuleTarget::region("US"),
+            enabled: true,
+            subscription_id: None,
+        });
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), data.clone());
+        let ports = ProbePorts::allocate().unwrap();
+        let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+        let controller = crate::mihomo_api::ControllerInfo {
+            port: ports.controller_port,
+            secret: ports.secret.clone(),
+        };
+        let config = crate::config::build_runtime_config_with_controller(
+            &data,
+            ports.proxy_port,
+            false,
+            controller.port,
+            &controller.secret,
+            exit_port,
+            &app.runtime_dir,
+        )
+        .unwrap();
+        let core = ProbeCore::start(
+            &app.core_path().unwrap(),
+            &app.runtime_dir,
+            &config.yaml,
+            ports,
+        )
+        .await
+        .unwrap();
+        app.runtime_proxy_port
+            .store(core.proxy_port, Ordering::SeqCst);
+        app.runtime_exit_probe_port
+            .store(exit_port, Ordering::SeqCst);
+        *app.runtime_controller.lock().unwrap() = Some(controller);
+        {
+            let mut c = app.connection.lock().await;
+            c.connected = true;
+            c.proxy_port = Some(core.proxy_port);
+        }
+        let client = core.proxied_client().unwrap();
+        let mut unrestricted = client
+            .get("http://default.example/stream")
+            .send()
+            .await
+            .unwrap();
+        let mut restricted = client
+            .get("http://region.example/stream")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            unrestricted.chunk().await.unwrap().unwrap().as_ref(),
+            b"stream-start"
+        );
+        assert_eq!(
+            restricted.chunk().await.unwrap().unwrap().as_ref(),
+            b"stream-start"
+        );
+        let mut changed = node.geo.clone().unwrap();
+        changed.country_code = "JP".into();
+        app.apply_probe_result(
+            &node,
+            crate::geo::ProbeResult {
+                geo: Some(changed),
+                latency_ms: Some(10),
+                error: None,
+            },
+            true,
+        )
+        .await;
+        app.reload_runtime_config().await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), restricted.chunk())
+            .await
+            .expect("country-constrained stream must close");
+        assert!(ended.is_err() || ended.unwrap().is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), unrestricted.chunk())
+                .await
+                .is_err(),
+            "unrestricted traffic must survive geography changes"
+        );
+        assert!(app.connection.lock().await.connected);
+        assert_eq!(
+            client
+                .get("http://default.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "available-exit"
+        );
+        let blocked = client.get("http://region.example/").send().await;
+        assert!(
+            blocked.is_err() || !blocked.unwrap().status().is_success(),
+            "US rule must not use the now-JP exit"
+        );
+        core.stop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
+    async fn real_mihomo_auto_default_can_fail_over_across_countries() {
+        failed_dial_failover(true).await;
+    }
+
+    async fn failed_dial_failover(auto: bool) {
         use crate::core::{ProbeCore, ProbePorts};
         let first = HttpFixture::new(|_| http_response("200 OK", "", b"first-US")).await;
-        let second = HttpFixture::new(|_| http_response("200 OK", "", b"second-US")).await;
+        let second = HttpFixture::new(|_| http_response("200 OK", "", b"second-exit")).await;
         let dir = TestDir::new();
         let mut data = StoredState::default();
         for (name, port) in [("First", first.port), ("Second", second.port)] {
@@ -998,6 +1373,10 @@ mod tests {
             );
             node.geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":Utc::now()})).unwrap());
             data.nodes.push(node);
+        }
+        if auto {
+            data.default_exit_mode = crate::models::DefaultExitMode::Auto;
+            data.nodes[1].geo.as_mut().unwrap().country_code = "JP".into();
         }
         data.selected_region = Some("US".into());
         data.fallback = crate::models::DefaultFallback::Proxy;
@@ -1067,7 +1446,7 @@ mod tests {
             loop {
                 if let Ok(response) = client.get("http://marker.example/").send().await {
                     if response.status().is_success() {
-                        assert_eq!(response.text().await.unwrap(), "second-US");
+                        assert_eq!(response.text().await.unwrap(), "second-exit");
                         break;
                     }
                 }
@@ -1094,10 +1473,10 @@ mod tests {
                 .text()
                 .await
                 .unwrap(),
-            "second-US"
+            "second-exit"
         );
         eprintln!(
-            "same-country failover after failed dials: {:?}",
+            "failover (all-node auto={auto}) after failed dials: {:?}",
             started.elapsed()
         );
         core.stop().await;

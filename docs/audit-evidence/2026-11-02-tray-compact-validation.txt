@@ -1,0 +1,50 @@
+Local macOS Rust regression (tray compact menu update)
+
+test result: ok. 157 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.88s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+linux Actions 41468710600, code 0b12b6dd19a96352907f39d3457886de0bde9127
+
+2026-11-02T15:11:54.5781296Z test result: ok. 154 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.11s
+2026-11-02T15:11:54.5830085Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:11:55.0463025Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+2026-11-02T15:11:55.0495478Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:11:55.4749904Z test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+2026-11-02T15:11:56.1740394Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:11:56.2069628Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:11:56.2284423Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:12:35.1289521Z PASS: compact root keeps 12 rows; long notices cannot resize the open menu
+2026-11-02T15:12:46.4439465Z PASS: pointer clicks, exclusive native checkboxes and persisted routing settings
+2026-11-02T15:12:46.4442537Z PASS: unavailable TUN helper action is disabled
+2026-11-02T15:12:48.5027166Z PASS: fixed node check, quarantine disables selection, auto selection releases stale pin
+2026-11-02T15:12:51.1690384Z PASS: open menu structure frozen; changes reconcile after dismissal
+2026-11-02T15:12:58.5268831Z PASS: rejected stale choice rolls back native check; error persists without restoring window
+2026-11-02T15:13:00.9154702Z PASS: copy measured exit writes actual OS clipboard
+2026-11-02T15:13:18.2519842Z PASS: close hides app; native Show click restores hidden and minimized main window
+2026-11-02T15:13:19.7620469Z PASS: native Quit exits cleanly, restores OS proxy settings, stops real Mihomo, removes PID and closes listener
+
+windows Actions 41468710600, code 0b12b6dd19a96352907f39d3457886de0bde9127
+
+2026-11-02T15:13:47.8970385Z test result: ok. 151 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49.76s
+2026-11-02T15:13:47.9115609Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:13:47.9865424Z test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+2026-11-02T15:13:47.9955457Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:13:48.0612409Z test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+2026-11-02T15:13:50.0157887Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+2026-11-02T15:13:50.0793438Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:13:50.1255817Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-11-02T15:15:00.4403941Z PASS: compact root keeps 12 rows; long notices cannot resize the open menu
+2026-11-02T15:15:10.0124873Z PASS: pointer clicks, exclusive native checkboxes and persisted routing settings
+2026-11-02T15:15:10.0128177Z PASS: unavailable TUN helper action is disabled
+2026-11-02T15:15:11.9966917Z PASS: fixed node check, quarantine disables selection, auto selection releases stale pin
+2026-11-02T15:15:14.6454192Z PASS: open menu structure frozen; changes reconcile after dismissal
+2026-11-02T15:15:21.8309698Z PASS: rejected stale choice rolls back native check; error persists without restoring window
+2026-11-02T15:15:24.0023075Z PASS: copy measured exit writes actual OS clipboard
+2026-11-02T15:15:26.0932589Z PASS: close hides app; native Show click restores hidden and minimized main window
+2026-11-02T15:15:38.4488090Z PASS: native Quit exits cleanly, restores OS proxy settings, stops real Mihomo, removes PID and closes listener

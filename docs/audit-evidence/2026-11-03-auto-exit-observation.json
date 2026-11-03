@@ -1,0 +1,13 @@
+{
+  "startedAt": "2026-11-03T02:23:08.690088+00:00",
+  "endedAt": "2026-11-03T02:34:08.140876+00:00",
+  "sampleCount": 607,
+  "elapsedSeconds": 659.5,
+  "observerErrors": 0,
+  "distinctRoutes": 4,
+  "nodesRecheckedWithinSample": 20,
+  "failedNodesAtEnd": 0,
+  "completionToastSamples": 0,
+  "quarantineNoticeSamples": 0,
+  "disconnectedSamples": 0
+}

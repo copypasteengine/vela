@@ -1,4 +1,6 @@
-use crate::models::{DefaultFallback, ManagedNode, MatchType, StoredState, TargetKind};
+use crate::models::{
+    DefaultExitMode, DefaultFallback, ManagedNode, MatchType, StoredState, TargetKind,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_yaml::{Mapping, Value};
 use std::path::Path;
@@ -13,8 +15,27 @@ pub struct RuntimeConfig {
 }
 
 pub struct ExitSelection {
-    pub code: String,
+    pub code: Option<String>,
     pub nodes: Vec<ManagedNode>,
+}
+
+pub fn nodes_for_auto(state: &StoredState) -> Vec<ManagedNode> {
+    // The unrestricted default route uses core connectivity checks. Geography
+    // lookup failures must not exclude a working node from this pool.
+    let mut nodes = state
+        .nodes
+        .iter()
+        .filter(|n| state.node_available(n))
+        .cloned()
+        .collect::<Vec<_>>();
+    nodes.sort_by_key(|n| {
+        (
+            n.probe_error.is_some(),
+            n.latency_ms.unwrap_or(u32::MAX),
+            n.name.clone(),
+        )
+    });
+    nodes
 }
 
 pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
@@ -66,6 +87,14 @@ pub fn pinned_node_for_region(state: &StoredState, code: &str) -> Option<Managed
 }
 
 pub fn selected_exit(state: &StoredState) -> Result<ExitSelection> {
+    if state.default_exit_mode == DefaultExitMode::Auto {
+        let nodes = nodes_for_auto(state);
+        anyhow::ensure!(
+            !nodes.is_empty() || state.block_unavailable_regions,
+            "没有启用的节点，请先导入或启用订阅"
+        );
+        return Ok(ExitSelection { code: None, nodes });
+    }
     if let Some(code) = state.selected_region.as_deref() {
         let code = code.trim().to_ascii_uppercase();
         if state
@@ -87,7 +116,10 @@ pub fn selected_exit(state: &StoredState) -> Result<ExitSelection> {
         if nodes.is_empty() && !state.block_unavailable_regions {
             bail!("{code} 地区暂无已检测节点，请重新检测或选择其它地区");
         }
-        return Ok(ExitSelection { code, nodes });
+        return Ok(ExitSelection {
+            code: Some(code),
+            nodes,
+        });
     }
     bail!("请先选择一个地区")
 }
@@ -167,12 +199,11 @@ fn build_runtime_config_inner(
 
     if !state.direct_only {
         let selection = selected_exit(state)?;
-        groups.push(region_group(
-            state,
-            "PIN-CURRENT",
-            &selection.code,
-            &selection.nodes,
-        ));
+        groups.push(match selection.code {
+            Some(code) => region_group(state, "PIN-CURRENT", &code, &selection.nodes),
+            None if selection.nodes.is_empty() => selector_group("PIN-CURRENT", &["REJECT".into()]),
+            None => url_test_group("PIN-CURRENT", &node_names(&selection.nodes)),
+        });
     }
 
     // A normal mixed-port request follows user rules, including GeoIP rules for
@@ -420,7 +451,10 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
         return Ok(());
     }
     if state.block_unavailable_regions {
-        anyhow::ensure!(state.selected_region.is_some(), "请先选择一个地区");
+        anyhow::ensure!(
+            state.default_exit_mode == DefaultExitMode::Auto || state.selected_region.is_some(),
+            "请先选择默认出口"
+        );
         return Ok(());
     }
     if state.nodes.is_empty() {
@@ -428,11 +462,15 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
     }
     let selection = selected_exit(state)?;
     if selection.nodes.is_empty() {
-        bail!("{} 地区暂无可用节点，请重新检测节点", selection.code);
+        bail!("默认出口暂无可用节点，请核验节点或启用订阅");
     }
-    if let Some(node) = pinned_node_for_region(state, &selection.code) {
+    if let Some(node) = selection
+        .code
+        .as_deref()
+        .and_then(|code| pinned_node_for_region(state, code))
+    {
         if node.geo.is_none() {
-            bail!("{} 地区固定节点还没有检测真实归属地", selection.code);
+            bail!("默认地区固定节点还没有检测真实归属地");
         }
     }
     if !state.direct_only && !state.global_proxy {
@@ -723,6 +761,44 @@ mod tests {
             .iter()
             .map(|value| value.as_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn auto_default_spans_enabled_nodes_without_relaxing_explicit_regions() {
+        let mut state = state_with_nodes();
+        state.default_exit_mode = DefaultExitMode::Auto;
+        state.nodes[0].geo = None;
+        state.nodes[0].probe_error = Some("geography service unavailable".into());
+        state.nodes[4].subscription_id = Some("disabled-source".into());
+        state.region_pins.insert("US".into(), "us2".into());
+        state.rules.push(crate::models::RouteRule {
+            id: "us-rule".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "example.com".into(),
+            target: RuleTarget::region("US"),
+            enabled: true,
+            subscription_id: None,
+        });
+        let document = parsed(&build_runtime_config(&state, 17890, false, Path::new(".")).unwrap());
+        assert_eq!(group_type(&document, "PIN-CURRENT"), "url-test");
+        let pool = group_proxies(&document, "PIN-CURRENT");
+        assert_eq!(pool.len(), 4);
+        assert!(pool.contains(&"Tokyo"));
+        assert!(!pool.contains(&"Frankfurt"));
+        assert_eq!(group_proxies(&document, "REGION-US"), vec!["Los Angeles"]);
+        state
+            .nodes
+            .iter_mut()
+            .for_each(|node| node.probe_error = Some("unverified".into()));
+        state.block_unavailable_regions = true;
+        let document = parsed(&build_runtime_config(&state, 17890, false, Path::new(".")).unwrap());
+        assert_eq!(group_proxies(&document, "PIN-CURRENT").len(), 4);
+        assert_eq!(group_proxies(&document, "REGION-US"), vec!["REJECT"]);
+        state.selected_region = None;
+        assert!(validate_for_connect(&state).is_ok());
+        state.nodes.clear();
+        let document = parsed(&build_runtime_config(&state, 17890, false, Path::new(".")).unwrap());
+        assert_eq!(group_proxies(&document, "PIN-CURRENT"), vec!["REJECT"]);
     }
 
     #[test]

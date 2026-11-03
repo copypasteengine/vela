@@ -28,11 +28,14 @@ pub struct AppInner {
     pub runtime_dir: PathBuf,
     pub data: RwLock<StoredState>,
     pub snapshot_revision: AtomicU64,
+    pub tray_revision: AtomicU64,
+    pub tray_notify: tokio::sync::Notify,
     pub scan: Mutex<ScanState>,
     pub connection: Mutex<ConnectionState>,
     pub config_apply: Mutex<()>,
     pub subscription_refresh: Mutex<()>,
     pub verification_queue: Mutex<std::collections::VecDeque<String>>,
+    pub verification_retry_after: Mutex<Option<tokio::time::Instant>>,
     pub maintenance_notify: tokio::sync::Notify,
     pub shutting_down: AtomicBool,
     pub exit_ready: AtomicBool,
@@ -135,6 +138,8 @@ impl AppState {
                 runtime_dir,
                 data: RwLock::new(data),
                 snapshot_revision: AtomicU64::new(0),
+                tray_revision: AtomicU64::new(0),
+                tray_notify: tokio::sync::Notify::new(),
                 scan: Mutex::new(ScanState::default()),
                 connection: Mutex::new(ConnectionState {
                     warning: startup_warning,
@@ -143,6 +148,7 @@ impl AppState {
                 config_apply: Mutex::new(()),
                 subscription_refresh: Mutex::new(()),
                 verification_queue: Mutex::new(Default::default()),
+                verification_retry_after: Mutex::new(None),
                 maintenance_notify: tokio::sync::Notify::new(),
                 shutting_down: AtomicBool::new(false),
                 exit_ready: AtomicBool::new(false),
@@ -235,6 +241,8 @@ impl AppInner {
         let state = self.data.read().await.clone();
         storage::save_state(&self.data_dir, &state).await?;
         self.sync_notify.notify_one();
+        self.tray_revision.fetch_add(1, Ordering::SeqCst);
+        self.tray_notify.notify_one();
         Ok(())
     }
 
@@ -264,6 +272,8 @@ impl AppInner {
         core.version = resolution.version;
         core.source = resolution.source;
         core.error = resolution.warning;
+        self.tray_revision.fetch_add(1, Ordering::SeqCst);
+        self.tray_notify.notify_one();
     }
 
     fn core_status(&self, data: &StoredState) -> CoreStatus {
@@ -338,7 +348,8 @@ impl AppInner {
                     latency_ms: node.latency_ms,
                     checked_at: node.checked_at,
                     probe_error: node.probe_error.clone(),
-                    selected: region_pinned
+                    selected: data.default_exit_mode == crate::models::DefaultExitMode::Region
+                        && region_pinned
                         && pinned_region.as_deref() == data.selected_region.as_deref(),
                     region_pinned,
                     pinned_region,
@@ -370,7 +381,8 @@ impl AppInner {
                     .get(&code)
                     .and_then(|node_id| nodes.iter().find(|node| node.id == *node_id));
                 RegionView {
-                    selected: data.selected_region.as_deref() == Some(code.as_str()),
+                    selected: data.default_exit_mode == crate::models::DefaultExitMode::Region
+                        && data.selected_region.as_deref() == Some(code.as_str()),
                     code,
                     node_count: nodes.len(),
                     best_latency_ms: fastest.and_then(|node| node.latency_ms),
@@ -466,6 +478,15 @@ impl AppInner {
             local_rule_count: rule_count.saturating_sub(subscription_rule_count),
             subscription_rule_count,
             selected_region: data.selected_region.clone(),
+            default_exit_mode: data.default_exit_mode,
+            selected_region_pin: (data.default_exit_mode == crate::models::DefaultExitMode::Region)
+                .then(|| {
+                    data.selected_region
+                        .as_ref()
+                        .and_then(|code| data.region_pins.get(code))
+                        .cloned()
+                })
+                .flatten(),
             fallback: data.fallback,
             direct_only: data.direct_only,
             global_proxy: data.global_proxy,

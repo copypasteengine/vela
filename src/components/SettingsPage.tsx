@@ -1,3 +1,4 @@
+import { interactionState } from "../experience";
 import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
 import GeoSettings from "./GeoSettings";
@@ -83,8 +84,7 @@ export default function SettingsPage({
   const helperReady = snapshot.connection.helperInstalled;
   const helperOutdated = snapshot.connection.helperOutdated;
   const connected = snapshot.connection.connected;
-  const controlsDisabled =
-    busy !== null || snapshot.connection.starting || snapshot.scan.running;
+  const { routingBusy: controlsDisabled, resourceBusy } = interactionState(snapshot, busy);
   const core = snapshot.core;
 
   useEffect(() => { setPortDraft(String(snapshot.proxyPort)); }, [snapshot.proxyPort]);
@@ -265,7 +265,7 @@ export default function SettingsPage({
 
       <div className="settings-board">
         {section === "network" && <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />}
-        {section === "network" && <GeoSettings busy={controlsDisabled} onAction={onAction} onToast={onToast} />}
+        {section === "network" && <GeoSettings busy={resourceBusy} onAction={onAction} onToast={onToast} />}
         {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} />}
         <section className="setting-section" hidden={section !== "network"}>
           <div className="settings-card-head">
@@ -332,7 +332,7 @@ export default function SettingsPage({
             <button
               className="button subtle"
               type="button"
-              disabled={controlsDisabled || connected}
+              disabled={resourceBusy || connected}
               onClick={onInstallHelper}
             >
               {busy === "helper" ? <Spinner /> : <ShieldCheck size={15} />}
@@ -346,7 +346,7 @@ export default function SettingsPage({
               <button
                 className="text-button danger-text"
                 type="button"
-                disabled={controlsDisabled || connected}
+                disabled={resourceBusy || connected}
                 onClick={() => setConfirmUninstall(true)}
               >
                 卸载助手
@@ -525,7 +525,7 @@ export default function SettingsPage({
             <button
               className="button subtle tiny"
               type="button"
-              disabled={controlsDisabled || connected}
+              disabled={resourceBusy || connected}
               onClick={onInstallCoreUpdate}
               title={
                 connected ? "请先断开连接再更新内核" : "下载并替换当前内核"

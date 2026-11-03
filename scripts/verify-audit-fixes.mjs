@@ -2,12 +2,14 @@
 // Only the IPC transport and system window/event APIs are adapted for the browser.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join, extname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 
 const root = resolve(import.meta.dirname, "..");
+const evidenceDir = process.env.PINROUTE_AUDIT_EVIDENCE_DIR || join(root, "docs/audit-evidence");
+await mkdir(evidenceDir, { recursive: true });
 const dir = await mkdtemp(join(tmpdir(), "pinroute-audit-browser-"));
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const chromePath = process.env.PINROUTE_TEST_CHROME || (process.platform === "darwin"
@@ -79,13 +81,25 @@ try {
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
     window.ruleCalls = 0;
     window.callbacks = {}; window.callbackId = 0;
+    window.eventHandlers = {};
+    window.pendingTrayNotice = { id: 1, page: 'nodes', message: '托盘启动跳转已保留', error: false };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback(fn) { const id = ++window.callbackId; window.callbacks[id] = fn; return id; },
       async invoke(command, args) {
+        if (command === 'plugin:event|listen') { window.eventHandlers[args.event] = args.handler; return args.handler; }
+        if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
         if (command.startsWith('plugin:')) return;
         const result = await (await fetch('http://127.0.0.1:${backendPort}', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, args }) })).json();
+        if (command === 'set_maintenance_preferences' && window.holdMaintenance) {
+          window.holdMaintenance = false;
+          return new Promise(resolve => { window.releaseMaintenance = () => resolve(result); });
+        }
+        if (command === 'disconnect' && window.holdDisconnect) {
+          window.holdDisconnect = false;
+          return new Promise(resolve => { window.releaseDisconnect = () => resolve(result); });
+        }
         if (command === 'get_rules') {
           window.ruleCalls++;
           if (window.holdNextRules) { window.holdNextRules = false; return new Promise(resolve => { window.releaseOldRules = () => resolve(result); }); }
@@ -95,6 +109,11 @@ try {
     };` });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}` });
   await until(`document.querySelector('.command-nav-item')`);
+  await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('节点')`);
+  await until(`document.body.textContent.includes('托盘启动跳转已保留')`);
+  await evaluate(`window.pendingTrayNotice = { id: 2, page: 'rules', message: '托盘操作失败测试', error: true }; window.callbacks[window.eventHandlers['pinroute://tray']]({ event: 'pinroute://tray', payload: null, id: 1 });`);
+  await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('规则')`);
+  await until(`document.body.textContent.includes('托盘操作失败测试')`);
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
   await until(`document.body.textContent.includes('old-0.example')`);
   await evaluate(`document.querySelector('[aria-label="下一页"]').click()`);
@@ -114,14 +133,28 @@ try {
   const calls = await evaluate("window.ruleCalls");
   await pause(4000);
   assert.equal(await evaluate("window.ruleCalls"), calls, "unchanged rules must not refetch on snapshot polling");
+  await evaluate(`document.querySelector('.toast-close')?.click()`);
   await invoke("fixture_background_scan", { running: true });
   await until(`document.querySelector('.connect-control').textContent.includes('可先连接')`);
   assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), false, "background checks must allow connecting with verified nodes");
+  // Background maintenance leaves safe everyday actions available on all pages.
+  for (const [page, selector] of [
+    ["概览", '.policy-switch button'], ["连接", 'input'], ["节点", '[aria-label="搜索节点"]'],
+    ["规则", '.page-heading button'], ["订阅", '[aria-label="手动添加节点"]'], ["设置", '[aria-label="设置分类"] button'],
+  ]) {
+    await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
+    await until(`document.querySelector(${JSON.stringify(selector)})`);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(selector)}).disabled`), false, `${page} must remain usable during maintenance`);
+    assert.equal(await evaluate(`!!document.querySelector('.app-banner.warning')`), false);
+  }
   await invoke("fixture_background_scan", { running: false });
   await until(`!document.querySelector('.connect-control').textContent.includes('可先连接')`);
+  assert.equal(await evaluate(`!!document.querySelector('.toast')`), false, "background batch must not toast on completion");
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
+  await until(`document.body.textContent.includes('latest-50.example')`);
   assert.deepEqual(errors, []);
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
-  await writeFile(join(root, "docs/audit-evidence/2026-11-02-rules-fixed.png"), Buffer.from(screenshot.data, "base64"));
+  await writeFile(join(evidenceDir, "2026-11-03-rules.png"), Buffer.from(screenshot.data, "base64"));
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
@@ -138,11 +171,76 @@ try {
   assert.equal((await invoke("get_snapshot")).maintenance.verificationMinutes, 30);
   assert.deepEqual(errors, []);
   const settingsScreenshot = await cdp("Page.captureScreenshot", { format: "png" });
-  await writeFile(join(root, "docs/audit-evidence/2026-11-02-maintenance-settings.png"), Buffer.from(settingsScreenshot.data, "base64"));
+  await writeFile(join(evidenceDir, "2026-11-03-maintenance.png"), Buffer.from(settingsScreenshot.data, "base64"));
+  // A slow maintenance response must neither block disconnect nor clear its busy state.
+  await invoke("fixture_connection", { connected: true });
+  await until(`document.querySelector('.connect-control').textContent.includes('断开')`);
+  await evaluate(`window.holdMaintenance = true; window.holdDisconnect = true; document.querySelector('[aria-label="自动刷新订阅"]').click()`);
+  await until(`window.releaseMaintenance`);
+  assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), false);
+  await evaluate(`document.querySelector('.connect-control').click()`);
+  await until(`window.releaseDisconnect`);
+  await evaluate(`window.releaseMaintenance()`);
+  await pause(100);
+  assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), true, "stale completion must not unlock a pending disconnect");
+  await evaluate(`window.releaseDisconnect()`);
+  await until(`!document.querySelector('.connect-control').disabled`);
+  assert.equal((await invoke("get_snapshot")).connection.connected, false);
+  await evaluate(`document.querySelector('.toast-close')?.click()`);
+
+  // Current impact has a direct recovery action and clears when health returns.
+  await invoke("fixture_connection", { connected: true, warning: "US 暂无已核验线路，相关代理请求已阻断。可在节点页核验或更换地区。" });
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('概览')).click()`);
+  await until(`document.querySelector('.overview-notice').textContent.includes('查看线路')`);
+  await evaluate(`document.querySelector('.overview-notice button').click()`);
+  await until(`document.querySelector('.nodes-page')`);
+  await invoke("fixture_connection", { connected: false });
+  await until(`!document.querySelector('.app-banner.warning')`);
+  await invoke("fixture_background_scan", { running: true, background: false });
+  await until(`document.querySelector('.scan-strip:not(.background-maintenance)')`);
+  assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), true);
+  await invoke("fixture_background_scan", { running: false, background: false });
+  await until(`document.querySelector('.toast')?.textContent.includes('检测完成')`);
+  await evaluate(`document.querySelector('.toast-close').click()`);
+
+  // Inspect all six screens at the supported minimum and standard desktop sizes.
+  for (const [theme, width, height] of [["light", 1200, 780], ["dark", 1000, 680]]) {
+    await invoke("set_theme", { theme });
+    await until(`document.documentElement.dataset.theme === '${theme}'`);
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    for (const [page, name] of [["概览","overview"],["连接","connections"],["节点","nodes"],["规则","rules"],["订阅","subscriptions"],["设置","settings"]]) {
+      await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
+      await until(`document.querySelector('[data-page="${name}"]')`);
+      await pause(120);
+      assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, `${name} ${theme} overflow`);
+      const shot = await cdp("Page.captureScreenshot", { format: "png" });
+      await writeFile(join(evidenceDir, `2026-11-03-${name}-${theme}.png`), Buffer.from(shot.data, "base64"));
+    }
+  }
+  assert.deepEqual(errors, []);
+  await invoke("fixture_nodes");
+  await until(`document.querySelector('.command-route')?.textContent.includes('美国')`);
+  await evaluate(`document.querySelector('.command-route').click()`);
+  await until(`document.querySelector('.region-auto-option')`);
+  await evaluate(`document.querySelector('.region-auto-option').click()`);
+  await until(`document.querySelector('.command-route')?.textContent.includes('全部节点')`);
+  assert.equal((await invoke("get_snapshot")).defaultExitMode, "auto");
+  await evaluate(`document.querySelector('.command-route').click()`);
+  await until(`document.querySelector('.region-auto-option')?.getAttribute('aria-pressed') === 'true'`);
+  assert.equal(await evaluate(`document.querySelector('[data-region="US"]')?.getAttribute('aria-selected')`), 'false');
+  await until(`document.querySelector(".command-dock.expanded")`);
+  await pause(350);
+  assert.equal(await evaluate(`(() => { const r = document.querySelector(".region-auto-option").getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest(".region-auto-option") !== null; })()`), true, "auto choice is visible and receives pointer input");
+  await writeFile(join(evidenceDir, "auto-exit-panel.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`document.querySelector('[data-region="US"]').click()`);
+  await until(`document.querySelector('.command-route')?.textContent.includes('美国')`);
+  assert.equal((await invoke("get_snapshot")).defaultExitMode, "region");
+  assert.equal(errors.length, 0, JSON.stringify(errors));
+  console.log("PASS: real React controls switch auto/region through Rust and keep checked states exclusive");
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);
   assert.equal(backend.exitCode, 0, backendLog);
-  console.log("PASS: Chrome + Rust backend; same-count rule updates, page retention, stale-response rejection, stable polling, background checks allow connecting, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
+  console.log("PASS: Chrome + Rust backend; retained tray startup navigation, tray event navigation and error feedback, same-count rule updates, page retention, stale-response rejection, stable polling, all six pages usable during background maintenance, quiet background completion, foreground feedback, disconnect supersedes slow work, recovered routing warning clears, two desktop sizes and themes, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
 } finally {
   socket?.close();
   chrome?.kill(); backend?.kill(); server?.close();

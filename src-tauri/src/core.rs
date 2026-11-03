@@ -46,6 +46,64 @@ pub struct ProbePorts {
 mod validation_tests {
     use super::*;
 
+    #[test]
+    fn ephemeral_ports_skip_udp_only_occupancy() {
+        let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let blocked = occupied.local_addr().unwrap().port();
+        let mut first = true;
+        let port = free_port_with(|| {
+            let candidate = if first { blocked } else { 0 };
+            first = false;
+            std::net::TcpListener::bind(("127.0.0.1", candidate))
+        })
+        .unwrap();
+        assert_ne!(port, blocked);
+        check_proxy_port("127.0.0.1", port).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core"]
+    async fn cancelling_startup_stops_the_core_and_removes_probe_files() {
+        let dir = crate::test_support::TestDir::new();
+        let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        let ports = ProbePorts::allocate().unwrap();
+        let controller = ports.controller_port;
+        // Keep startup from becoming ready even after the controller appears.
+        let _blocked_udp = std::net::UdpSocket::bind(("127.0.0.1", ports.proxy_port)).unwrap();
+        let yaml = crate::config::build_probe_config(
+            &crate::test_support::config(),
+            ports.proxy_port,
+            controller,
+            &ports.secret,
+            dir.path(),
+        )
+        .unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let start = ProbeCore::start_cancellable(&binary, dir.path(), &yaml, ports, Some(&cancel));
+        tokio::pin!(start);
+        tokio::select! {
+            result = &mut start => panic!("blocked listener must keep startup pending: {}", result.err().map(|e|e.to_string()).unwrap_or_default()),
+            ready = tokio::time::timeout(Duration::from_secs(8), async {
+                while tokio::net::TcpStream::connect(("127.0.0.1", controller)).await.is_err() {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            }) => ready.unwrap(),
+        }
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        let result = tokio::time::timeout(Duration::from_secs(3), &mut start)
+            .await
+            .unwrap();
+        assert!(result.is_err_and(|error| error.to_string() == "已取消"));
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", controller))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core"]
     async fn concurrent_probe_cores_have_separate_cache_and_selection_state() {
@@ -303,12 +361,27 @@ impl ProbePorts {
 }
 
 impl ProbeCore {
+    #[cfg(test)]
     pub async fn start(
         core_path: &Path,
         runtime_dir: &Path,
         yaml: &str,
         ports: ProbePorts,
     ) -> Result<Self> {
+        Self::start_cancellable(core_path, runtime_dir, yaml, ports, None).await
+    }
+
+    async fn start_cancellable(
+        core_path: &Path,
+        runtime_dir: &Path,
+        yaml: &str,
+        ports: ProbePorts,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            !cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)),
+            "已取消"
+        );
         let (readiness, yaml) = crate::core_readiness::CoreReadiness::attach(yaml)?;
         tokio::fs::create_dir_all(runtime_dir).await?;
         let ProbePorts {
@@ -372,7 +445,17 @@ impl ProbeCore {
             api,
             log_pumps,
         };
-        match readiness.wait().await {
+        let ready = tokio::select! {
+            biased;
+            _ = wait_for_cancel(cancel) => {
+                // Await actual child termination before releasing scan.running
+                // or removing its files, including on Windows.
+                probe.stop().await;
+                bail!("已取消");
+            }
+            ready = readiness.wait() => ready,
+        };
+        match ready {
             Ok(()) => {
                 files.keep = true;
                 Ok(probe)
@@ -410,6 +493,8 @@ impl ProbeCore {
             secret: self.secret.clone(),
             api: self.api.clone(),
             group: "GLOBAL".into(),
+            selected: Default::default(),
+            selection_gate: Default::default(),
         }
     }
     #[cfg(test)]
@@ -423,12 +508,25 @@ impl ProbeCore {
 
     /// Independent Mihomo listeners and select groups keep parallel probes from
     /// changing one another's route. One core owns DNS, chains and all protocols.
+    #[cfg(test)]
     pub async fn start_parallel(
         core_path: &Path,
         runtime_dir: &Path,
         yaml: &str,
         ports: ProbePorts,
         concurrency: usize,
+    ) -> Result<(Self, Vec<ProbeRoute>)> {
+        Self::start_parallel_cancellable(core_path, runtime_dir, yaml, ports, concurrency, None)
+            .await
+    }
+
+    pub async fn start_parallel_cancellable(
+        core_path: &Path,
+        runtime_dir: &Path,
+        yaml: &str,
+        ports: ProbePorts,
+        concurrency: usize,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<(Self, Vec<ProbeRoute>)> {
         let routes = ProbeRoute::allocate(
             &crate::mihomo_api::ControllerInfo {
@@ -439,7 +537,7 @@ impl ProbeCore {
             concurrency,
         )?;
         let yaml = ProbeRoute::attach(yaml, &routes)?;
-        let core = Self::start(core_path, runtime_dir, &yaml, ports).await?;
+        let core = Self::start_cancellable(core_path, runtime_dir, &yaml, ports, cancel).await?;
         Ok((core, routes))
     }
 
@@ -483,8 +581,33 @@ fn pump_probe_log(
 }
 
 fn free_port() -> Result<u16> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
+    free_port_with(|| std::net::TcpListener::bind("127.0.0.1:0"))
+}
+
+fn free_port_with(
+    mut candidate: impl FnMut() -> std::io::Result<std::net::TcpListener>,
+) -> Result<u16> {
+    let mut last_error = None;
+    for _ in 0..64 {
+        // Hold TCP while checking UDP: a Mihomo mixed/probe listener needs both.
+        // Windows can reserve a UDP port even when its TCP port is available.
+        let tcp = candidate()?;
+        let port = tcp.local_addr()?.port();
+        match std::net::UdpSocket::bind(("127.0.0.1", port)) {
+            Ok(_udp) => return Ok(port),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(anyhow::Error::from(last_error.unwrap())).context("无法分配 TCP/UDP 均可用的本地端口")
+}
+
+async fn wait_for_cancel(cancel: Option<&std::sync::atomic::AtomicBool>) {
+    let Some(cancel) = cancel else {
+        return std::future::pending().await;
+    };
+    while !cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        sleep(Duration::from_millis(20)).await;
+    }
 }
 
 pub fn runtime_proxy_port(allow_lan: bool, port: u16) -> Result<u16> {
@@ -598,6 +721,8 @@ pub struct ProbeRoute {
     secret: String,
     api: reqwest::Client,
     group: String,
+    selected: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    selection_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 impl ProbeRoute {
     pub fn allocate(
@@ -607,6 +732,7 @@ impl ProbeRoute {
     ) -> Result<Vec<Self>> {
         let mut reservations = Vec::new();
         let mut routes = Vec::new();
+        let selection_gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
         for _ in 0..concurrency.clamp(1, 4) {
             let socket = loop {
                 let socket = std::net::TcpListener::bind(("127.0.0.1", 0))?;
@@ -620,6 +746,8 @@ impl ProbeRoute {
                 secret: controller.secret.clone(),
                 api: crate::mihomo_api::client()?,
                 group: format!("PIN-PROBE-{}", uuid::Uuid::new_v4().simple()),
+                selected: Default::default(),
+                selection_gate: selection_gate.clone(),
             });
             reservations.push(socket);
         }
@@ -645,8 +773,18 @@ impl ProbeRoute {
             .cloned()
             .unwrap_or_default();
         for route in routes {
+            let mut lane_names = names.clone();
+            if let Some(selected) = route.selected.lock().unwrap().as_deref() {
+                if let Some(index) = lane_names
+                    .iter()
+                    .position(|name| name.as_str() == Some(selected))
+                {
+                    let selected = lane_names.remove(index);
+                    lane_names.insert(0, selected);
+                }
+            }
             groups.push(serde_yaml::to_value(
-                json!({"name":route.group,"type":"select","proxies":names}),
+                json!({"name":route.group,"type":"select","proxies":lane_names}),
             )?);
             listeners.push(serde_yaml::to_value(json!({"name":route.group,"type":"mixed","listen":"127.0.0.1","port":route.proxy_port,"proxy":route.group}))?);
         }
@@ -672,6 +810,7 @@ impl ProbeRoute {
     }
 
     pub async fn select_global(&self, node_name: &str) -> Result<()> {
+        let _selection = self.lock_selection().await;
         let response = self
             .api
             .put(format!(
@@ -691,7 +830,12 @@ impl ProbeRoute {
                 response.text().await.unwrap_or_default()
             );
         }
+        *self.selected.lock().unwrap() = Some(node_name.to_owned());
         Ok(())
+    }
+
+    pub async fn lock_selection(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.selection_gate.lock().await
     }
 
     pub async fn delay(&self, node_name: &str) -> Result<u32> {

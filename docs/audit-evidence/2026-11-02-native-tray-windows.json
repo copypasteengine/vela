@@ -1,0 +1,17 @@
+{
+  "platform": "Windows-2022Server-10.0.20348-SP0",
+  "checks": [
+    "pointer clicks, exclusive native checkboxes and persisted routing settings",
+    "unavailable TUN helper action is disabled",
+    "fixed node check, quarantine disables selection, auto selection releases stale pin",
+    "open menu structure frozen; changes reconcile after dismissal",
+    "rejected stale choice rolls back native check; error persists without restoring window",
+    "copy measured exit writes actual OS clipboard",
+    "close hides app; native Show click restores hidden and minimized main window",
+    "native Quit exits cleanly, restores OS proxy settings, stops real Mihomo, removes PID and closes listener"
+  ],
+  "result": "PASS",
+  "scope": "Actual tray menu object via native context popup; OS pointer input; isolated app settings; real core; system proxy apply/restore on disposable CI runner. Notification-area icon discovery is outside this fixture.",
+  "testedCommit": "9b290a250fa460277872f1d2f8f350cec64f1958",
+  "workflow": "https://github.com/copypasteengine/pinroute/actions/runs/41459625802"
+}

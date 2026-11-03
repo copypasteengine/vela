@@ -9,7 +9,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Check, ChevronRight, Search, X } from "lucide-react";
+import { Check, ChevronRight, Globe2, Search, X } from "lucide-react";
 import type { RegionView } from "../types";
 import { countryMark, countryName, cx, latencyLabel } from "../utils";
 import { REGION_COORDINATES } from "../data/regionCoordinates";
@@ -22,6 +22,9 @@ const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
 function RegionPanel({
   regions,
   selected,
+  autoExit,
+  autoCount,
+  onSelectAuto,
   active: panelActive,
   busy,
   directOnly,
@@ -30,6 +33,9 @@ function RegionPanel({
 }: {
   regions: RegionView[];
   selected?: string | null;
+  autoExit: boolean;
+  autoCount: number;
+  onSelectAuto: () => Promise<boolean>;
   active: boolean;
   busy: boolean;
   directOnly: boolean;
@@ -125,28 +131,28 @@ function RegionPanel({
   const select = useCallback(
     async (code: string) => {
       if (requestInFlight.current || busy) return;
-      if (code === selected) {
+      if (code === selected || (code === "auto" && autoExit)) {
         close();
         return;
       }
       requestInFlight.current = true;
-      setActiveCode(code);
+      if (code !== "auto") setActiveCode(code);
       setPending(code);
       setError(null);
       try {
-        const applied = await onSelect(code);
+        const applied = await (code === "auto" ? onSelectAuto() : onSelect(code));
         if (!mounted.current) return;
         if (applied) close();
-        else setError("地区切换未完成，请重试或在节点页检查线路。");
+        else setError("出口切换未完成，请重试或在节点页检查线路。");
       } catch {
         if (mounted.current)
-          setError("地区切换未完成，请重试或在节点页检查线路。");
+          setError("出口切换未完成，请重试或在节点页检查线路。");
       } finally {
         requestInFlight.current = false;
         if (mounted.current) setPending(null);
       }
     },
-    [busy, onSelect, selected, close],
+    [busy, onSelect, onSelectAuto, selected, autoExit, close],
   );
   const move = (index: number, focus: boolean) => {
     const next = filtered[Math.max(0, Math.min(filtered.length - 1, index))];
@@ -188,12 +194,19 @@ function RegionPanel({
     }
   };
   return (
-    <section className="region-panel" id="global-region-panel" aria-label="选择代理地区">
-      <header className="region-panel-heading"><div><h2>代理地区</h2><span>{selected && !chosen ? `${countryName(selected)} 暂无可用线路，所选地区已保留` : directOnly ? "直连模式下仅预设代理地区" : "所有启用来源共同提供线路"}</span></div>
+    <section className="region-panel" id="global-region-panel" aria-label="选择默认出口">
+      <header className="region-panel-heading"><div><h2>默认出口</h2><span>{selected && !chosen ? `${countryName(selected)} 暂无可用线路，所选地区已保留` : directOnly ? "直连模式下仅预设代理地区" : "所有启用来源共同提供线路"}</span></div>
         <button className="icon-button" type="button" aria-label="收起地区选择" onClick={close}><X size={17} /></button></header>
       <div className="region-panel-content">
       <MapPreview preview={preview} selected={chosen} />
       <div className="region-panel-choices">
+      <button type="button" className={cx("region-auto-option", autoExit && "selected")}
+        aria-pressed={autoExit} disabled={busy || pending !== null || autoCount === 0}
+        onClick={() => void select("auto")}>
+        <Globe2 size={19} aria-hidden="true" />
+        <span><strong>自动选择全部节点</strong><small>{autoCount} 个启用节点 · 按可用性与延迟自动选择，出口地区可变</small></span>
+        {pending === "auto" ? <Spinner size={16} /> : autoExit ? <Check size={16} /> : <ChevronRight size={16} />}
+      </button>
       <div className="region-search">
         <Search size={16} aria-hidden="true" />
         <input
@@ -283,7 +296,7 @@ function RegionPanel({
       >
         {error ||
           (pending
-            ? `正在切换至${countryName(pending)}…`
+            ? pending === "auto" ? "正在启用全部节点自动选择…" : `正在切换至${countryName(pending)}…`
             : "预览不会改变当前连接，点击地区即可切换")}
       </div>
       </div>
@@ -464,4 +477,4 @@ const MapPreview = memo(function MapPreview({
   );
 });
 
-export default memo(RegionPanel, (a, b) => a.active === b.active && a.selected === b.selected && a.busy === b.busy && a.directOnly === b.directOnly && a.onSelect === b.onSelect && a.onClosed === b.onClosed && JSON.stringify(a.regions) === JSON.stringify(b.regions));
+export default memo(RegionPanel, (a, b) => a.autoExit === b.autoExit && a.autoCount === b.autoCount && a.onSelectAuto === b.onSelectAuto && a.active === b.active && a.selected === b.selected && a.busy === b.busy && a.directOnly === b.directOnly && a.onSelect === b.onSelect && a.onClosed === b.onClosed && JSON.stringify(a.regions) === JSON.stringify(b.regions));

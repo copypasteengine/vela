@@ -1,0 +1,72 @@
+name: Native tray interaction
+
+on:
+  push:
+    branches: [tray-native-validation]
+    paths-ignore: ['docs/**', 'README*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Native tray ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PINROUTE_TRAY_SMOKE_PROXY: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux desktop and build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential dbus-x11 dconf-cli gsettings-desktop-schemas libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb openbox xdotool xclip scrot fonts-noto-cjk
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          shared-key: native-tray
+          cache-on-failure: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pillow
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run prepare:sidecars
+      - run: cargo test --workspace --locked -- --include-ignored
+      - run: cargo build -p pinroute --locked --features tray-smoke
+      - name: Windows native menu clicks
+        if: runner.os == 'Windows'
+        run: python scripts/verify-native-tray.py
+      - name: Linux native menu clicks
+        if: runner.os == 'Linux'
+        run: |
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/pinroute-native/config"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/pinroute-native/runtime"
+          export DCONF_PROFILE="$RUNNER_TEMP/pinroute-native/profile"
+          export GSETTINGS_BACKEND=dconf
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          echo 'user-db:pinroute_native' > "$DCONF_PROFILE"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1200x24' bash -c 'openbox > /tmp/openbox.log 2>&1 & python scripts/verify-native-tray.py'
+      - name: Upload native interaction evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-tray-${{ matrix.os }}
+          path: native-tray-evidence/
+          if-no-files-found: warn

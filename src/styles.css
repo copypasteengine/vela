@@ -4572,6 +4572,7 @@ button.node-book-empty {
 }
 
 .inline-field {
+  display: flex;
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
@@ -4579,6 +4580,7 @@ button.node-book-empty {
 }
 
 .inline-field > div {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -5669,3 +5671,30 @@ button.node-book-empty {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Routine maintenance stays subordinate to the user's current task. */
+.maintenance-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.scan-strip.background-maintenance {
+  color: var(--muted);
+  background: var(--bg-soft);
+  border-color: var(--line);
+}
+.scan-strip.background-maintenance strong { color: var(--text-soft); }
+.maintenance-details { margin-top: 12px; font-size: 13px; }
+.maintenance-details summary { cursor: pointer; color: var(--text-soft); }
+.maintenance-details summary:focus-visible { outline: 2px solid var(--acid); outline-offset: 4px; }
+
+.maintenance-settings { grid-column: 1 / -1; }
+.maintenance-policies { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 20px; }
+.maintenance-policy { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.maintenance-policy .inline-field { flex: 1; align-items: flex-start; }
+.maintenance-policy .switch { flex-shrink: 0; }
+@media (max-width: 760px) { .maintenance-policies { grid-template-columns: 1fr; } }

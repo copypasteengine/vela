@@ -9,12 +9,16 @@ export default function MaintenanceSettings({ preferences, busy, onAction }: {
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
   const save = (patch: Partial<MaintenancePreferences>) => void onAction("maintenance", () => api.setMaintenancePreferences({ ...preferences, ...patch }));
-  return <section className="setting-section">
+  return <section className="setting-section maintenance-settings">
     <div className="settings-card-head"><span className="settings-icon"><RefreshCw size={19} /></span><div><h2>订阅与出口更新</h2><p>自动检查订阅，定期核对节点的真实出口。</p></div></div>
-    <div className="inline-field compact-inline"><div><span>自动刷新订阅</span><small>只更新有变化的配置，保留节点身份、规则开关和有效核验结果。</small></div><Switch checked={preferences.subscriptionsEnabled} onChange={(value) => save({ subscriptionsEnabled: value })} disabled={busy} label="自动刷新订阅" /></div>
+    <div className="maintenance-policies"><div className="maintenance-policy">
+    <div className="inline-field compact-inline"><div><span>自动刷新订阅</span><small>保留已有设置，仅同步变化的节点与规则。</small></div><Switch checked={preferences.subscriptionsEnabled} onChange={(value) => save({ subscriptionsEnabled: value })} disabled={busy} label="自动刷新订阅" /></div>
     <div className="field"><span>订阅检查间隔</span><Select ariaLabel="订阅检查间隔" value={String(preferences.subscriptionHours)} onChange={(value) => save({ subscriptionHours: Number(value) })} disabled={busy || !preferences.subscriptionsEnabled} options={[...new Set([1, 6, 12, 24, preferences.subscriptionHours])].sort((a, b) => a - b).map((value) => ({ value: String(value), label: `每 ${value} 小时` }))} /></div>
-    <div className="inline-field compact-inline"><div><span>定时复核出口</span><small>订阅不变也会复核，及时发现域名后端和出口 IP 变化。</small></div><Switch checked={preferences.verificationEnabled} onChange={(value) => save({ verificationEnabled: value })} disabled={busy} label="定时复核出口" /></div>
+    </div><div className="maintenance-policy">
+    <div className="inline-field compact-inline"><div><span>定时复核出口</span><small>核对真实出口，发现域名后端和出口 IP 变化。</small></div><Switch checked={preferences.verificationEnabled} onChange={(value) => save({ verificationEnabled: value })} disabled={busy} label="定时复核出口" /></div>
     <div className="field"><span>出口复核间隔</span><Select ariaLabel="出口复核间隔" value={String(preferences.verificationMinutes)} onChange={(value) => save({ verificationMinutes: Number(value) })} disabled={busy || !preferences.verificationEnabled} options={[...new Set([15, 30, 60, 360, 1440, preferences.verificationMinutes])].sort((a, b) => a - b).map((value) => ({ value: String(value), label: value < 60 ? `每 ${value} 分钟` : `每 ${value / 60} 小时` }))} /></div>
-    <p className="settings-explanation">每次刷新订阅都会安排真实出口检查，即使内容未变。核验最多 4 路并行，后台每批 8 个；IP 未变时复用地区资料，地区资料最长 24 小时重新查询。连接期间还会优先复核各策略正在使用的节点，这项地区保护始终启用。检查失败的节点保留历史资料，但暂停参与路由并在 15 分钟后重试。</p>
+    </div></div>
+    <p className="settings-explanation">后台更新时可以继续使用已核验线路，手动操作会优先执行。订阅刷新后会复核出口，日常复核按设置的间隔进行。</p>
+    <details className="maintenance-details"><summary>异常时如何处理</summary><p className="settings-explanation">同地区的 IP 变化会安静更新。确认跨区或核验未通过的线路会暂停使用。自动选择时切到同地区候选；固定线路不会擅自替换，无可用线路时阻断相关请求，恢复后提示自动消失。关闭定时复核后，连接和线路切换仍会检查实际出口。失败重试会等待，手动核验可立即开始。</p></details>
   </section>;
 }

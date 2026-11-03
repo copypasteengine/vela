@@ -1,0 +1,50 @@
+{
+  "result": "PASS",
+  "samples": [
+    {
+      "mode": "disconnected",
+      "height": 252.0,
+      "imageHash": "4f2bf857de03ba4e8a5e822929c9ca35b0eff0fc7adc8a4035cdfa4ad5ed3858",
+      "minimumWidth": 0.0,
+      "template": true,
+      "width": 166.0
+    },
+    {
+      "mode": "connected",
+      "height": 252.0,
+      "imageHash": "bdaca75427242adda17be2adc46eee545b2de613656f7f1a9747bfbb30c10fea",
+      "minimumWidth": 0.0,
+      "template": true,
+      "width": 166.0
+    },
+    {
+      "mode": "working",
+      "height": 252.0,
+      "imageHash": "c15107899faabcd6fbe73b11e64b567df41a5e251a47f393f02501ed7c8c5878",
+      "minimumWidth": 0.0,
+      "template": true,
+      "width": 179.0
+    },
+    {
+      "mode": "warning",
+      "height": 252.0,
+      "imageHash": "4f63e6376b514de7476fb746c1c529e37265a0dced148a5a630b62b99307efd5",
+      "minimumWidth": 0.0,
+      "template": true,
+      "width": 166.0
+    },
+    {
+      "mode": "disconnected",
+      "height": 252.0,
+      "imageHash": "4f2bf857de03ba4e8a5e822929c9ca35b0eff0fc7adc8a4035cdfa4ad5ed3858",
+      "minimumWidth": 0.0,
+      "template": true,
+      "width": 166.0
+    }
+  ],
+  "checks": [
+    "four different native images retain template rendering through status transitions",
+    "root has 12 rows, stays compact across statuses, and long errors do not widen it"
+  ],
+  "scope": "Actual NSStatusItem NSImage.isTemplate and NSMenu.size; no simulated menu clicks or screenshots."
+}

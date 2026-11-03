@@ -226,6 +226,7 @@ export interface ConnectionState {
   trafficCheckedAt?: string | null;
   error?: string | null;
   warning?: string | null;
+  routingWarning?: string | null;
 }
 
 export interface NetworkDiagnostics {
@@ -267,7 +268,9 @@ export interface Snapshot {
   enabledRuleCount: number;
   localRuleCount: number;
   subscriptionRuleCount: number;
+  defaultExitMode: "region" | "auto";
   selectedRegion?: string | null;
+  selectedRegionPin?: string | null;
   fallback: DefaultFallback;
   directOnly: boolean;
   globalProxy: boolean;

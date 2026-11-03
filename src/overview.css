@@ -897,3 +897,10 @@
 
 .region-panel .region-virtual-option { right: auto; margin-top: 0; }
 .region-panel .region-list-option + .region-list-option { margin-top: 0; }
+
+.region-auto-option { display: flex; align-items: center; gap: 10px; flex-shrink: 0; min-height: 52px; padding: 9px 12px; text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); cursor: pointer; }
+.region-auto-option > span { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
+.region-auto-option strong { font-size: 13px; font-weight: 600; }
+.region-auto-option small { color: var(--muted); font-size: 11px; }
+.region-auto-option.selected, .region-auto-option:hover:not(:disabled) { border-color: var(--acid-line); background: var(--acid-soft); }
+.region-auto-option:disabled { cursor: default; opacity: .55; }
