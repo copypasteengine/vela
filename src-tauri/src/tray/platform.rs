@@ -1,5 +1,5 @@
 // Installed on the UI thread. Native popup loops keep processing platform
-// timers even when the framework's outer event queue waits for dismissal.
+// messages even when the framework's outer event queue waits for dismissal.
 // Callbacks do no network work and stop when they return false.
 #[cfg(target_os = "macos")]
 pub fn start_menu_updates(update: impl FnMut() -> bool + 'static) -> anyhow::Result<()> {
@@ -35,15 +35,32 @@ pub fn start_menu_updates(mut update: impl FnMut() -> bool + 'static) -> anyhow:
 
 #[cfg(target_os = "windows")]
 pub fn start_menu_updates(update: impl FnMut() -> bool + 'static) -> anyhow::Result<()> {
-    windows_timer::start(Box::new(update))
+    windows_updates::start(Box::new(update))
 }
 
 #[cfg(target_os = "windows")]
-mod windows_timer {
-    use std::{cell::RefCell, collections::HashMap};
+mod windows_updates {
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
     type Hwnd = *mut std::ffi::c_void;
+    type SubclassProc = unsafe extern "system" fn(Hwnd, u32, usize, isize, usize, usize) -> isize;
+    const UPDATE: u32 = 0x8001; // WM_APP + 1, private to our message window.
+    struct Callback {
+        update: Box<dyn FnMut() -> bool>,
+        pending: Arc<AtomicBool>,
+        // Dropping the sender stops the wake-up worker before window teardown.
+        _stop: mpsc::Sender<()>,
+    }
     thread_local! {
-        static CALLBACKS: RefCell<HashMap<usize, Box<dyn FnMut() -> bool>>> = RefCell::new(HashMap::new());
+        static CALLBACKS: RefCell<HashMap<usize, Callback>> = RefCell::new(HashMap::new());
     }
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -62,33 +79,54 @@ mod windows_timer {
             parameter: Hwnd,
         ) -> Hwnd;
         fn DestroyWindow(window: Hwnd) -> i32;
-        fn SetTimer(
-            window: Hwnd,
-            id: usize,
-            millis: u32,
-            callback: Option<unsafe extern "system" fn(Hwnd, u32, usize, u32)>,
-        ) -> usize;
-        fn KillTimer(window: Hwnd, id: usize) -> i32;
+        fn PostMessageW(window: Hwnd, message: u32, wparam: usize, lparam: isize) -> i32;
     }
-    unsafe extern "system" fn tick(window: Hwnd, _: u32, id: usize, _: u32) {
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(window: Hwnd, callback: SubclassProc, id: usize, data: usize) -> i32;
+        fn RemoveWindowSubclass(window: Hwnd, callback: SubclassProc, id: usize) -> i32;
+        fn DefSubclassProc(window: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize;
+    }
+    unsafe extern "system" fn dispatch(
+        window: Hwnd,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        _: usize,
+        _: usize,
+    ) -> isize {
+        if message == UPDATE {
+            tick(window);
+            return 0;
+        }
+        if message == 0x0082 {
+            // WM_NCDESTROY
+            CALLBACKS.with(|items| items.borrow_mut().remove(&(window as usize)));
+            unsafe { RemoveWindowSubclass(window, dispatch, 1) };
+        }
+        unsafe { DefSubclassProc(window, message, wparam, lparam) }
+    }
+    fn tick(window: Hwnd) {
         // Do not borrow the map across native calls, which can pump messages.
-        if let Some(mut update) =
+        if let Some(mut callback) =
             CALLBACKS.with(|items| items.borrow_mut().remove(&(window as usize)))
         {
-            if update() {
-                CALLBACKS.with(|items| items.borrow_mut().insert(window as usize, update));
+            if (callback.update)() {
+                let pending = callback.pending.clone();
+                CALLBACKS.with(|items| items.borrow_mut().insert(window as usize, callback));
+                pending.store(false, Ordering::Release);
             } else {
-                unsafe {
-                    KillTimer(window, id);
-                    DestroyWindow(window);
-                }
+                // Keep pending=true so the worker cannot enqueue another
+                // callback while its stop channel closes and HWND is destroyed.
+                drop(callback);
+                unsafe { DestroyWindow(window) };
             }
         }
     }
     pub fn start(update: Box<dyn FnMut() -> bool>) -> anyhow::Result<()> {
-        // Popup loops can defer thread-only timers (a null HWND). A dedicated
-        // message-only window keeps WM_TIMER dispatching on this same UI thread
-        // and gives each updater its own timer namespace and lifetime.
+        // Generated WM_TIMER messages have lowest priority and can starve in
+        // WebView2/native popup loops. A coalesced WM_APP message has normal
+        // posted-message priority and dispatches on the owning UI thread.
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let window = unsafe {
             CreateWindowExW(
@@ -107,12 +145,111 @@ mod windows_timer {
             )
         };
         anyhow::ensure!(!window.is_null(), "无法初始化托盘状态更新窗口");
-        if unsafe { SetTimer(window, 1, 200, Some(tick)) } == 0 {
+        if unsafe { SetWindowSubclass(window, dispatch, 1, 0) } == 0 {
             unsafe { DestroyWindow(window) };
-            anyhow::bail!("无法初始化托盘状态更新");
+            anyhow::bail!("无法初始化托盘状态更新回调");
         }
-        CALLBACKS.with(|items| items.borrow_mut().insert(window as usize, update));
+        let pending = Arc::new(AtomicBool::new(false));
+        let (stop, stopped) = mpsc::channel();
+        let wake_pending = pending.clone();
+        let hwnd = window as usize;
+        let worker = std::thread::Builder::new()
+            .name("native-menu-wake".into())
+            .spawn(move || {
+                while matches!(
+                    stopped.recv_timeout(Duration::from_millis(200)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    if wake_pending.swap(true, Ordering::AcqRel) {
+                        continue;
+                    }
+                    // At most one message is queued per updater. The callback
+                    // clears pending only after completing its UI work.
+                    if unsafe { PostMessageW(hwnd as Hwnd, UPDATE, 0, 0) } == 0 {
+                        break;
+                    }
+                }
+            });
+        if let Err(error) = worker {
+            unsafe { DestroyWindow(window) };
+            return Err(error.into());
+        }
+        CALLBACKS.with(|items| {
+            items.borrow_mut().insert(
+                hwnd,
+                Callback {
+                    update,
+                    pending,
+                    _stop: stop,
+                },
+            )
+        });
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{cell::Cell, rc::Rc, time::Instant};
+
+        #[repr(C)]
+        struct Message {
+            hwnd: Hwnd,
+            message: u32,
+            wparam: usize,
+            lparam: isize,
+            time: u32,
+            x: i32,
+            y: i32,
+            private: u32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PeekMessageW(
+                message: *mut Message,
+                hwnd: Hwnd,
+                first: u32,
+                last: u32,
+                remove: u32,
+            ) -> i32;
+            fn DispatchMessageW(message: *const Message) -> isize;
+        }
+
+        #[test]
+        fn native_updates_survive_a_busy_message_queue_and_stop_cleanly() {
+            // Own a real Win32 queue on an isolated thread. Keep a normal
+            // posted message pending on every turn: generated WM_TIMER work
+            // cannot run in this situation, but our updates must still run.
+            std::thread::spawn(|| {
+                let calls = Rc::new(Cell::new(0));
+                let observed = calls.clone();
+                start(Box::new(move || {
+                    observed.set(observed.get() + 1);
+                    observed.get() < 3
+                }))
+                .unwrap();
+                let hwnd = CALLBACKS.with(|items| *items.borrow().keys().next().unwrap()) as Hwnd;
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while calls.get() < 3 && Instant::now() < deadline {
+                    unsafe {
+                        assert_ne!(PostMessageW(hwnd, 0, 0, 0), 0); // WM_NULL
+                        let mut message: Message = std::mem::zeroed();
+                        if PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, 1) != 0 {
+                            DispatchMessageW(&message);
+                        }
+                    }
+                    std::thread::yield_now();
+                }
+                assert_eq!(
+                    calls.get(),
+                    3,
+                    "native updates starved behind queued messages"
+                );
+                assert!(CALLBACKS.with(|items| items.borrow().is_empty()));
+            })
+            .join()
+            .unwrap();
+        }
     }
 }
 
