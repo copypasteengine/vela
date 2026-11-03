@@ -16,6 +16,11 @@ use tauri::{
 };
 
 pub struct MenuHandle(pub Menu<tauri::Wry>);
+#[cfg(windows)]
+struct ThemeObservation {
+    hwnd: usize,
+    system_theme: String,
+}
 #[cfg(target_os = "macos")]
 static DISMISS_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn directory() -> Option<PathBuf> {
@@ -74,7 +79,7 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     app.manage(AppState {
         inner: inner.clone(),
     });
-    tauri::WebviewWindowBuilder::new(
+    let _host = tauri::WebviewWindowBuilder::new(
         app,
         "tray-test-host",
         tauri::WebviewUrl::External("about:blank".parse()?),
@@ -83,6 +88,11 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     .inner_size(320., 100.)
     .position(30., 30.)
     .build()?;
+    #[cfg(windows)]
+    app.manage(ThemeObservation {
+        hwnd: main.hwnd()?.0 as usize,
+        system_theme: format!("{:?}", _host.theme()?).to_lowercase(),
+    });
     super::setup(app)?;
     super::show_main_window(app);
     let observer_app = app.clone();
@@ -201,6 +211,14 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
             if id > last {
                 last = id;
                 match request["command"].as_str().unwrap_or_default() {
+                    "exit-for-restart" => {
+                        // Theme restart checks use the normal application exit
+                        // path. Tray Quit is still exercised by pointer input
+                        // separately, after starting a real core and proxy.
+                        write(dir, "ack.json", &json!({"id":id}))?;
+                        app.exit(0);
+                        return Ok(());
+                    }
                     "theme" => {
                         inner.set_theme(serde_json::from_value(request["theme"].clone())?).await?;
                     }
@@ -339,8 +357,6 @@ fn observe_on_main(
         "observedAt":chrono::Utc::now(),
         "visible":main.is_visible()?, "minimized":main.is_minimized()?,
         "themePreference":data.theme,
-        "theme":format!("{:?}", main.theme()?).to_lowercase(),
-        "systemTheme":format!("{:?}", app.get_webview_window("tray-test-host").context("missing test host")?.theme()?).to_lowercase(),
         "items":items(menu.items()?)?,
         "directOnly":data.direct_only, "globalProxy":data.global_proxy,
         "defaultExitMode":data.default_exit_mode,
@@ -357,7 +373,11 @@ fn observe_on_main(
     #[cfg(windows)]
     {
         value["hmenu"] = json!(menu.hpopupmenu()?);
-        value["hwnd"] = json!(main.hwnd()?.0 as usize);
+        // The external test reads live DWM state. Cache invariant handles and
+        // the unmodified system-theme baseline outside native menu tracking.
+        let theme = app.state::<ThemeObservation>();
+        value["hwnd"] = json!(theme.hwnd);
+        value["systemTheme"] = json!(theme.system_theme);
     }
     #[cfg(target_os = "linux")]
     {

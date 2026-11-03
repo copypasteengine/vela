@@ -110,7 +110,7 @@ def verify_windows_themes(exe, env, log):
     def assert_theme(preference, startup=False):
         expected = state()['systemTheme'] if preference == 'system' else preference
         wait(lambda: state().get('themePreference') == preference
-             and state().get('theme') == expected and titlebar_theme() == expected,
+             and titlebar_theme() == expected,
              f'{preference} native title bar')
         assert read(DATA / 'state.json')['theme'] == preference
         if startup:
@@ -122,7 +122,7 @@ def verify_windows_themes(exe, env, log):
     for preference in ['light', 'system', 'dark']:
         command('theme', theme=preference)
         assert_theme(preference)
-        click('quit')
+        command('exit-for-restart')
         assert app.wait(timeout=30) == 0
         for name in ['request.json', 'ack.json', 'native-state.json', 'startup-theme.json', 'observer-stage.json']:
             (DATA / name).unlink(missing_ok=True)
