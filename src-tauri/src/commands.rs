@@ -522,6 +522,10 @@ pub async fn configure_sync(
     state.inner.configure_sync(input).await.map_err(err)
 }
 #[tauri::command]
+pub async fn test_webdav(state: State<'_, AppState>, input: crate::sync::SyncInput) -> CommandResult<crate::sync::ConnectionTest> {
+    state.inner.test_webdav(input).await.map_err(err)
+}
+#[tauri::command]
 pub async fn pick_icloud_dir(state: State<'_, AppState>) -> CommandResult<Option<String>> {
     state.inner.pick_icloud_dir().await.map_err(err)
 }
@@ -562,4 +566,27 @@ pub async fn discard_restore(state: State<'_, AppState>, token: String) -> Comma
         *pending = None;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn test_dns(preferences: crate::dns::DnsPreferences) -> CommandResult<Vec<crate::dns_probe::DnsTestResult>> {
+    crate::dns_probe::test(preferences).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn preview_subscription(state: State<'_, AppState>, subscription_id: String) -> CommandResult<crate::maintenance::SubscriptionPreview> {
+    state.inner.preview_subscription(subscription_id).await.map_err(err)
+}
+#[tauri::command]
+pub async fn apply_subscription_preview(state: State<'_, AppState>, token: String) -> CommandResult<ActionResult> {
+    state.inner.apply_subscription_preview(token).await.map_err(err)
+}
+#[tauri::command]
+pub async fn discard_subscription_preview(state: State<'_, AppState>, token: String) -> CommandResult<()> {
+    state.inner.discard_subscription_preview(token).await; Ok(())
+}
+
+#[tauri::command]
+pub async fn export_diagnostics(state: State<'_, AppState>) -> CommandResult<Option<String>> {
+    state.inner.export_diagnostics().await.map_err(err)
 }

@@ -310,12 +310,13 @@ fn observe_on_main(
     let main = app
         .get_webview_window("main")
         .context("missing main window")?;
-    let Ok(data) = inner.data.try_read() else {
-        return Ok(());
-    };
-    let Ok(connection) = inner.connection.try_lock() else {
-        return Ok(());
-    };
+    let stage = |name: &str| write(dir, "observer-stage.json", &json!({"stage":name,"at":chrono::Utc::now()}));
+    stage("read-backend")?;
+    // Never retain backend locks across native calls: these may pump a nested
+    // event loop while a routing task is waiting for UI work to finish.
+    let data = match inner.data.try_read() { Ok(data) => data.clone(), Err(_) => return Ok(()) };
+    let connection = match inner.connection.try_lock() { Ok(connection) => connection.clone(), Err(_) => return Ok(()) };
+    stage("read-native-window-and-menu")?;
     let tracking = super::platform::tracking_on_main();
     let mut value = json!({
         "pid":std::process::id(),
@@ -333,8 +334,7 @@ fn observe_on_main(
             _ => "unknown",
         },
     });
-    drop(connection);
-    drop(data);
+    stage("read-platform-presentation")?;
     #[cfg(windows)]
     {
         value["hmenu"] = json!(menu.hpopupmenu()?);
@@ -365,6 +365,7 @@ fn observe_on_main(
                 })?;
     }
     write(dir, "native-state.json", &value)?;
+    stage("complete")?;
     Ok(())
 }
 #[cfg(target_os = "linux")]

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
-import type { ActionResult, DnsPreferences } from "../types";
+import type { ActionResult, DnsPreferences, DnsTestResult } from "../types";
 import { Spinner } from "./ui";
 
 const defaults: DnsPreferences = {
@@ -45,12 +45,15 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
   const [upstreams, setUpstreams] = useState(savedUpstreams);
   const [errors, setErrors] = useState<Partial<Record<Field, string | null>>>({});
   const [error, setError] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [results, setResults] = useState<DnsTestResult[] | null>(null);
+  useEffect(() => setResults(null), [bootstrap, upstreams]);
   const [saving, setSaving] = useState(false);
   const bootstrapRef = useRef<HTMLTextAreaElement>(null);
   const upstreamsRef = useRef<HTMLTextAreaElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
   const id = useId();
-  const blocked = busy || saving;
+  const blocked = busy || saving || testing;
   const dirty = bootstrap !== savedBootstrap || upstreams !== savedUpstreams;
   useEffect(() => {
     setBootstrap(savedBootstrap); setUpstreams(savedUpstreams); setErrors({}); setError(null);
@@ -74,6 +77,17 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
       if (ok) { setBootstrap(next.bootstrap.join("\n")); setUpstreams(next.upstreams.join("\n")); }
       else requestAnimationFrame(() => errorRef.current?.focus());
     } finally { setSaving(false); }
+  };
+
+  const test = async () => {
+    if (blocked) return;
+    const nextErrors = { bootstrap: validate("bootstrap", bootstrap), upstreams: validate("upstreams", upstreams) };
+    setErrors(nextErrors); setError(null); setResults(null);
+    if (nextErrors.bootstrap || nextErrors.upstreams) { (nextErrors.bootstrap ? bootstrapRef : upstreamsRef).current?.focus(); return; }
+    setTesting(true);
+    try { setResults(await api.testDns({ bootstrap: lines(bootstrap), upstreams: lines(upstreams) })); }
+    catch (cause) { setError(String(cause)); }
+    finally { setTesting(false); }
   };
 
   return <details className="dns-settings">
@@ -104,8 +118,11 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
         <button type="button" className="button subtle" disabled={blocked} onClick={() => {
           setBootstrap(defaults.bootstrap.join("\n")); setUpstreams(defaults.upstreams.join("\n")); setErrors({}); setError(null);
         }}>恢复默认地址</button>
+        <button type="button" className="button subtle" disabled={blocked} onClick={() => void test()}>{testing && <Spinner />}测试 DNS 解析</button>
         <button type="submit" className="button primary" disabled={blocked || !dirty}>{saving && <Spinner />}保存 DNS 上游</button>
       </div>
+      <p className="settings-explanation">测试当前填写的地址对 example.com 的 A 记录解析，HTTPS 服务域名使用指定引导 DNS 解析；通过当前网络直连，系统 TUN 仍可能影响路径。不会保存设置。</p>
+      {results && <div role="status" className="dns-test-results">{results.map((result, index) => <div className="dns-test-result" key={index}><strong>{result.kind === "bootstrap" ? "引导 DNS" : "HTTPS DNS"} · {result.server}</strong><span>{result.error ? `失败：${result.error}` : `成功：${result.addresses.join("、")}`} · {result.elapsedMs} ms</span></div>)}</div>}
       <p className="settings-explanation">保存前会检查地址格式和内核兼容性，实际可达性取决于当前网络。DNS 上游属于本机偏好，云同步沿用各设备的设置。</p>
     </form>
   </details>;

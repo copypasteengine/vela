@@ -21,8 +21,7 @@ pub struct AppState {
 
 pub struct AppInner {
     pub app_handle: Option<AppHandle>,
-    #[cfg(test)]
-    pub test_secrets: BTreeMap<&'static str, String>,
+    pub sync_credentials: Arc<crate::sync_credentials::SyncCredentials>,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
     pub runtime_dir: PathBuf,
@@ -42,6 +41,7 @@ pub struct AppInner {
     pub storage_write: Mutex<()>,
     pub geo_status: Mutex<crate::geodata::GeoStatus>,
     pub geo_cancel: AtomicBool,
+    pub pending_subscription: Mutex<Option<crate::maintenance::PendingSubscription>>,
     pub pending_restore: Mutex<Option<crate::backup::PendingRestore>>,
     pub sync_settings: Mutex<crate::sync::SyncSettings>,
     pub sync_status: Mutex<crate::sync::SyncStatus>,
@@ -132,8 +132,7 @@ impl AppState {
         Ok(Self {
             inner: Arc::new(AppInner {
                 app_handle: Some(app.clone()),
-                #[cfg(test)]
-                test_secrets: BTreeMap::new(),
+                sync_credentials: Arc::new(Default::default()),
                 data_dir,
                 resource_dir,
                 runtime_dir,
@@ -157,6 +156,7 @@ impl AppState {
                 geo_status: Mutex::new(Default::default()),
                 geo_cancel: AtomicBool::new(false),
                 pending_restore: Mutex::new(None),
+        pending_subscription: Mutex::new(None),
                 sync_settings: Mutex::new(sync_settings),
                 sync_status: Mutex::new(Default::default()),
                 sync_operation: Mutex::new(()),

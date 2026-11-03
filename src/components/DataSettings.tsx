@@ -30,6 +30,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   const [webdavPassword, setWebdavPassword] = useState("");
   const [encryptionPassword, setEncryptionPassword] = useState("");
   const [operation, setOperation] = useState<string | null>(null);
+  const [connectionTest, setConnectionTest] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [backupMode, setBackupMode] = useState<"export" | "import" | null>(null);
   const [password, setPassword] = useState("");
@@ -55,6 +56,8 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   };
   const blocked = !ready || busy || operation !== null || Boolean(status?.busy);
   const dirty = Boolean(status) && (JSON.stringify(prefs) !== JSON.stringify(status?.preferences) || Boolean(webdavPassword || encryptionPassword));
+  const credentialsReady = Boolean(status?.credentials?.encryptionPasswordSaved && (provider !== "webdav" || status?.credentials?.webdavPasswordSaved) && !status?.credentials?.error);
+  useEffect(() => setConnectionTest(null), [prefs.webdavUrl, prefs.webdavUsername, webdavPassword]);
   const closeBackup = () => { setBackupMode(null); setPassword(""); setConfirmation(""); };
   const closePreview = () => { if (preview) void api.discardRestore(preview.token).catch((e) => setError(String(e))); setPreview(null); };
   const openBackup = (mode: "export" | "import") => { setError(null); setPassword(""); setConfirmation(""); setBackupMode(mode); };
@@ -84,19 +87,23 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
         {provider === "webdav" ? <>
           <label className="field full"><span>WebDAV 专用目录地址</span><input value={prefs.webdavUrl} onChange={(e) => setPrefs({ ...prefs, webdavUrl: e.target.value })} placeholder="https://dav.example.com/PinRoute/" spellCheck={false} disabled={blocked} /><small>可使用坚果云、NAS 或自建服务；此目录用于 PinRoute 配置版本。</small></label>
           <label className="field"><span>用户名</span><input autoComplete="off" value={prefs.webdavUsername} onChange={(e) => setPrefs({ ...prefs, webdavUsername: e.target.value })} disabled={blocked} /></label>
-          <label className="field"><span>WebDAV 密码</span><input type="password" autoComplete="new-password" value={webdavPassword} onChange={(e) => setWebdavPassword(e.target.value)} placeholder="留空保留系统凭据库中的密码" disabled={blocked} /></label>
+          <label className="field"><span>WebDAV 登录密码</span><input type="password" autoComplete="new-password" value={webdavPassword} onChange={(e) => setWebdavPassword(e.target.value)} placeholder="留空保留系统凭据库中的密码" disabled={blocked} /><small>{status?.credentials?.webdavPasswordSaved ? "已保存；留空保留原密码。" : "尚未保存，请填写服务商提供的登录密码或应用密码。"}</small></label>
         </> : <div className="field full"><span>iCloud Drive 专用目录</span><div className="sync-directory"><code>{prefs.icloudDir || "尚未选择"}</code><button className="button subtle tiny" disabled={blocked} onClick={() => void perform("directory", async () => { const path = await api.pickIcloudDir(); if (path) setPrefs({ ...prefs, icloudDir: path }); })}><FolderOpen size={14} />选择目录</button></div><small>请选择已由 iCloud Drive 管理的文件夹。文件写入后，系统继续上传；离线时保留本地版本。</small></div>}
-        <label className="field full"><span>配置加密密码</span><input type="password" autoComplete="new-password" value={encryptionPassword} onChange={(e) => setEncryptionPassword(e.target.value)} placeholder="首次设置至少 8 位；留空保留已存密码" disabled={blocked} /><small>两种服务共用此密码，请在其它设备输入同一密码。密码保存在系统凭据库，更改密码不会重新加密历史版本。</small></label>
+        <label className="field full"><span>配置加密密码</span><input type="password" autoComplete="new-password" value={encryptionPassword} onChange={(e) => setEncryptionPassword(e.target.value)} placeholder="首次设置至少 8 位；留空保留已存密码" disabled={blocked} /><small>{status?.credentials?.encryptionPasswordSaved ? "已保存。" : "尚未保存；首次使用必须填写。"}这是独立的配置加密密码，两种服务共用，请在其它设备输入同一密码。密码保存在系统凭据库，更改密码不会重新加密历史版本。</small></label>
         <div className="field"><span>自动同步来源</span><Select ariaLabel="自动同步来源" value={prefs.active || "off"} onChange={(v) => setPrefs({ ...prefs, active: v === "off" ? null : v as SyncProvider, autoSync: v === "off" ? false : prefs.autoSync })} options={[{ value: "off", label: "不启用自动同步" }, { value: "webdav", label: "WebDAV" }, ...(supportsIcloud ? [{ value: "icloud", label: "iCloud Drive" }] : prefs.active === "icloud" ? [{ value: "icloud", label: "iCloud Drive（此平台不可用）" }] : [])]} disabled={blocked} /></div>
         <div className="inline-field compact-inline"><div><span>自动同步配置</span><small>配置变更后后台同步；远端修改先等待确认。</small></div><Switch checked={prefs.autoSync} onChange={(v) => setPrefs({ ...prefs, autoSync: v })} disabled={blocked || !prefs.active} label="自动同步配置" /></div>
       </div>
       <p className="settings-explanation">启用自动同步后会向所选服务上传加密配置；首次发现云端已有内容时先显示差异。连接期间不会自动套用远端配置。</p>
       <div className="settings-actions">
-        <button className="button subtle" disabled={blocked} onClick={() => void perform("save-sync", async () => { const next = await api.configureSync(prefs, webdavPassword, encryptionPassword); updateStatus(next); setWebdavPassword(""); setEncryptionPassword(""); onToast("同步设置已保存"); })}>{operation === "save-sync" && <Spinner />}保存同步设置</button>
+        <button className="button subtle" disabled={blocked} onClick={() => void perform("save-sync", async () => { const next = await api.configureSync(prefs, webdavPassword, encryptionPassword); updateStatus(next); setPrefs(next.preferences); setWebdavPassword(""); setEncryptionPassword(""); onToast("同步设置已保存"); })}>{operation === "save-sync" && <Spinner />}保存同步设置</button>
+        {provider === "webdav" && <button className="button subtle" disabled={blocked || !prefs.webdavUrl.trim() || !prefs.webdavUsername.trim()} onClick={() => void perform("test-webdav", async () => { setConnectionTest(null); const result = await api.testWebdav(prefs, webdavPassword); setConnectionTest(`${result.message}（${result.elapsedMs} ms）`); })}>{operation === "test-webdav" && <Spinner />}测试连接</button>}
         <button className="button subtle" disabled={blocked || dirty} onClick={() => void perform("check-sync", async () => { updateStatus(await api.checkSync(provider)); })}>检查目录</button>
-        <button className="button subtle" disabled={blocked || dirty} onClick={() => setConfirmRotate(true)}>创建新配置库</button>
-        <button className="button primary" disabled={blocked || dirty} onClick={() => void sync()}>{status?.busy || operation === "sync" ? <Spinner /> : <Cloud size={15} />}立即同步</button>
+        <button className="button subtle" disabled={blocked || dirty || !credentialsReady} onClick={() => setConfirmRotate(true)}>创建新配置库</button>
+        <button className="button primary" disabled={blocked || dirty || !credentialsReady} onClick={() => void sync()}>{status?.busy || operation === "sync" ? <Spinner /> : <Cloud size={15} />}立即同步</button>
       </div>
+      {provider === "webdav" && <p className="settings-explanation">测试连接使用当前输入内容，会创建专用目录及临时测试文件并清理文件；不会上传配置，无需填写配置加密密码。</p>}
+      {connectionTest && <p className="form-note" role="status">{connectionTest}</p>}
+      {!credentialsReady && ready && <p className="form-note">请填写并保存所需密码后同步。{status?.credentials?.error}</p>}
       {dirty && <p className="form-note">设置已修改，请先保存，再检查目录或同步。</p>}
       {status && <div className="sync-status" role="status"><span>{status.provider === "icloud" ? "iCloud Drive" : status.provider === "webdav" ? "WebDAV" : "同步状态"}</span><strong>{status.busy ? "同步进行中…" : status.message || "尚未同步"}</strong><small>最近成功 {status.lastSuccess ? formatRelative(status.lastSuccess) : "—"}</small></div>}
       {status && status.provider === provider && <p className="settings-explanation">当前配置库 {status.versionCount} / 2000 个版本。接近上限时可创建新配置库，旧目录保留全部历史。</p>}

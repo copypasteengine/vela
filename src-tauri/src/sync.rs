@@ -160,6 +160,7 @@ impl Index {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
+    pub credentials: crate::sync_credentials::CredentialStatus,
     pub version_count: usize,
     pub revision: u64,
     pub preferences: Preferences,
@@ -180,55 +181,29 @@ pub struct SyncInput {
     pub encryption_password: Option<String>,
 }
 
-fn credential(key: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new("app.pinroute.client.sync", key).context("系统凭据库不可用")
-}
-fn secret(key: &str) -> Result<Zeroizing<String>> {
-    Ok(Zeroizing::new(
-        credential(key)?
-            .get_password()
-            .context("系统凭据库中没有所需密码，请重新保存同步设置")?,
-    ))
-}
-type SecretRollback = Vec<(&'static str, Option<Zeroizing<String>>)>;
-
-fn restore_secrets(previous: &SecretRollback) -> Result<()> {
-    let mut failed = false;
-    for (key, value) in previous.iter().rev() {
-        let result = credential(key).and_then(|entry| match value {
-            Some(value) => entry.set_password(value).map_err(Into::into),
-            None => match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(error) => Err(error.into()),
-            },
-        });
-        failed |= result.is_err();
-    }
-    ensure!(!failed, "部分原密码未能恢复，请重新保存同步凭据");
-    Ok(())
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTest {
+    pub elapsed_ms: u64,
+    pub message: String,
 }
 
-fn replace_secrets(updates: Vec<(&'static str, Zeroizing<String>)>) -> Result<SecretRollback> {
-    let mut previous = Vec::new();
-    for (key, _) in &updates {
-        let value = match credential(key)?.get_password() {
-            Ok(value) => Some(Zeroizing::new(value)),
-            Err(keyring::Error::NoEntry) => None,
-            Err(error) => return Err(error).context("无法读取原同步凭据，设置未修改"),
-        };
-        previous.push((*key, value));
+fn dav_url(value: &str) -> Result<url::Url> {
+    let mut url = url::Url::parse(value.trim()).context("WebDAV 地址无效")?;
+    ensure!(matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+        && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none(),
+        "WebDAV 需使用无内嵌凭据的 HTTP / HTTPS 目录地址");
+    url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
+    Ok(url)
+}
+
+fn same_dav_account(previous: &Preferences, next: &Preferences) -> bool {
+    match (dav_url(&previous.webdav_url), dav_url(&next.webdav_url)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin()
+            && previous.webdav_username.trim() == next.webdav_username.trim(),
+        _ => false,
     }
-    for (key, password) in updates {
-        let result = credential(key)
-            .and_then(|entry| entry.set_password(&password).context("保存系统凭据失败"));
-        if let Err(error) = result {
-            return match restore_secrets(&previous) {
-                Ok(()) => Err(error).context("保存系统凭据失败，原密码已恢复"),
-                Err(rollback) => Err(error).context(rollback.to_string()),
-            };
-        }
-    }
-    Ok(previous)
 }
 
 #[cfg(target_os = "macos")]
@@ -341,6 +316,46 @@ fn read_local_index(dir: &Path) -> Result<Index> {
 }
 
 impl Dav {
+    fn new(preferences: &Preferences, password: Zeroizing<String>) -> Result<Self> {
+        ensure!(!preferences.webdav_username.trim().is_empty(), "请填写 WebDAV 用户名");
+        Ok(Self {
+            client: reqwest::Client::builder().no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?,
+            base: dav_url(&preferences.webdav_url)?,
+            username: preferences.webdav_username.trim().into(), password,
+        })
+    }
+
+    async fn test_connection(&self) -> Result<ConnectionTest> {
+        let start = std::time::Instant::now();
+        let response = self.request(reqwest::Method::from_bytes(b"MKCOL")?, "")?
+            .send().await.map_err(|_| anyhow::anyhow!("无法连接 WebDAV，请检查地址、网络与证书"))?;
+        ensure!(response.status().is_success() || response.status() == 405,
+            "WebDAV 目录不可用：HTTP {}，请检查登录密码及目录权限", response.status());
+        let name = format!(".pinroute-test-{}.txt", uuid::Uuid::new_v4());
+        let content = format!("PinRoute connection test {}", uuid::Uuid::new_v4());
+        let response = self.request(reqwest::Method::PUT, &name)?.header("If-None-Match", "*")
+            .body(content.clone()).send().await;
+        // A timed-out PUT may have succeeded remotely; attempt cleanup in that case too.
+        if let Ok(response) = &response {
+            ensure!(response.status().is_success(), "WebDAV 写入测试失败：HTTP {}", response.status());
+        }
+        let result = async {
+            response.map_err(|_| anyhow::anyhow!("WebDAV 写入测试超时或连接中断"))?;
+            let response = self.request(reqwest::Method::GET, &name)?.send().await
+                .map_err(|_| anyhow::anyhow!("WebDAV 读取测试失败"))?;
+            ensure!(response.status().is_success(), "WebDAV 读取测试失败：HTTP {}", response.status());
+            ensure!(Self::body(response).await? == content.as_bytes(), "WebDAV 测试文件内容不一致");
+            Ok::<_, anyhow::Error>(())
+        }.await;
+        let cleanup = self.request(reqwest::Method::DELETE, &name)?.send().await;
+        ensure!(cleanup.is_ok_and(|r| r.status().is_success() || r.status() == 404),
+            "测试文件清理失败，请检查删除权限并删除目录中的 {name}");
+        result?;
+        Ok(ConnectionTest { elapsed_ms: start.elapsed().as_millis() as u64,
+            message: "WebDAV 登录、写入、读取和删除测试通过，临时文件已清理".into() })
+    }
     fn request(&self, method: reqwest::Method, relative: &str) -> Result<reqwest::RequestBuilder> {
         Ok(self
             .client
@@ -635,12 +650,18 @@ impl AppInner {
         .await
     }
     pub async fn sync_status(&self) -> SyncStatus {
+        let credentials = self.sync_credentials.clone();
+        let credentials = tokio::task::spawn_blocking(move || credentials.status()).await
+            .unwrap_or_else(|_| crate::sync_credentials::CredentialStatus {
+                error: Some("读取系统凭据失败，请重试".into()), ..Default::default()
+            });
         let settings = self.sync_settings.lock().await;
         let mut status = self.sync_status.lock().await;
         status.revision += 1;
         let mut snapshot = status.clone();
         snapshot.preferences = settings.preferences.clone();
         snapshot.last_success = settings.last_success;
+        snapshot.credentials = credentials;
         snapshot
     }
     async fn publish_sync(&self) {
@@ -648,18 +669,32 @@ impl AppInner {
     }
 
     async fn sync_secret(&self, key: &'static str) -> Result<Zeroizing<String>> {
-        #[cfg(test)]
-        if let Some(value) = self.test_secrets.get(key) {
-            return Ok(Zeroizing::new(value.clone()));
-        }
-        tokio::task::spawn_blocking(move || secret(key)).await?
+        let credentials = self.sync_credentials.clone();
+        tokio::task::spawn_blocking(move || credentials.required(key)).await?
+    }
+    pub async fn test_webdav(&self, input: SyncInput) -> Result<ConnectionTest> {
+        let _guard = self.sync_operation.try_lock().map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        let password = match input.webdav_password.filter(|p| !p.is_empty()) {
+            Some(password) => Zeroizing::new(password),
+            None => {
+                let saved = self.sync_settings.lock().await.preferences.clone();
+                ensure!(same_dav_account(&saved, &input.preferences), "服务器或账号已变更，请重新输入 WebDAV 登录密码");
+                self.sync_secret(crate::sync_credentials::WEBDAV).await?
+            }
+        };
+        let mut dav = Dav::new(&input.preferences, password)?;
+        dav.client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(10)).build()?;
+        dav.test_connection().await
     }
     pub async fn configure_sync(&self, input: SyncInput) -> Result<SyncStatus> {
         let _guard = self
             .sync_operation
             .try_lock()
             .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
-        let prefs = input.preferences;
+        let mut prefs = input.preferences;
+        prefs.webdav_url = prefs.webdav_url.trim().to_string();
+        prefs.webdav_username = prefs.webdav_username.trim().to_string();
         if let Some(provider) = prefs.active {
             ensure_provider_supported(provider)?;
         }
@@ -667,15 +702,19 @@ impl AppInner {
             ensure!(password.chars().count() >= 8, "同步加密密码至少 8 位");
         }
         if !prefs.webdav_url.is_empty() {
-            let url = url::Url::parse(&prefs.webdav_url).context("WebDAV 地址无效")?;
-            ensure!(
-                matches!(url.scheme(), "http" | "https")
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none(),
-                "WebDAV 需使用无内嵌凭据的 HTTP / HTTPS 目录地址"
-            );
+            dav_url(&prefs.webdav_url)?;
+            ensure!(!prefs.webdav_username.is_empty(), "请填写 WebDAV 用户名");
+            if input.webdav_password.as_ref().is_none_or(|p| p.is_empty()) {
+                let saved = self.sync_settings.lock().await.preferences.clone();
+                ensure!(same_dav_account(&saved, &prefs), "服务器或账号已变更，请重新输入 WebDAV 登录密码");
+                self.sync_secret(crate::sync_credentials::WEBDAV).await?;
+            }
+        }
+        if prefs.active == Some(Provider::Webdav) { ensure!(!prefs.webdav_url.is_empty(), "请填写 WebDAV 目录地址"); }
+        if prefs.active == Some(Provider::Icloud) { ensure!(prefs.icloud_dir.as_ref().is_some_and(|d| !d.is_empty()), "请选择 iCloud Drive 目录"); }
+        if (!prefs.webdav_url.is_empty() || prefs.icloud_dir.is_some())
+            && input.encryption_password.as_ref().is_none_or(|p| p.is_empty()) {
+            self.sync_secret(crate::sync_credentials::ENCRYPTION).await?;
         }
         if prefs.auto_sync {
             ensure!(prefs.active.is_some(), "请先选择一个自动同步来源");
@@ -691,8 +730,9 @@ impl AppInner {
                 .map(|p| (key, Zeroizing::new(p)))
         })
         .collect();
+        let credentials = self.sync_credentials.clone();
         let previous_secrets =
-            tokio::task::spawn_blocking(move || replace_secrets(updates)).await??;
+            tokio::task::spawn_blocking(move || credentials.replace(updates)).await??;
         let mut settings = self.sync_settings.lock().await;
         let previous_settings = settings.clone();
         let webdav_changed = prefs.webdav_url != settings.preferences.webdav_url
@@ -708,7 +748,8 @@ impl AppInner {
         drop(settings);
         if let Err(error) = self.save_sync_settings().await {
             *self.sync_settings.lock().await = previous_settings;
-            return match tokio::task::spawn_blocking(move || restore_secrets(&previous_secrets))
+            let credentials = self.sync_credentials.clone();
+            return match tokio::task::spawn_blocking(move || credentials.restore(&previous_secrets))
                 .await?
             {
                 Ok(()) => Err(error).context("同步设置保存失败，原设置和密码已恢复"),
@@ -771,21 +812,8 @@ impl AppInner {
         match provider {
             Provider::Webdav => {
                 ensure!(!prefs.webdav_url.is_empty(), "请先保存 WebDAV 服务器地址");
-                let mut url = url::Url::parse(&prefs.webdav_url)?;
-                let path = format!("{}/", url.path().trim_end_matches('/'));
-                url.set_path(&path);
                 let password = self.sync_secret("webdav-password").await?;
-                Ok(Store::Dav(Dav {
-                    client: reqwest::Client::builder()
-                        .no_proxy()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .connect_timeout(Duration::from_secs(15))
-                        .timeout(Duration::from_secs(60))
-                        .build()?,
-                    base: url,
-                    username: prefs.webdav_username,
-                    password,
-                }))
+                Ok(Store::Dav(Dav::new(&prefs, password)?))
             }
             Provider::Icloud => {
                 let dir =
@@ -899,6 +927,7 @@ impl AppInner {
         resolution: Option<String>,
         revision: Option<String>,
     ) -> Result<()> {
+        self.sync_secret(crate::sync_credentials::ENCRYPTION).await?;
         ensure!(
             resolution
                 .as_deref()
@@ -1390,6 +1419,7 @@ mod tests {
                     let mut body = Vec::new();
                     match method {
                         "MKCOL" => status = 201,
+                        "DELETE" => { files.remove(path); status = 204; },
                         "GET" => {
                             if let Some(value) = files.get(path) {
                                 body = value.clone();
@@ -1496,6 +1526,61 @@ mod tests {
             self.stop.store(true, Ordering::SeqCst);
             self.thread.take().unwrap().join().unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn connection_test_reports_auth_and_cleans_up_after_read_failure() {
+        use crate::test_support::{HttpFixture, http_response};
+        for delete_status in ["204 No Content", "403 Forbidden"] {
+            let requests = Arc::new(Mutex::new(Vec::new())); let recorded = requests.clone();
+            let fixture = HttpFixture::new(move |request| {
+                let method = request.split_whitespace().next().unwrap();
+                recorded.lock().unwrap().push(method.to_owned());
+                let status = match method { "MKCOL" | "PUT" => "201 Created", "DELETE" => delete_status, _ => "401 Unauthorized" };
+                http_response(status, "", b"")
+            }).await;
+            let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
+            let error = Dav::new(&preferences, Zeroizing::new("not-a-real-password".into())).unwrap().test_connection().await.unwrap_err();
+            if delete_status.starts_with("204") { assert!(error.to_string().contains("读取测试失败：HTTP 401")); }
+            else { assert!(error.to_string().contains("清理失败") && error.to_string().contains(".pinroute-test-")); }
+            assert_eq!(*requests.lock().unwrap(), ["MKCOL", "PUT", "GET", "DELETE"]);
+        }
+        let fixture = HttpFixture::new(|_| http_response("401 Unauthorized", "", b"")).await;
+        let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
+        assert!(Dav::new(&preferences, Zeroizing::new("wrong-password".into())).unwrap().test_connection().await.unwrap_err().to_string().contains("登录密码"));
+    }
+
+    #[tokio::test]
+    async fn saved_credentials_are_reused_and_failed_settings_restore_passwords() {
+        let fixture = Fixture::new(None, false);
+        let dir = TestDir::new();
+        let mut app = crate::test_support::app(dir.path(), Default::default());
+        Arc::get_mut(&mut app).unwrap().sync_credentials = Arc::new(Default::default());
+        let prefs = Preferences { webdav_url: fixture.url.clone(), webdav_username: "test".into(), ..Default::default() };
+        let input = |dav: Option<&str>, encryption: Option<&str>| SyncInput {
+            preferences: prefs.clone(), webdav_password: dav.map(str::to_owned), encryption_password: encryption.map(str::to_owned),
+        };
+        let missing = app.configure_sync(input(Some("secret"), None)).await.unwrap_err();
+        assert!(missing.to_string().contains("配置加密密码"));
+        assert!(!app.sync_credentials.status().webdav_password_saved);
+        let tested = app.test_webdav(input(Some("secret"), None)).await.unwrap();
+        assert!(tested.message.contains("清理"));
+        assert!(fixture.files.lock().unwrap().is_empty());
+        assert!(!app.sync_credentials.status().webdav_password_saved);
+        let status = app.configure_sync(input(Some("secret"), Some("audit-password"))).await.unwrap();
+        assert!(status.credentials.webdav_password_saved && status.credentials.encryption_password_saved);
+        app.configure_sync(input(None, None)).await.unwrap();
+        app.test_webdav(input(None, None)).await.unwrap();
+        app.sync_now(Provider::Webdav, None, None).await.unwrap();
+        assert!(fixture.files.lock().unwrap().keys().any(|p| p.ends_with(".prbackup")));
+        let mut changed = input(None, None);
+        changed.preferences.webdav_username = "other-account".into();
+        assert!(app.test_webdav(changed).await.unwrap_err().to_string().contains("重新输入"));
+        std::fs::remove_file(dir.path().join("sync-settings.json")).unwrap();
+        std::fs::create_dir(dir.path().join("sync-settings.json")).unwrap();
+        assert!(app.configure_sync(input(Some("changed"), Some("changed-encryption"))).await.is_err());
+        assert_eq!(&*app.sync_secret("webdav-password").await.unwrap(), "secret");
+        assert_eq!(&*app.sync_secret("encryption-password").await.unwrap(), "audit-password");
     }
 
     #[tokio::test]

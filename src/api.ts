@@ -25,6 +25,8 @@ import type {
 } from "./types";
 
 export const api = {
+  exportDiagnostics: () => invoke<string | null>("export_diagnostics"),
+  testDns: (preferences: import("./types").DnsPreferences) => invoke<import("./types").DnsTestResult[]>("test_dns", { preferences }),
   setDnsPreferences: (preferences: import("./types").DnsPreferences) => invoke<ActionResult>("set_dns_preferences", { preferences }),
   setMaintenancePreferences: (preferences: MaintenancePreferences) => invoke<ActionResult>("set_maintenance_preferences", { preferences }),
   setSubscriptionEnabled: (subscriptionId: string, enabled: boolean, pauseProxy = false) => invoke<ActionResult>("set_subscription_enabled", { subscriptionId, enabled, pauseProxy }),
@@ -46,6 +48,7 @@ export const api = {
   rotateSyncLibrary: (provider: SyncProvider) => invoke<SyncStatus>("rotate_sync_library", { provider }),
   configureSync: (preferences: SyncPreferences, webdavPassword?: string, encryptionPassword?: string) => invoke<SyncStatus>("configure_sync", { input: { preferences, webdavPassword: webdavPassword || null, encryptionPassword: encryptionPassword || null } }),
   pickIcloudDir: () => invoke<string | null>("pick_icloud_dir"),
+  testWebdav: (preferences: SyncPreferences, webdavPassword?: string) => invoke<{ elapsedMs: number; message: string }>("test_webdav", { input: { preferences, webdavPassword: webdavPassword || null, encryptionPassword: null } }),
   checkSync: (provider: SyncProvider) => invoke<SyncStatus>("check_sync", { provider }),
   syncNow: (provider: SyncProvider, resolution?: "local" | "remote", revision?: string) => invoke<SyncStatus>("sync_now", { provider, resolution: resolution ?? null, revision: revision ?? null }),
   snapshot: () => invoke<Snapshot>("get_snapshot"),
@@ -65,6 +68,9 @@ export const api = {
   quitApp: () => invoke<void>("quit_app"),
   addSubscription: (input: SubscriptionInput) =>
     invoke<ActionResult>("add_subscription", { input }),
+  previewSubscription: (subscriptionId: string) => invoke<import("./types").SubscriptionPreview>("preview_subscription", { subscriptionId }),
+  applySubscriptionPreview: (token: string) => invoke<ActionResult>("apply_subscription_preview", { token }),
+  discardSubscriptionPreview: (token: string) => invoke<void>("discard_subscription_preview", { token }),
   refreshSubscription: (subscriptionId: string) =>
     invoke<ActionResult>("refresh_subscription", { subscriptionId }),
   deleteSubscription: (subscriptionId: string) =>

@@ -53,7 +53,7 @@ def wait(predicate, description, timeout=25):
         if app and app.poll() is not None:
             raise AssertionError(f'app exited unexpectedly ({app.returncode}): {description}')
         time.sleep(.1)
-    raise AssertionError(f'timed out: {description}; last state: {state()}')
+    raise AssertionError(f'timed out: {description}; observer: {read(DATA / "observer-stage.json")}; last state: {state()}')
 
 
 def command(name, **kwargs):
@@ -343,11 +343,12 @@ def run():
             assert all(not child.get('children') for row in state()['items'] for child in row.get('children') or [])
             passed('every tray choice uses at most one submenu level')
 
-            click('exit-auto', 'regions')
-            wait(lambda: state().get('defaultExitMode') == 'auto' and item('exit-auto').get('checked') and not item('region:US').get('checked'), 'all-node automatic choice')
-            assert item('lines-auto')
-            click('region:US', 'regions')
-            wait(lambda: state().get('defaultExitMode') == 'region' and item('region:US').get('checked') and not item('exit-auto').get('checked'), 'restore country choice')
+            for _ in range(4):
+                click('exit-auto', 'regions')
+                wait(lambda: state().get('defaultExitMode') == 'auto' and item('exit-auto').get('checked') and not item('region:US').get('checked'), 'all-node automatic choice')
+                assert item('lines-auto')
+                click('region:US', 'regions')
+                wait(lambda: state().get('defaultExitMode') == 'region' and item('region:US').get('checked') and not item('exit-auto').get('checked'), 'restore country choice')
             passed('all-node auto and regional default remain exclusive after native pointer clicks')
 
             pins = [v for v in item('lines')['children'] if v['id'].startswith('pin:')]

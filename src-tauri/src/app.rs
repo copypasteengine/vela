@@ -2752,15 +2752,20 @@ pub(crate) fn subscription_rule_note(
     if parsed.duplicate_rules > 0 {
         notes.push(format!("合并 {} 条重复规则", parsed.duplicate_rules));
     }
-    if notes.is_empty() {
-        Some(if imported > 0 {
+    let summary = if notes.is_empty() {
+        if imported > 0 {
             format!("已导入 {imported} 条订阅规则")
         } else {
             "订阅未包含可导入规则".into()
-        })
+        }
     } else {
-        Some(format!("导入 {imported} 条；{}", notes.join("；")))
-    }
+        format!("导入 {imported} 条；{}", notes.join("；"))
+    };
+    let mut lines = vec![summary];
+    lines.extend(parsed.diagnostics.iter().cloned());
+    let total = parsed.skipped_catch_all + parsed.skipped_unsupported + parsed.duplicate_rules;
+    if total > parsed.diagnostics.len() { lines.push(format!("其余 {} 条省略，仅展示前 200 条详情", total - parsed.diagnostics.len())); }
+    Some(lines.join("\n"))
 }
 
 pub(crate) fn process_name(process: &str, path: &str) -> Option<String> {
@@ -2768,7 +2773,7 @@ pub(crate) fn process_name(process: &str, path: &str) -> Option<String> {
     if !process.is_empty() {
         return Some(process.to_string());
     }
-    path.rsplit('/')
+    path.rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .map(str::to_string)
 }
@@ -2808,6 +2813,13 @@ fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> St
 #[cfg(test)]
 mod tests {
     use super::{ExitCheckContext, build_imported_rules};
+
+    #[test]
+    fn process_names_support_windows_paths_without_changing_explicit_names() {
+        assert_eq!(super::process_name("", r"C:\Program Files\Browser\browser.exe").as_deref(), Some("browser.exe"));
+        assert_eq!(super::process_name("", "/usr/bin/curl").as_deref(), Some("curl"));
+        assert_eq!(super::process_name("Browser", "/ignored/path").as_deref(), Some("Browser"));
+    }
     use crate::models::{
         ConnectionState, MatchType, RouteRule, RuleTarget, StoredState, TargetKind,
     };

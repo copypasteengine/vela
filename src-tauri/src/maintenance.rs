@@ -59,6 +59,27 @@ pub struct RefreshMetadata {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionPreview {
+    pub token: String,
+    pub source_name: String,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+    pub rules_before: usize,
+    pub rules_after: usize,
+    pub rule_note: Option<String>,
+    pub note: String,
+}
+pub struct PendingSubscription {
+    pub view: SubscriptionPreview,
+    pub baseline: Vec<u8>,
+    pub next: StoredState,
+    pub source: SubscriptionSource,
+    pub created: std::time::Instant,
+}
+
 fn subscription_due(
     source: &SubscriptionSource,
     prefs: &MaintenancePreferences,
@@ -165,6 +186,39 @@ impl AppInner {
         self.refresh_subscription_impl(id, false).await
     }
 
+    pub async fn preview_subscription(self: &Arc<Self>, id: String) -> Result<SubscriptionPreview> {
+        let _refresh = self.subscription_refresh.try_lock().context("已有订阅正在更新，请稍候")?;
+        self.prepare_user_edit().await?;
+        *self.pending_subscription.lock().await = None;
+        let source = self.data.read().await.subscriptions.iter().find(|s| s.id == id).cloned().context("订阅不存在")?;
+        self.prepare_source(&source, false, true).await?;
+        Ok(self.pending_subscription.lock().await.as_ref().context("预览已失效")?.view.clone())
+    }
+
+    pub async fn discard_subscription_preview(&self, token: String) {
+        let mut pending = self.pending_subscription.lock().await;
+        if pending.as_ref().is_some_and(|p| p.view.token == token) { *pending = None; }
+    }
+
+    pub async fn apply_subscription_preview(self: &Arc<Self>, token: String) -> Result<ActionResult> {
+        let _refresh = self.subscription_refresh.try_lock().context("已有订阅正在更新，请稍候")?;
+        self.prepare_user_edit().await?;
+        let _config = self.lock_config_after_background_scan().await?;
+        self.ensure_not_scanning().await?;
+        let mut pending = self.pending_subscription.lock().await;
+        let preview = pending.as_ref().context("预览已失效，请重新刷新订阅")?;
+        ensure!(preview.view.token == token && preview.created.elapsed() < Duration::from_secs(300), "预览已过期，请重新刷新订阅");
+        // Strict baseline includes verification and subscription metadata so no
+        // newer background work is overwritten by this immutable candidate.
+        ensure!(serde_json::to_vec(&*self.data.read().await)? == preview.baseline, "配置在预览后已变化，请重新刷新订阅");
+        let next = preview.next.clone();
+        let source = preview.source.clone();
+        let note = preview.view.note.clone();
+        self.transact_routing_data_locked(|data| { *data = next; Ok(()) }).await?;
+        *pending = None; drop(pending); drop(_config);
+        self.finish_subscription_refresh(&source, note).await
+    }
+
     async fn refresh_subscription_impl(
         self: &Arc<Self>,
         id: String,
@@ -205,6 +259,10 @@ impl AppInner {
             self.persist().await?;
         }
         let note = result?;
+        self.finish_subscription_refresh(&source, note).await
+    }
+
+    async fn finish_subscription_refresh(self: &Arc<Self>, source: &SubscriptionSource, note: String) -> Result<ActionResult> {
         {
             let data = self.data.read().await;
             let mut queue = self.verification_queue.lock().await;
@@ -240,6 +298,10 @@ impl AppInner {
         source: &SubscriptionSource,
         conditional: bool,
     ) -> Result<String> {
+        self.prepare_source(source, conditional, false).await
+    }
+
+    async fn prepare_source(self: &Arc<Self>, source: &SubscriptionSource, conditional: bool, preview_only: bool) -> Result<String> {
         let port = self.subscription_proxy_port().await;
         let fetched = if let Some(content) = &source.content {
             crate::subscription::FetchedSubscription {
@@ -439,6 +501,22 @@ impl AppInner {
                 Some(Utc::now())
             },
         };
+        if preview_only {
+            let old_signatures = nodes::verification_signatures(&current.nodes);
+            let new_signatures = nodes::verification_signatures(&next.nodes);
+            let in_source = |node: &&ManagedNode| node.subscription_id.as_deref() == Some(source.id.as_str());
+            let added = next.nodes.iter().filter(in_source).filter(|n| !old_signatures.contains_key(&n.id)).map(|n| n.name.clone()).collect();
+            let removed = current.nodes.iter().filter(in_source).filter(|n| !new_signatures.contains_key(&n.id)).map(|n| n.name.clone()).collect();
+            let changed = next.nodes.iter().filter(in_source).filter(|n| old_signatures.contains_key(&n.id) && old_signatures.get(&n.id) != new_signatures.get(&n.id)).map(|n| n.name.clone()).collect();
+            let view = SubscriptionPreview {
+                token: uuid::Uuid::new_v4().to_string(), source_name: source.name.clone(), added, removed, changed,
+                rules_before: current.rules.iter().filter(|r| r.subscription_id.as_deref() == Some(source.id.as_str())).count(),
+                rules_after: next.rules.iter().filter(|r| r.subscription_id.as_deref() == Some(source.id.as_str())).count(),
+                rule_note: next.subscriptions.iter().find(|s| s.id == source.id).and_then(|s| s.rule_import_note.clone()), note: note.clone(),
+            };
+            *self.pending_subscription.lock().await = Some(PendingSubscription { view, baseline: serde_json::to_vec(&current)?, next, source: source.clone(), created: std::time::Instant::now() });
+            return Ok(note);
+        }
         self.transact_routing_data_locked(|data| {
             *data = next;
             Ok(())
@@ -720,6 +798,37 @@ mod tests {
         assert!(after.nodes[0].geo.is_none() && after.nodes[0].checked_at.is_none());
         assert!(!after.rules[0].enabled);
         assert_eq!(after.rules.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn subscription_preview_is_immutable_and_rejects_stale_configuration() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = HttpFixture::new(move |_| {
+            let version = count.fetch_add(1, Ordering::SeqCst);
+            http_response("200 OK", "", yaml(&format!("password-{version}"), "preview.example").as_bytes())
+        }).await;
+        let dir = TestDir::new(); let mut state = StoredState::default(); state.direct_only = true;
+        let mut subscription = source(server.url()); subscription.enabled = false;
+        state.subscriptions.push(subscription);
+        let app = crate::test_support::app(dir.path(), state);
+        let preview = app.preview_subscription("source".into()).await.unwrap();
+        assert_eq!(preview.added, ["Stable"]); assert_eq!(preview.rules_after, 2);
+        assert!(app.data.read().await.nodes.is_empty());
+        app.apply_subscription_preview(preview.token.clone()).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "confirmation must not download a different candidate");
+        assert_eq!(app.data.read().await.nodes[0].proxy["password"].as_str(), Some("password-0"));
+        assert!(app.apply_subscription_preview(preview.token).await.is_err());
+        let preview = app.preview_subscription("source".into()).await.unwrap();
+        assert_eq!(preview.changed, ["Stable"]);
+        app.data.write().await.rules[0].enabled = false;
+        assert!(app.apply_subscription_preview(preview.token.clone()).await.unwrap_err().to_string().contains("配置在预览后已变化"));
+        assert_eq!(app.data.read().await.nodes[0].proxy["password"].as_str(), Some("password-0"));
+        app.discard_subscription_preview(preview.token).await;
+        assert!(app.pending_subscription.lock().await.is_none());
+        let preview = app.preview_subscription("source".into()).await.unwrap();
+        app.pending_subscription.lock().await.as_mut().unwrap().created -= Duration::from_secs(301);
+        assert!(app.apply_subscription_preview(preview.token).await.unwrap_err().to_string().contains("过期"));
     }
 
     #[tokio::test]

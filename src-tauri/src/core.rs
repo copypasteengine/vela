@@ -47,6 +47,31 @@ mod validation_tests {
     use super::*;
 
     #[test]
+    fn reservations_hold_tcp_and_udp_and_skip_excluded_ports() {
+        let excluded = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let excluded_port = excluded.local_addr().unwrap().port();
+        drop(excluded);
+        let mut first = true;
+        let reservation = reserve_port_with(&[excluded_port], |port| {
+            let port = if std::mem::take(&mut first) { excluded_port } else { port };
+            std::net::TcpListener::bind(("127.0.0.1", port))
+        }).unwrap();
+        let port = reservation.0.local_addr().unwrap().port();
+        assert_ne!(port, excluded_port);
+        assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
+        assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_err());
+        drop(reservation);
+        check_proxy_port("127.0.0.1", port).unwrap();
+        let routes = ProbeRoute::allocate(&crate::mihomo_api::ControllerInfo { port: excluded_port, secret: "fixture".into() }, &[excluded_port], 4).unwrap();
+        let ports: std::collections::HashSet<_> = routes.iter().map(|r| r.proxy_port).collect();
+        assert_eq!(ports.len(), 4);
+        for port in ports {
+            assert_ne!(port, excluded_port);
+            check_proxy_port("127.0.0.1", port).unwrap();
+        }
+    }
+
+    #[test]
     fn ephemeral_ports_skip_udp_only_occupancy() {
         let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let blocked = occupied.local_addr().unwrap().port();
@@ -643,8 +668,16 @@ fn free_port() -> Result<u16> {
 }
 
 fn free_port_with(
-    mut candidate: impl FnMut(u16) -> std::io::Result<std::net::TcpListener>,
+    candidate: impl FnMut(u16) -> std::io::Result<std::net::TcpListener>,
 ) -> Result<u16> {
+    let (tcp, _udp) = reserve_port_with(&[], candidate)?;
+    Ok(tcp.local_addr()?.port())
+}
+
+fn reserve_port_with(
+    excluded: &[u16],
+    mut candidate: impl FnMut(u16) -> std::io::Result<std::net::TcpListener>,
+) -> Result<(std::net::TcpListener, std::net::UdpSocket)> {
     let mut last_error = None;
     let mut attempted = std::collections::HashSet::new();
     for attempt in 0..64 {
@@ -672,8 +705,12 @@ fn free_port_with(
         };
         let port = tcp.local_addr()?.port();
         attempted.insert(port);
+        if excluded.contains(&port) {
+            last_error = Some(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+            continue;
+        }
         match std::net::UdpSocket::bind(("127.0.0.1", port)) {
-            Ok(_udp) => return Ok(port),
+            Ok(udp) => return Ok((tcp, udp)),
             Err(error) if retryable_port_error(&error) => last_error = Some(error),
             Err(error) => return Err(error.into()),
         }
@@ -776,13 +813,10 @@ pub async fn verify_proxy_listener(port: u16, allow_lan: bool) -> Result<()> {
 }
 
 fn free_port_excluding(excluded: u16) -> Result<u16> {
-    for _ in 0..10 {
-        let port = free_port()?;
-        if port != excluded {
-            return Ok(port);
-        }
-    }
-    bail!("无法分配空闲端口")
+    let (tcp, _udp) = reserve_port_with(&[excluded], |port| {
+        std::net::TcpListener::bind(("127.0.0.1", port))
+    })?;
+    Ok(tcp.local_addr()?.port())
 }
 
 pub fn find_core_path(resource_dir: &Path) -> Option<PathBuf> {
@@ -821,14 +855,11 @@ impl ProbeRoute {
         let mut routes = Vec::new();
         let selection_gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
         for _ in 0..concurrency.clamp(1, 4) {
-            let socket = loop {
-                let socket = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-                if !excluded.contains(&socket.local_addr()?.port()) {
-                    break socket;
-                }
-            };
+            let socket = reserve_port_with(excluded, |port| {
+                std::net::TcpListener::bind(("127.0.0.1", port))
+            })?;
             routes.push(Self {
-                proxy_port: socket.local_addr()?.port(),
+                proxy_port: socket.0.local_addr()?.port(),
                 controller_port: controller.port,
                 secret: controller.secret.clone(),
                 api: crate::mihomo_api::client()?,

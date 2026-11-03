@@ -14,7 +14,7 @@ const dir = await mkdtemp(join(tmpdir(), "pinroute-audit-browser-"));
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const chromePath = process.env.PINROUTE_TEST_CHROME || (process.platform === "darwin"
   ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
-let backend, chrome, socket, server, backendPort;
+let backend, chrome, socket, server, davServer, backendPort;
 let backendLog = "", chromeLog = "";
 try {
   const build = spawnSync("cargo", ["test", "-p", "pinroute", "--lib", "--locked", "--offline", "--no-run", "--message-format=json"], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
@@ -333,6 +333,42 @@ try {
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('数据与同步')).click()`);
+  const davFiles = new Map();
+  davServer = createServer(async (req, res) => {
+    if (req.headers.authorization !== `Basic ${Buffer.from('test:secret').toString('base64')}`) return void res.writeHead(401).end();
+    if (req.method === 'MKCOL') return void res.writeHead(201).end();
+    if (req.method === 'DELETE') { davFiles.delete(req.url); return void res.writeHead(204).end(); }
+    if (req.method === 'PUT') {
+      if (req.headers['if-none-match'] === '*' && davFiles.has(req.url)) return void res.writeHead(412).end();
+      const chunks = []; for await (const chunk of req) chunks.push(chunk);
+      davFiles.set(req.url, Buffer.concat(chunks)); return void res.writeHead(201).end();
+    }
+    if (!davFiles.has(req.url)) return void res.writeHead(404).end();
+    res.setHeader('ETag', '"fixture"'); res.end(davFiles.get(req.url));
+  });
+  await new Promise(done => davServer.listen(0, '127.0.0.1', done));
+  const davUrl = `http://127.0.0.1:${davServer.address().port}/library/`;
+  const setSyncField = (label, value) => evaluate(`(() => { const input = [...document.querySelectorAll('.sync-settings label.field')].find(el => el.querySelector('span')?.textContent === ${JSON.stringify(label)}).querySelector('input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`document.querySelector('.sync-settings input') && !document.querySelector('.sync-settings input').disabled`);
+  await setSyncField('WebDAV 专用目录地址', davUrl);
+  await setSyncField('用户名', 'test'); await setSyncField('WebDAV 登录密码', 'secret');
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '测试连接').click()`);
+  await until(`document.querySelector('.sync-settings')?.textContent.includes('临时文件已清理')`);
+  assert.equal(davFiles.size, 0, 'connection test must remove temporary files and never upload configuration');
+  assert.equal((await invoke('get_sync_status')).credentials.webdavPasswordSaved, false, 'draft connection test must not save passwords');
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '保存同步设置').click()`);
+  await until(`document.querySelector('.sync-settings [role="alert"]')?.textContent.includes('配置加密密码')`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.sync-settings label')].find(el => el.textContent.includes('WebDAV 登录密码')).querySelector('input').value`), 'secret', 'failed save must preserve password draft');
+  await setSyncField('配置加密密码', 'browser-test-password');
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '保存同步设置').click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '立即同步' && !el.disabled)`);
+  const syncStatus = await invoke('get_sync_status');
+  assert(syncStatus.credentials.webdavPasswordSaved && syncStatus.credentials.encryptionPasswordSaved);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.sync-settings input[type=password]')].every(el => el.value === '')`), true);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '立即同步').click()`);
+  await until(`document.querySelector('.sync-status')?.textContent.includes('加密配置版本已上传') && ![...document.querySelectorAll('button')].find(el => el.textContent === '立即同步')?.disabled`);
+  assert([...davFiles.keys()].some(path => path.endsWith('.prbackup')), 'save then sync must publish an encrypted archive with the saved credentials');
+  await writeFile(join(evidenceDir, "webdav-connection-test.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '创建新配置库' && !el.disabled)`);
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '创建新配置库').click()`);
   await until(`document.querySelector('[role="dialog"]')?.textContent.includes('旧目录、历史和其他设备的版本都会保留')`);
@@ -348,6 +384,12 @@ try {
   await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
   await until(`document.querySelector('[aria-label="加密 DNS 上游"]').getAttribute('aria-invalid') === 'true'`);
   assert.deepEqual((await invoke("get_snapshot")).dns, originalDns);
+  await setDnsField("引导 DNS", "127.0.0.1");
+  await setDnsField("加密 DNS 上游", "https://127.0.0.1:1/dns-query");
+  await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '测试 DNS 解析').click()`);
+  await until(`document.querySelectorAll('.dns-test-result').length === 2`);
+  assert(await evaluate(`document.querySelector('.dns-test-results').textContent.includes('失败')`));
+  assert.deepEqual((await invoke("get_snapshot")).dns, originalDns, 'testing draft DNS must not save it');
   await setDnsField("引导 DNS", "1.1.1.1\n9.9.9.9");
   await setDnsField("加密 DNS 上游", "https://cloudflare-dns.com/dns-query");
   await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
@@ -373,6 +415,28 @@ try {
   }
   assert.deepEqual((await invoke("get_snapshot")).dns, originalDns);
   console.log("PASS: process name/path rules preserve exact values; custom DNS rejects invalid input, saves through Rust, resets explicitly, fits both themes");
+  await invoke("fixture_subscription");
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('订阅')).click()`);
+  await until(`document.body.textContent.includes('Preview fixture')`);
+  await evaluate(`document.querySelector('[aria-label="刷新订阅"]').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('订阅更新预览')`);
+  assert(!(await invoke('get_snapshot')).nodes.some(n => n.name === 'Preview node'), 'preview must not change saved nodes');
+  await writeFile(join(evidenceDir, "subscription-update-preview.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '确认更新').click()`);
+  await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('暂不支持此规则类型')`);
+  assert((await invoke('get_snapshot')).nodes.some(n => n.name === 'Preview node'));
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '诊断').click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '读取日志')`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '读取日志').click()`);
+  await until(`document.querySelector('[aria-label="筛选后的诊断日志"]')?.textContent.includes('DNS timeout')`);
+  await evaluate(`(() => { const input = document.querySelector('.diagnostic-filters input[type=search]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'timeout'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`document.querySelector('[aria-label="筛选后的诊断日志"]')?.textContent.includes('DNS timeout') && !document.querySelector('[aria-label="筛选后的诊断日志"]')?.textContent.includes('连接测试')`);
+  const diagnosticsReport = await invoke('fixture_report');
+  assert.equal(diagnosticsReport.schema, 1); assert.equal(diagnosticsReport.configuration.subscriptions, 1);
+  assert(!JSON.stringify(diagnosticsReport).includes('browser-test-password') && !JSON.stringify(diagnosticsReport).includes('Preview node'));
+  console.log("PASS: WebDAV draft test, cleanup, missing encryption password recovery, saved credentials reused for sync; DNS test leaves settings untouched; subscription preview/apply and rule reasons; diagnostic filtering and private report.");
   assert.equal(errors.length, 0, JSON.stringify(errors));
   console.log("PASS: delta polling, 215-node pagination and search reset, DNS option saved, cancel connection, 405-connection pagination/details/search");
   await invoke("fixture_shutdown");
@@ -381,7 +445,7 @@ try {
   console.log("PASS: Chrome + Rust backend; retained tray startup navigation, tray event navigation and error feedback, same-count rule updates, page retention, stale-response rejection, stable polling, all six pages usable during background maintenance, quiet background completion, foreground feedback, disconnect supersedes slow work, recovered routing warning clears, two desktop sizes and themes, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
 } finally {
   socket?.close();
-  chrome?.kill(); backend?.kill(); server?.close();
+  chrome?.kill(); backend?.kill(); server?.close(); davServer?.close();
   await pause(500);
   if (chrome && chrome.exitCode == null) chrome.kill("SIGKILL");
   if (backend && backend.exitCode == null) backend.kill("SIGKILL");

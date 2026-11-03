@@ -172,11 +172,10 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
     let helper_token = "synthetic-helper-token-not-used".into();
     Arc::new(AppInner {
         app_handle: None,
-        #[cfg(test)]
-        test_secrets: std::collections::BTreeMap::from([
-            ("encryption-password", "audit-password".into()),
-            ("webdav-password", "secret".into()),
-        ]),
+        sync_credentials: Arc::new({
+            #[cfg(test)] { crate::sync_credentials::SyncCredentials::fixture() }
+            #[cfg(not(test))] { crate::sync_credentials::SyncCredentials::default() }
+        }),
         data_dir,
         resource_dir,
         runtime_dir,
@@ -200,6 +199,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         geo_status: Mutex::new(Default::default()),
         geo_cancel: AtomicBool::new(false),
         pending_restore: Mutex::new(None),
+        pending_subscription: Mutex::new(None),
         sync_settings: Mutex::new(sync_settings),
         sync_status: Mutex::new(Default::default()),
         sync_operation: Mutex::new(()),
@@ -254,7 +254,8 @@ async fn browser_backend() {
             .unwrap()
         })
         .collect();
-    let app = app(dir.path(), data);
+    let mut app = app(dir.path(), data);
+    std::sync::Arc::get_mut(&mut app).unwrap().sync_credentials = std::sync::Arc::new(Default::default());
     app.persist().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(port_file, listener.local_addr().unwrap().port().to_string()).unwrap();
@@ -305,6 +306,36 @@ async fn browser_backend() {
                     Ok(result) => serde_json::to_value(result).unwrap(),
                     Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
+                "test_dns" => match crate::dns_probe::test(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "configure_sync" => match app.configure_sync(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "test_webdav" => match app.test_webdav(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "preview_subscription" => match app.preview_subscription(request["args"]["subscriptionId"].as_str().unwrap().into()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "apply_subscription_preview" => match app.apply_subscription_preview(request["args"]["token"].as_str().unwrap().into()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "discard_subscription_preview" => { app.discard_subscription_preview(request["args"]["token"].as_str().unwrap().into()).await; serde_json::Value::Null },
+                "get_network_diagnostics" => match app.network_diagnostics().await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "helper_logs" => serde_json::json!(["— 连接与网络事件 —", "[2026-11-03T10:00:00+08:00] 连接测试 info", "— 系统代理内核 —", "time=\"2026-11-03T10:01:00+08:00\" level=error msg=\"DNS timeout\""]),
+                "sync_now" => match app.sync_now(serde_json::from_value(request["args"]["provider"].clone()).unwrap(), None, None).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "fixture_subscription" => {
+                    app.data.write().await.subscriptions.push(serde_json::from_value(serde_json::json!({
+                        "id":"fixture-preview", "name":"Preview fixture", "url":null, "content":"proxies:\n - {name: Preview node, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\nrules:\n - DOMAIN,preview.example,DIRECT\n - RULE-SET,remote,Proxy\n - MATCH,Proxy\n", "createdAt":chrono::Utc::now(), "nodeCount":0, "lastError":null, "enabled":false, "importRules":true
+                    })).unwrap());
+                    app.invalidate_catalogue(); serde_json::Value::Null
+                },
+                "fixture_report" => app.diagnostic_report().await,
                 "get_sync_status" => serde_json::to_value(app.sync_status().await).unwrap(),
                 "save_rule" => serde_json::to_value(app.save_rule(
                     request["args"]["ruleId"].as_str().map(str::to_owned),
@@ -329,7 +360,7 @@ async fn browser_backend() {
                     data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":chrono::Utc::now()})).unwrap());
                     let node = data.nodes[0].clone();
                     data.nodes = (0..request["args"]["count"].as_u64().unwrap_or(1)).map(|i| {
-                        let mut node = node.clone(); node.id = format!("fixture-node-{i}"); node.name = format!("Node {i:03}"); node
+                        let mut node = node.clone(); node.id = format!("fixture-node-{i}"); node.name = format!("Node {i:03}"); node.proxy["name"] = serde_yaml::Value::String(node.name.clone()); node
                     }).collect();
                     data.selected_region = Some("US".into());
                     app.invalidate_catalogue();

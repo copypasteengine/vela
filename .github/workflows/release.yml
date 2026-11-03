@@ -23,6 +23,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  native:
+    name: Verify native interactions
+    uses: ./.github/workflows/tray-native.yml
+
   build:
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -203,7 +207,7 @@ jobs:
     permissions:
       contents: write
     name: Publish multi-platform release
-    needs: build
+    needs: [build, native]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -215,6 +219,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: '{macos-aarch64,windows-x64,linux-x64}'
           merge-multiple: true
 
       - name: Create checksum manifest

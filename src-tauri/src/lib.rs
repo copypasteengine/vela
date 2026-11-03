@@ -4,7 +4,9 @@ mod commands;
 mod config;
 mod core;
 mod core_manager;
+mod diagnostics;
 mod dns;
+mod dns_probe;
 mod core_readiness;
 #[cfg(target_os = "macos")]
 mod dock_icon;
@@ -32,6 +34,7 @@ mod state;
 mod storage;
 mod subscription;
 mod sync;
+mod sync_credentials;
 mod system_proxy;
 mod telemetry;
 #[cfg(any(test, feature = "tray-smoke"))]
@@ -137,6 +140,7 @@ pub fn run() {
             commands::preview_snapshot,
             commands::get_sync_status,
             commands::configure_sync,
+            commands::test_webdav,
             commands::pick_icloud_dir,
             commands::check_sync,
             commands::sync_now,
@@ -155,6 +159,9 @@ pub fn run() {
             commands::quit_app,
             commands::add_subscription,
             commands::refresh_subscription,
+            commands::preview_subscription,
+            commands::apply_subscription_preview,
+            commands::discard_subscription_preview,
             commands::set_maintenance_preferences,
             commands::delete_subscription,
             commands::set_subscription_rule_import,
@@ -174,6 +181,7 @@ pub fn run() {
             commands::set_proxy_port,
             commands::set_dns_enhanced,
             commands::set_dns_preferences,
+            commands::test_dns,
             commands::set_ipv6_enabled,
             commands::set_theme,
             commands::check_core_update,
@@ -191,6 +199,7 @@ pub fn run() {
             commands::install_helper,
             commands::uninstall_helper,
             commands::helper_logs,
+            commands::export_diagnostics,
         ])
         .build(context)
         .expect("error while building PinRoute")

@@ -395,8 +395,8 @@ export default function App() {
     [runAction],
   );
   const refreshSubscription = useCallback(
-    async (id: string) =>
-      runAction(`refresh:${id}`, () => api.refreshSubscription(id)),
+    async (token: string, onError?: ActionErrorHandler) =>
+      runAction("apply-subscription", () => api.applySubscriptionPreview(token), { onError }),
     [runAction],
   );
   const deleteSubscription = useCallback(

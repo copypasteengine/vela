@@ -35,6 +35,7 @@ pub struct ParsedSubscription {
     pub skipped_unsupported: usize,
     pub skipped_catch_all: usize,
     pub duplicate_rules: usize,
+    pub diagnostics: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -283,6 +284,7 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
             skipped_unsupported: 0,
             skipped_catch_all: 0,
             duplicate_rules: 0,
+            diagnostics: Vec::new(),
         });
     }
 
@@ -302,6 +304,7 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
                 skipped_unsupported: 0,
                 skipped_catch_all: 0,
                 duplicate_rules: 0,
+                diagnostics: Vec::new(),
             });
         }
     }
@@ -401,15 +404,26 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         skipped_unsupported: 0,
         skipped_catch_all: 0,
         duplicate_rules: 0,
+        diagnostics: Vec::new(),
     };
     let mut seen = HashSet::new();
-    for raw in rules {
+    for (index, raw) in rules.into_iter().enumerate() {
+        let describe = |reason: &str| format!("第 {} 条 [{}]：{}", index + 1, raw.chars().take(180).collect::<String>(), reason);
+        let add_diagnostic = |parsed: &mut ParsedSubscription, reason: &str| {
+            if parsed.diagnostics.len() < 200 { parsed.diagnostics.push(describe(reason)); }
+        };
         if parsed.rules.len() >= MAX_IMPORTED_RULES {
             parsed.skipped_unsupported += 1;
+            add_diagnostic(&mut parsed, "超过 20000 条导入上限");
             continue;
         }
         match parse_subscription_rule(&raw) {
             ParsedRuleOutcome::Rule(rule) => {
+                let candidate = crate::models::RouteRule { id: "validate".into(), enabled: true, match_type: rule.match_type,
+                    value: rule.value.clone(), target: rule.target.clone(), no_resolve: Some(rule.no_resolve), subscription_id: None };
+                if let Err(error) = candidate.validate() {
+                    parsed.skipped_unsupported += 1; add_diagnostic(&mut parsed, &error.to_string()); continue;
+                }
                 let key = format!(
                     "{}|{:?}",
                     crate::models::rule_condition_key_with_resolution(rule.match_type, &rule.value, rule.no_resolve),
@@ -419,10 +433,11 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
                     parsed.rules.push(rule);
                 } else {
                     parsed.duplicate_rules += 1;
+                    add_diagnostic(&mut parsed, "与前面的规则重复，已合并");
                 }
             }
-            ParsedRuleOutcome::CatchAll => parsed.skipped_catch_all += 1,
-            ParsedRuleOutcome::Unsupported => parsed.skipped_unsupported += 1,
+            ParsedRuleOutcome::CatchAll => { parsed.skipped_catch_all += 1; add_diagnostic(&mut parsed, "订阅兜底规则由本机默认出口替代"); },
+            ParsedRuleOutcome::Unsupported(reason) => { parsed.skipped_unsupported += 1; add_diagnostic(&mut parsed, reason); },
         }
     }
     Ok(parsed)
@@ -431,13 +446,13 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
 enum ParsedRuleOutcome {
     Rule(ParsedSubscriptionRule),
     CatchAll,
-    Unsupported,
+    Unsupported(&'static str),
 }
 
 fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
     let rule = raw.trim();
     if rule.is_empty() || rule.starts_with('#') {
-        return ParsedRuleOutcome::Unsupported;
+        return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
     }
     let parts = rule.split(',').map(str::trim).collect::<Vec<_>>();
     let kind = parts
@@ -449,7 +464,7 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         return ParsedRuleOutcome::CatchAll;
     }
     if parts.len() < 3 {
-        return ParsedRuleOutcome::Unsupported;
+        return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
     }
     let match_type = match kind.as_str() {
         "DOMAIN" => MatchType::Domain,
@@ -461,8 +476,11 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         "IP-CIDR" => MatchType::IpCidr,
         "IP-CIDR6" => MatchType::IpCidr6,
         "GEOIP" => MatchType::GeoIp,
-        _ => return ParsedRuleOutcome::Unsupported,
+        _ => return ParsedRuleOutcome::Unsupported("暂不支持此规则类型"),
     };
+    if match_type != MatchType::DomainRegex && (parts.len() > 4 || parts.get(3).is_some_and(|option| !option.eq_ignore_ascii_case("no-resolve") || !match_type.supports_resolution())) {
+        return ParsedRuleOutcome::Unsupported("不支持此附加选项，已保留原有路由语义并跳过");
+    }
     let (raw_value, raw_target) = if match_type == MatchType::DomainRegex {
         let tail = rule.split_once(',').unwrap().1;
         let tail = if parts
@@ -474,7 +492,7 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
             tail
         };
         let Some((value, target)) = tail.rsplit_once(',') else {
-            return ParsedRuleOutcome::Unsupported;
+            return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
         };
         (value.trim(), target.trim())
     } else {
@@ -488,7 +506,7 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
             .to_string();
     }
     if value.is_empty() {
-        return ParsedRuleOutcome::Unsupported;
+        return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
     }
     let target = map_imported_target(raw_target);
     let mut rule = ParsedSubscriptionRule {
@@ -502,7 +520,7 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         rule.value = rule.value.to_ascii_uppercase();
         let code = &rule.value;
         if code.len() != 2 || !code.chars().all(|ch| ch.is_ascii_alphabetic()) {
-            return ParsedRuleOutcome::Unsupported;
+            return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
         }
     }
     ParsedRuleOutcome::Rule(rule)
@@ -510,18 +528,13 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
 
 fn map_imported_target(raw: &str) -> RuleTarget {
     let upper = raw.trim().to_ascii_uppercase();
-    if upper == "DIRECT" || raw.contains("直连") || upper.contains("BYPASS") {
+    if upper == "DIRECT" {
         return RuleTarget {
             kind: TargetKind::Direct,
             value: None,
         };
     }
-    if upper == "REJECT"
-        || upper.contains("REJECT")
-        || raw.contains("拒绝")
-        || raw.contains("拦截")
-        || raw.contains("广告")
-    {
+    if matches!(upper.as_str(), "REJECT" | "REJECT-DROP") {
         return RuleTarget {
             kind: TargetKind::Reject,
             value: None,
@@ -1394,6 +1407,31 @@ fn decode_base64_text(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_rules_include_bounded_individual_reasons() {
+        let content = "proxies:\n - {name: test, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\nrules:\n - RULE-SET,remote,Proxy\n - DOMAIN,example.com,DIRECT,unknown\n - MATCH,Proxy\n - DOMAIN,example.org,DIRECT\n - DOMAIN,example.org,DIRECT\n - GEOIP,INVALID,DIRECT\n";
+        let parsed = parse_subscription_bundle(content).unwrap();
+        assert_eq!(parsed.rules.len(), 1);
+        assert_eq!(parsed.skipped_unsupported, 3);
+        assert_eq!(parsed.skipped_catch_all, 1);
+        assert_eq!(parsed.duplicate_rules, 1);
+        assert!(parsed.diagnostics[0].contains("第 1 条") && parsed.diagnostics[0].contains("规则类型"));
+        assert!(parsed.diagnostics[1].contains("附加选项"));
+        let many = format!("{content}{}", " - RULE-SET,remote,Proxy\n".repeat(220));
+        assert_eq!(parse_subscription_bundle(&many).unwrap().diagnostics.len(), 200);
+    }
+
+    #[test]
+    fn custom_group_names_cannot_turn_into_direct_or_reject_rules() {
+        for name in ["广告放行", "直连优先", "BYPASS-PROXY", "REJECT-备选", "日本流媒体"] {
+            let bundle = parse_subscription_bundle(&format!("proxies: []\nrules:\n - DOMAIN,example.com,{name}\n")).unwrap();
+            assert_eq!(bundle.rules[0].target.kind, TargetKind::Default, "{name}");
+        }
+        for (name, target) in [("DIRECT", TargetKind::Direct), ("REJECT", TargetKind::Reject), ("REJECT-DROP", TargetKind::Reject)] {
+            assert_eq!(map_imported_target(name).kind, target);
+        }
+    }
 
     #[test]
     fn regex_import_preserves_commas_and_the_original_target() {

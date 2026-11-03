@@ -1,3 +1,5 @@
+import { api } from "../api";
+import type { SubscriptionPreview } from "../types";
 import { interactionState, maintenanceMessage } from "../experience";
 import PageHeader from "./PageHeader";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
@@ -53,7 +55,7 @@ export default function SubscriptionsPage({
     input: SubscriptionInput,
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
-  onRefreshSubscription: (id: string) => Promise<boolean>;
+  onRefreshSubscription: (token: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onDeleteSubscription: (id: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onSetSubscriptionRuleImport: (
     id: string,
@@ -68,6 +70,20 @@ export default function SubscriptionsPage({
   ) => Promise<boolean>;
   onDeleteManualNode: (id: string, onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
+  const [refreshing, setRefreshing] = useState<string | null>(null);
+  const [refreshPreview, setRefreshPreview] = useState<SubscriptionPreview | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const previewRefresh = async (id: string) => {
+    if (refreshing) return;
+    setRefreshing(id); setRefreshError(null);
+    try { setRefreshPreview(await api.previewSubscription(id)); }
+    catch (error) { setRefreshError(String(error)); }
+    finally { setRefreshing(null); }
+  };
+  const closeRefresh = () => {
+    if (refreshPreview) void api.discardSubscriptionPreview(refreshPreview.token).catch(error => setRefreshError(String(error)));
+    setRefreshPreview(null); setRefreshError(null);
+  };
   const [subscriptionModal, setSubscriptionModal] = useState(false);
   const [manualModal, setManualModal] = useState(false);
   const [editingNode, setEditingNode] = useState<string | null>(null);
@@ -106,6 +122,7 @@ export default function SubscriptionsPage({
         </button>
       </PageHeader>
 
+      {refreshError && !refreshPreview && <p className="form-error" role="alert">{refreshError}</p>}
       {maintenanceMessage(snapshot) && <div className="maintenance-note" role="status"><RefreshCw size={14} aria-hidden="true" /><span>{maintenanceMessage(snapshot)}</span></div>}
 
       {foregroundScan && (
@@ -115,6 +132,13 @@ export default function SubscriptionsPage({
         </div>
       )}
 
+      {refreshPreview && <Modal title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={closeRefresh} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) setRefreshPreview(null); }}>确认更新</button></>}>
+        <table className="restore-comparison"><thead><tr><th>变更</th><th>数量</th></tr></thead><tbody>{[["新增节点", refreshPreview.added.length], ["参数变化", refreshPreview.changed.length], ["移除节点", refreshPreview.removed.length]].map(([name, count]) => <tr key={name}><td>{name}</td><td>{count}</td></tr>)}<tr><td>订阅规则</td><td>{refreshPreview.rulesBefore} → {refreshPreview.rulesAfter}</td></tr></tbody></table>
+        {([["新增", refreshPreview.added], ["参数变化", refreshPreview.changed], ["移除", refreshPreview.removed]] as const).filter(([, names]) => names.length).map(([label, names]) => <details key={label}><summary>{label}节点（{names.length}）</summary><p className="settings-explanation">{names.slice(0, 100).join("、")}{names.length > 100 ? "…仅展示前 100 个" : ""}</p></details>)}
+        <p className="settings-explanation">后台自动刷新仍按计划应用更新。预览期间若配置发生变化，需重新刷新。</p>
+        {refreshPreview.ruleNote && <details><summary>规则导入详情</summary><pre className="log-view">{refreshPreview.ruleNote}</pre></details>}
+        {refreshError && <p className="form-error" role="alert">{refreshError}</p>}
+      </Modal>}
       <div className="sources-layout">
         <section className="source-ledger">
           <div className="ledger-heading">
@@ -183,9 +207,7 @@ export default function SubscriptionsPage({
                       <SubscriptionTrafficMeter traffic={source.traffic} />
                     )}
                     {source.ruleImportNote && (
-                      <p className="source-rule-note">
-                        {source.ruleImportNote}
-                      </p>
+                      <details className="source-rule-note"><summary>{source.ruleImportNote.split("\n")[0]}</summary>{source.ruleImportNote.split("\n").slice(1).map((line, index) => <p key={index}>{line}</p>)}</details>
                     )}
                     {source.refreshNote && <p className="source-rule-note">{source.refreshNote}</p>}
                     <div className="source-rule-switch"><span>参与出口</span><Switch checked={source.enabled} onChange={(enabled) => { if (enabled) void onSetSubscriptionEnabled(source.id, true); else { setPauseError(null); setPausingSource(source); } }} disabled={controlsDisabled} label={`${source.name} 参与出口`} /><small>{source.enabled ? "节点按地区共同参与自动选择" : "来源已停用，保留节点与规则"}</small></div>
@@ -209,12 +231,12 @@ export default function SubscriptionsPage({
                     <button
                       className="icon-button small"
                       type="button"
-                      disabled={controlsDisabled}
-                      onClick={() => onRefreshSubscription(source.id)}
+                      disabled={controlsDisabled || refreshing !== null}
+                      onClick={() => void previewRefresh(source.id)}
                       title="刷新订阅"
                       aria-label="刷新订阅"
                     >
-                      {busy === `refresh:${source.id}` ? (
+                      {refreshing === source.id ? (
                         <Spinner size={15} />
                       ) : (
                         <RefreshCw size={15} />

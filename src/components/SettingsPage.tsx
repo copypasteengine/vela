@@ -1,3 +1,4 @@
+import DiagnosticsLogs from "./DiagnosticsLogs";
 import { interactionState } from "../experience";
 import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
@@ -9,7 +10,6 @@ import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useState } from "react";
 import {
   Check,
-  Clipboard,
   Copy,
   Cpu,
   Download,
@@ -70,8 +70,6 @@ export default function SettingsPage({
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
   const [section, setSection] = usePageState("settings.section", "general");
-  const [logs, setLogs] = useState<string[] | null>(null);
-  const [loadingLogs, setLoadingLogs] = useState(false);
   const [portDraft, setPortDraft] = useState(String(snapshot.proxyPort));
   const [portError, setPortError] = useState<string | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -156,13 +154,6 @@ export default function SettingsPage({
     } catch {
       onToast("复制失败", "error");
     }
-  };
-
-  const loadLogs = async () => {
-    setLoadingLogs(true);
-    const value = await onLoadLogs();
-    setLoadingLogs(false);
-    if (value) setLogs(value);
   };
 
   const copyLanEndpoint = async () => {
@@ -650,36 +641,7 @@ export default function SettingsPage({
 
         {section === "diagnostics" && <NetworkDiagnosticsCard session={snapshot.connection.startedAt} />}
 
-        <section className="setting-section logs-card" hidden={section !== "diagnostics"}>
-          <div className="settings-card-head">
-            <span className="settings-icon">
-              <Clipboard size={19} />
-            </span>
-            <div>
-              <h2>诊断日志</h2>
-              <p>内核与助手日志每个文件最多 2 MiB，保留 3 份归档，7 天后自动清理。探测日志最多 512 KiB，不留归档。日志不会上传。</p>
-            </div>
-            <button
-              className="button subtle tiny"
-              type="button"
-              onClick={loadLogs}
-              disabled={loadingLogs}
-            >
-              {loadingLogs ? <Spinner /> : <RefreshCw size={14} />}
-              读取日志
-            </button>
-          </div>
-          {logs ? (
-            <pre className="log-view">
-              {logs.length ? logs.join("\n") : "没有可用的运行日志。"}
-            </pre>
-          ) : (
-            <div className="logs-empty">
-              <FileText size={18} />
-              <span>读取最近的内核与特权助手日志。</span>
-            </div>
-          )}
-        </section>
+        {section === "diagnostics" && <DiagnosticsLogs onLoadLogs={onLoadLogs} onToast={onToast} />}
       </div>
 
       <div className="about-line">

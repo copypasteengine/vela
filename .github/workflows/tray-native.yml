@@ -2,12 +2,13 @@ name: Native tray interaction
 
 on:
   push:
-    branches: [main, tray-native-validation]
+    branches: [tray-native-validation]
     paths-ignore: ['docs/**', 'README*']
   pull_request:
     branches: [main]
     paths-ignore: ['docs/**', 'README*']
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
