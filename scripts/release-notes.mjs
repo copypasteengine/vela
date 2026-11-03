@@ -1,0 +1,88 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+export function changelogSection(markdown, name) {
+  const lines = markdown.split(/\r?\n/);
+  const start = lines.findIndex(line => line.startsWith(`## [${name}]`));
+  if (start < 0) return "";
+  const next = lines.findIndex((line, index) => index > start && /^## /.test(line));
+  return lines.slice(start + 1, next < 0 ? undefined : next).join("\n").trim();
+}
+
+const escapeMarkdown = value => value.replace(/[\\`*_{}[\]<>]/g, "\\$&");
+
+export function renderReleaseNotes({ version, repository, commit, previousTag, runId, changelog, previousChangelog = "", commits = [] }) {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("Invalid release version");
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Invalid repository");
+  if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Invalid source commit");
+  const base = `https://github.com/${repository}`;
+  const tag = `v${version}`;
+  const download = `${base}/releases/download/${tag}`;
+  const current = changelogSection(changelog, "Unreleased");
+  const previous = changelogSection(previousChangelog, "Unreleased");
+  const explicit = changelogSection(changelog, version);
+  let changes = explicit || (current !== previous ? current : "");
+  if (!changes) {
+    changes = "### 本次提交\n\n" + (commits.length ? commits.slice(0, 200).map(({ sha, title }) =>
+      `- ${escapeMarkdown(title)}（[${sha.slice(0, 7)}](${base}/commit/${sha})）`).join("\n")
+      : "本次为同一份应用代码的重新构建。");
+    if (commits.length > 200) changes += "\n\n完整提交列表见下方版本比较链接。";
+  }
+  return `# PinRoute ${tag}
+
+${changes}
+
+## 下载
+
+| 系统 | 安装包 |
+| --- | --- |
+| Windows 10 / 11 · x64 | [NSIS 安装程序](${download}/PinRoute-${version}-x64-windows-setup.exe) |
+| macOS 12+ · Apple Silicon | [DMG](${download}/PinRoute-${version}-aarch64-macos.dmg) · [ZIP](${download}/PinRoute-${version}-aarch64-macos.zip) |
+| Linux · x64 | [AppImage](${download}/PinRoute-${version}-x64-linux.AppImage) · [DEB](${download}/PinRoute-${version}-x64-linux.deb) |
+
+各安装包附带独立 SHA-256 文件，完整清单见 [SHA256SUMS.txt](${download}/SHA256SUMS.txt)。
+
+## 安装与升级
+
+- macOS 使用 ad-hoc 签名，Windows 尚未配置代码签名证书；首次启动可能出现系统安全提示。
+- Linux 系统代理支持 GNOME；TUN 需要 systemd、Polkit 及授权代理。
+- 升级前可在“设置 → 数据与同步”导出加密备份。已有同步密码留空会保留，配置加密密码需在各设备保持一致。
+
+## 构建来源
+
+- 源码：[${commit.slice(0, 7)}](${base}/commit/${commit})
+${runId ? `- 自动构建：[运行 ${runId}](${base}/actions/runs/${runId})\n` : ""}${previousTag ? `- 版本比较：[${previousTag} → ${tag}](${base}/compare/${encodeURIComponent(previousTag)}...${tag})\n` : ""}- [项目说明](${base}/blob/${tag}/README.md) · [完整更新记录](${base}/blob/main/CHANGELOG.md)
+`;
+}
+
+export function generateReleaseNotes({ root, version, repository, commit, runId, previousTag }) {
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  // Ignore this tag on reruns; notes still describe changes from its predecessor.
+  // Only ancestors of the built commit qualify, including when an older run is retried.
+  if (previousTag === undefined) {
+    const releases = JSON.parse(execFileSync("gh", ["api", `repos/${repository}/releases?per_page=100`], { encoding: "utf8" }));
+    previousTag = releases.filter(release => !release.draft && !release.prerelease && release.tag_name !== `v${version}`)
+      .find(release => spawnSync("git", ["merge-base", "--is-ancestor", `refs/tags/${release.tag_name}`, commit], { cwd: root, stdio: "ignore" }).status === 0)?.tag_name ?? null;
+  }
+  const changelog = readFileSync(resolve(root, "CHANGELOG.md"), "utf8");
+  let previousChangelog = "";
+  if (previousTag) {
+    const previous = spawnSync("git", ["show", `refs/tags/${previousTag}:CHANGELOG.md`], { cwd: root, encoding: "utf8" });
+    if (previous.status === 0) previousChangelog = previous.stdout;
+  }
+  const range = previousTag ? `refs/tags/${previousTag}..${commit}` : commit;
+  const log = git("log", "--reverse", "--format=%H%x09%s", range);
+  const commits = log ? log.split("\n").map(line => { const [sha, ...title] = line.split("\t"); return { sha, title: title.join("\t") }; }) : [];
+  return renderReleaseNotes({ version, repository, commit, previousTag, runId, changelog, previousChangelog, commits });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const output = process.argv[2];
+  if (!output) throw new Error("Usage: node scripts/release-notes.mjs <output-file>");
+  const body = generateReleaseNotes({ root: resolve(import.meta.dirname, ".."), version: process.env.VERSION,
+    repository: process.env.GITHUB_REPOSITORY, commit: process.env.GITHUB_SHA, runId: process.env.GITHUB_RUN_ID });
+  writeFileSync(output, body);
+  console.log(`Release notes written to ${output}`);
+}

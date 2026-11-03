@@ -1,23 +1,44 @@
 // Execute the actual publishing step against a local gh fixture. No API writes.
 import assert from "node:assert/strict";
-import { readFile, writeFile, mkdtemp, mkdir, rm, chmod } from "node:fs/promises";
+import { readFile, writeFile, mkdtemp, mkdir, rm, chmod, copyFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { parse } from "yaml";
+import { renderReleaseNotes } from "./release-notes.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const workflow = parse(await readFile(join(root, ".github/workflows/release.yml"), "utf8"));
-const script = workflow.jobs.release.steps.find((step) => step.name === "Publish GitHub Release").run;
+assert.deepEqual(workflow.jobs.release.needs, ["build", "native"]);
+assert.equal(workflow.jobs.release.steps.find(step => step.name === "Download build artifacts").with.pattern, "{macos-aarch64,windows-x64,linux-x64}");
+const script = workflow.jobs.release.steps.find(step => step.name === "Publish GitHub Release").run;
+const changelog = await readFile(join(root, "CHANGELOG.md"), "utf8");
+const identity = { version: "0.1.999", repository: "fixture/repository", commit: "a".repeat(40), previousTag: "v0.1.37", runId: "123" };
+const explicit = renderReleaseNotes({ ...identity, version: "0.1.38", changelog });
+assert(explicit.includes('WebDAV “测试连接”'));
+assert(!explicit.includes("重写 README"), "historical notes must not borrow newer changes");
+assert(explicit.includes("PinRoute-0.1.38-x64-windows-setup.exe"));
+const fresh = renderReleaseNotes({ ...identity, changelog });
+assert(fresh.includes("重写 README"));
+assert(fresh.includes("/actions/runs/123") && fresh.includes("/compare/v0.1.37...v0.1.999"));
+const stale = renderReleaseNotes({ ...identity, changelog, previousChangelog: changelog,
+  commits: [{ sha: "b".repeat(40), title: "Fix current issue [details]" }] });
+assert(stale.includes("Fix current issue \\[details\\]"));
+assert(!stale.includes("重写 README") && !stale.includes('WebDAV “测试连接”'), "unchanged notes must not repeat old features");
+
 const dir = await mkdtemp(join(tmpdir(), "pinroute-release-check-"));
 try {
   await mkdir(join(dir, "artifacts"));
+  await mkdir(join(dir, "scripts"));
   await writeFile(join(dir, "artifacts", "fixture.zip"), "fixture");
+  await copyFile(join(root, "scripts/release-notes.mjs"), join(dir, "scripts/release-notes.mjs"));
+  await writeFile(join(dir, "CHANGELOG.md"), "# Changes\n\n## [Unreleased]\n\n### 修复\n\n- 本次发布的详细功能说明。\n");
   await writeFile(join(dir, "gh"), `#!/usr/bin/env node
 import { appendFileSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(process.env.AUDIT_GH_CALLS, JSON.stringify(args) + '\\n');
 if (args[0] === 'release' && args[1] === 'view') process.exit(process.env.AUDIT_RELEASE_EXISTS === 'yes' ? 0 : 1);
+if (args[0] === 'api' && args[1].includes('/releases?')) { process.stdout.write('[]'); process.exit(0); }
 if (args[0] === 'api' && args.includes('POST')) {
   if (process.env.AUDIT_TAG_EXISTS === 'yes') process.exit(1);
   writeFileSync(process.env.AUDIT_CREATED_TAG, args.find(arg => arg.startsWith('sha=')).slice(4));
@@ -25,30 +46,42 @@ if (args[0] === 'api' && args.includes('POST')) {
 `, "utf8");
   await writeFile(join(dir, "package.json"), '{"type":"module"}');
   await chmod(join(dir, "gh"), 0o700);
-  for (const [exists, tagExists, tag, success] of [["no", "no", "new-main-commit", true], ["yes", "yes", "built-commit", true], ["yes", "yes", "different-commit", false], ["no", "yes", "different-commit", false]]) {
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  git("init", "-q"); git("add", ".");
+  git("-c", "user.name=Release fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Release fixture");
+  const builtCommit = git("rev-parse", "HEAD");
+  for (const [exists, tagExists, tag, success] of [["no", "no", "new-main-commit", true], ["yes", "yes", builtCommit, true], ["yes", "yes", "different-commit", false], ["no", "yes", "different-commit", false]]) {
     const log = join(dir, "calls.jsonl");
     const createdTag = join(dir, "created-tag");
     await rm(createdTag, { force: true });
     await writeFile(log, "");
     const result = spawnSync("bash", ["-c", script], {
       cwd: dir, encoding: "utf8",
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "fixture/repository",
-        GITHUB_SHA: "built-commit", TAG: "v0.1.999", VERSION: "0.1.999",
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_REPOSITORY: "fixture/repository",
+        GITHUB_SHA: builtCommit, GITHUB_RUN_ID: "123", TAG: "v0.1.999", VERSION: "0.1.999",
         AUDIT_GH_CALLS: log, AUDIT_RELEASE_EXISTS: exists, AUDIT_TAG_COMMIT: tag,
         AUDIT_TAG_EXISTS: tagExists, AUDIT_CREATED_TAG: createdTag },
     });
     const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
     assert.equal(result.status === 0, success, result.stderr);
     if (exists === "no" && success) {
-      const created = calls.find((args) => args[0] === "release" && args[1] === "create");
+      const created = calls.find(args => args[0] === "release" && args[1] === "create");
       assert(created);
-      assert.equal(created[created.indexOf("--target") + 1], "built-commit");
+      assert.equal(created[created.indexOf("--target") + 1], builtCommit);
     } else {
-      assert.equal(calls.some((args) => args[0] === "release" && args[1] === "upload"), success);
-      assert(!calls.some((args) => args[0] === "release" && args[1] === "create"));
+      assert.equal(calls.some(args => args[0] === "release" && args[1] === "upload"), success);
+      assert(!calls.some(args => args[0] === "release" && args[1] === "create"));
+    }
+    const publication = calls.find(args => args[0] === "release" && ["create", "edit"].includes(args[1]));
+    assert.equal(Boolean(publication), success, "reruns must update notes; mismatched tags must not modify a release");
+    if (publication) {
+      assert(publication.includes("--notes-file")); assert(!publication.includes("--generate-notes"));
+      const notes = await readFile(publication[publication.indexOf("--notes-file") + 1], "utf8");
+      assert(notes.includes("本次发布的详细功能说明"));
+      assert(notes.includes(builtCommit) && notes.includes("SHA256SUMS.txt"));
     }
   }
-  console.log("PASS: actual release workflow pins new tags, accepts matching reruns, refuses mismatched asset replacement.");
+  console.log("PASS: version-specific notes, no stale feature claims, real note generation, native release gate, pinned tags, detailed create/rerun descriptions, mismatched-tag rejection.");
 } finally {
   await rm(dir, { recursive: true, force: true });
 }
