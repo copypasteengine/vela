@@ -144,6 +144,23 @@ jobs:
           shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.zip" \
             > "PinRoute-${VERSION}-aarch64-macos.zip.sha256"
 
+      - name: Verify macOS packaged icons
+        if: runner.os == 'macOS'
+        run: |
+          python3 scripts/verify-macos-package.py \
+            target/release/bundle/macos/PinRoute.app \
+            "artifacts/PinRoute-${VERSION}-aarch64-macos.dmg" \
+            "artifacts/PinRoute-${VERSION}-aarch64-macos.zip" \
+            --evidence-dir "$RUNNER_TEMP/pinroute-macos-icons"
+
+      - name: Upload macOS icon evidence
+        if: always() && runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-icon-evidence
+          path: ${{ runner.temp }}/pinroute-macos-icons
+          if-no-files-found: ignore
+
       - name: Package Windows files
         if: runner.os == 'Windows'
         shell: pwsh
