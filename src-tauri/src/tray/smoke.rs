@@ -232,6 +232,26 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
             if id > last {
                 last = id;
                 match request["command"].as_str().unwrap_or_default() {
+                    "open-core-directory" => {
+                        let directory = match request["kind"].as_str().unwrap_or_default() {
+                            "current" => {
+                                let directory = inner.current_core_dir()?;
+                                inner.open_current_core_dir()?;
+                                directory
+                            }
+                            "custom" => {
+                                inner.open_core_dir()?;
+                                inner.core_user_dir.clone()
+                            }
+                            "unicode" => {
+                                let data_dir = dir.join("目录 with spaces");
+                                crate::core_manager::open_core_dir(&data_dir)?;
+                                crate::core_manager::user_core_dir(&data_dir)
+                            }
+                            _ => anyhow::bail!("unknown core directory fixture"),
+                        };
+                        write(dir, "opened-directory.json", &json!({"path":directory}))?;
+                    }
                     "exit-for-restart" => {
                         // Theme restart checks use the normal application exit
                         // path. Tray Quit is still exercised by pointer input

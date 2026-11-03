@@ -116,6 +116,7 @@ export const api = {
       autoUpdate,
     }),
   openCoreDir: () => invoke<void>("open_core_dir"),
+  openCurrentCoreDir: () => invoke<void>("open_current_core_dir"),
   openCoreReleases: () => invoke<void>("open_core_releases"),
   saveRule: (ruleId: string | null, input: RuleInput) =>
     invoke<ActionResult>("save_rule", { ruleId, input }),

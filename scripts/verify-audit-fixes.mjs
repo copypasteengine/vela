@@ -88,6 +88,7 @@ try {
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
     window.ruleCalls = 0; window.fullUpdates = 0; window.liveUpdates = 0;
     window.nativeThemeCalls = 0;
+    window.directoryOpenRequests = [];
     window.callbacks = {}; window.callbackId = 0;
     window.eventHandlers = {};
     window.pendingTrayNotice = { id: 1, page: 'nodes', message: '托盘启动跳转已保留', error: false };
@@ -96,6 +97,11 @@ try {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
       transformCallback(fn) { const id = ++window.callbackId; window.callbacks[id] = fn; return id; },
       async invoke(command, args) {
+        if (command === 'open_core_dir' || command === 'open_current_core_dir') {
+          window.directoryOpenRequests.push(command);
+          if (window.directoryOpenError) throw new Error(window.directoryOpenError);
+          return;
+        }
         if (command === 'plugin:window|set_theme') { window.nativeThemeCalls++; throw new Error('Native theme belongs to the backend'); }
         if (command === 'plugin:event|listen') { window.eventHandlers[args.event] = args.handler; return args.handler; }
         if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
@@ -218,6 +224,21 @@ try {
   await evaluate(`document.querySelector('.toast-close').click()`);
 
   // Inspect all six screens at the supported minimum and standard desktop sizes.
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络')).click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '打开当前内核位置' && !el.disabled)`);
+  assert(await evaluate(`document.body.textContent.includes('自定义目录首次使用时只有 README.txt')`));
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.trim() === '打开自定义内核目录').click()`);
+  await until(`document.querySelector('.toast')?.textContent.includes('已打开自定义内核目录')`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.trim() === '打开当前内核位置').click()`);
+  await until(`document.querySelector('.toast')?.textContent.includes('已打开当前内核所在目录')`);
+  await evaluate(`window.directoryOpenError = 'Windows 未能打开目录：拒绝访问'; [...document.querySelectorAll('button')].find(el => el.textContent.trim() === '打开当前内核位置').click()`);
+  await until(`document.querySelector('.toast')?.textContent.includes('Windows 未能打开目录：拒绝访问')`);
+  assert.deepEqual(await evaluate('window.directoryOpenRequests'), ['open_core_dir', 'open_current_core_dir', 'open_current_core_dir']);
+  await evaluate(`window.directoryOpenError = null; document.querySelector('.toast-close')?.click()`);
+  console.log('PASS: current core location and custom installation directory have distinct controls, explanatory text and truthful success/error feedback');
+
   for (const [theme, width, height] of [["light", 1200, 780], ["dark", 1000, 680]]) {
     await invoke("set_theme", { theme });
     await until(`document.documentElement.dataset.theme === '${theme}'`);

@@ -190,6 +190,7 @@ pub fn run() {
             commands::recheck_core,
             commands::set_core_update_preferences,
             commands::open_core_dir,
+            commands::open_current_core_dir,
             commands::open_core_releases,
             commands::refresh_network_exit,
             commands::start_scan,

@@ -144,6 +144,48 @@ def verify_windows_themes(exe, env, log):
     passed('Native theme restored before show; Windows DWM title bar matches saved dark/light/system preference after startup and process restart; manual changes persist')
 
 
+def verify_windows_core_directories():
+    # Observe Explorer itself, then close only the matching fixture directory.
+    # A successful launch/ack alone cannot prove the expected folder opened.
+    script = r'''
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$expected = [IO.Path]::GetFullPath($env:PINROUTE_EXPECTED_DIRECTORY).TrimEnd('\')
+$shell = New-Object -ComObject Shell.Application
+$deadline = [DateTime]::UtcNow.AddSeconds(15)
+while ([DateTime]::UtcNow -lt $deadline) {
+    foreach ($window in @($shell.Windows())) {
+        try {
+            $actual = [IO.Path]::GetFullPath($window.Document.Folder.Self.Path).TrimEnd('\')
+            if ([string]::Equals($actual, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+                $window.Quit()
+                @{path=$actual; opened=$true; closed=$true} | ConvertTo-Json -Compress
+                exit 0
+            }
+        } catch {}
+    }
+    Start-Sleep -Milliseconds 200
+}
+throw "Explorer did not open the expected directory: $expected"
+'''
+    evidence = []
+    for kind in ['custom', 'current', 'unicode']:
+        command('open-core-directory', kind=kind)
+        directory = Path(read(DATA / 'opened-directory.json')['path'])
+        if kind == 'current':
+            assert (directory / 'mihomo.exe').is_file()
+        else:
+            assert (directory / 'README.txt').is_file()
+            assert not (directory / 'mihomo.exe').exists()
+        result = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+                                env=dict(os.environ, PINROUTE_EXPECTED_DIRECTORY=str(directory)),
+                                capture_output=True, encoding='utf-8-sig', timeout=25,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        assert result.returncode == 0, result.stdout + result.stderr
+        evidence.append(dict(kind=kind, **json.loads(result.stdout)))
+    (OUT / 'opened-core-directories.json').write_text(json.dumps(evidence, ensure_ascii=False, indent=2), encoding='utf-8')
+    passed('Explorer opens current core location and empty custom install directory without false errors; Unicode and spaces work; only matching test windows are closed')
+
+
 def screenshot(name):
     if WINDOWS:
         from PIL import ImageGrab
@@ -346,6 +388,7 @@ def run():
             wait(lambda: state().get('visible') and item('policy-split'), 'fixture startup', 60)
             if WINDOWS:
                 verify_windows_themes(exe, env, log)
+                verify_windows_core_directories()
             assert len(state()['items']) == 11
             command('presentation', mode='working')
             wait(lambda: '正在连接' in item('status')['text'], 'connecting before popup')

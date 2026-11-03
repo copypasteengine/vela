@@ -169,7 +169,16 @@ export default function SettingsPage({
   const openCoreDir = async () => {
     try {
       await api.openCoreDir();
-      onToast("已打开内核目录，README.txt 中有放置说明", "neutral");
+      onToast("已打开自定义内核目录，README.txt 中有安装说明", "neutral");
+    } catch (error) {
+      onToast(humanError(error), "error");
+    }
+  };
+
+  const openCurrentCoreDir = async () => {
+    try {
+      await api.openCurrentCoreDir();
+      onToast("已打开当前内核所在目录", "neutral");
     } catch (error) {
       onToast(humanError(error), "error");
     }
@@ -490,7 +499,7 @@ export default function SettingsPage({
             <div>
               <span>内核来源</span>
               <strong>
-                {core.source === "user" ? "自定义目录" : "随应用内置"}
+                {!core.available ? "未检测到" : core.source === "user" ? "自定义目录" : "随应用内置"}
               </strong>
             </div>
             <div>
@@ -537,9 +546,22 @@ export default function SettingsPage({
               onClick={openCoreDir}
             >
               <FolderOpen size={14} />
-              打开内核目录
+              打开自定义内核目录
+            </button>
+            <button
+              className="button subtle tiny"
+              type="button"
+              disabled={!core.available || !core.path}
+              title={core.path || "未检测到可用内核"}
+              onClick={openCurrentCoreDir}
+            >
+              <FolderOpen size={14} />
+              打开当前内核位置
             </button>
           </div>
+          <p className="settings-explanation">
+            内置内核位于应用安装目录。自定义目录首次使用时只有 README.txt；下载更新或手动安装后才会写入内核文件。
+          </p>
           <div className="core-preferences">
             <div className="inline-field compact-inline">
               <div>

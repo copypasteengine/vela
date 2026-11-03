@@ -256,6 +256,15 @@ pub fn open_core_dir(data_dir: &Path) -> Result<()> {
     open_path(&directory)
 }
 
+pub(crate) fn current_core_dir(path: Option<&Path>) -> Result<PathBuf> {
+    let path = path.context("未检测到可用内核，请先重新检测或下载内核")?;
+    anyhow::ensure!(path.is_file(), "当前内核文件已不存在，请先重新检测");
+    Ok(path
+        .parent()
+        .context("无法确定当前内核所在目录")?
+        .to_owned())
+}
+
 pub fn open_releases_page() -> Result<()> {
     open_url(RELEASES_PAGE)
 }
@@ -403,6 +412,9 @@ fn write_readme(directory: &Path) -> Result<()> {
         "PinRoute 自定义 Mihomo 内核\n\
          ============================\n\n\
          应用会优先使用本目录中的内核；文件无效或不存在时才回退到应用内置内核。\n\n\
+         首次使用时本目录只有 README.txt，没有内核文件是正常的。\n\
+         内置内核保存在应用安装目录，可在设置中点击“打开当前内核位置”查看。\n\
+         应用内下载更新或手动安装后，自定义内核才会保存在本目录。\n\n\
          文件名必须严格为：{binary}\n\
          完整路径示例：{example}\n\n\
          手动安装：\n\
@@ -444,29 +456,106 @@ fn set_executable(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn open_path(path: &Path) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = pinroute_runtime::background_command("open");
-        command.arg(path);
-        command
-    };
+    let path = std::path::absolute(path).context("无法确定目录路径")?;
+    let metadata = std::fs::metadata(&path).context("无法读取要打开的目录")?;
+    anyhow::ensure!(metadata.is_dir(), "要打开的路径不是目录");
     #[cfg(windows)]
-    let mut command = {
-        let mut command = pinroute_runtime::background_command("explorer");
-        command.arg(path);
-        command
-    };
-    #[cfg(all(not(target_os = "macos"), not(windows)))]
-    let mut command = {
-        let mut command = pinroute_runtime::background_command("xdg-open");
-        command.arg(path);
-        command
-    };
-    let status = command.status().context("无法打开内核目录")?;
-    if status.success() {
-        Ok(())
-    } else {
-        bail!("系统未能打开内核目录")
+    {
+        return windows_shell::open_directory(path);
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = pinroute_runtime::background_command("open");
+            command.arg(path);
+            command
+        };
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
+        let mut command = {
+            let mut command = pinroute_runtime::background_command("xdg-open");
+            command.arg(path);
+            command
+        };
+        let status = command.status().context("无法打开目录")?;
+        if status.success() {
+            Ok(())
+        } else {
+            bail!("系统未能打开目录")
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows_shell {
+    use super::*;
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
+
+    #[repr(C)]
+    struct ShellExecuteInfo {
+        size: u32,
+        mask: u32,
+        window: *mut c_void,
+        verb: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show: i32,
+        instance: *mut c_void,
+        id_list: *mut c_void,
+        class: *const u16,
+        class_key: *mut c_void,
+        hot_key: u32,
+        icon_or_monitor: *mut c_void,
+        process: *mut c_void,
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
+        fn CoUninitialize();
+    }
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    pub(super) fn open_directory(path: PathBuf) -> Result<()> {
+        // Use a dedicated STA so shell handlers work regardless of the IPC
+        // caller's COM apartment. No process exit code is an Explorer success
+        // signal: it can hand the request to another process and exit nonzero.
+        std::thread::Builder::new()
+            .name("open-directory".into())
+            .spawn(move || {
+                let initialized = unsafe { CoInitializeEx(ptr::null_mut(), 0x2 | 0x4) };
+                anyhow::ensure!(
+                    initialized >= 0,
+                    "无法初始化 Windows 目录打开服务（HRESULT {initialized:#x}）"
+                );
+                let _apartment = Apartment;
+                let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                let verb: Vec<u16> = "open\0".encode_utf16().collect();
+                let mut info: ShellExecuteInfo = unsafe { std::mem::zeroed() };
+                info.size = std::mem::size_of::<ShellExecuteInfo>() as u32;
+                // Wait for dispatch before leaving COM, and report errors in the
+                // app instead of a second shell error dialog. No process handle.
+                info.mask = 0x100 | 0x400; // SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI
+                info.verb = verb.as_ptr();
+                info.file = file.as_ptr();
+                info.show = 1; // SW_SHOWNORMAL
+                if unsafe { ShellExecuteExW(&mut info) } == 0 {
+                    return Err(std::io::Error::last_os_error()).context("Windows 未能打开目录");
+                }
+                Ok(())
+            })
+            .context("无法启动目录打开任务")?
+            .join()
+            .map_err(|_| anyhow!("目录打开任务异常退出"))?
     }
 }
 
@@ -523,6 +612,38 @@ fn version_numbers(value: &str) -> Option<Vec<u64>> {
 mod tests {
     use super::{is_newer_version, verify_digest, version_numbers};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn current_core_location_tracks_the_selected_binary_separately_from_user_installation() {
+        let dir = crate::test_support::TestDir::new();
+        let bundled_dir = dir.path().join("应用 安装目录");
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        let bundled = bundled_dir.join(super::binary_name());
+        std::fs::write(&bundled, b"location fixture, never executed").unwrap();
+        let custom = super::ensure_user_core_dir(&dir.path().join("用户 data")).unwrap();
+        assert!(custom.join("README.txt").is_file());
+        assert!(!custom.join(super::binary_name()).exists());
+        assert_eq!(
+            super::current_core_dir(Some(&bundled)).unwrap(),
+            bundled_dir
+        );
+        let installed = custom.join(super::binary_name());
+        std::fs::copy(&bundled, &installed).unwrap();
+        assert_eq!(super::current_core_dir(Some(&installed)).unwrap(), custom);
+        std::fs::remove_file(&installed).unwrap();
+        assert!(super::current_core_dir(Some(&installed)).is_err());
+        assert!(super::current_core_dir(Some(&custom)).is_err());
+        assert!(super::current_core_dir(None).is_err());
+    }
+
+    #[test]
+    fn opening_a_missing_directory_or_a_file_reports_an_error_without_launching_it() {
+        let dir = crate::test_support::TestDir::new();
+        assert!(super::open_path(&dir.path().join("missing")).is_err());
+        let file = dir.path().join("not-a-directory.txt");
+        std::fs::write(&file, b"must not open").unwrap();
+        assert!(super::open_path(&file).is_err());
+    }
 
     #[test]
     fn unsupported_or_malformed_digests_never_count_as_verified_downloads() {

@@ -757,6 +757,15 @@ impl AppInner {
         core_manager::open_core_dir(&self.data_dir)
     }
 
+    pub(crate) fn current_core_dir(&self) -> Result<std::path::PathBuf> {
+        let path = self.core.read().unwrap().path.clone();
+        core_manager::current_core_dir(path.as_deref())
+    }
+
+    pub fn open_current_core_dir(&self) -> Result<()> {
+        core_manager::open_path(&self.current_core_dir()?)
+    }
+
     pub fn open_core_releases(&self) -> Result<()> {
         core_manager::open_releases_page()
     }

@@ -72,6 +72,12 @@ PinRoute 基于 Tauri 2、React 和 Mihomo，支持 macOS、Windows 与 Linux。
 
 iCloud Drive 适用于已安装并登录系统客户端的 macOS / Windows，Linux 请使用 WebDAV。本机写入后由 iCloud 客户端继续传输；跨设备 iCloud 实机验证仍未完成。
 
+### 内核位置与更新
+
+在 **设置 → 网络与资源 → Mihomo 内核** 查看当前版本、来源和实际路径。“打开当前内核位置”打开当前选用的内核程序所在目录；“打开自定义内核目录”打开下载更新和手动安装使用的目录。
+
+内置内核位于应用安装目录，自定义目录首次只有 `README.txt` 是正常的。点击“下载最新 / 下载更新”，或按说明放入 `mihomo.exe`（Windows）/ `mihomo`（macOS、Linux）并重新检测后，应用会优先使用自定义内核。无需为了填满自定义目录而复制内置文件。
+
 ### DNS 与诊断
 
 在 **设置 → 网络与资源** 配置引导 DNS IP 和 HTTPS DoH 地址，每组 1 至 8 个。保存时验证格式与 Mihomo 配置兼容性；“测试 DNS 解析”使用当前表单解析 `example.com`，显示每个服务的结果和耗时，不保存设置。HTTPS 服务的域名通过指定引导 DNS 解析，活动 TUN 仍可能影响测试路径。

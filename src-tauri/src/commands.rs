@@ -297,6 +297,11 @@ pub fn open_core_dir(state: State<'_, AppState>) -> CommandResult<()> {
 }
 
 #[tauri::command]
+pub fn open_current_core_dir(state: State<'_, AppState>) -> CommandResult<()> {
+    state.inner.open_current_core_dir().map_err(err)
+}
+
+#[tauri::command]
 pub fn open_core_releases(state: State<'_, AppState>) -> CommandResult<()> {
     state.inner.open_core_releases().map_err(err)
 }
