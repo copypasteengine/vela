@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+
+app="${3%/}/Applications/PinRoute.app"
+test -x "$app/Contents/MacOS/pinroute"
+console_user=$(/usr/bin/stat -f %Su /dev/console)
+case "$console_user" in
+    root|loginwindow|_mbsetupuser|'') ;;
+    *)
+        console_uid=$(/usr/bin/id -u "$console_user")
+        if ! /bin/launchctl asuser "$console_uid" /usr/bin/sudo -H -u "$console_user" -- \
+            "$app/Contents/MacOS/pinroute" --register-installation; then
+            # No GUI session (e.g. managed deployment): normal app startup retries this.
+            /bin/echo "PinRoute installed; application registration will retry at first launch." >&2
+        fi
+        ;;
+esac
+# Installer owns the bundle. Refresh the directory after registration so Launchpad
+# sees a complete, registered app even when the GUI user cannot change its timestamp.
+/usr/bin/touch "$app"
+exit 0

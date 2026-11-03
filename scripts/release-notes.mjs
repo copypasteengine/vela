@@ -39,13 +39,14 @@ ${changes}
 | 系统 | 安装包 |
 | --- | --- |
 | Windows 10 / 11 · x64 | [NSIS 安装程序](${download}/PinRoute-${version}-x64-windows-setup.exe) |
-| macOS 12+ · Apple Silicon | [DMG](${download}/PinRoute-${version}-aarch64-macos.dmg) · [ZIP](${download}/PinRoute-${version}-aarch64-macos.zip) |
+| macOS 12+ · Apple Silicon | [PKG 安装器（推荐）](${download}/PinRoute-${version}-aarch64-macos.pkg) · [DMG](${download}/PinRoute-${version}-aarch64-macos.dmg) · [ZIP](${download}/PinRoute-${version}-aarch64-macos.zip) |
 | Linux · x64 | [AppImage](${download}/PinRoute-${version}-x64-linux.AppImage) · [DEB](${download}/PinRoute-${version}-x64-linux.deb) |
 
 各安装包附带独立 SHA-256 文件，完整清单见 [SHA256SUMS.txt](${download}/SHA256SUMS.txt)。
 
 ## 安装与升级
 
+- macOS 推荐使用 PKG 安装器，退出旧版后安装到“应用程序”，完成时自动登记启动台入口。DMG / ZIP 请放入“应用程序”并打开一次，首次启动会登记；卸载后重装同一版本也会重新处理。
 - macOS 使用 ad-hoc 签名，Windows 尚未配置代码签名证书；首次启动可能出现系统安全提示。
 - Linux 系统代理支持 GNOME；TUN 需要 systemd、Polkit 及授权代理。
 - 升级前可在“设置 → 数据与同步”导出加密备份。已有同步密码留空会保留，配置加密密码需在各设备保持一致。

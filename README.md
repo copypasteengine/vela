@@ -13,10 +13,14 @@ PinRoute 基于 Tauri 2、React 和 Mihomo，支持 macOS、Windows 与 Linux。
 | 平台 | 安装包 | 系统代理与 TUN |
 | --- | --- | --- |
 | Windows 10 / 11 · x64 | `*-x64-windows-setup.exe` | 当前用户系统代理；TUN 通过 Windows 服务助手接管 |
-| macOS 12+ · Apple Silicon | `*-aarch64-macos.dmg`、`.zip` | `networksetup` 系统代理；TUN 通过 LaunchDaemon 助手接管 |
+| macOS 12+ · Apple Silicon | `.pkg`（推荐）、`.dmg`、`.zip` | `networksetup` 系统代理；TUN 通过 LaunchDaemon 助手接管 |
 | Linux · x64 | `*-x64-linux.AppImage`、`.deb` | GNOME `gsettings` 系统代理；TUN 需要 systemd、Polkit 及授权代理 |
 
 当前自动发布提供以上三种架构。macOS 使用 ad-hoc 签名，Windows 安装包尚未配置代码签名证书；首次打开可能出现系统安全提示。
+
+macOS 推荐下载 PKG 安装器，退出旧版后按安装向导完成安装。它会将 PinRoute 放入“应用程序”，并在安装结束时登记应用、触发启动台扫描；更新和卸载后重装同一版本都会执行。PKG 尚未配置 Developer ID Installer 签名。
+
+使用 DMG / ZIP 时，请将 `PinRoute.app` 放入“应用程序”并打开一次。应用会自动登记安装位置并触发目录扫描；旧配置中的记录不会阻止重装后的登记。启动台收录可能有短暂延迟，可以搜索“PinRoute”。
 
 ## 当前功能
 

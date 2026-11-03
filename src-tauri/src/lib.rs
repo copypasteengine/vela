@@ -18,6 +18,8 @@ mod launch;
 mod local_core;
 mod maintenance;
 mod manual;
+#[cfg(target_os = "macos")]
+mod macos_registration;
 mod mihomo_api;
 mod models;
 mod network_diagnostics;
@@ -52,6 +54,19 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--register-installation")) {
+        // Installer entry point: do not initialize settings, proxy services, or UI.
+        let force = std::env::args_os().nth(2).as_deref() != Some(std::ffi::OsStr::new("--if-needed"));
+        match macos_registration::refresh(force) {
+            Ok(result) => println!("{result}"),
+            Err(error) => {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
     #[cfg(feature = "tray-smoke")]
@@ -72,6 +87,8 @@ pub fn run() {
                 return tray::smoke::setup(app.handle(), &dir).map_err(Into::into);
             }
             let state = AppState::new(app.handle())?;
+            #[cfg(target_os = "macos")]
+            crate::macos_registration::start();
             let _ = crate::launch::refresh_autostart_path();
             let silent_start = tauri::async_runtime::block_on(async {
                 state.inner.data.read().await.silent_start
