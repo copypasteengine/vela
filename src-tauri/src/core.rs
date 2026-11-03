@@ -51,14 +51,72 @@ mod validation_tests {
         let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let blocked = occupied.local_addr().unwrap().port();
         let mut first = true;
-        let port = free_port_with(|| {
-            let candidate = if first { blocked } else { 0 };
+        let port = free_port_with(|suggested| {
+            let candidate = if first {
+                assert_eq!(suggested, 0);
+                blocked
+            } else {
+                // Repeating bind(0) can keep returning Windows UDP exclusions.
+                assert_ne!(
+                    suggested, 0,
+                    "must move to an explicit candidate after a UDP failure"
+                );
+                suggested
+            };
             first = false;
             std::net::TcpListener::bind(("127.0.0.1", candidate))
         })
         .unwrap();
         assert_ne!(port, blocked);
         check_proxy_port("127.0.0.1", port).unwrap();
+    }
+
+    #[test]
+    fn ephemeral_ports_retry_tcp_conflicts_and_access_denials() {
+        use std::io::{Error, ErrorKind};
+        let mut attempts = 0;
+        let port = free_port_with(|candidate| {
+            attempts += 1;
+            match attempts {
+                1 => Err(Error::from(ErrorKind::PermissionDenied)),
+                2 => Err(Error::from(ErrorKind::AddrInUse)),
+                _ => std::net::TcpListener::bind(("127.0.0.1", candidate)),
+            }
+        })
+        .unwrap();
+        assert!(attempts >= 3);
+        check_proxy_port("127.0.0.1", port).unwrap();
+    }
+
+    #[test]
+    fn ephemeral_port_retries_are_bounded_and_preserve_the_os_error() {
+        let mut attempts = 0;
+        let error = free_port_with(|_| {
+            attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 64);
+        assert!(error.to_string().contains("无法分配 TCP/UDP"));
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn ephemeral_ports_do_not_retry_unrelated_socket_errors() {
+        let mut attempts = 0;
+        let error = free_port_with(|_| {
+            attempts += 1;
+            Err(std::io::Error::from(std::io::ErrorKind::OutOfMemory))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::OutOfMemory
+        );
     }
 
     #[tokio::test]
@@ -581,24 +639,53 @@ fn pump_probe_log(
 }
 
 fn free_port() -> Result<u16> {
-    free_port_with(|| std::net::TcpListener::bind("127.0.0.1:0"))
+    free_port_with(|port| std::net::TcpListener::bind(("127.0.0.1", port)))
 }
 
 fn free_port_with(
-    mut candidate: impl FnMut() -> std::io::Result<std::net::TcpListener>,
+    mut candidate: impl FnMut(u16) -> std::io::Result<std::net::TcpListener>,
 ) -> Result<u16> {
     let mut last_error = None;
-    for _ in 0..64 {
+    let mut attempted = std::collections::HashSet::new();
+    for attempt in 0..64 {
+        // Windows bind(0) may repeatedly pick a TCP port from a UDP exclusion
+        // range. After the first attempt, try distinct unprivileged ports
+        // across the range instead of relying on that allocator again.
+        let suggested = if attempt == 0 {
+            0
+        } else {
+            loop {
+                let port = rand::random_range(1024..=u16::MAX);
+                if attempted.insert(port) {
+                    break port;
+                }
+            }
+        };
         // Hold TCP while checking UDP: a Mihomo mixed/probe listener needs both.
-        // Windows can reserve a UDP port even when its TCP port is available.
-        let tcp = candidate()?;
+        let tcp = match candidate(suggested) {
+            Ok(tcp) => tcp,
+            Err(error) if retryable_port_error(&error) => {
+                last_error = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         let port = tcp.local_addr()?.port();
+        attempted.insert(port);
         match std::net::UdpSocket::bind(("127.0.0.1", port)) {
             Ok(_udp) => return Ok(port),
-            Err(error) => last_error = Some(error),
+            Err(error) if retryable_port_error(&error) => last_error = Some(error),
+            Err(error) => return Err(error.into()),
         }
     }
     Err(anyhow::Error::from(last_error.unwrap())).context("无法分配 TCP/UDP 均可用的本地端口")
+}
+
+fn retryable_port_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+    )
 }
 
 async fn wait_for_cancel(cancel: Option<&std::sync::atomic::AtomicBool>) {
