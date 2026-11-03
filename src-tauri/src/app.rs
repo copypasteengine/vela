@@ -16,10 +16,10 @@ use crate::manual::parsed_from_manual;
 use crate::mihomo_api::{self, ControllerInfo};
 use crate::models::{
     ActionResult, ConnectionMode, ConnectionState, ConnectionsSnapshot, DefaultExitMode,
-    DefaultFallback, ManagedNode, ManualNodeInput, MatchType, RegionPinInput, RouteRule,
-    RoutingPolicy, RuleInput, RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState,
-    SelectRegionInput, StoredState, StrategyExitSnapshot, StrategyExitView, SubscriptionInput,
-    SubscriptionSource, TargetKind, ThemePreference,
+    DefaultFallback, ManagedNode, ManualNodeInput, RegionPinInput, RouteRule, RoutingPolicy,
+    RuleInput, RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState, SelectRegionInput,
+    StoredState, StrategyExitSnapshot, StrategyExitView, SubscriptionInput, SubscriptionSource,
+    TargetKind, ThemePreference,
 };
 use crate::nodes::{
     apply_geo, build_manual_node, build_manual_nodes, build_subscription_nodes, stable_id,
@@ -2683,7 +2683,7 @@ pub(crate) fn build_imported_rules(
             "{}|{}|{}|{:?}|{}",
             subscription_id,
             parsed_rule.match_type.clash_name(),
-            if parsed_rule.match_type == MatchType::DomainRegex {
+            if parsed_rule.match_type.preserves_case() {
                 parsed_rule.value.clone()
             } else {
                 parsed_rule.value.to_ascii_lowercase()
@@ -2711,7 +2711,11 @@ pub(crate) fn build_imported_rules(
             enabled: previous_enabled
                 .get(&id)
                 .or_else(|| previous_enabled.get(&current_id))
-                .or_else(|| previous_enabled.get(&legacy_id))
+                .or_else(|| {
+                    previous_enabled
+                        .get(&legacy_id)
+                        .filter(|_| !parsed_rule.match_type.is_process())
+                })
                 .copied()
                 .unwrap_or(true),
             id,
@@ -2793,6 +2797,8 @@ fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> St
             .to_ascii_lowercase(),
         crate::models::MatchType::DomainKeyword => trimmed.to_ascii_lowercase(),
         crate::models::MatchType::DomainRegex
+        | crate::models::MatchType::ProcessName
+        | crate::models::MatchType::ProcessPath
         | crate::models::MatchType::IpCidr
         | crate::models::MatchType::IpCidr6 => trimmed.to_string(),
         crate::models::MatchType::GeoIp => trimmed.to_ascii_uppercase(),

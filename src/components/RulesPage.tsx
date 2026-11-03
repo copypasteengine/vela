@@ -58,6 +58,8 @@ const matchTypes: MatchType[] = [
   "ipCidr",
   "ipCidr6",
   "geoIp",
+  "processName",
+  "processPath",
 ];
 
 const placeholders: Record<MatchType, string> = {
@@ -68,6 +70,8 @@ const placeholders: Record<MatchType, string> = {
   ipCidr: "10.0.0.0/8",
   ipCidr6: "2001:db8::/32",
   geoIp: "JP",
+  processName: "firefox",
+  processPath: "/usr/bin/firefox",
 };
 
 const RULE_PAGE_SIZE = 50;
@@ -755,7 +759,7 @@ function RuleModal({
         enabled,
       },
       (message) => {
-        const field = /域名|IP-CIDR|GEOIP|规则内容/.test(message)
+        const field = /域名|IP-CIDR|GEOIP|进程|规则内容/.test(message)
           ? "value"
           : /地区|节点|目标/.test(message)
             ? "target"
@@ -820,7 +824,7 @@ function RuleModal({
               setValue(event.target.value);
               if (localError?.field === "value") setLocalError(null);
             }}
-            placeholder={placeholders[matchType]}
+            placeholder={matchType === "processPath" && snapshot.platform.startsWith("windows") ? "C:\\Program Files\\Mozilla Firefox\\firefox.exe" : matchType === "processName" && snapshot.platform.startsWith("windows") ? "firefox.exe" : placeholders[matchType]}
             autoFocus
           />
           {localError?.field === "value" && (
@@ -831,6 +835,7 @@ function RuleModal({
           <small>{hintFor(matchType)}</small>
         </label>
 
+        {["processName", "processPath"].includes(matchType) && <p className="form-note field full">仅匹配本机可识别的进程；局域网客户端不适用。无法识别进程时继续匹配后续规则。不同设备的可执行文件名与路径可能不同。</p>}
         {["ipCidr", "ipCidr6", "geoIp"].includes(matchType) && <div className="field full inline-field">
           <div><span>仅匹配已有 IP</span><small>开启后不为这条规则解析域名；尚无真实 IP 的请求会继续匹配后续规则。</small></div>
           <Switch checked={noResolve} onChange={setNoResolve} disabled={busy} label="仅匹配已有 IP" />
@@ -968,6 +973,10 @@ function hintFor(type: MatchType) {
       return "例如 8.8.8.0/24，目标解析后匹配。";
     case "ipCidr6":
       return "例如 2001:db8::/32。需要先启用 IPv6 才能命中。";
+    case "processName":
+      return "填写可执行文件名，例如 firefox.exe；保留大小写，不支持通配符。";
+    case "processPath":
+      return "填写可执行文件的完整绝对路径，不支持通配符。";
     case "geoIp":
       return "按目标 IP 的两位国家代码匹配，例如 JP、US。";
   }

@@ -456,6 +456,8 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         "DOMAIN-SUFFIX" => MatchType::DomainSuffix,
         "DOMAIN-KEYWORD" => MatchType::DomainKeyword,
         "DOMAIN-REGEX" => MatchType::DomainRegex,
+        "PROCESS-NAME" => MatchType::ProcessName,
+        "PROCESS-PATH" => MatchType::ProcessPath,
         "IP-CIDR" => MatchType::IpCidr,
         "IP-CIDR6" => MatchType::IpCidr6,
         "GEOIP" => MatchType::GeoIp,

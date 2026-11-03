@@ -4,6 +4,7 @@ mod commands;
 mod config;
 mod core;
 mod core_manager;
+mod dns;
 mod core_readiness;
 #[cfg(target_os = "macos")]
 mod dock_icon;
@@ -23,6 +24,8 @@ mod nodes;
 mod process;
 #[cfg(test)]
 mod protocol_tests;
+#[cfg(test)]
+mod network_preferences_tests;
 #[cfg(test)]
 mod reliability_tests;
 mod state;
@@ -170,6 +173,7 @@ pub fn run() {
             commands::set_allow_lan,
             commands::set_proxy_port,
             commands::set_dns_enhanced,
+            commands::set_dns_preferences,
             commands::set_ipv6_enabled,
             commands::set_theme,
             commands::check_core_update,

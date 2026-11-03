@@ -25,6 +25,7 @@ import type {
 } from "./types";
 
 export const api = {
+  setDnsPreferences: (preferences: import("./types").DnsPreferences) => invoke<ActionResult>("set_dns_preferences", { preferences }),
   setMaintenancePreferences: (preferences: MaintenancePreferences) => invoke<ActionResult>("set_maintenance_preferences", { preferences }),
   setSubscriptionEnabled: (subscriptionId: string, enabled: boolean, pauseProxy = false) => invoke<ActionResult>("set_subscription_enabled", { subscriptionId, enabled, pauseProxy }),
   nodeConfig: (nodeId: string) => invoke<NodeConfig>("get_node_config", { nodeId }),

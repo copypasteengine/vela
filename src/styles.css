@@ -5709,3 +5709,8 @@ button.node-book-empty {
   font-size: 12px;
 }
 .list-pagination > span { margin-right: auto; }
+
+.dns-settings { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.dns-settings > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.dns-settings .form-grid { margin-top: 14px; }
+.dns-settings textarea { min-height: 92px; resize: vertical; overflow-wrap: anywhere; }

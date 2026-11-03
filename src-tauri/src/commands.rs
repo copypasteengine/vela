@@ -223,6 +223,18 @@ pub async fn set_allow_lan(state: State<'_, AppState>, allow: bool) -> CommandRe
 }
 
 #[tauri::command]
+pub async fn set_dns_preferences(
+    state: State<'_, AppState>,
+    preferences: crate::dns::DnsPreferences,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_dns_preferences(preferences)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn set_dns_enhanced(
     state: State<'_, AppState>,
     enabled: bool,

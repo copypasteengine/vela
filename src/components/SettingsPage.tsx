@@ -2,6 +2,7 @@ import { interactionState } from "../experience";
 import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
 import GeoSettings from "./GeoSettings";
+import DnsSettings from "./DnsSettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import PageHeader from "./PageHeader";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
@@ -364,7 +365,7 @@ export default function SettingsPage({
             </span>
             <div>
               <h2>DNS 与 IPv6</h2>
-              <p>不需要理解 DNS 覆写细节，只选择是否让内核接管域名解析。</p>
+              <p>选择域名解析方式，也可按当前网络调整加密 DNS 上游。</p>
             </div>
           </div>
           <div className="network-switches">
@@ -399,6 +400,7 @@ export default function SettingsPage({
               />
             </div>
           </div>
+          <DnsSettings preferences={snapshot.dns} enhanced={snapshot.dnsEnhanced} busy={controlsDisabled} onAction={onAction} />
           <div className="network-note">
             <RefreshCw size={13} />
             DNS、IPv6 和局域网共享都会直接热更新当前连接，无需手动断开。

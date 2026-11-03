@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use std::collections::BTreeMap;
 
-pub const DATA_VERSION: u32 = 3;
+pub const DATA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -26,6 +26,8 @@ pub struct StoredState {
     pub allow_lan: bool,
     pub proxy_port: u16,
     pub dns_enhanced: bool,
+    #[serde(default, skip_serializing_if = "crate::dns::DnsPreferences::is_default")]
+    pub dns: crate::dns::DnsPreferences,
     pub ipv6_enabled: bool,
     pub silent_start: bool,
     pub theme: ThemePreference,
@@ -59,6 +61,7 @@ impl Default for StoredState {
             allow_lan: false,
             proxy_port: 7890,
             dns_enhanced: true,
+            dns: Default::default(),
             ipv6_enabled: false,
             silent_start: true,
             theme: ThemePreference::default(),
@@ -385,12 +388,22 @@ pub enum MatchType {
     DomainSuffix,
     DomainKeyword,
     DomainRegex,
+    ProcessName,
+    ProcessPath,
     IpCidr,
     IpCidr6,
     GeoIp,
 }
 
 impl MatchType {
+    pub fn is_process(self) -> bool {
+        matches!(self, Self::ProcessName | Self::ProcessPath)
+    }
+
+    pub fn preserves_case(self) -> bool {
+        self == Self::DomainRegex || self.is_process()
+    }
+
     pub fn supports_resolution(self) -> bool {
         matches!(self, Self::IpCidr | Self::IpCidr6 | Self::GeoIp)
     }
@@ -405,6 +418,8 @@ impl MatchType {
             Self::DomainSuffix => "DOMAIN-SUFFIX",
             Self::DomainKeyword => "DOMAIN-KEYWORD",
             Self::DomainRegex => "DOMAIN-REGEX",
+            Self::ProcessName => "PROCESS-NAME",
+            Self::ProcessPath => "PROCESS-PATH",
             Self::IpCidr => "IP-CIDR",
             Self::IpCidr6 => "IP-CIDR6",
             Self::GeoIp => "GEOIP",
@@ -426,7 +441,7 @@ pub fn rule_condition_key(match_type: MatchType, value: &str) -> String {
             .parse::<ipnet::IpNet>()
             .map(|net| net.trunc().to_string())
             .unwrap_or_else(|_| trimmed.into()),
-        MatchType::DomainRegex => trimmed.into(),
+        MatchType::DomainRegex | MatchType::ProcessName | MatchType::ProcessPath => trimmed.into(),
     };
     format!("{}|{normalized}", match_type.clash_name())
 }
@@ -494,7 +509,12 @@ impl RouteRule {
 
     pub fn validate(&self) -> Result<(), String> {
         let value = self.value.trim();
-        if value.is_empty() || value.len() > 256 {
+        let max_length = if self.match_type == MatchType::ProcessPath {
+            1024
+        } else {
+            256
+        };
+        if value.is_empty() || value.len() > max_length {
             return Err("规则内容不能为空或过长".into());
         }
         match self.match_type {
@@ -515,6 +535,31 @@ impl RouteRule {
             }
             MatchType::DomainRegex => {
                 regex::Regex::new(value).map_err(|_| "域名正则表达式格式不正确".to_string())?;
+            }
+            MatchType::ProcessName | MatchType::ProcessPath => {
+                if value
+                    .chars()
+                    .any(|ch| ch.is_control() || matches!(ch, ',' | '*' | '?'))
+                {
+                    return Err("进程规则需填写准确名称或路径，不能包含逗号、控制字符或通配符".into());
+                }
+                if self.match_type == MatchType::ProcessName {
+                    if value.contains(['/', '\\']) {
+                        return Err("进程名不能包含目录，请选择进程路径匹配".into());
+                    }
+                } else {
+                    let bytes = value.as_bytes();
+                    let windows_absolute = bytes.len() > 3
+                        && bytes[0].is_ascii_alphabetic()
+                        && bytes[1] == b':'
+                        && matches!(bytes[2], b'/' | b'\\');
+                    if !value.starts_with('/') && !value.starts_with("\\\\") && !windows_absolute {
+                        return Err("进程路径必须是绝对路径".into());
+                    }
+                    if value.ends_with(['/', '\\']) {
+                        return Err("进程路径需包含可执行文件名".into());
+                    }
+                }
             }
             MatchType::IpCidr => {
                 value
@@ -837,6 +882,7 @@ pub struct AppSnapshot {
     pub core: CoreStatus,
     pub direct_exit: Option<GeoInfo>,
     pub dns_enhanced: bool,
+    pub dns: crate::dns::DnsPreferences,
     pub ipv6_enabled: bool,
     pub theme: ThemePreference,
     pub maintenance: crate::maintenance::MaintenancePreferences,

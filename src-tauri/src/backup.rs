@@ -96,6 +96,7 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         config.allow_lan = defaults.allow_lan;
         config.proxy_port = defaults.proxy_port;
         config.dns_enhanced = defaults.dns_enhanced;
+        config.dns = defaults.dns;
         config.ipv6_enabled = defaults.ipv6_enabled;
         config.silent_start = defaults.silent_start;
         config.core_auto_check = defaults.core_auto_check;
@@ -263,6 +264,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
     Ok(archive)
 }
 pub fn validate_archive(archive: &Archive) -> Result<()> {
+    archive.config.dns.validate()?;
     ensure!(archive.config.proxy_port != 0, "备份中的代理端口无效");
     ensure!(
         archive.schema == 1 && archive.config.version <= DATA_VERSION,
@@ -528,6 +530,7 @@ impl AppInner {
             next.allow_lan = old.allow_lan;
             next.proxy_port = old.proxy_port;
             next.dns_enhanced = old.dns_enhanced;
+            next.dns = old.dns.clone();
             next.ipv6_enabled = old.ipv6_enabled;
             next.silent_start = old.silent_start;
             next.core_auto_check = old.core_auto_check;

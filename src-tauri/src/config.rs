@@ -171,6 +171,7 @@ fn build_runtime_config_inner(
         state.allow_lan,
         state.dns_enhanced,
         state.ipv6_enabled,
+        &state.dns,
     );
     let (controller_port, controller_secret, exit_probe_port) = match controller {
         Some((port, secret, exit_port)) => (port, secret.to_string(), exit_port),
@@ -236,6 +237,9 @@ fn build_runtime_config_inner(
             .filter(|rule| !paused.contains_key(&rule.id))
         {
             rule.validate().map_err(|error| anyhow!(error))?;
+            if rule.match_type.is_process() {
+                insert_str(&mut root, "find-process-mode", "strict");
+            }
             let target = match rule.target.kind {
                 TargetKind::Direct => "DIRECT".to_string(),
                 TargetKind::Reject => "REJECT".to_string(),
@@ -392,6 +396,7 @@ pub fn build_probe_config_with_interface(
     file_base: &Path,
     interface: Option<&str>,
 ) -> Result<String> {
+    state.dns.validate()?;
     if state.nodes.is_empty() {
         bail!("没有节点可检测");
     }
@@ -428,12 +433,9 @@ pub fn build_probe_config_with_interface(
     insert_str(&mut dns, "enhanced-mode", "redir-host");
     dns.insert(
         Value::String("default-nameserver".into()),
-        strings(&["223.5.5.5", "119.29.29.29"]),
+        serde_yaml::to_value(&state.dns.bootstrap)?,
     );
-    let resolvers = strings(&[
-        "https://dns.alidns.com/dns-query",
-        "https://doh.pub/dns-query",
-    ]);
+    let resolvers = serde_yaml::to_value(&state.dns.upstreams)?;
     dns.insert(Value::String("nameserver".into()), resolvers.clone());
     dns.insert(Value::String("proxy-server-nameserver".into()), resolvers);
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
@@ -447,6 +449,7 @@ pub fn build_probe_config_with_interface(
 }
 
 pub fn validate_for_connect(state: &StoredState) -> Result<()> {
+    state.dns.validate()?;
     if state.direct_only {
         return Ok(());
     }
@@ -531,6 +534,7 @@ fn root_base(
     allow_lan: bool,
     dns_enhanced: bool,
     ipv6_enabled: bool,
+    preferences: &crate::dns::DnsPreferences,
 ) -> Mapping {
     let mut root = Mapping::new();
     insert_num(&mut root, "mixed-port", proxy_port);
@@ -560,15 +564,25 @@ fn root_base(
         insert_str(&mut dns, "fake-ip-range", "198.18.0.1/16");
         dns.insert(
             Value::String("default-nameserver".into()),
-            strings(&["223.5.5.5", "119.29.29.29"]),
+            Value::Sequence(
+                preferences
+                    .bootstrap
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            ),
         );
-        dns.insert(
-            Value::String("nameserver".into()),
-            strings(&[
-                "https://dns.alidns.com/dns-query",
-                "https://doh.pub/dns-query",
-            ]),
+        let resolvers = Value::Sequence(
+            preferences
+                .upstreams
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
         );
+        dns.insert(Value::String("nameserver".into()), resolvers.clone());
+        dns.insert(Value::String("proxy-server-nameserver".into()), resolvers);
         dns.insert(
             Value::String("fake-ip-filter".into()),
             strings(&[

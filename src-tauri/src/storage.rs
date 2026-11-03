@@ -39,6 +39,7 @@ fn decode(bytes: &[u8]) -> Result<StoredState> {
         "配置由更新版本创建，请先更新 PinRoute"
     );
     state.normalize();
+    state.dns.validate()?;
     Ok(state)
 }
 

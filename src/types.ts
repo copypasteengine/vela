@@ -9,7 +9,9 @@ export type MatchType =
   | "domainRegex"
   | "ipCidr"
   | "ipCidr6"
-  | "geoIp";
+  | "geoIp"
+  | "processName"
+  | "processPath";
 export type TargetKind = "default" | "region" | "node" | "direct" | "reject";
 export type ManualProtocol =
   "shadowsocks" | "trojan" | "vmess" | "vless" | "hysteria2" | "tuic";
@@ -254,6 +256,8 @@ export interface CoreStatus {
   autoUpdate: boolean;
 }
 
+export interface DnsPreferences { bootstrap: string[]; upstreams: string[]; }
+
 export interface Snapshot {
   catalogueRevision: number;
   pendingVerifications: number;
@@ -287,6 +291,7 @@ export interface Snapshot {
   core: CoreStatus;
   directExit?: GeoInfo | null;
   dnsEnhanced: boolean;
+  dns: DnsPreferences;
   ipv6Enabled: boolean;
   theme: ThemePreference;
 }

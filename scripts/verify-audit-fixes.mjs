@@ -99,6 +99,7 @@ try {
         if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
         if (command.startsWith('plugin:')) return;
         const result = await (await fetch('http://127.0.0.1:${backendPort}', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, args }) })).json();
+        if (result?.fixtureError) throw new Error(result.fixtureError);
         if (command === 'get_snapshot_update') { if (result.kind === 'full') window.fullUpdates++; else window.liveUpdates++; }
         if (command === 'set_maintenance_preferences' && window.holdMaintenance) {
           window.holdMaintenance = false;
@@ -283,6 +284,22 @@ try {
   const dnsRules = await invoke("get_rules", { query: { query: "203.0.113.0/24", offset: 0, limit: 50 } });
   assert(dnsRules.items.some(item => item.value === '203.0.113.0/24' && item.noResolve === true), 'DNS option must be persisted');
 
+  for (const [label, matchType, value] of [["进程名", "processName", "ExampleApp"], ["进程路径", "processPath", "/Applications/Example App.app/Contents/MacOS/App"]]) {
+    await evaluate(`document.querySelector('.rules-page .page-heading button').click()`);
+    await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
+    await evaluate(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]').click()`);
+    await until(`document.querySelector('[role="option"]')`);
+    await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === ${JSON.stringify(label)}).click()`);
+    await until(`document.querySelector('[role="dialog"]')?.textContent.includes('仅匹配本机可识别的进程')`);
+    await evaluate(`(() => { const input = document.querySelector('[role="dialog"] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })(); [...document.querySelectorAll('.target-tabs button')].find(el => el.textContent === '拒绝').click()`);
+    await pause(200);
+    await writeFile(join(evidenceDir, `${matchType}-editor.png`), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+    await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('添加规则')).click()`);
+    await until(`!document.querySelector('[role="dialog"]')`);
+    const saved = await invoke("get_rules", { query: { query: value, offset: 0, limit: 50 } });
+    assert(saved.items.some(item => item.value === value && item.matchType === matchType && item.target.kind === 'reject'));
+  }
+
   // Connecting is explicitly cancellable from the main control.
   await invoke("fixture_connection", { starting: true });
   await until(`document.querySelector('.connect-control').textContent.includes('取消连接')`);
@@ -322,6 +339,40 @@ try {
   await writeFile(join(evidenceDir, "rotate-library-confirmation.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '取消').click()`);
   await until(`!document.querySelector('[role="dialog"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
+  await until(`document.querySelector('.dns-settings summary')`);
+  await evaluate(`document.querySelector('.dns-settings summary').click()`);
+  const setDnsField = (label, value) => evaluate(`(() => { const input = document.querySelector('[aria-label=' + ${JSON.stringify(JSON.stringify(label))} + ']'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  const originalDns = (await invoke("get_snapshot")).dns;
+  await setDnsField("加密 DNS 上游", "http://dns.example/dns-query");
+  await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
+  await until(`document.querySelector('[aria-label="加密 DNS 上游"]').getAttribute('aria-invalid') === 'true'`);
+  assert.deepEqual((await invoke("get_snapshot")).dns, originalDns);
+  await setDnsField("引导 DNS", "1.1.1.1\n9.9.9.9");
+  await setDnsField("加密 DNS 上游", "https://cloudflare-dns.com/dns-query");
+  await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
+  await until(`document.querySelector('.dns-settings button[type="submit"]').disabled && document.querySelector('.toast')?.textContent.includes('DNS 上游已保存')`);
+  const dns = (await invoke("get_snapshot")).dns;
+  assert.deepEqual(dns.bootstrap, ['1.1.1.1', '9.9.9.9']);
+  assert.deepEqual(dns.upstreams, ['https://cloudflare-dns.com/dns-query']);
+  for (const theme of ["dark", "light"]) {
+    await invoke("set_theme", { theme });
+    await until(`document.documentElement.dataset.theme === '${theme}'`);
+    await evaluate(`document.querySelector('.dns-settings').scrollIntoView({block:'center'})`);
+    await pause(250);
+    assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, 'DNS settings overflow');
+    await writeFile(join(evidenceDir, `custom-dns-${theme}.png`), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  }
+  await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '恢复默认地址').click()`);
+  assert.deepEqual((await invoke("get_snapshot")).dns, dns, 'reset must wait for save');
+  await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
+  await until(`document.querySelector('.dns-settings button[type="submit"]').disabled`);
+  for (let i = 0; i < 50; i++) {
+    if (JSON.stringify((await invoke("get_snapshot")).dns) === JSON.stringify(originalDns)) break;
+    await pause(100);
+  }
+  assert.deepEqual((await invoke("get_snapshot")).dns, originalDns);
+  console.log("PASS: process name/path rules preserve exact values; custom DNS rejects invalid input, saves through Rust, resets explicitly, fits both themes");
   assert.equal(errors.length, 0, JSON.stringify(errors));
   console.log("PASS: delta polling, 215-node pagination and search reset, DNS option saved, cancel connection, 405-connection pagination/details/search");
   await invoke("fixture_shutdown");

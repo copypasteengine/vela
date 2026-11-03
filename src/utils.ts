@@ -107,6 +107,8 @@ export const matchTypeLabels: Record<MatchType, string> = {
   ipCidr: "IP 段",
   ipCidr6: "IPv6 段",
   geoIp: "IP 归属国",
+  processName: "进程名",
+  processPath: "进程路径",
 };
 
 export const matchTypeClash: Record<MatchType, string> = {
@@ -117,6 +119,8 @@ export const matchTypeClash: Record<MatchType, string> = {
   ipCidr: "IP-CIDR",
   ipCidr6: "IP-CIDR6",
   geoIp: "GEOIP",
+  processName: "PROCESS-NAME",
+  processPath: "PROCESS-PATH",
 };
 
 export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {

@@ -299,6 +299,12 @@ async fn browser_backend() {
                     serde_json::json!({"traffic":null, "connections": {"sessionId":session, "connected":session.is_some(),
                         "updatedAt":now, "connections":connections, "uploadTotal":0, "downloadTotal":0, "memoryBytes":null}})
                 }
+                "set_dns_preferences" => match app.set_dns_preferences(
+                    serde_json::from_value(request["args"]["preferences"].clone()).unwrap(),
+                ).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
                 "get_sync_status" => serde_json::to_value(app.sync_status().await).unwrap(),
                 "save_rule" => serde_json::to_value(app.save_rule(
                     request["args"]["ruleId"].as_str().map(str::to_owned),
