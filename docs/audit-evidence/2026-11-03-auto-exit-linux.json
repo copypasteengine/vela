@@ -1,0 +1,18 @@
+{
+  "platform": "Linux-6.8.0-1070-azure-x86_64-with-glibc2.35",
+  "checks": [
+    "open menu follows connection completion without moving rows; updated action really disconnects",
+    "compact root keeps 11 rows; long notices cannot resize the open menu",
+    "pointer clicks, exclusive native checkboxes and persisted routing settings",
+    "every tray choice uses at most one submenu level",
+    "all-node auto and regional default remain exclusive after native pointer clicks",
+    "fixed node check, quarantine disables selection, auto selection releases stale pin",
+    "open menu structure frozen; changes reconcile after dismissal",
+    "rejected stale choice rolls back native check; error persists without restoring window",
+    "status click opens the overview for actionable details",
+    "close hides app; native Show click restores hidden and minimized main window",
+    "native Quit exits cleanly, restores OS proxy settings, stops real Mihomo, removes PID and closes listener"
+  ],
+  "result": "PASS",
+  "scope": "Actual tray menu object via native context popup; OS pointer input; isolated app settings; real core; system proxy apply/restore on disposable CI runner. Notification-area icon discovery is outside this fixture."
+}
