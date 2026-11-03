@@ -21,6 +21,10 @@ struct ThemeObservation {
     hwnd: usize,
     system_theme: String,
 }
+#[cfg(windows)]
+type Popup = Box<dyn FnOnce() -> tauri::Result<()> + Send>;
+#[cfg(windows)]
+struct PendingPopup(std::sync::Mutex<Option<Popup>>);
 #[cfg(target_os = "macos")]
 static DISMISS_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn directory() -> Option<PathBuf> {
@@ -79,6 +83,23 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     app.manage(AppState {
         inner: inner.clone(),
     });
+    #[cfg(windows)]
+    {
+        app.manage(PendingPopup(Default::default()));
+        let popup_app = app.clone();
+        let popup_dir = dir.to_owned();
+        super::platform::start_menu_updates(move || {
+            let popup = popup_app.state::<PendingPopup>().0.lock().unwrap().take();
+            if let Some(popup) = popup {
+                if let Err(error) = popup() {
+                    let _ = std::fs::write(popup_dir.join("fatal.txt"), error.to_string());
+                    popup_app.exit(1);
+                    return false;
+                }
+            }
+            !popup_app.state::<AppState>().inner.shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+        })?;
+    }
     let _host = tauri::WebviewWindowBuilder::new(
         app,
         "tray-test-host",
@@ -233,16 +254,24 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                             Some(submenu(&menu, group)?)
                         };
                         let root = menu.clone();
-                        // TrackPopupMenu may block until clicked on Windows. Keep
-                        // the fixture observer responsive on a separate worker.
-                        tauri::async_runtime::spawn_blocking(move || {
+                        let popup = move || {
                             let pos = tauri::LogicalPosition::new(10., 10.);
                             if let Some(sub) = sub {
                                 host.popup_menu_at(&sub, pos)
                             } else {
                                 host.popup_menu_at(&root, pos)
                             }
-                        });
+                        };
+                        // A Windows popup must start outside Tauri's user-event
+                        // dispatch, just like a real tray callback. Holding that
+                        // dispatch open inside TrackPopupMenu can keep queued
+                        // events pending and starve low-priority WM_TIMER work.
+                        #[cfg(windows)]
+                        {
+                            *app.state::<PendingPopup>().0.lock().unwrap() = Some(Box::new(popup));
+                        }
+                        #[cfg(not(windows))]
+                        tauri::async_runtime::spawn_blocking(popup);
                     }
                     #[cfg(target_os = "macos")]
                     "dismiss-menu" => DISMISS_MENU.store(true, std::sync::atomic::Ordering::SeqCst),
