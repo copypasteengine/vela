@@ -1541,8 +1541,8 @@ mod tests {
             }).await;
             let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
             let error = Dav::new(&preferences, Zeroizing::new("not-a-real-password".into())).unwrap().test_connection().await.unwrap_err();
-            if delete_status.starts_with("204") { assert!(error.to_string().contains("读取测试失败：HTTP 401")); }
-            else { assert!(error.to_string().contains("清理失败") && error.to_string().contains(".pinroute-test-")); }
+            if delete_status.starts_with("204") { assert!(error.to_string().contains("读取测试失败：HTTP 401"), "{error:#}"); }
+            else { assert!(error.to_string().contains("清理失败") && error.to_string().contains(".pinroute-test-"), "{error:#}"); }
             assert_eq!(*requests.lock().unwrap(), ["MKCOL", "PUT", "GET", "DELETE"]);
         }
         let fixture = HttpFixture::new(|_| http_response("401 Unauthorized", "", b"")).await;

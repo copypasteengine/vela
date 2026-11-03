@@ -50,7 +50,18 @@ impl HttpFixture {
                                     if socket.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() { return; }
                                     continue;
                                 }
-                                let response = handler(String::from_utf8(header).unwrap());
+                                // Drain buffered request bodies before replying/closing. On
+                                // Windows, closing with an unread PUT body resets TCP and
+                                // can discard the intended HTTP error response.
+                                let header_text = String::from_utf8(header).unwrap();
+                                let length = header_text.lines().find_map(|line| {
+                                    let (key, value) = line.split_once(':')?;
+                                    key.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok()).flatten()
+                                }).unwrap_or(0);
+                                if length > 12 * 1024 * 1024 { return; }
+                                let mut body = vec![0; length];
+                                if socket.read_exact(&mut body).await.is_err() { return; }
+                                let response = handler(header_text);
                                 if socket.write_all(&response).await.is_err() { return; }
                                 // Streaming fixtures keep the socket open so tests can
                                 // verify that the core closes an established connection.
