@@ -18,13 +18,14 @@ const explicit = renderReleaseNotes({ ...identity, version: "0.1.38", changelog 
 assert(explicit.includes('WebDAV “测试连接”'));
 assert(!explicit.includes("重写 README"), "historical notes must not borrow newer changes");
 assert(explicit.includes("PinRoute-0.1.38-x64-windows-setup.exe"));
-const fresh = renderReleaseNotes({ ...identity, changelog });
-assert(fresh.includes("重写 README"));
+const draftChangelog = "## [Unreleased]\n\n### 修复\n\n- 当前测试版本的新功能。\n";
+const fresh = renderReleaseNotes({ ...identity, changelog: draftChangelog });
+assert(fresh.includes("当前测试版本的新功能"));
 assert(fresh.includes("/actions/runs/123") && fresh.includes("/compare/v0.1.37...v0.1.999"));
-const stale = renderReleaseNotes({ ...identity, changelog, previousChangelog: changelog,
+const stale = renderReleaseNotes({ ...identity, changelog: draftChangelog, previousChangelog: draftChangelog,
   commits: [{ sha: "b".repeat(40), title: "Fix current issue [details]" }] });
 assert(stale.includes("Fix current issue \\[details\\]"));
-assert(!stale.includes("重写 README") && !stale.includes('WebDAV “测试连接”'), "unchanged notes must not repeat old features");
+assert(!stale.includes("当前测试版本的新功能"), "unchanged notes must not repeat old features");
 
 const dir = await mkdtemp(join(tmpdir(), "pinroute-release-check-"));
 try {
