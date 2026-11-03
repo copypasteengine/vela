@@ -15,7 +15,7 @@ const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const chromePath = process.env.PINROUTE_TEST_CHROME || (process.platform === "darwin"
   ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
 let backend, chrome, socket, server, backendPort;
-let backendLog = "";
+let backendLog = "", chromeLog = "";
 try {
   const build = spawnSync("cargo", ["test", "-p", "pinroute", "--lib", "--locked", "--offline", "--no-run", "--message-format=json"], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   assert.equal(build.status, 0, build.stderr);
@@ -33,7 +33,7 @@ try {
   }
   assert(backendPort, backendLog || "backend did not start");
   const invoke = async (command, args = {}) => (await fetch(`http://127.0.0.1:${backendPort}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ command, args }),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ command, args }), signal: AbortSignal.timeout(20000),
   })).json();
   server = createServer(async (req, res) => {
     const pathname = new URL(req.url, "http://localhost").pathname;
@@ -45,13 +45,14 @@ try {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const profile = join(dir, "chrome");
-  chrome = spawn(chromePath, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
+  chrome = spawn(chromePath, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  chrome.stderr.on("data", (v) => { chromeLog += v; });
   let port;
   for (let i = 0; i < 100; i++) {
     try { port = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; break; } catch { await pause(100); }
   }
-  assert(port, "Chrome did not start");
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  assert(port, `Chrome did not start: ${chromeLog}`);
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(15000) })).json();
   socket = new WebSocket(targets.find((v) => v.type === "page").webSocketDebuggerUrl);
   await new Promise((done) => socket.addEventListener("open", done, { once: true }));
   let serial = 0;
@@ -61,11 +62,15 @@ try {
     if (event.method === "Runtime.exceptionThrown") errors.push(event.params.exceptionDetails);
     if (event.id) {
       const task = pending.get(event.id); pending.delete(event.id);
+      if (!task) return;
+      clearTimeout(task.timer);
       event.error ? task.reject(event.error) : task.resolve(event.result);
     }
   });
   const cdp = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++serial; pending.set(id, { resolve, reject }); socket.send(JSON.stringify({ id, method, params }));
+    const id = ++serial;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Chrome command timed out: ${method}`)); }, 15000);
+    pending.set(id, { resolve, reject, timer }); socket.send(JSON.stringify({ id, method, params }));
   });
   const evaluate = async (expression) => {
     const value = await cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
@@ -74,12 +79,14 @@ try {
   };
   const until = async (expression) => {
     for (let i = 0; i < 120; i++) { if (await evaluate(`Boolean(${expression})`)) return; await pause(100); }
+    await writeFile(join(evidenceDir, "failure-page.txt"), await evaluate("document.body.innerText"));
+    await writeFile(join(evidenceDir, "failure.png"), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).data, "base64"));
     throw new Error(`Timed out: ${expression}`);
   };
   await cdp("Runtime.enable"); await cdp("Page.enable");
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1200, height: 780, deviceScaleFactor: 1, mobile: false });
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
-    window.ruleCalls = 0;
+    window.ruleCalls = 0; window.fullUpdates = 0; window.liveUpdates = 0;
     window.callbacks = {}; window.callbackId = 0;
     window.eventHandlers = {};
     window.pendingTrayNotice = { id: 1, page: 'nodes', message: '托盘启动跳转已保留', error: false };
@@ -92,6 +99,7 @@ try {
         if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
         if (command.startsWith('plugin:')) return;
         const result = await (await fetch('http://127.0.0.1:${backendPort}', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, args }) })).json();
+        if (command === 'get_snapshot_update') { if (result.kind === 'full') window.fullUpdates++; else window.liveUpdates++; }
         if (command === 'set_maintenance_preferences' && window.holdMaintenance) {
           window.holdMaintenance = false;
           return new Promise(resolve => { window.releaseMaintenance = () => resolve(result); });
@@ -131,7 +139,10 @@ try {
   assert.equal(await evaluate(`document.body.textContent.includes('latest-50.example')`), true);
   assert.equal(await evaluate(`document.body.textContent.includes('delayed-50.example')`), false);
   const calls = await evaluate("window.ruleCalls");
+  const fullUpdates = await evaluate("window.fullUpdates"), liveUpdates = await evaluate("window.liveUpdates");
   await pause(4000);
+  assert.equal(await evaluate("window.fullUpdates"), fullUpdates, "unchanged catalogues must not be sent again");
+  assert(await evaluate("window.liveUpdates") > liveUpdates, "polling must keep runtime state live");
   assert.equal(await evaluate("window.ruleCalls"), calls, "unchanged rules must not refetch on snapshot polling");
   await evaluate(`document.querySelector('.toast-close')?.click()`);
   await invoke("fixture_background_scan", { running: true });
@@ -237,6 +248,82 @@ try {
   assert.equal((await invoke("get_snapshot")).defaultExitMode, "region");
   assert.equal(errors.length, 0, JSON.stringify(errors));
   console.log("PASS: real React controls switch auto/region through Rust and keep checked states exclusive");
+  // A larger node group stays bounded and every last-page item remains reachable.
+  await invoke("fixture_nodes", { count: 215 });
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('节点')).click()`);
+  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('215')`);
+  await evaluate(`if (document.querySelector('.region-group-toggle').getAttribute('aria-expanded') !== 'true') document.querySelector('.region-group-toggle').click()`);
+  await until(`document.querySelectorAll('.node-row').length === 100`);
+  await evaluate(`[...document.querySelectorAll('.nodes-page .list-pagination button')].find(el => el.textContent.includes('下一页')).click()`);
+  await until(`document.body.textContent.includes('Node 100')`);
+  await evaluate(`[...document.querySelectorAll('.nodes-page .list-pagination button')].find(el => el.textContent.includes('下一页')).click()`);
+  await until(`document.querySelectorAll('.node-row').length === 15 && document.body.textContent.includes('Node 214')`);
+  await evaluate(`document.querySelector('.nodes-page .list-pagination').scrollIntoView({block:'end'})`);
+  assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, "large node catalogue overflow");
+  await writeFile(join(evidenceDir, "nodes-pagination.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索节点"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Node 00'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`document.querySelectorAll('.node-row').length === 10 && document.body.textContent.includes('Node 000')`);
+  await evaluate(`document.querySelector('[aria-label="清除搜索"]').click()`);
+  await until(`document.querySelectorAll('.node-row').length === 100 && document.body.textContent.includes('Node 000')`);
+
+  // The DNS option is editable and persisted by the production Rust method.
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
+  await until(`document.querySelector('.rules-page .page-heading button')`);
+  await evaluate(`document.querySelector('.rules-page .page-heading button').click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
+  await evaluate(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]').click()`);
+  await until(`document.querySelector('[role="option"]')`);
+  await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === 'IP 段').click()`);
+  await until(`document.querySelector('[aria-label="仅匹配已有 IP"]')`);
+  assert.equal(await evaluate(`document.querySelector('[aria-label="仅匹配已有 IP"]').getAttribute('aria-checked')`), 'false');
+  await writeFile(join(evidenceDir, "rule-dns-option.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`document.querySelector('[aria-label="仅匹配已有 IP"]').click(); (() => { const input = document.querySelector('[role="dialog"] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '203.0.113.0/24'); input.dispatchEvent(new Event('input', {bubbles:true})); })(); [...document.querySelectorAll('.target-tabs button')].find(el => el.textContent === '直连').click()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('添加规则')).click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  const dnsRules = await invoke("get_rules", { query: { query: "203.0.113.0/24", offset: 0, limit: 50 } });
+  assert(dnsRules.items.some(item => item.value === '203.0.113.0/24' && item.noResolve === true), 'DNS option must be persisted');
+
+  // Connecting is explicitly cancellable from the main control.
+  await invoke("fixture_connection", { starting: true });
+  await until(`document.querySelector('.connect-control').textContent.includes('取消连接')`);
+  assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), false);
+  await evaluate(`document.querySelector('.connect-control').click()`);
+  await until(`!document.querySelector('.connect-control').textContent.includes('取消连接') && !document.querySelector('.connect-control').disabled`);
+  assert.equal((await invoke("get_snapshot")).connection.starting, false);
+
+  // More than 200 connections remain inspectable through the last page.
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('连接')).click()`);
+  await until(`document.querySelector('.connections-page')`);
+  await invoke("fixture_connection", { connected: true, count: 405 });
+  await until(`document.querySelectorAll('.connection-entry').length === 200`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="连接分页"] button')].find(el => el.textContent.includes('下一页')).click()`);
+  await until(`document.body.textContent.includes('fixture-200.example')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="连接分页"] button')].find(el => el.textContent.includes('下一页')).click()`);
+  await until(`document.querySelectorAll('.connection-entry').length === 5 && document.body.textContent.includes('fixture-404.example')`);
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('节点')).click()`);
+  await until(`document.querySelector('.nodes-page')`);
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('连接')).click()`);
+  await until(`document.querySelectorAll('.connection-entry').length === 5 && document.body.textContent.includes('fixture-404.example')`);
+  await evaluate(`[...document.querySelectorAll('.connection-row')].find(el => el.textContent.includes('fixture-404.example')).click()`);
+  await until(`document.querySelector('.connection-entry.expanded')?.textContent.includes('fixture-404.example')`);
+  assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, "large connection catalogue overflow");
+  assert.equal(await evaluate(`(() => { const r = document.querySelector('[aria-label="连接分页"]').getBoundingClientRect(); return r.bottom <= innerHeight && r.top >= 0; })()`), true, "connection pagination must remain visible");
+  await writeFile(join(evidenceDir, "connections-pagination.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索活动连接"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'fixture-0.example'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`document.querySelectorAll('.connection-entry').length === 1 && document.body.textContent.includes('fixture-0.example')`);
+  await invoke("fixture_connection", { connected: false });
+  await until(`document.querySelector('.connect-control').textContent.includes('连接') && !document.querySelector('.connect-control').textContent.includes('断开')`);
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('数据与同步')).click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '创建新配置库' && !el.disabled)`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '创建新配置库').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('旧目录、历史和其他设备的版本都会保留')`);
+  await writeFile(join(evidenceDir, "rotate-library-confirmation.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '取消').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  assert.equal(errors.length, 0, JSON.stringify(errors));
+  console.log("PASS: delta polling, 215-node pagination and search reset, DNS option saved, cancel connection, 405-connection pagination/details/search");
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);
   assert.equal(backend.exitCode, 0, backendLog);
@@ -245,5 +332,9 @@ try {
   socket?.close();
   chrome?.kill(); backend?.kill(); server?.close();
   await pause(500);
+  if (chrome && chrome.exitCode == null) chrome.kill("SIGKILL");
+  if (backend && backend.exitCode == null) backend.kill("SIGKILL");
+  await writeFile(join(evidenceDir, "backend.log"), backendLog);
+  await writeFile(join(evidenceDir, "chrome.log"), chromeLog);
   await rm(dir, { recursive: true, force: true, maxRetries: 5 });
 }

@@ -181,6 +181,11 @@ pub fn find_core_in_resources(resource_dir: &Path) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核，请重新安装 PinRoute"))
 }
 
+struct TemporaryScript(PathBuf);
+impl Drop for TemporaryScript {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
 fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
@@ -201,6 +206,7 @@ async fn run_macos_install(helper: &Path, core: &Path, token: &str) -> Result<()
         sh_quote(&core.to_string_lossy()),
         sh_quote(token)
     );
+    let _script = TemporaryScript(script_path.clone());
     tokio::fs::write(&script_path, script).await?;
     #[cfg(unix)]
     {
@@ -244,6 +250,7 @@ async fn run_macos_uninstall(helper: &Path) -> Result<()> {
         "pinroute-uninstall-{}.sh",
         uuid::Uuid::new_v4().simple()
     ));
+    let _script = TemporaryScript(script_path.clone());
     tokio::fs::write(&script_path, script).await?;
     let shell_command = format!("/bin/sh {}", sh_quote(&script_path.to_string_lossy()));
     let apple_script = format!(
@@ -279,6 +286,7 @@ async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<
         ps_quote(&format!("\"{}\"", core.display())),
         ps_quote(token)
     );
+    let _script = TemporaryScript(script_path.clone());
     tokio::fs::write(&script_path, script).await?;
     let output = crate::process::command("powershell.exe")
         .args([
@@ -288,6 +296,7 @@ async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<
             "-File",
             script_path.to_string_lossy().as_ref(),
         ])
+        .kill_on_drop(true)
         .output()
         .await;
     let _ = tokio::fs::remove_file(&script_path).await;
@@ -311,6 +320,7 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
         "pinroute-uninstall-{}.ps1",
         uuid::Uuid::new_v4().simple()
     ));
+    let _script = TemporaryScript(script_path.clone());
     tokio::fs::write(&script_path, script).await?;
     let output = crate::process::command("powershell.exe")
         .args([
@@ -320,6 +330,7 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
             "-File",
             script_path.to_string_lossy().as_ref(),
         ])
+        .kill_on_drop(true)
         .output()
         .await;
     let _ = tokio::fs::remove_file(&script_path).await;

@@ -389,3 +389,23 @@ async fn long_notices_and_ipv6_stay_out_of_the_compact_root_menu() {
     assert_eq!(ids, menu.iter().map(|e| e.id.clone()).collect::<Vec<_>>());
     assert_eq!(entry(&menu, "toggle").action, Some(Action::Connect));
 }
+
+#[tokio::test]
+async fn cancel_connect_preempts_startup_and_ignores_its_late_completion() {
+    let dir = TestDir::new();
+    let inner = app(dir.path(), config());
+    let mut snapshot = inner.snapshot().await;
+    snapshot.connection.starting = true;
+    let mut operations = super::operations::Operations::default();
+    let start = operations.begin(&Action::Connect).unwrap();
+    let menu = model::menu(&snapshot, operations.busy(), None, Utc::now());
+    let toggle = entry(&menu, "toggle");
+    assert!(toggle.enabled);
+    assert_eq!(toggle.action, Some(Action::CancelConnect));
+    let cancel = operations.begin(&Action::CancelConnect).unwrap();
+    assert!(!operations.finish(start));
+    assert!(operations.busy().disconnecting);
+    assert!(operations.begin(&Action::CancelConnect).is_none());
+    assert!(operations.finish(cancel));
+    assert!(!operations.busy().any());
+}

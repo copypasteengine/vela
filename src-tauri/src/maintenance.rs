@@ -240,13 +240,7 @@ impl AppInner {
         source: &SubscriptionSource,
         conditional: bool,
     ) -> Result<String> {
-        let port = {
-            let connection = self.connection.lock().await;
-            connection
-                .connected
-                .then_some(connection.proxy_port)
-                .flatten()
-        };
+        let port = self.subscription_proxy_port().await;
         let fetched = if let Some(content) = &source.content {
             crate::subscription::FetchedSubscription {
                 content: content.clone(),
@@ -1244,6 +1238,7 @@ mod tests {
         data.default_exit_mode = DefaultExitMode::Auto;
         data.fallback = DefaultFallback::Proxy;
         data.rules.push(RouteRule {
+            no_resolve: None,
             id: "us-rule".into(),
             match_type: MatchType::Domain,
             value: "region.example".into(),

@@ -23,6 +23,8 @@ mod nodes;
 mod process;
 #[cfg(test)]
 mod protocol_tests;
+#[cfg(test)]
+mod reliability_tests;
 mod state;
 mod storage;
 mod subscription;
@@ -135,7 +137,9 @@ pub fn run() {
             commands::pick_icloud_dir,
             commands::check_sync,
             commands::sync_now,
+            commands::rotate_sync_library,
             commands::get_snapshot,
+            commands::get_snapshot_update,
             commands::get_strategy_exits,
             commands::get_rules,
             commands::get_connections,
@@ -203,6 +207,7 @@ pub fn run() {
                 // Cancel pending scan resumption before waiting for a startup
                 // to finish. connect_locked refuses new starts during exit.
                 inner.scan_cancel.store(true, Ordering::SeqCst);
+                inner.request_connection_cancel();
                 inner.scan_resume_connection.store(false, Ordering::SeqCst);
                 tauri::async_runtime::spawn(async move {
                     {

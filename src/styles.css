@@ -5698,3 +5698,14 @@ button.node-book-empty {
 .maintenance-policy .inline-field { flex: 1; align-items: flex-start; }
 .maintenance-policy .switch { flex-shrink: 0; }
 @media (max-width: 760px) { .maintenance-policies { grid-template-columns: 1fr; } }
+
+.list-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 4px;
+  font-size: 12px;
+}
+.list-pagination > span { margin-right: auto; }

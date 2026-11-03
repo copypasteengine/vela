@@ -34,11 +34,11 @@ impl Operations {
         }
     }
     pub fn begin(&mut self, action: &Action) -> Option<u64> {
-        if self.work.is_some() {
+        if self.work.is_some() && (!matches!(action, Action::CancelConnect) || self.busy().disconnecting) {
             return None;
         }
         self.next += 1;
-        self.work = Some((self.next, matches!(action, Action::Disconnect)));
+        self.work = Some((self.next, matches!(action, Action::Disconnect | Action::CancelConnect)));
         Some(self.next)
     }
     pub fn finish(&mut self, id: u64) -> bool {

@@ -18,11 +18,36 @@ mod windows;
 pub fn verify_active(port: u16) -> Result<Option<String>> {
     #[cfg(target_os = "windows")]
     return windows::active_change(port);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return linux::active_change(port);
+    #[cfg(target_os = "macos")]
+    {
+        let services = network_services()?;
+        if services.is_empty() {
+            return Ok(Some("没有可用的系统代理网络服务".into()));
+        }
+        for service in services {
+            if let Some(change) = service_change(&capture_service(&service)?, port) {
+                return Ok(Some(change));
+            }
+        }
+        Ok(None)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = port;
         Ok(None)
     }
+}
+
+#[cfg(target_os = "macos")]
+fn service_change(current: &ServiceBackup, port: u16) -> Option<String> {
+    for (label, setting) in [("HTTP", &current.web), ("HTTPS", &current.secure_web), ("SOCKS", &current.socks)] {
+        if !setting.enabled || !proxy_owned(setting, port) {
+            return Some(format!("{} 的 {label} 系统代理已改变", current.name));
+        }
+    }
+    current.auto.enabled.then(|| format!("{} 已启用自动代理 PAC", current.name))
 }
 
 #[cfg(target_os = "macos")]
@@ -353,7 +378,7 @@ fn restore_service(service: &ServiceBackup, current: &ServiceBackup, port: u16) 
 
 #[cfg(target_os = "macos")]
 fn proxy_owned(setting: &ProxySetting, port: u16) -> bool {
-    setting.server == PROXY_HOST && setting.port == port
+    setting.enabled && setting.server == PROXY_HOST && setting.port == port
 }
 
 #[cfg(target_os = "macos")]
@@ -412,9 +437,9 @@ fn verify_no_pinroute_proxy(backup: &ProxyBackup) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn networksetup(args: &[&str]) -> Result<String> {
-    let output = pinroute_runtime::background_command("/usr/sbin/networksetup")
-        .args(args)
-        .output()
+    let mut command = pinroute_runtime::background_command("/usr/sbin/networksetup");
+    command.args(args);
+    let output = pinroute_runtime::probe::command_output(command, std::time::Duration::from_secs(3))
         .context("无法执行 networksetup")?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -430,6 +455,25 @@ fn networksetup(args: &[&str]) -> Result<String> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_disabled_changed_and_pac_proxies_without_treating_read_errors_as_changes() {
+        let proxy = ProxySetting { enabled: true, server: PROXY_HOST.into(), port: 7890 };
+        let original = ServiceBackup { name: "Wi-Fi".into(), web: proxy.clone(), secure_web: proxy.clone(), socks: proxy, auto: Default::default() };
+        assert_eq!(service_change(&original, 7890), None);
+        for protocol in 0..3 {
+            let mut current = original.clone();
+            match protocol { 0 => &mut current.web, 1 => &mut current.secure_web, _ => &mut current.socks }.enabled = false;
+            assert!(service_change(&current, 7890).is_some());
+            let setting = match protocol { 0 => &mut current.web, 1 => &mut current.secure_web, _ => &mut current.socks };
+            setting.enabled = true;
+            setting.port = 9999;
+            assert!(service_change(&current, 7890).is_some());
+        }
+        let mut current = original;
+        current.auto.enabled = true;
+        assert!(service_change(&current, 7890).unwrap().contains("PAC"));
+    }
 
     #[test]
     fn foreign_proxy_changes_do_not_reenable_a_previous_pac() {
@@ -456,6 +500,10 @@ mod tests {
         };
         current.auto.enabled = false;
         assert!(restore_auto_allowed(&previous, &current, 7890));
+        current.web.enabled = false;
+        assert!(!proxy_owned(&current.web, 7890));
+        assert!(!restore_auto_allowed(&previous, &current, 7890));
+        current.web.enabled = true;
         current.web.server = "other-client".into();
         assert!(!proxy_owned(&current.web, 7890));
         assert!(!restore_auto_allowed(&previous, &current, 7890));

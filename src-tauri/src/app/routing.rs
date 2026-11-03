@@ -1,0 +1,184 @@
+use super::*;
+
+pub(super) fn prepare_routing_change(
+    current: &StoredState,
+    connected: bool,
+    change: impl FnOnce(&mut StoredState) -> Result<()>,
+) -> Result<StoredState> {
+    let mut next = current.clone();
+    change(&mut next)?;
+    crate::nodes::invalidate_changed_verification(&current.nodes, &mut next.nodes);
+    next.normalize();
+    crate::nodes::validate_dependencies(&next.nodes)?;
+    if connected {
+        validate_for_connect(&next).map_err(|error| {
+            anyhow!("无法应用此更改：{error}；请先调整规则或默认地区，或断开连接后再试")
+        })?;
+    }
+    Ok(next)
+}
+
+impl AppInner {
+    // Publish a settings change only after the running core accepts the complete candidate.
+    pub(crate) async fn transact_routing_data(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut StoredState) -> Result<()>,
+    ) -> Result<()> {
+        let _guard = self.lock_config_after_background_scan().await?;
+        self.transact_routing_data_locked(change).await
+    }
+
+    // A user choosing a verified region or connecting must not be held hostage
+    // by a continuously draining background queue. Release the config lock while
+    // the scan finalizes, then reacquire it before changing the running session.
+    pub(crate) async fn lock_config_after_background_scan(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        self.lock_config_after_scan(false).await
+    }
+
+    pub(super) async fn lock_config_after_scan(
+        &self,
+        cancel_foreground: bool,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        loop {
+            let guard = self.config_apply.lock().await;
+            if cancel_foreground {
+                self.scan_resume_connection.store(false, Ordering::SeqCst);
+            }
+            let scan = self.scan.lock().await;
+            if !scan.running || (!scan.background && !cancel_foreground) {
+                return Ok(guard);
+            }
+            self.scan_cancel.store(true, Ordering::SeqCst);
+            drop(scan);
+            drop(guard);
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while self.scan.lock().await.running {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .context("后台核验尚未停止，请稍后重试")?;
+        }
+    }
+
+    pub(crate) async fn transact_routing_data_locked(
+        self: &Arc<Self>,
+        change: impl FnOnce(&mut StoredState) -> Result<()>,
+    ) -> Result<()> {
+        self.ensure_not_scanning().await?;
+        let connected = {
+            let connection = self.connection.lock().await;
+            if connection.starting {
+                bail!("正在连接，请稍候");
+            }
+            connection.connected
+        };
+        let mut previous = self.effective_routing_state(&*self.data.read().await);
+        previous.block_unavailable_regions = connected;
+        let next = prepare_routing_change(&previous, false, change)?;
+        let mut next = self.effective_routing_state(&next);
+        next.block_unavailable_regions = connected;
+        if connected {
+            validate_for_connect(&next).context("无法应用更改，请先调整默认地区或断开连接")?;
+        }
+        self.require_geo_ready(&next).await?;
+        // Metadata and fresh verification timestamps do not require a core reload.
+        if crate::backup::full_config_hash(&previous) == crate::backup::full_config_hash(&next)
+            && crate::nodes::verification_signatures(&previous.nodes)
+                == crate::nodes::verification_signatures(&next.nodes)
+        {
+            *self.data.write().await = next;
+            if let Err(error) = self.persist().await {
+                *self.data.write().await = previous;
+                return Err(error);
+            }
+            return Ok(());
+        }
+        let mut old_runtime = None;
+        if connected {
+            let controller = self
+                .runtime_controller
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| anyhow!("内核控制器未就绪"))?;
+            let port = self.runtime_proxy_port.load(Ordering::SeqCst);
+            if !previous.allow_lan && next.allow_lan {
+                crate::core::check_lan_expansion(port)?;
+            }
+            let tun = next.connection_mode == ConnectionMode::Tun;
+            self.prepare_geo_runtime(&next, tun).await?;
+            let mut candidate = build_runtime_config_with_controller(
+                &next,
+                port,
+                tun,
+                controller.port,
+                &controller.secret,
+                self.runtime_exit_probe_port.load(Ordering::SeqCst),
+                &self.runtime_dir,
+            )?;
+            let mut old = build_runtime_config_with_controller(
+                &previous,
+                port,
+                tun,
+                controller.port,
+                &controller.secret,
+                self.runtime_exit_probe_port.load(Ordering::SeqCst),
+                &self.runtime_dir,
+            )?;
+            let routes = self.runtime_probe_routes.lock().unwrap().clone();
+            candidate.yaml = crate::core::ProbeRoute::attach(&candidate.yaml, &routes)?;
+            old.yaml = crate::core::ProbeRoute::attach(&old.yaml, &routes)?;
+            let core = self.core_path().ok_or_else(|| anyhow!("内核未就绪"))?;
+            crate::core::validate_config(&core, &self.runtime_dir, &candidate.yaml).await?;
+            let client = mihomo_api::client()?;
+            let apply = async {
+                mihomo_api::reload_config(&client, &controller, &candidate.yaml).await?;
+                if previous.allow_lan != next.allow_lan {
+                    crate::core::verify_proxy_listener(port, next.allow_lan).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            }
+            .await;
+            if let Err(error) = apply {
+                return match mihomo_api::reload_config(&client, &controller, &old.yaml).await {
+                    Ok(()) => Err(error.context("应用失败，已恢复原内核配置")),
+                    Err(rollback) => {
+                        self.handle_connection_lost(&format!(
+                            "配置应用失败且回滚失败，已停止连接：{rollback}"
+                        ))
+                        .await;
+                        Err(error
+                            .context(format!("配置应用失败且回滚失败，已停止连接：{rollback}")))
+                    }
+                };
+            }
+            old_runtime = Some((client, controller, old.yaml));
+        }
+        *self.data.write().await = next;
+        if let Err(error) = self.persist().await {
+            *self.data.write().await = previous;
+            if let Some((client, controller, old)) = old_runtime {
+                if let Err(rollback) = mihomo_api::reload_config(&client, &controller, &old).await {
+                    self.handle_connection_lost(&format!(
+                        "配置保存失败且内核回滚失败，已停止连接：{rollback}"
+                    ))
+                    .await;
+                    return Err(error.context(format!(
+                        "配置保存失败且内核回滚失败，已停止连接：{rollback}"
+                    )));
+                }
+            }
+            return Err(error);
+        }
+        if connected {
+            self.invalidate_exit_check().await;
+            self.clear_route_apply_warning().await;
+            self.refresh_routing_warning().await;
+            self.trigger_exit_check();
+        }
+        Ok(())
+    }
+}

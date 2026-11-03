@@ -171,28 +171,28 @@ fn apply_values(
 }
 
 fn verify_enabled(port: u16) -> Result<()> {
-    if gsettings(&["get", PROXY_SCHEMA, "mode"])?.trim() != "'manual'" {
-        bail!("Linux 系统代理没有切换到手动模式");
-    }
-    if gsettings(&["get", "org.gnome.system.proxy.http", "enabled"])?.trim() != "true" {
-        bail!("HTTP 系统代理没有启用");
-    }
-    for schema in [
-        "org.gnome.system.proxy.http",
-        "org.gnome.system.proxy.https",
-        "org.gnome.system.proxy.socks",
-    ] {
-        let host = gsettings(&["get", schema, "host"])?;
-        if host.trim().trim_matches('\'') != PROXY_HOST {
-            bail!("{schema} 没有指向 PinRoute");
-        }
-        let current_port = gsettings(&["get", schema, "port"])?;
-        if current_port.trim().parse::<u16>().ok() != Some(port) {
-            bail!("{schema} 代理端口不正确");
-        }
+    if let Some(change) = active_change(port)? {
+        bail!("{change}");
     }
     Ok(())
 }
+
+pub fn active_change(port: u16) -> Result<Option<String>> {
+    let settings = MANAGED_KEYS.iter().map(|(schema, key)| {
+        Ok(SettingValue { schema: (*schema).into(), key: (*key).into(), value: gsettings(&["get", schema, key])?.trim().into() })
+    }).collect::<Result<Vec<_>>>()?;
+    Ok(settings_change(&settings, port))
+}
+
+fn settings_change(settings: &[SettingValue], port: u16) -> Option<String> {
+    for (schema, key) in MANAGED_KEYS {
+        if !settings.iter().any(|v| v.schema == schema && v.key == key && v.value == expected_value(key, port)) {
+            return Some(format!("Linux 系统代理已改变：{schema}.{key}"));
+        }
+    }
+    None
+}
+
 
 fn restore_plan(backup: &LinuxProxyBackup, current: &[SettingValue]) -> Vec<SettingValue> {
     let get = |values: &[SettingValue], schema: &str, key: &str| {
@@ -273,6 +273,21 @@ fn restore_owned_values(backup: &LinuxProxyBackup) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_each_changed_proxy_key_and_missing_values() {
+        let original = MANAGED_KEYS.iter().map(|(schema, key)| SettingValue {
+            schema: (*schema).into(), key: (*key).into(), value: expected_value(key, 7890),
+        }).collect::<Vec<_>>();
+        assert_eq!(settings_change(&original, 7890), None);
+        for index in 0..original.len() {
+            let mut current = original.clone();
+            current[index].value = "changed".into();
+            assert!(settings_change(&current, 7890).is_some());
+            current.remove(index);
+            assert!(settings_change(&current, 7890).is_some());
+        }
+    }
 
     #[test]
     fn restoring_preserves_foreign_endpoints_and_global_mode() {

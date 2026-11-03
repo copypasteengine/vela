@@ -107,6 +107,10 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
 pub fn config_hash(data: &StoredState, file_base: &Path) -> String {
     // File locations vary by device; hash readable references by their content.
     let mut config = portable_config(data, false);
+    // Schema is transport metadata, not a user edit. Keep the original cloud
+    // hash version so schema-2 archives and saved sync bases still compare
+    // correctly after compatible additions such as optional rule DNS flags.
+    config.version = 2;
     for node in &mut config.nodes {
         let _ = visit_files(
             &mut node.proxy,

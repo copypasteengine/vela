@@ -103,6 +103,14 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked -- --include-ignored
 
+      - name: Verify browser interactions before release
+        if: runner.os == 'Linux'
+        env:
+          PINROUTE_AUDIT_EVIDENCE_DIR: ${{ runner.temp }}/pinroute-browser-evidence
+        run: |
+          npm run build
+          npm run test:ui
+
       - name: Build application
         run: npm run tauri:build -- --bundles "${{ matrix.bundles }}"
 

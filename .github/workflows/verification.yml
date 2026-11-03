@@ -1,0 +1,44 @@
+name: Application regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore: ['docs/**', 'README*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: application-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      PINROUTE_AUDIT_EVIDENCE_DIR: ${{ runner.temp }}/pinroute-browser-evidence
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libwebkit2gtk-4.1-dev libxdo-dev patchelf fonts-noto-cjk
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - run: npm run prepare:sidecars
+      - run: npm run test:full
+      - run: npm run test:ui
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-regression
+          path: ${{ runner.temp }}/pinroute-browser-evidence/
+          if-no-files-found: warn

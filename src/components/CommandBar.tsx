@@ -284,11 +284,13 @@ export default function CommandBar({
           disconnecting && "disconnecting",
         )}
         disabled={
-          connected ? !canDisconnect : Boolean(busyAction) || starting || blockingScan || !snapshot.coreAvailable
+          disconnecting || (connecting ? false : connected ? !canDisconnect : Boolean(busyAction) || blockingScan || !snapshot.coreAvailable)
         }
-        onClick={connected ? onDisconnect : onConnect}
+        onClick={connected || connecting ? onDisconnect : onConnect}
         title={
-          connected
+          connecting && !disconnecting
+            ? "取消连接并清理已启动的内核"
+            : connected
             ? "断开连接并恢复系统设置"
             : !snapshot.coreAvailable
               ? "找不到内置 Mihomo 内核"
@@ -312,19 +314,19 @@ export default function CommandBar({
         </span>
         <span>
           <strong>
-            {connecting
-              ? "正在连接"
-              : disconnecting
+            {disconnecting
                 ? "正在断开"
+                : connecting
+                  ? "取消连接"
                 : connected
                   ? "断开"
                   : "连接"}
           </strong>
           <small>
-            {connecting
-              ? `启动${modeLabel}`
-              : disconnecting
+            {disconnecting
                 ? "恢复系统设置"
+                : connecting
+                  ? `正在启动${modeLabel}`
                 : connected
                   ? `${modeLabel}已接管`
                   : blockingScan

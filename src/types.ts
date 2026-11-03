@@ -158,6 +158,7 @@ export interface RuleTarget {
 }
 
 export interface RouteRule {
+  noResolve?: boolean | null;
   id: string;
   matchType: MatchType;
   value: string;
@@ -254,6 +255,7 @@ export interface CoreStatus {
 }
 
 export interface Snapshot {
+  catalogueRevision: number;
   pendingVerifications: number;
   maintenance: MaintenancePreferences;
   rulesRevision: string;
@@ -326,6 +328,7 @@ export interface ManualNodeInput {
 }
 
 export interface RuleInput {
+  noResolve?: boolean | null;
   matchType: MatchType;
   value: string;
   target: RuleTarget;
@@ -341,4 +344,8 @@ export interface SnapshotView { name: string; createdAt: string; size: number; }
 export type SyncProvider = "webdav" | "icloud";
 export interface SyncPreferences { active: SyncProvider | null; autoSync: boolean; webdavUrl: string; webdavUsername: string; icloudDir: string | null; }
 export interface CloudVersion { id: string; parents: string[]; createdAt: string; hash: string; }
-export interface SyncStatus { revision: number; preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }
+export interface SyncStatus { versionCount: number; revision: number; preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }
+
+export type SnapshotUpdate =
+  | { kind: "full"; value: Snapshot }
+  | { kind: "live"; value: Pick<Snapshot, "revision" | "scan" | "connection" | "directExit" | "pendingVerifications" | "core" | "coreAvailable" | "coreVersion" | "lanEndpoint"> };

@@ -8,6 +8,11 @@ use tauri::{AppHandle, State};
 
 type CommandResult<T> = Result<T, String>;
 
+#[tauri::command]
+pub async fn rotate_sync_library(state: State<'_, AppState>, provider: crate::sync::Provider) -> CommandResult<crate::sync::SyncStatus> {
+    state.inner.rotate_sync_library(provider).await.map_err(err)
+}
+
 fn err(error: impl std::fmt::Display) -> String {
     format!("{error:#}")
 }
@@ -15,6 +20,11 @@ fn err(error: impl std::fmt::Display) -> String {
 #[tauri::command]
 pub async fn get_snapshot(state: State<'_, AppState>) -> CommandResult<AppSnapshot> {
     Ok(state.inner.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn get_snapshot_update(state: State<'_, AppState>, catalogue_revision: Option<u64>) -> CommandResult<crate::models::SnapshotUpdate> {
+    Ok(state.inner.snapshot_update(catalogue_revision).await)
 }
 
 #[tauri::command]

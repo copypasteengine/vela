@@ -12,7 +12,9 @@
     "tauri:build": "tauri build",
     "version:set": "node scripts/set-version.mjs",
     "prepare:sidecars": "node scripts/prepare-sidecars.mjs",
-    "test": "cargo test --workspace"
+    "test": "cargo test --workspace --locked",
+    "test:full": "cargo test --workspace --locked -- --include-ignored",
+    "test:ui": "node scripts/verify-audit-fixes.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",

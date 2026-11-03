@@ -42,11 +42,13 @@ export const api = {
   snapshots: () => invoke<SnapshotView[]>("get_snapshots"),
   previewSnapshot: (name: string) => invoke<RestorePreview>("preview_snapshot", { name }),
   syncStatus: () => invoke<SyncStatus>("get_sync_status"),
+  rotateSyncLibrary: (provider: SyncProvider) => invoke<SyncStatus>("rotate_sync_library", { provider }),
   configureSync: (preferences: SyncPreferences, webdavPassword?: string, encryptionPassword?: string) => invoke<SyncStatus>("configure_sync", { input: { preferences, webdavPassword: webdavPassword || null, encryptionPassword: encryptionPassword || null } }),
   pickIcloudDir: () => invoke<string | null>("pick_icloud_dir"),
   checkSync: (provider: SyncProvider) => invoke<SyncStatus>("check_sync", { provider }),
   syncNow: (provider: SyncProvider, resolution?: "local" | "remote", revision?: string) => invoke<SyncStatus>("sync_now", { provider, resolution: resolution ?? null, revision: revision ?? null }),
   snapshot: () => invoke<Snapshot>("get_snapshot"),
+  snapshotUpdate: (catalogueRevision: number | null) => invoke<import("./types").SnapshotUpdate>("get_snapshot_update", { catalogueRevision }),
   strategyExits: (ruleIds?: string[]) =>
     invoke<StrategyExitSnapshot>("get_strategy_exits", { ruleIds: ruleIds ?? null }),
   rules: (query: RuleQuery) => invoke<RulePage>("get_rules", { query }),

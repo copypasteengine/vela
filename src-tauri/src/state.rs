@@ -60,6 +60,7 @@ pub struct AppInner {
     pub core_install_running: AtomicBool,
     pub scan_cancel: AtomicBool,
     pub heartbeat_revision: AtomicU64,
+    pub connect_revision: AtomicU64,
     pub exit_check_lock: Mutex<()>,
     pub exit_check_revision: AtomicU64,
     pub scan_resume_connection: AtomicBool,
@@ -180,6 +181,7 @@ impl AppState {
                 core_install_running: AtomicBool::new(false),
                 scan_cancel: AtomicBool::new(false),
                 heartbeat_revision: AtomicU64::new(0),
+                connect_revision: AtomicU64::new(0),
                 exit_check_lock: Mutex::new(()),
                 exit_check_revision: AtomicU64::new(0),
                 scan_resume_connection: AtomicBool::new(false),
@@ -230,6 +232,33 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
 }
 
 impl AppInner {
+    pub(crate) fn invalidate_catalogue(&self) {
+        let revision = self.tray_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        self.tray_notify.notify_one();
+        self.emit("pinroute://state", revision);
+    }
+
+    pub async fn snapshot_update(&self, catalogue_revision: Option<u64>) -> crate::models::SnapshotUpdate {
+        use crate::models::{LiveSnapshot, SnapshotUpdate};
+        if catalogue_revision != Some(self.tray_revision.load(Ordering::SeqCst)) {
+            return SnapshotUpdate::Full(self.snapshot().await);
+        }
+        let data = self.data.read().await;
+        let scan = self.scan.lock().await;
+        let connection = self.connection.lock().await;
+        let core = self.core_status(&data);
+        let pending_verifications = self.verification_queue.lock().await.len();
+        let live = LiveSnapshot {
+            revision: self.snapshot_revision.fetch_add(1, Ordering::SeqCst) + 1,
+            scan: scan.clone(), connection: connection.clone(),
+            direct_exit: self.direct_exit.lock().unwrap().clone(),
+            pending_verifications,
+            core_available: core.available, core_version: core.version.clone(), core,
+            lan_endpoint: data.allow_lan.then(|| connection.proxy_port.and_then(|port| crate::core::lan_ipv4().map(|ip| format!("{ip}:{port}")))).flatten(),
+        };
+        SnapshotUpdate::Live(live)
+    }
+
     pub(crate) fn emit(&self, event: &str, payload: impl serde::Serialize + Clone) {
         if let Some(app) = &self.app_handle {
             let _ = app.emit(event, payload);
@@ -241,8 +270,7 @@ impl AppInner {
         let state = self.data.read().await.clone();
         storage::save_state(&self.data_dir, &state).await?;
         self.sync_notify.notify_one();
-        self.tray_revision.fetch_add(1, Ordering::SeqCst);
-        self.tray_notify.notify_one();
+        self.invalidate_catalogue();
         Ok(())
     }
 
@@ -464,6 +492,7 @@ impl AppInner {
             .count();
         let core = self.core_status(data);
         AppSnapshot {
+            catalogue_revision: self.tray_revision.load(Ordering::SeqCst),
             pending_verifications: 0,
             revision: self.snapshot_revision.fetch_add(1, Ordering::SeqCst) + 1,
             rules_revision: rules_revision(data, &paused),

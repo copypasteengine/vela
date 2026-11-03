@@ -224,6 +224,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         core_install_running: AtomicBool::new(false),
         scan_cancel: AtomicBool::new(false),
         heartbeat_revision: AtomicU64::new(0),
+                connect_revision: AtomicU64::new(0),
         exit_check_lock: Mutex::new(()),
         exit_check_revision: AtomicU64::new(0),
         scan_resume_connection: AtomicBool::new(false),
@@ -257,6 +258,7 @@ async fn browser_backend() {
     app.persist().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(port_file, listener.local_addr().unwrap().port().to_string()).unwrap();
+    let mut connection_count = 0;
     loop {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut header = Vec::new();
@@ -282,8 +284,26 @@ async fn browser_backend() {
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let value = match request["command"].as_str().unwrap() {
                 "get_snapshot" => serde_json::to_value(app.snapshot().await).unwrap(),
+                "get_snapshot_update" => serde_json::to_value(app.snapshot_update(request["args"]["catalogueRevision"].as_u64()).await).unwrap(),
                 "check_helper" => serde_json::json!({"snapshot":app.snapshot().await}),
-                "get_kernel_status" => serde_json::json!({"traffic":null,"connections":null}),
+                "get_kernel_status" => {
+                    let session = app.connection.lock().await.started_at;
+                    let now = chrono::Utc::now();
+                    let connections = (0..connection_count).map(|i| serde_json::json!({
+                        "id":format!("connection-{i}"), "host":format!("fixture-{i}.example"), "destinationIp":"203.0.113.1",
+                        "destinationPort":"443", "network":"tcp", "inbound":"HTTP", "source":"127.0.0.1:1234",
+                        "process":"Fixture", "processPath":null, "rule":"Match", "rulePayload":"", "chains":["DIRECT"],
+                        "exitKind":"direct", "exitNode":null, "countryCode":null, "lastVerifiedIp":null, "lastVerifiedAt":null,
+                        "startedAt":now - chrono::Duration::seconds(i as i64), "upload":10, "download":20,
+                    })).collect::<Vec<_>>();
+                    serde_json::json!({"traffic":null, "connections": {"sessionId":session, "connected":session.is_some(),
+                        "updatedAt":now, "connections":connections, "uploadTotal":0, "downloadTotal":0, "memoryBytes":null}})
+                }
+                "get_sync_status" => serde_json::to_value(app.sync_status().await).unwrap(),
+                "save_rule" => serde_json::to_value(app.save_rule(
+                    request["args"]["ruleId"].as_str().map(str::to_owned),
+                    serde_json::from_value(request["args"]["input"].clone()).unwrap(),
+                ).await.unwrap()).unwrap(),
                 "get_launch_settings" => {
                     serde_json::json!({"autostartEnabled":false,"silentStart":true})
                 }
@@ -301,7 +321,12 @@ async fn browser_backend() {
                     let mut data = app.data.write().await;
                     data.nodes = config().nodes;
                     data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":chrono::Utc::now()})).unwrap());
+                    let node = data.nodes[0].clone();
+                    data.nodes = (0..request["args"]["count"].as_u64().unwrap_or(1)).map(|i| {
+                        let mut node = node.clone(); node.id = format!("fixture-node-{i}"); node.name = format!("Node {i:03}"); node
+                    }).collect();
                     data.selected_region = Some("US".into());
+                    app.invalidate_catalogue();
                     serde_json::Value::Null
                 }
                 "set_default_exit_mode" => serde_json::to_value(
@@ -323,6 +348,8 @@ async fn browser_backend() {
                 "fixture_connection" => {
                     let mut connection = app.connection.lock().await;
                     connection.connected = request["args"]["connected"].as_bool().unwrap_or(false);
+                    connection.starting = request["args"]["starting"].as_bool().unwrap_or(false);
+                    connection_count = request["args"]["count"].as_u64().unwrap_or(0);
                     connection.started_at = connection.connected.then(chrono::Utc::now);
                     connection.routing_warning =
                         request["args"]["warning"].as_str().map(str::to_owned);

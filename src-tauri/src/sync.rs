@@ -160,6 +160,7 @@ impl Index {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStatus {
+    pub version_count: usize,
     pub revision: u64,
     pub preferences: Preferences,
     pub busy: bool,
@@ -545,6 +546,79 @@ impl Store {
     }
 }
 impl AppInner {
+    /// Start a new library under a unique directory. The old index and every
+    /// encrypted revision remain untouched, including other devices' branches.
+    pub async fn rotate_sync_library(&self, provider: Provider) -> Result<SyncStatus> {
+        let _operation = self.sync_operation.try_lock().map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        {
+            let mut status = self.sync_status.lock().await;
+            status.busy = true;
+            status.error = None;
+            status.message = Some("正在创建新配置库…".into());
+        }
+        self.publish_sync().await;
+        let result = self.rotate_sync_library_inner(provider).await;
+        {
+            let mut status = self.sync_status.lock().await;
+            status.busy = false;
+            if let Err(error) = &result {
+                status.error = Some(error.to_string());
+                status.message = None;
+            }
+        }
+        self.publish_sync().await;
+        result?;
+        Ok(self.sync_status().await)
+    }
+
+    async fn rotate_sync_library_inner(&self, provider: Provider) -> Result<()> {
+        let previous = self.sync_settings.lock().await.clone();
+        let store = self.sync_store(provider).await?;
+        let name = format!("library-{}", uuid::Uuid::new_v4());
+        let (store, location) = match store {
+            Store::Dav(mut dav) => {
+                dav.prepare().await?;
+                dav.base = dav.base.join(&format!("{name}/"))?;
+                let location = dav.base.to_string();
+                (Store::Dav(dav), location)
+            }
+            Store::Icloud(directory) => {
+                let parent = directory.parent().context("iCloud 目录无效")?.join(name);
+                let location = parent.to_string_lossy().into_owned();
+                (Store::Icloud(parent.join("PinRoute-configuration")), location)
+            }
+        };
+        let (uploaded, index) = self.upload_revision(&store, Vec::new()).await?;
+        {
+            let mut settings = self.sync_settings.lock().await;
+            match provider {
+                Provider::Webdav => settings.preferences.webdav_url = location.clone(),
+                Provider::Icloud => settings.preferences.icloud_dir = Some(location.clone()),
+            }
+            settings.bases.insert(provider, Base { revision: uploaded.id, local_hash: uploaded.hash });
+            settings.last_success = Some(Utc::now());
+        }
+        if let Err(error) = self.save_sync_settings().await {
+            *self.sync_settings.lock().await = previous;
+            return Err(error.context(format!("新配置库已创建于 {location}，本机仍使用原目录；请重新保存同步位置")));
+        }
+        let mut pending = self.pending_restore.lock().await;
+        let invalidate_preview = pending.as_ref().and_then(|p| p.cloud.as_ref()).is_some_and(|cloud| cloud.provider == provider);
+        if invalidate_preview { *pending = None; }
+        drop(pending);
+        {
+            let mut status = self.sync_status.lock().await;
+            status.provider = Some(provider);
+            status.version_count = index.versions.len();
+            status.heads = index.heads();
+            if invalidate_preview { status.pending_preview = None; }
+            status.error = None;
+            status.state = if status.pending_preview.is_some() { "pending" } else { "idle" }.into();
+            status.message = Some("已创建新配置库，旧目录与历史版本完整保留；其他设备请改用新目录".into());
+        }
+        Ok(())
+    }
+
     pub fn load_sync(data_dir: &Path) -> SyncSettings {
         std::fs::read(data_dir.join("sync-settings.json"))
             .ok()
@@ -737,6 +811,7 @@ impl AppInner {
         let mut status = self.sync_status.lock().await;
         status.provider = Some(provider);
         status.heads = index.heads();
+        status.version_count = index.versions.len();
         status.error = None;
         status.message = Some(
             if status.heads.is_empty() {
@@ -833,6 +908,7 @@ impl AppInner {
         let store = self.sync_store(provider).await?;
         let (index, _) = store.index().await?;
         let heads = index.heads();
+        self.sync_status.lock().await.version_count = index.versions.len();
         self.sync_status.lock().await.heads = heads.clone();
         let current_hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
         let base = self
@@ -865,6 +941,7 @@ impl AppInner {
             let parents = heads.iter().map(|v| v.id.clone()).collect();
             let (uploaded, merged) = self.upload_revision(&store, parents).await?;
             let merged_heads = merged.heads();
+            self.sync_status.lock().await.version_count = merged.versions.len();
             self.sync_status.lock().await.heads = merged_heads.clone();
             self.record_base(provider, uploaded.id, uploaded.hash)
                 .await?;
@@ -1418,6 +1495,93 @@ mod tests {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
             self.thread.take().unwrap().join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn schema_two_cloud_archives_remain_readable_without_spurious_local_edits() {
+        use sha2::{Digest, Sha256};
+        let fixture = Fixture::new(None, false);
+        let dir = TestDir::new();
+        let mut data = crate::models::StoredState::default();
+        data.rules.push(serde_json::from_value(serde_json::json!({
+            "id":"old-cidr", "matchType":"ipCidr", "value":"203.0.113.0/24",
+            "target":{"kind":"direct"}, "enabled":true,
+        })).unwrap());
+        let mut archive = backup::archive(&data, false, true, vec![], dir.path()).unwrap();
+        archive.config.version = 2;
+        // Reproduce the pre-upgrade hash directly, without the new hash helper.
+        archive.content_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&archive.config).unwrap()));
+        let version = CloudVersion { id: archive.revision.clone(), parents: vec![], created_at: archive.created_at, hash: archive.content_hash.clone() };
+        let store = fixture.store();
+        store.commit(version.clone(), backup::encrypt(&archive, "audit-password").unwrap()).await.unwrap();
+        let app = crate::test_support::app(dir.path(), data);
+        {
+            let mut settings = app.sync_settings.lock().await;
+            settings.preferences.webdav_url = fixture.url.clone();
+            settings.preferences.webdav_username = "test".into();
+            settings.bases.insert(Provider::Webdav, Base { revision: version.id.clone(), local_hash: version.hash.clone() });
+        }
+        let restored = app.cloud_archive(&store, &version).await.unwrap();
+        assert_eq!(restored.config.version, 2);
+        assert!(restored.config.rules[0].no_resolve());
+        assert_eq!(backup::config_hash(&*app.data.read().await, &app.runtime_dir), version.hash);
+        let status = app.sync_now(Provider::Webdav, None, None).await.unwrap();
+        assert_eq!(status.state, "idle");
+        assert_eq!(status.version_count, 1, "an upgrade alone must not publish a new configuration");
+        assert!(status.pending_preview.is_none());
+    }
+
+    #[tokio::test]
+    async fn library_rotation_preserves_branches_and_rolls_back_settings_on_write_failure() {
+        let providers = [Provider::Webdav, Provider::Icloud];
+        for provider in providers.into_iter().filter(|p| ensure_provider_supported(*p).is_ok()) {
+            for fail_save in [false, true] {
+                let fixture = Fixture::new(None, false);
+                let local = TestDir::new();
+                let cloud = TestDir::new();
+                let app = crate::test_support::app(local.path(), crate::models::StoredState::default());
+                {
+                    let mut settings = app.sync_settings.lock().await;
+                    settings.preferences.webdav_url = fixture.url.clone();
+                    settings.preferences.webdav_username = "test".into();
+                    settings.preferences.icloud_dir = Some(cloud.path().to_string_lossy().into());
+                }
+                let previous = app.sync_settings.lock().await.clone();
+                let old = app.sync_store(provider).await.unwrap();
+                let root = version(vec![]);
+                let left = version(vec![root.id.clone()]);
+                let right = version(vec![root.id.clone()]);
+                for (revision, bytes) in [(root.clone(), b"encrypted-root"), (left.clone(), b"encrypted-left"), (right.clone(), b"encrypted-next")] {
+                    old.commit(revision, bytes.to_vec()).await.unwrap();
+                }
+                let old_index = serde_json::to_value(old.index().await.unwrap().0).unwrap();
+                if fail_save { std::fs::create_dir(local.path().join("sync-settings.json")).unwrap(); }
+                let result = app.rotate_sync_library(provider).await;
+                assert_eq!(serde_json::to_value(old.index().await.unwrap().0).unwrap(), old_index);
+                assert_eq!(old.read(&left.id).await.unwrap(), b"encrypted-left");
+                assert_eq!(old.read(&right.id).await.unwrap(), b"encrypted-next");
+                assert_eq!(old.index().await.unwrap().0.heads().len(), 2);
+                assert!(!app.sync_status().await.busy);
+                if fail_save {
+                    assert!(result.unwrap_err().to_string().contains("本机仍使用原目录"));
+                    assert_eq!(serde_json::to_value(&*app.sync_settings.lock().await).unwrap(), serde_json::to_value(previous).unwrap());
+                    let new_archives = match provider {
+                        Provider::Webdav => fixture.files.lock().unwrap().keys().filter(|p| p.contains("/library-") && p.ends_with(".prbackup")).count(),
+                        Provider::Icloud => std::fs::read_dir(cloud.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("library-")).count(),
+                    };
+                    assert_eq!(new_archives, 1, "completed new library must remain recoverable");
+                } else {
+                    let status = result.unwrap();
+                    assert_eq!(status.version_count, 1);
+                    assert_eq!(status.heads.len(), 1);
+                    assert!(status.heads[0].parents.is_empty());
+                    let new = app.sync_store(provider).await.unwrap();
+                    let archive = app.cloud_archive(&new, &status.heads[0]).await.unwrap();
+                    assert_eq!(archive.content_hash, backup::config_hash(&*app.data.read().await, &app.runtime_dir));
+                    assert_eq!(serde_json::to_value(AppInner::load_sync(local.path())).unwrap(), serde_json::to_value(&*app.sync_settings.lock().await).unwrap());
+                }
+            }
         }
     }
 

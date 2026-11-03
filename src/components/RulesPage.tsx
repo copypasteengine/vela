@@ -458,6 +458,7 @@ export default function RulesPage({
                     onToggle={async () => {
                       const ok = await onSaveRule(rule.id, {
                         matchType: rule.matchType,
+                        noResolve: rule.noResolve,
                         value: rule.value,
                         target: rule.target,
                         enabled: !rule.enabled,
@@ -682,6 +683,9 @@ function RuleModal({
     existing?.matchType ?? "domainSuffix",
   );
   const [value, setValue] = useState(existing?.value ?? "");
+  const [noResolve, setNoResolve] = useState(existing
+    ? existing.noResolve ?? ["ipCidr", "ipCidr6"].includes(existing.matchType)
+    : false);
   const [targetKind, setTargetKind] = useState<TargetKind>(
     existing?.target.kind ??
       (snapshot.selectedRegion
@@ -745,6 +749,7 @@ function RuleModal({
       existing?.id ?? null,
       {
         matchType,
+        noResolve: ["ipCidr", "ipCidr6", "geoIp"].includes(matchType) && noResolve,
         value: value.trim(),
         target,
         enabled,
@@ -826,6 +831,10 @@ function RuleModal({
           <small>{hintFor(matchType)}</small>
         </label>
 
+        {["ipCidr", "ipCidr6", "geoIp"].includes(matchType) && <div className="field full inline-field">
+          <div><span>仅匹配已有 IP</span><small>开启后不为这条规则解析域名；尚无真实 IP 的请求会继续匹配后续规则。</small></div>
+          <Switch checked={noResolve} onChange={setNoResolve} disabled={busy} label="仅匹配已有 IP" />
+        </div>}
         <div className="field full">
           <span>目标出口</span>
           <div className="target-tabs">

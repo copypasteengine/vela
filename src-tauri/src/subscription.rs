@@ -42,6 +42,7 @@ pub struct ParsedSubscriptionRule {
     pub match_type: MatchType,
     pub value: String,
     pub target: RuleTarget,
+    pub no_resolve: bool,
 }
 
 pub const USER_AGENT: &str = "clash.meta/1.19.33";
@@ -59,11 +60,12 @@ pub struct FetchedSubscription {
 // actually refreshes nodes may persist a subscription update error.
 pub async fn read_subscription_bundle(
     source: &SubscriptionSource,
+    proxy_port: Option<u16>,
 ) -> Result<(ParsedSubscription, Option<SubscriptionUsage>)> {
     let (content, usage) = if let Some(content) = source.content.clone() {
         (content, source.usage.clone())
     } else if let Some(url) = source.url.as_deref() {
-        let fetched = fetch_subscription(url)
+        let fetched = fetch_subscription(url, proxy_port)
             .await
             .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
         (fetched.content, fetched.usage)
@@ -77,8 +79,8 @@ pub async fn read_subscription_bundle(
     Ok((parsed, usage))
 }
 
-pub async fn fetch_subscription(url: &str) -> Result<FetchedSubscription> {
-    fetch_subscription_conditional(url, None, None, None).await
+pub async fn fetch_subscription(url: &str, proxy_port: Option<u16>) -> Result<FetchedSubscription> {
+    fetch_subscription_conditional(url, None, None, proxy_port).await
 }
 
 pub async fn fetch_subscription_conditional(
@@ -410,7 +412,7 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
             ParsedRuleOutcome::Rule(rule) => {
                 let key = format!(
                     "{}|{:?}",
-                    crate::models::rule_condition_key(rule.match_type, &rule.value),
+                    crate::models::rule_condition_key_with_resolution(rule.match_type, &rule.value, rule.no_resolve),
                     rule.target.kind
                 );
                 if seen.insert(key) {
@@ -491,6 +493,8 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         match_type,
         value,
         target,
+        no_resolve: match_type.supports_resolution()
+            && parts.get(3..).is_some_and(|options| options.iter().any(|option| option.eq_ignore_ascii_case("no-resolve"))),
     };
     if rule.match_type == MatchType::GeoIp {
         rule.value = rule.value.to_ascii_uppercase();
@@ -1453,8 +1457,8 @@ mod tests {
             usage: None,
             refresh: Default::default(),
         };
-        assert!(read_subscription_bundle(&source).await.is_err());
-        let (parsed, _) = read_subscription_bundle(&source).await.unwrap();
+        assert!(read_subscription_bundle(&source, None).await.is_err());
+        let (parsed, _) = read_subscription_bundle(&source, None).await.unwrap();
         assert_eq!(parsed.proxies.len(), 1);
         assert_eq!(parsed.rules.len(), 1);
         server.join().unwrap();
@@ -1465,7 +1469,7 @@ mod tests {
         let url = serve_once(
             b"HTTP/1.1 200 OK\r\nContent-Length: 12582913\r\nConnection: close\r\n\r\n".to_vec(),
         );
-        let error = fetch_subscription(&url).await.err().unwrap().to_string();
+        let error = fetch_subscription(&url, None).await.err().unwrap().to_string();
         assert!(error.contains("12 MB"), "{error}");
     }
 
@@ -1480,7 +1484,7 @@ mod tests {
         }
         response.extend_from_slice(b"0\r\n\r\n");
         let url = serve_once(response);
-        let error = fetch_subscription(&url).await.err().unwrap().to_string();
+        let error = fetch_subscription(&url, None).await.err().unwrap().to_string();
         assert!(error.contains("12 MB"), "{error}");
     }
 

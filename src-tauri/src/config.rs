@@ -304,7 +304,7 @@ fn build_runtime_config_inner(
             };
             line.push(',');
             line.push_str(&target);
-            if matches!(rule.match_type, MatchType::IpCidr | MatchType::IpCidr6) {
+            if rule.no_resolve() {
                 line.push_str(",no-resolve");
             }
             rules.push(Value::String(line));
@@ -772,6 +772,7 @@ mod tests {
         state.nodes[4].subscription_id = Some("disabled-source".into());
         state.region_pins.insert("US".into(), "us2".into());
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "us-rule".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
@@ -817,6 +818,7 @@ mod tests {
     fn region_rule_gets_independent_auto_group() {
         let mut state = state_with_nodes();
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
@@ -840,6 +842,7 @@ mod tests {
         let mut state = state_with_nodes();
         state.region_pins.insert("US".into(), "us2".into());
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "r1".into(),
             match_type: MatchType::IpCidr,
             value: "203.0.113.0/24".into(),
@@ -868,6 +871,7 @@ mod tests {
         let mut state = state_with_nodes();
         state.fallback = DefaultFallback::Direct;
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
@@ -890,6 +894,7 @@ mod tests {
         let mut state = state_with_nodes();
         state.global_proxy = true;
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
@@ -952,6 +957,7 @@ mod tests {
         let mut state = state_with_nodes();
         state.direct_only = true;
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
@@ -977,6 +983,7 @@ mod tests {
         let mut state = state_with_nodes();
         state.fallback = DefaultFallback::Direct;
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
@@ -1008,6 +1015,7 @@ mod tests {
         );
         state.fallback = DefaultFallback::Direct;
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "subscription-rule".into(),
             match_type: MatchType::DomainSuffix,
             value: "imported.example".into(),
@@ -1019,6 +1027,7 @@ mod tests {
             subscription_id: Some("sub-1".into()),
         });
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "local-rule".into(),
             match_type: MatchType::DomainSuffix,
             value: "local.example".into(),
@@ -1060,6 +1069,7 @@ mod tests {
     fn region_rule_without_nodes_is_rejected() {
         let mut state = state_with_nodes();
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "r1".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
@@ -1075,6 +1085,7 @@ mod tests {
     fn node_rule_uses_fixed_select_group() {
         let mut state = state_with_nodes();
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "rule-node-fixture".into(),
             match_type: MatchType::Domain,
             value: "example.net".into(),
@@ -1212,6 +1223,7 @@ mod tests {
             .unwrap();
         }
         state.rules = vec![crate::models::RouteRule {
+            no_resolve: None,
             id: "ip-rule".into(),
             match_type: MatchType::IpCidr,
             value: "127.0.0.0/8".into(),
@@ -1364,6 +1376,7 @@ mod tests {
         state.nodes[1].manual = false;
         state.region_pins.insert("US".into(), "us1".into());
         let rule = crate::models::RouteRule {
+            no_resolve: None,
             id: "source-rule".into(),
             match_type: MatchType::DomainSuffix,
             value: "source.example".into(),
@@ -1396,6 +1409,7 @@ mod tests {
         let mut state = state_with_nodes();
         state.geoip.enabled = false;
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "geo".into(),
             match_type: MatchType::GeoIp,
             value: "CN".into(),

@@ -46,7 +46,9 @@ type AsyncVoidResult = Promise<void>;
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const latestSnapshot = useRef<Snapshot | null>(null);
   const acceptSnapshot = useCallback((next: Snapshot) => {
+    if (!latestSnapshot.current || next.revision >= latestSnapshot.current.revision) latestSnapshot.current = next;
     setSnapshot((current) => current && current.revision > next.revision ? current : next);
   }, []);
   const [page, setPage] = useState<Page>("overview");
@@ -154,27 +156,45 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let timer = 0;
+    let inFlight = false;
+    let again = false;
     const tick = async () => {
+      if (!active || document.hidden) return;
+      if (inFlight) { again = true; return; }
+      window.clearTimeout(timer);
+      inFlight = true;
       try {
-        const next = await api.snapshot();
+        const update = await api.snapshotUpdate(latestSnapshot.current?.catalogueRevision ?? null);
         if (active) {
-          acceptSnapshot(next);
+          if (update.kind === "full") acceptSnapshot(update.value);
+          else if (latestSnapshot.current && update.value.revision >= latestSnapshot.current.revision) {
+            acceptSnapshot({ ...latestSnapshot.current, ...update.value });
+          }
           setStartupError(null);
         }
       } catch (error) {
         if (active) setStartupError(humanError(error));
+      } finally {
+        inFlight = false;
+        if (active && !document.hidden) {
+          timer = window.setTimeout(tick, again ? 0 : 1800);
+          again = false;
+        }
       }
-      if (active) window.setTimeout(tick, 1800);
     };
-    tick();
-    void api
-      .checkHelper()
-      .then((result) => {
-        if (active) acceptSnapshot(result.snapshot);
-      })
-      .catch(() => undefined);
+    const wake = () => { void tick(); };
+    const stop = listen("pinroute://state", wake);
+    void stop.then(wake).catch(wake);
+    document.addEventListener("visibilitychange", wake);
+    window.addEventListener("focus", wake);
+    void api.checkHelper().then((result) => { if (active) acceptSnapshot(result.snapshot); }).catch(() => undefined);
     return () => {
       active = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("focus", wake);
+      void stop.then(fn => fn()).catch(() => undefined);
     };
   }, [acceptSnapshot]);
 

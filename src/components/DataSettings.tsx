@@ -39,6 +39,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   const [preview, setPreview] = useState<RestorePreview | null>(null);
   const [snapshots, setSnapshots] = useState<SnapshotView[] | null>(null);
   const [confirmLocal, setConfirmLocal] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
   useEffect(() => {
     let active = true;
     const stop = listen<SyncStatus>("pinroute://sync", (event) => { if (active) updateStatus(event.payload); });
@@ -93,10 +94,12 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
       <div className="settings-actions">
         <button className="button subtle" disabled={blocked} onClick={() => void perform("save-sync", async () => { const next = await api.configureSync(prefs, webdavPassword, encryptionPassword); updateStatus(next); setWebdavPassword(""); setEncryptionPassword(""); onToast("同步设置已保存"); })}>{operation === "save-sync" && <Spinner />}保存同步设置</button>
         <button className="button subtle" disabled={blocked || dirty} onClick={() => void perform("check-sync", async () => { updateStatus(await api.checkSync(provider)); })}>检查目录</button>
+        <button className="button subtle" disabled={blocked || dirty} onClick={() => setConfirmRotate(true)}>创建新配置库</button>
         <button className="button primary" disabled={blocked || dirty} onClick={() => void sync()}>{status?.busy || operation === "sync" ? <Spinner /> : <Cloud size={15} />}立即同步</button>
       </div>
       {dirty && <p className="form-note">设置已修改，请先保存，再检查目录或同步。</p>}
       {status && <div className="sync-status" role="status"><span>{status.provider === "icloud" ? "iCloud Drive" : status.provider === "webdav" ? "WebDAV" : "同步状态"}</span><strong>{status.busy ? "同步进行中…" : status.message || "尚未同步"}</strong><small>最近成功 {status.lastSuccess ? formatRelative(status.lastSuccess) : "—"}</small></div>}
+      {status && status.provider === provider && <p className="settings-explanation">当前配置库 {status.versionCount} / 2000 个版本。接近上限时可创建新配置库，旧目录保留全部历史。</p>}
       {status?.pendingPreview && <button className="button subtle" disabled={blocked} onClick={() => setPreview(status.pendingPreview!)}>查看待应用配置</button>}
       {status?.state === "conflict" && <div className="sync-conflict"><p>本机配置已另存加密副本，云端版本仍保留。请选择要应用的配置：</p><button className="button subtle" disabled={blocked} onClick={() => setConfirmLocal(true)}>采用本机并生成新版本</button>{status.heads.map((version) => <div className="sync-version" key={version.id}><span>{new Date(version.createdAt).toLocaleString()}<small>{version.id.slice(0, 8)}</small></span><button className="text-button" disabled={blocked} onClick={() => { if (status.provider) setProvider(status.provider); void perform("sync", async () => { const s = await api.syncNow(status.provider || provider, "remote", version.id); if (updateStatus(s) && s.pendingPreview) setPreview(s.pendingPreview); }); }}>预览云端版本</button></div>)}</div>}
       {(error || status?.error) && !backupMode && !preview && <div className="form-error" role="alert">{error || status?.error}</div>}
@@ -119,6 +122,11 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
       {snapshots.length ? snapshots.map((snapshot) => <div className="snapshot-row" key={snapshot.name}><span>{new Date(snapshot.createdAt).toLocaleString()}</span><button className="button subtle tiny" disabled={blocked} onClick={() => void perform("snapshot-preview", async () => { setPreview(await api.previewSnapshot(snapshot.name)); setSnapshots(null); })}>预览</button></div>) : <p className="settings-explanation">暂无快照。下一次配置变更时会自动保留原版本。</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
     </Modal>}
+    {confirmRotate && <ConfirmDialog title="创建新的同步配置库？" description="将当前本机配置加密写入新目录，并切换本机同步位置。旧目录、历史和其他设备的版本都会保留。其他设备需手动改用新目录；当前未合并的修改仍在旧库中。" confirmLabel="创建并切换" busy={blocked} error={error} onClose={() => { if (!operation) setConfirmRotate(false); }} onConfirm={() => perform("rotate", async () => {
+      const next = await api.rotateSyncLibrary(provider);
+      updateStatus(next); setPrefs(next.preferences); setPreview(null); setConfirmRotate(false);
+      onToast("已切换新配置库，请在其他设备更新同步目录");
+    })} />}
     {confirmLocal && <ConfirmDialog title="采用本机配置？" description="将本机配置保存为新的加密版本，云端历史版本继续保留。其它设备需要同步后再确认应用。" confirmLabel="生成新版本" busy={blocked} onClose={() => setConfirmLocal(false)} onConfirm={async () => { setConfirmLocal(false); await sync("local"); }} />}
   </>;
 }

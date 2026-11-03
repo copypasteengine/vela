@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import PageHeader from "./PageHeader";
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleSlash2,
   RadioTower,
   Search,
@@ -60,6 +62,15 @@ export default function ConnectionsPage({
   const [closing, setClosing] = useState<string | null>(null);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const pageContext = JSON.stringify([query, filter, snapshot.connection.startedAt]);
+  const [pagination, setPagination] = usePageState("connections.pagination", { context: pageContext, page: 0 });
+  const page = pagination.context === pageContext ? pagination.page : 0;
+  useEffect(() => {
+    if (pagination.context !== pageContext) {
+      setPagination({ context: pageContext, page: 0 });
+      setExpanded(null);
+    }
+  }, [pageContext, pagination.context, setPagination]);
 
   const connections = useMemo(
     () =>
@@ -88,7 +99,10 @@ export default function ConnectionsPage({
       }),
     [connections, filter, normalizedQuery],
   );
-  const rendered = filtered.slice(0, MAX_RENDERED);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / MAX_RENDERED));
+  const currentPage = Math.min(page, pageCount - 1);
+  const rendered = filtered.slice(currentPage * MAX_RENDERED, (currentPage + 1) * MAX_RENDERED);
+  const changePage = (next: number) => { setPagination({ context: pageContext, page: next }); setExpanded(null); listScroll.ref.current?.scrollTo({ top: 0 }); };
 
   useEffect(() => {
     if (
@@ -237,10 +251,11 @@ export default function ConnectionsPage({
           </div>
 
           {filtered.length > MAX_RENDERED && (
-            <p className="connection-limit">
-              已显示最近 {MAX_RENDERED} 条，共匹配 {filtered.length}{" "}
-              条。使用搜索进一步缩小范围。
-            </p>
+            <nav className="list-pagination" aria-label="连接分页">
+              <span>共 {filtered.length} 条 · 第 {currentPage + 1} / {pageCount} 页</span>
+              <button className="button subtle tiny" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}><ChevronLeft size={14} />上一页</button>
+              <button className="button subtle tiny" disabled={currentPage + 1 === pageCount} onClick={() => changePage(currentPage + 1)}>下一页<ChevronRight size={14} /></button>
+            </nav>
           )}
         </>
       )}

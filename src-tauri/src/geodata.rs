@@ -87,6 +87,7 @@ impl AppInner {
         self.emit("pinroute://geo", self.geo_status().await);
     }
     pub async fn refresh_geo_metadata(&self) {
+        self.invalidate_catalogue();
         let file = path(&self.data_dir);
         let result = tokio::fs::read(&file).await;
         let mut status = self.geo_status.lock().await;
@@ -558,6 +559,7 @@ mod tests {
             "region":null, "asn":null, "organization":null, "source":"fixture", "checkedAt":Utc::now()
         })).unwrap());
         state.rules.push(crate::models::RouteRule {
+            no_resolve: None,
             id: "geo".into(),
             match_type: MatchType::GeoIp,
             value: "US".into(),

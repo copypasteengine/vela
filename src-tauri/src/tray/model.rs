@@ -17,6 +17,7 @@ pub enum Page {
 pub enum Action {
     Connect,
     Disconnect,
+    CancelConnect,
     Region(String),
     AutoExit,
     Pin(String, Option<String>),
@@ -137,7 +138,9 @@ fn live_entries(
     } else {
         "未连接"
     };
-    let toggle_text = if c.connected && busy.can_disconnect() {
+    let toggle_text = if c.starting && !busy.disconnecting {
+        "取消连接"
+    } else if c.connected && busy.can_disconnect() {
         "断开连接"
     } else if busy.any() {
         "正在处理…"
@@ -154,8 +157,8 @@ fn live_entries(
     } else {
         "连接"
     };
-    let toggle_enabled = !c.starting
-        && if c.connected {
+    let toggle_enabled = if c.starting { !busy.disconnecting }
+        else if c.connected {
             busy.can_disconnect()
         } else {
             !busy.any() && !foreground_scan && s.core_available
@@ -175,7 +178,9 @@ fn live_entries(
             "toggle",
             toggle_text,
             toggle_enabled,
-            Some(if c.connected {
+            Some(if c.starting {
+                Action::CancelConnect
+            } else if c.connected {
                 Action::Disconnect
             } else {
                 Action::Connect

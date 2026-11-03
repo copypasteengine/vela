@@ -275,7 +275,7 @@ fn handle_event(app: &AppHandle, id: &str) {
 async fn execute(inner: &Arc<AppInner>, action: Action) -> Result<String> {
     let result = match action {
         Action::Connect => inner.connect().await?,
-        Action::Disconnect => inner.disconnect().await?,
+        Action::Disconnect | Action::CancelConnect => inner.disconnect().await?,
         Action::AutoExit => inner.set_default_exit_mode(DefaultExitMode::Auto).await?,
         Action::Region(code) => inner.select_region(SelectRegionInput { code }).await?,
         Action::Pin(region, node_id) => {

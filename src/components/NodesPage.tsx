@@ -40,8 +40,10 @@ export default function NodesPage({
   const [query, setQuery] = usePageState("nodes.query", "");
   const [filter, setFilter] = usePageState<string>("nodes.filter", "all");
   const [expanded, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
+  const [pages, setPages] = usePageState<Record<string, number>>("nodes.pages", {});
   const chooseFilter = (code: string) => {
     setFilter(code);
+    setPages({});
     if (code !== "all") setExpanded((current) => ({ ...current, [code]: true }));
   };
   const [editor, setEditor] = useState<string | null>(null);
@@ -175,14 +177,14 @@ export default function NodesPage({
           <Search size={16} />
           <input
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => { setQuery(event.target.value); setPages({}); }}
             placeholder="搜索名称、城市或服务器"
             aria-label="搜索节点"
           />
           {query && (
             <button
               type="button"
-              onClick={() => setQuery("")}
+              onClick={() => { setQuery(""); setPages({}); }}
               aria-label="清除搜索"
             >
               <X size={14} />
@@ -251,6 +253,12 @@ export default function NodesPage({
         ) : (
           grouped.map((group) => {
             const open = Boolean(expanded[group.code]);
+            const pageCount = Math.max(1, Math.ceil(group.nodes.length / 100));
+            const nodePage = Math.min(pages[group.code] || 0, pageCount - 1);
+            const changePage = (page: number) => {
+              setPages(current => ({ ...current, [group.code]: page }));
+              document.getElementById(`node-group-${group.code}`)?.closest("section")?.scrollIntoView({ block: "start" });
+            };
             const label = group.code === "unscanned" ? "等待识别" : countryName(group.code);
             const verifyingRegion =
               scanning &&
@@ -293,7 +301,7 @@ export default function NodesPage({
 
                 {open && <div className="node-rows" id={`node-group-${group.code}`}>
                   <div className="node-column-head" aria-hidden="true"><span>节点 / 来源</span><span>真实归属地</span><span className="node-network-column">网络</span><span>延迟 / 核验</span><span>操作</span></div>
-                  {group.nodes.map((node) => (
+                  {group.nodes.slice(nodePage * 100, (nodePage + 1) * 100).map((node) => (
                     <NodeRow
                       key={node.id}
                       node={node}
@@ -308,6 +316,11 @@ export default function NodesPage({
                       onVerifyNodes={onVerifyNodes}
                     />
                   ))}
+                  {pageCount > 1 && <nav className="list-pagination" aria-label={`${label}节点分页`}>
+                    <span>第 {nodePage + 1} / {pageCount} 页 · 每页最多 100 条</span>
+                    <button className="button subtle tiny" disabled={nodePage === 0} onClick={() => changePage(nodePage - 1)}>上一页</button>
+                    <button className="button subtle tiny" disabled={nodePage + 1 === pageCount} onClick={() => changePage(nodePage + 1)}>下一页</button>
+                  </nav>}
                 </div>}
               </section>
             );

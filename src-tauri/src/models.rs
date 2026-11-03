@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
 use std::collections::BTreeMap;
 
-pub const DATA_VERSION: u32 = 2;
+pub const DATA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -226,7 +226,7 @@ impl StoredState {
                 paused.insert(rule.id.clone(), reason);
                 continue;
             }
-            let key = rule_condition_key(rule.match_type, &rule.value);
+            let key = rule.condition_key();
             if let Some((priority, winner)) = first.get(&key) {
                 let source = winner
                     .subscription_id
@@ -391,6 +391,14 @@ pub enum MatchType {
 }
 
 impl MatchType {
+    pub fn supports_resolution(self) -> bool {
+        matches!(self, Self::IpCidr | Self::IpCidr6 | Self::GeoIp)
+    }
+
+    pub fn legacy_no_resolve(self) -> bool {
+        matches!(self, Self::IpCidr | Self::IpCidr6)
+    }
+
     pub fn clash_name(self) -> &'static str {
         match self {
             Self::Domain => "DOMAIN",
@@ -421,6 +429,15 @@ pub fn rule_condition_key(match_type: MatchType, value: &str) -> String {
         MatchType::DomainRegex => trimmed.into(),
     };
     format!("{}|{normalized}", match_type.clash_name())
+}
+
+pub fn rule_condition_key_with_resolution(match_type: MatchType, value: &str, no_resolve: bool) -> String {
+    let key = rule_condition_key(match_type, value);
+    if match_type.supports_resolution() {
+        format!("{key}|no-resolve={no_resolve}")
+    } else {
+        key
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -458,11 +475,23 @@ pub struct RouteRule {
     pub value: String,
     pub target: RuleTarget,
     pub enabled: bool,
+    /// None preserves the behavior of configurations saved before schema 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_resolve: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_id: Option<String>,
 }
 
 impl RouteRule {
+    pub fn no_resolve(&self) -> bool {
+        self.match_type.supports_resolution()
+            && self.no_resolve.unwrap_or_else(|| self.match_type.legacy_no_resolve())
+    }
+
+    pub fn condition_key(&self) -> String {
+        rule_condition_key_with_resolution(self.match_type, &self.value, self.no_resolve())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let value = self.value.trim();
         if value.is_empty() || value.len() > 256 {
@@ -532,6 +561,8 @@ pub struct RuleInput {
     pub value: String,
     pub target: RuleTarget,
     pub enabled: Option<bool>,
+    #[serde(default)]
+    pub no_resolve: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -775,6 +806,7 @@ pub struct CoreStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
+    pub catalogue_revision: u64,
     pub pending_verifications: usize,
     pub revision: u64,
     pub rules_revision: String,
@@ -808,6 +840,27 @@ pub struct AppSnapshot {
     pub ipv6_enabled: bool,
     pub theme: ThemePreference,
     pub maintenance: crate::maintenance::MaintenancePreferences,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSnapshot {
+    pub revision: u64,
+    pub scan: ScanState,
+    pub connection: ConnectionState,
+    pub direct_exit: Option<GeoInfo>,
+    pub pending_verifications: usize,
+    pub core: CoreStatus,
+    pub core_available: bool,
+    pub core_version: Option<String>,
+    pub lan_endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum SnapshotUpdate {
+    Full(AppSnapshot),
+    Live(LiveSnapshot),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -902,6 +955,7 @@ mod tests {
             );
         }
         let rule = |id: &str, source: Option<&str>, target| RouteRule {
+            no_resolve: None,
             id: id.into(),
             match_type: MatchType::DomainSuffix,
             value: "Example.COM".into(),
@@ -1023,6 +1077,7 @@ mod tests {
     fn normalize_removes_rules_for_deleted_nodes() {
         let mut state = StoredState::default();
         state.rules.push(RouteRule {
+            no_resolve: None,
             id: "missing-node-rule".into(),
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
