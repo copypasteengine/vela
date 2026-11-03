@@ -61,7 +61,18 @@ def command(name, **kwargs):
     seq += 1
     temp = DATA / 'request.tmp'
     temp.write_text(json.dumps(dict(id=seq, command=name, **kwargs)), encoding='utf-8')
-    os.replace(temp, DATA / 'request.json')
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            os.replace(temp, DATA / 'request.json')
+            break
+        except OSError as error:
+            # The native reader or Windows scanner may briefly hold the old
+            # request without delete sharing. Preserve this exact request/id
+            # and retry only that transient replacement failure.
+            if not WINDOWS or getattr(error, 'winerror', None) not in (5, 32, 33) or time.monotonic() >= deadline:
+                raise
+            time.sleep(.02)
     wait(lambda: (read(DATA / 'ack.json') or {}).get('id') == seq, 'ack ' + name)
 
 
