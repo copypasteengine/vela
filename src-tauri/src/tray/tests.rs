@@ -24,6 +24,40 @@ fn geo(code: &str) -> crate::models::GeoInfo {
     serde_json::from_value(serde_json::json!({"ip":"203.0.113.1", "countryCode":code, "country":code, "source":"fixture", "checkedAt": Utc::now()})).unwrap()
 }
 #[tokio::test]
+async fn auto_exit_is_exclusive_persists_and_region_selection_restores_pins() {
+    let dir = TestDir::new();
+    let mut data = config();
+    data.nodes[0].geo = Some(geo("US"));
+    data.region_pins
+        .insert("US".into(), data.nodes[0].id.clone());
+    let inner = app(dir.path(), data);
+    execute(&inner, Action::AutoExit).await.unwrap();
+    let snapshot = inner.snapshot().await;
+    let menu = model::menu(&snapshot, false, None, Utc::now());
+    assert_eq!(menu.len(), 11);
+    assert_eq!(entry(&menu, "exit-auto").checked, Some(true));
+    assert_eq!(entry(&menu, "region:US").checked, Some(false));
+    assert!(snapshot.selected_region_pin.is_none());
+    assert!(entry(&menu, "lines-auto").text.contains("全部"));
+    let saved: crate::models::StoredState =
+        serde_json::from_slice(&std::fs::read(inner.data_dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved.default_exit_mode,
+        crate::models::DefaultExitMode::Auto
+    );
+    execute(&inner, Action::Region("US".into())).await.unwrap();
+    let snapshot = inner.snapshot().await;
+    assert_eq!(
+        snapshot.default_exit_mode,
+        crate::models::DefaultExitMode::Region
+    );
+    assert!(snapshot.selected_region_pin.is_some());
+    let menu = model::menu(&snapshot, false, None, Utc::now());
+    assert_eq!(entry(&menu, "exit-auto").checked, Some(false));
+    assert_eq!(entry(&menu, "region:US").checked, Some(true));
+}
+
+#[tokio::test]
 async fn scanning_keeps_disconnect_available_and_background_connect_can_preempt() {
     let dir = TestDir::new();
     let inner = app(dir.path(), Default::default());

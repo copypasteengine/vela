@@ -117,7 +117,7 @@ export default function RulesPage({
     snapshot.fallback,
     snapshot.directOnly,
     snapshot.globalProxy,
-    snapshot.selectedRegion,
+    snapshot.selectedRegion, snapshot.defaultExitMode,
     ...snapshot.regions.map(
       (region) => `${region.code}:${region.pinnedNodeId || ""}`,
     ),

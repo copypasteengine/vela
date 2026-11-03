@@ -13,6 +13,7 @@ pub struct StoredState {
     pub nodes: Vec<ManagedNode>,
     pub rules: Vec<RouteRule>,
     pub selected_region: Option<String>,
+    pub default_exit_mode: DefaultExitMode,
     pub region_pins: BTreeMap<String, String>,
     pub fallback: DefaultFallback,
     pub direct_only: bool,
@@ -47,6 +48,7 @@ impl Default for StoredState {
             nodes: Vec::new(),
             rules: Vec::new(),
             selected_region: None,
+            default_exit_mode: DefaultExitMode::Region,
             region_pins: BTreeMap::new(),
             fallback: DefaultFallback::default(),
             direct_only: false,
@@ -68,6 +70,14 @@ impl Default for StoredState {
             block_unavailable_regions: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DefaultExitMode {
+    #[default]
+    Region,
+    Auto,
 }
 
 impl StoredState {
@@ -779,6 +789,7 @@ pub struct AppSnapshot {
     pub local_rule_count: usize,
     pub subscription_rule_count: usize,
     pub selected_region: Option<String>,
+    pub default_exit_mode: DefaultExitMode,
     pub selected_region_pin: Option<String>,
     pub fallback: DefaultFallback,
     pub direct_only: bool,

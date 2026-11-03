@@ -10,7 +10,7 @@ pub(crate) mod smoke;
 mod tests;
 
 use crate::{
-    models::{RegionPinInput, SelectRegionInput},
+    models::{DefaultExitMode, RegionPinInput, SelectRegionInput},
     state::{AppInner, AppState},
 };
 use anyhow::Result;
@@ -276,6 +276,7 @@ async fn execute(inner: &Arc<AppInner>, action: Action) -> Result<String> {
     let result = match action {
         Action::Connect => inner.connect().await?,
         Action::Disconnect => inner.disconnect().await?,
+        Action::AutoExit => inner.set_default_exit_mode(DefaultExitMode::Auto).await?,
         Action::Region(code) => inner.select_region(SelectRegionInput { code }).await?,
         Action::Pin(region, node_id) => {
             inner

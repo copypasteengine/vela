@@ -142,7 +142,7 @@ export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {
 }
 
 export function selectedRegion(snapshot: Snapshot) {
-  return snapshot.regions.find((region) => region.code === snapshot.selectedRegion);
+  return snapshot.defaultExitMode === "auto" ? undefined : snapshot.regions.find((region) => region.code === snapshot.selectedRegion);
 }
 
 export function fastestNodeForRegion(snapshot: Snapshot, code: string): NodeView | undefined {

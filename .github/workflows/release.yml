@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: desktop-release
+  group: desktop-release-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -174,6 +174,15 @@ jobs:
           cd artifacts
           shasum -a 256 -c ./*.sha256
 
+      - name: Record build identity
+        env:
+          BUILD_REPOSITORY: ${{ github.repository }}
+          BUILD_COMMIT: ${{ github.sha }}
+          BUILD_REF: ${{ github.ref }}
+          BUILD_RUN: ${{ github.run_id }}
+        run: |
+          node --input-type=module -e 'import fs from "node:fs"; const e = process.env; fs.writeFileSync("artifacts/build-${{ matrix.artifact }}.json", JSON.stringify({version:e.VERSION, commit:e.BUILD_COMMIT, ref:e.BUILD_REF, workflow:`https://github.com/${e.BUILD_REPOSITORY}/actions/runs/${e.BUILD_RUN}`}, null, 2) + "\n")'
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -182,6 +191,9 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     name: Publish multi-platform release
     needs: build
     runs-on: ubuntu-24.04

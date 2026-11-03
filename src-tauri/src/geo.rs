@@ -12,66 +12,11 @@ pub struct ProbeResult {
     pub error: Option<String>,
 }
 
-/// The configuration and DNS name can be unchanged while the real public exit
-/// rotates. Send a new request through Mihomo before reusing location metadata.
+/// Recheck the exit with the same geographic source when possible. An IP-only
+/// endpoint can use a different egress pool from the geographic endpoint, so
+/// comparing those responses cannot establish that this node changed.
 pub async fn probe_node_incremental(probe: &ProbeRoute, node: &ManagedNode) -> ProbeResult {
-    probe_incremental_with(
-        probe,
-        node,
-        &["https://api.ipify.org", "https://api.ip.sb/ip"],
-        &providers(),
-    )
-    .await
-}
-
-async fn probe_incremental_with(
-    probe: &ProbeRoute,
-    node: &ManagedNode,
-    ip_urls: &[&str],
-    providers: &[Provider],
-) -> ProbeResult {
-    if let Some(previous) = &node.geo {
-        if (0..24).contains(
-            &Utc::now()
-                .signed_duration_since(previous.checked_at)
-                .num_hours(),
-        ) {
-            if let Ok(client) = probe.proxied_client() {
-                if probe.select_global(&node.name).await.is_ok() {
-                    let started = Instant::now();
-                    for url in ip_urls {
-                        let result = async {
-                            let response = client
-                                .get(*url)
-                                .timeout(Duration::from_secs(8))
-                                .send()
-                                .await?
-                                .error_for_status()?;
-                            let bytes = crate::http::limited_body(response, 1024).await?;
-                            let ip = std::str::from_utf8(&bytes)?
-                                .trim()
-                                .parse::<std::net::IpAddr>()?;
-                            Ok::<_, anyhow::Error>(ip)
-                        }
-                        .await;
-                        if let Ok(ip) = result {
-                            if previous.ip.parse::<std::net::IpAddr>().ok() == Some(ip) {
-                                return ProbeResult {
-                                    geo: Some(previous.clone()),
-                                    latency_ms: Some(
-                                        started.elapsed().as_millis().min(u32::MAX as u128) as u32,
-                                    ),
-                                    error: None,
-                                };
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    probe_with_providers(probe, node, providers).await
+    probe_with_providers(probe, node, &providers()).await
 }
 
 pub async fn probe_node(probe: &ProbeRoute, node: &ManagedNode) -> ProbeResult {
@@ -83,53 +28,46 @@ async fn probe_with_providers(
     node: &ManagedNode,
     providers: &[Provider],
 ) -> ProbeResult {
-    let mut errors = Vec::new();
-    let latency = match probe.delay(&node.name).await {
-        Ok(value) => Some(value),
-        Err(error) => {
-            errors.push(error.to_string());
-            None
-        }
-    };
     if let Err(error) = probe.select_global(&node.name).await {
-        errors.push(error.to_string());
         return ProbeResult {
             geo: None,
-            latency_ms: latency,
-            error: Some(errors.join("; ")),
+            latency_ms: None,
+            error: Some(error.to_string()),
         };
     }
-
     let client = match probe.proxied_client() {
         Ok(client) => client,
         Err(error) => {
             return ProbeResult {
                 geo: None,
-                latency_ms: latency,
+                latency_ms: None,
                 error: Some(format!("创建探测连接失败：{error}")),
             };
         }
     };
-    let started = Instant::now();
-    let mut geo = None;
-    for provider in providers {
-        match query_provider(&client, provider).await {
-            Ok(result) => {
-                geo = Some(result);
-                break;
+    let mut ordered = providers.iter().collect::<Vec<_>>();
+    let previous_source = node.geo.as_ref().map(|g| g.source.as_str());
+    ordered.sort_by_key(|provider| previous_source != Some(provider.name));
+    let lookup = async {
+        let started = Instant::now();
+        let mut errors = Vec::new();
+        for provider in ordered {
+            match query_provider(&client, provider).await {
+                Ok(geo) => return (Some(geo), errors, started.elapsed()),
+                Err(error) => errors.push(error.to_string()),
             }
-            Err(error) => errors.push(error.to_string()),
         }
-    }
-    let local_latency = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    let error = if geo.is_some() {
-        None
-    } else {
-        Some(errors.join("; "))
+        (None, errors, started.elapsed())
     };
+    // Each lane stays pinned to its node. Core delay and geographic lookup are
+    // independent requests and need not wait for each other.
+    let (latency, (geo, errors, elapsed)) = tokio::join!(probe.delay(&node.name), lookup);
+    let error = geo.is_none().then(|| errors.join("; "));
     ProbeResult {
         geo,
-        latency_ms: latency.or(Some(local_latency)),
+        latency_ms: Some(
+            latency.unwrap_or_else(|_| elapsed.as_millis().min(u32::MAX as u128) as u32),
+        ),
         error,
     }
 }
@@ -192,6 +130,13 @@ mod incremental_tests {
                     return http_response("502 Bad Gateway", "", b"test has no TLS target");
                 }
                 let (ip, country) = e.lock().unwrap().clone();
+                if request.lines().next().unwrap().contains("/other-geo") {
+                    return http_response(
+                        "200 OK",
+                        "",
+                        br#"{"ip":"192.0.2.99","country_code":"DE"}"#,
+                    );
+                }
                 if request.lines().next().unwrap().contains("/geo") {
                     q.fetch_add(1, Ordering::SeqCst);
                     http_response(
@@ -263,53 +208,56 @@ mod incremental_tests {
         )
         .await
         .unwrap();
-        let providers = [Provider {
-            name: "fixture",
-            url: "http://lookup.example/geo",
-            parse: parse_ipsb,
-        }];
-        for _ in 0..3 {
-            let results =
-                futures_util::future::join_all(routes.iter().zip(&nodes).map(|(route, node)| {
-                    probe_incremental_with(route, node, &["http://lookup.example/ip"], &providers)
-                }))
-                .await;
+        let providers = [
+            Provider {
+                // This reachable endpoint deliberately reports another exit. The
+                // cached source must take precedence over the fallback order.
+                name: "other-source",
+                url: "http://lookup.example/other-geo",
+                parse: parse_ipsb,
+            },
+            Provider {
+                name: "fixture",
+                url: "http://lookup.example/geo",
+                parse: parse_ipsb,
+            },
+        ];
+        for round in 1..=3 {
+            let results = futures_util::future::join_all(
+                routes
+                    .iter()
+                    .zip(&nodes)
+                    .map(|(route, node)| probe_with_providers(route, node, &providers)),
+            )
+            .await;
             for (i, result) in results.into_iter().enumerate() {
                 assert!(result.geo.is_some(), "lane {i}: {:?}", result.error);
                 assert_eq!(result.geo.unwrap().ip, format!("203.0.113.{}", i + 1));
                 assert_eq!(
                     lookups[i].load(Ordering::SeqCst),
-                    0,
-                    "unchanged exit should reuse metadata"
+                    round,
+                    "each scheduled check refreshes country from the same source"
                 );
             }
         }
         *exits[1].lock().unwrap() = ("198.51.100.22".into(), "JP".into());
-        let changed = probe_incremental_with(
-            &routes[1],
-            &nodes[1],
-            &["http://lookup.example/ip"],
-            &providers,
-        )
-        .await;
+        let changed = probe_with_providers(&routes[1], &nodes[1], &providers).await;
         let changed = changed.geo.expect("changed exit must be queried again");
         assert_eq!(
             (&*changed.ip, &*changed.country_code),
             ("198.51.100.22", "JP")
         );
-        assert_eq!(lookups[1].load(Ordering::SeqCst), 1);
-        nodes[0].geo.as_mut().unwrap().checked_at = Utc::now() - chrono::Duration::hours(25);
-        let stale = probe_incremental_with(
-            &routes[0],
-            &nodes[0],
-            &["http://lookup.example/ip"],
-            &providers,
-        )
-        .await;
-        assert!(stale.geo.is_some());
+        assert_eq!(lookups[1].load(Ordering::SeqCst), 4);
+        exits[0].lock().unwrap().1 = "CA".into();
+        let stale = probe_with_providers(&routes[0], &nodes[0], &providers).await;
+        assert_eq!(
+            stale.geo.unwrap().country_code,
+            "CA",
+            "same IP can have corrected geography; never reuse cached country blindly"
+        );
         assert_eq!(
             lookups[0].load(Ordering::SeqCst),
-            1,
+            4,
             "same IP does not cache country data forever"
         );
         core.stop().await;
@@ -467,7 +415,10 @@ fn parse_asn(value: &Value) -> Option<u32> {
     (asn > 0).then_some(asn)
 }
 
-pub async fn check_exit_via_proxy(proxy_url: &str) -> Result<GeoInfo> {
+pub async fn check_exit_via_proxy(
+    proxy_url: &str,
+    previous_source: Option<&str>,
+) -> Result<GeoInfo> {
     let proxy = reqwest::Proxy::all(proxy_url)?;
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -476,7 +427,9 @@ pub async fn check_exit_via_proxy(proxy_url: &str) -> Result<GeoInfo> {
         .user_agent("PinRoute/0.1")
         .build()?;
     let mut errors = Vec::new();
-    for provider in providers() {
+    let mut providers = providers();
+    providers.sort_by_key(|provider| previous_source != Some(provider.name));
+    for provider in providers {
         match query_provider(&client, &provider).await {
             Ok(geo) => return Ok(geo),
             Err(error) => errors.push(error.to_string()),

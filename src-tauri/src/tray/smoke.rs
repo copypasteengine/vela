@@ -323,6 +323,7 @@ fn observe_on_main(
         "visible":main.is_visible()?, "minimized":main.is_minimized()?,
         "items":items(menu.items()?)?,
         "directOnly":data.direct_only, "globalProxy":data.global_proxy,
+        "defaultExitMode":data.default_exit_mode,
         "selectedRegionPin":data.selected_region.as_ref().and_then(|code| data.region_pins.get(code)),
         "connected":connection.connected, "starting":connection.starting,
         "menuTracking":tracking,

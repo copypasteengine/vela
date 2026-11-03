@@ -111,7 +111,9 @@ export default function Overview({
   const networkHelp = connected
     ? snapshot.directOnly
       ? "通过 PinRoute 核验的直连出口；其他系统 VPN 仍可能影响此地址"
-      : "所选默认地区的实测代理出口；分流规则仍决定各网站的出口"
+      : snapshot.defaultExitMode === "auto"
+        ? "全部节点自动选择的实测出口，地区可能变化；指定地区的规则仍按其目标转发"
+        : "所选默认地区的实测代理出口；分流规则仍决定各网站的出口"
     : "当前系统网络的出口；其他系统 VPN 仍可能影响此地址，不代表物理所在地";
   const liveReady = connected && live.trafficFresh;
   const stale =
@@ -130,7 +132,7 @@ export default function Overview({
   const policyDetail = snapshot.directOnly
     ? "全部流量直连，代理与规则暂停"
     : snapshot.globalProxy
-      ? "全部流量经过所选代理地区，分流规则暂停"
+      ? "全部流量经过默认代理出口，分流规则暂停"
       : `${snapshot.enabledRuleCount} 条规则启用，未命中${snapshot.fallback === "direct" ? "直连" : "走默认代理"}`;
   const message =
     notice ||

@@ -10,11 +10,11 @@ use crate::local_core::{self, LocalCore};
 use crate::manual::parsed_from_manual;
 use crate::mihomo_api::{self, ControllerInfo};
 use crate::models::{
-    ActionResult, ConnectionMode, ConnectionState, ConnectionsSnapshot, DefaultFallback,
-    ManagedNode, ManualNodeInput, MatchType, RegionPinInput, RouteRule, RoutingPolicy, RuleInput,
-    RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState, SelectRegionInput, StoredState,
-    StrategyExitSnapshot, StrategyExitView, SubscriptionInput, SubscriptionSource, TargetKind,
-    ThemePreference,
+    ActionResult, ConnectionMode, ConnectionState, ConnectionsSnapshot, DefaultExitMode,
+    DefaultFallback, ManagedNode, ManualNodeInput, MatchType, RegionPinInput, RouteRule,
+    RoutingPolicy, RuleInput, RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState,
+    SelectRegionInput, StoredState, StrategyExitSnapshot, StrategyExitView, SubscriptionInput,
+    SubscriptionSource, TargetKind, ThemePreference,
 };
 use crate::nodes::{
     apply_geo, build_manual_node, build_manual_nodes, build_subscription_nodes, stable_id,
@@ -68,6 +68,17 @@ impl ExitCheckContext {
             && connection.started_at == self.session_id
             && connection.proxy_port == Some(self.proxy_port)
     }
+}
+
+fn attributed_exit_node<'a>(before: Option<&'a str>, after: Option<&str>) -> Option<&'a str> {
+    before.filter(|name| Some(*name) == after)
+}
+
+fn restricted_connection(chains: &[String], mode: DefaultExitMode) -> bool {
+    mode == DefaultExitMode::Region
+        || chains
+            .iter()
+            .any(|name| name.starts_with("REGION-") || name.starts_with("NODE-"))
 }
 
 impl AppInner {
@@ -420,7 +431,8 @@ impl AppInner {
             let controller = self.runtime_controller.lock().unwrap().clone();
             (data, connected, controller)
         };
-        let has_default = data.selected_region.is_some();
+        let has_default =
+            data.default_exit_mode == DefaultExitMode::Auto || data.selected_region.is_some();
         let paused = self.runtime_rule_pause_reasons(&data);
         let routing_suspended = data.global_proxy || data.direct_only;
         let selected_ids = rule_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
@@ -577,7 +589,8 @@ impl AppInner {
                     session_id: connection.started_at,
                     proxy_port,
                     probe_port,
-                    expected_country: (!data.direct_only)
+                    expected_country: (!data.direct_only
+                        && data.default_exit_mode == DefaultExitMode::Region)
                         .then(|| data.selected_region.clone())
                         .flatten(),
                 })
@@ -588,17 +601,47 @@ impl AppInner {
         let Some(context) = context else {
             return self.refresh_direct_exit().await;
         };
-        let before_node = self.active_default_node().await;
-        // Explicitly use PinRoute, independent of environment or other system HTTP proxies.
-        let result =
-            check_exit_via_proxy(&format!("http://127.0.0.1:{}", context.probe_port)).await;
-        let after_node = self.active_default_node().await;
+        let mut before_node = self.active_default_node().await;
+        let mut after_node;
+        let mut result;
+        // Retry once when the core changes the selected route during the lookup.
+        // Never attribute an ambiguous response to both nodes (or a whole region).
+        let mut attempts = 0;
+        loop {
+            let source = self
+                .data
+                .read()
+                .await
+                .nodes
+                .iter()
+                .find(|node| Some(&node.name) == before_node.as_ref())
+                .and_then(|node| node.geo.as_ref().map(|geo| geo.source.clone()));
+            result = check_exit_via_proxy(
+                &format!("http://127.0.0.1:{}", context.probe_port),
+                source.as_deref(),
+            )
+            .await;
+            after_node = self.active_default_node().await;
+            if before_node == after_node || attempts == 1 {
+                break;
+            }
+            before_node = after_node;
+            attempts += 1;
+        }
+        let attributed = attributed_exit_node(before_node.as_deref(), after_node.as_deref());
         let config_guard = self.config_apply.lock().await;
         let mut connection = self.connection.lock().await;
         if !context.is_current(self.exit_check_revision.load(Ordering::SeqCst), &connection) {
             bail!("连接或路由已变更，正在重新核验出口");
         }
         connection.exit_checking = false;
+        if (context.expected_country.is_some() || before_node != after_node) && attributed.is_none()
+        {
+            connection.exit_geo = None;
+            connection.exit_error =
+                Some("核验期间线路发生切换，出口结果暂未确认，请稍后刷新".into());
+            bail!("核验结果无法归属到稳定线路，未暂停任何节点");
+        }
         let result = match result {
             Ok(actual) => {
                 if let Some(expected) = context.expected_country.as_deref() {
@@ -610,27 +653,12 @@ impl AppInner {
                         drop(connection);
                         let ids = {
                             let data = self.data.read().await;
-                            let mut ids = data
+                            let ids = data
                                 .nodes
                                 .iter()
-                                .filter(|n| {
-                                    before_node.as_deref() == Some(&n.name)
-                                        || after_node.as_deref() == Some(&n.name)
-                                })
+                                .filter(|n| attributed == Some(n.name.as_str()))
                                 .map(|n| n.id.clone())
                                 .collect::<Vec<_>>();
-                            if ids.is_empty() {
-                                ids = data
-                                    .nodes
-                                    .iter()
-                                    .filter(|n| {
-                                        n.geo.as_ref().is_some_and(|g| {
-                                            g.country_code.eq_ignore_ascii_case(expected)
-                                        })
-                                    })
-                                    .map(|n| n.id.clone())
-                                    .collect();
-                            }
                             ids
                         };
                         self.quarantine_nodes_locked(&ids, &reason).await;
@@ -666,16 +694,39 @@ impl AppInner {
             .then(|| connection.exit_geo.clone())
             .flatten();
         drop(connection);
-        if before_node == after_node {
-            if let (Some(geo), Some(name)) = (verified_node, after_node) {
-                let mut data = self.data.write().await;
-                if let Some(node) = data.nodes.iter_mut().find(|node| node.name == name) {
-                    let latency = node.latency_ms;
-                    apply_geo(node, Some(geo), latency, Utc::now());
-                    node.probe_error = None;
+        if let (Some(geo), Some(name)) = (verified_node, attributed) {
+            // Auto permits country changes for the default exit, but old
+            // region-constrained streams/groups must be retired first.
+            let changed_id = self
+                .data
+                .read()
+                .await
+                .nodes
+                .iter()
+                .find(|node| node.name == name)
+                .filter(|node| {
+                    node.geo.as_ref().is_some_and(|old| {
+                        !old.country_code.eq_ignore_ascii_case(&geo.country_code)
+                    })
+                })
+                .map(|node| node.id.clone());
+            if let Some(id) = &changed_id {
+                self.quarantine_nodes_locked(&[id.clone()], "出口地区已变化")
+                    .await;
+            }
+            let mut data = self.data.write().await;
+            if let Some(node) = data.nodes.iter_mut().find(|node| node.name == name) {
+                let latency = node.latency_ms;
+                apply_geo(node, Some(geo), latency, Utc::now());
+                node.probe_error = None;
+            }
+            drop(data);
+            let _ = self.persist().await;
+            if changed_id.is_some() {
+                if let Err(error) = self.reload_runtime_config().await {
+                    self.connection.lock().await.warning =
+                        Some(format!("节点已更新，但代理配置未应用：{error}"));
                 }
-                drop(data);
-                let _ = self.persist().await;
             }
         }
         self.refresh_routing_warning().await;
@@ -1334,6 +1385,7 @@ impl AppInner {
                 bail!("{code} 地区还没有可用节点，请先检测节点");
             }
             data.selected_region = Some(code.clone());
+            data.default_exit_mode = DefaultExitMode::Region;
             Ok(())
         })
         .await?;
@@ -1345,6 +1397,28 @@ impl AppInner {
             } else {
                 format!("已预设默认出口地区：{code}")
             }),
+        })
+    }
+
+    pub async fn set_default_exit_mode(
+        self: &Arc<Self>,
+        mode: DefaultExitMode,
+    ) -> Result<ActionResult> {
+        self.transact_routing_data(|data| {
+            data.default_exit_mode = mode;
+            crate::config::selected_exit(data)?;
+            Ok(())
+        })
+        .await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(
+                match mode {
+                    DefaultExitMode::Auto => "默认出口已设为所有节点自动选择，出口地区可能变化",
+                    DefaultExitMode::Region => "默认出口已恢复所选地区",
+                }
+                .into(),
+            ),
         })
     }
 
@@ -2127,16 +2201,18 @@ impl AppInner {
     }
 
     async fn quarantine_nodes_locked(&self, ids: &[String], reason: &str) {
-        let names = {
+        let (names, mode) = {
             let mut data = self.data.write().await;
-            data.nodes
+            let names = data
+                .nodes
                 .iter_mut()
                 .filter(|n| ids.contains(&n.id) && n.probe_error.is_none())
                 .map(|node| {
                     node.probe_error = Some(reason.into());
                     node.name.clone()
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (names, data.default_exit_mode)
         };
         if names.is_empty() {
             return;
@@ -2164,6 +2240,7 @@ impl AppInner {
                     .connections
                     .iter()
                     .filter(|c| c.chains.iter().any(|name| names.contains(name)))
+                    .filter(|c| restricted_connection(&c.chains, mode))
                 {
                     mihomo_api::close_connection(&client, &controller, &connection.id).await?;
                 }
@@ -2205,9 +2282,14 @@ impl AppInner {
         let mut connection = self.connection.lock().await;
         connection.routing_warning = if !connection.connected || data.direct_only {
             None
+        } else if data.default_exit_mode == DefaultExitMode::Auto
+            && crate::config::nodes_for_auto(&data).is_empty()
+        {
+            Some("默认出口暂无启用的节点，相关请求已阻断。请导入或启用订阅。".into())
         } else if let Some(code) = data
             .selected_region
             .as_deref()
+            .filter(|_| data.default_exit_mode == DefaultExitMode::Region)
             .filter(|code| region_blocked(code))
         {
             Some(
@@ -2883,6 +2965,16 @@ impl AppInner {
                 }
                 pending_exit_check |=
                     sampled && current_node.is_some() && current_node != active_node;
+                // A reload can invalidate the measured exit without changing
+                // the selected node. Recover it on the same bounded schedule,
+                // rather than displaying "waiting" until the next hourly check.
+                {
+                    let connection = inner.connection.lock().await;
+                    pending_exit_check |= connection.connected
+                        && !connection.exit_checking
+                        && connection.exit_geo.is_none()
+                        && connection.exit_error.is_none();
+                }
                 sampled = true;
                 let periodic = {
                     let data = inner.data.read().await;
@@ -3023,7 +3115,7 @@ impl AppInner {
 
 fn reconcile_scan_results(data: &mut StoredState) {
     data.normalize();
-    if data.selected_region.is_some() {
+    if data.default_exit_mode == DefaultExitMode::Auto || data.selected_region.is_some() {
         return;
     }
     let mut fastest: BTreeMap<String, u32> = BTreeMap::new();
@@ -3221,6 +3313,19 @@ mod tests {
     };
     use crate::subscription::ParsedSubscriptionRule;
     use std::collections::HashMap;
+
+    #[test]
+    fn switching_or_unknown_routes_cannot_quarantine_multiple_nodes() {
+        assert_eq!(super::attributed_exit_node(Some("a"), Some("a")), Some("a"));
+        for (before, after) in [
+            (Some("a"), Some("b")),
+            (None, Some("b")),
+            (Some("a"), None),
+            (None, None),
+        ] {
+            assert_eq!(super::attributed_exit_node(before, after), None);
+        }
+    }
 
     #[test]
     fn exit_check_rejects_previous_route_even_when_proxy_port_is_unchanged() {

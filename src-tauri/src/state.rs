@@ -348,7 +348,8 @@ impl AppInner {
                     latency_ms: node.latency_ms,
                     checked_at: node.checked_at,
                     probe_error: node.probe_error.clone(),
-                    selected: region_pinned
+                    selected: data.default_exit_mode == crate::models::DefaultExitMode::Region
+                        && region_pinned
                         && pinned_region.as_deref() == data.selected_region.as_deref(),
                     region_pinned,
                     pinned_region,
@@ -380,7 +381,8 @@ impl AppInner {
                     .get(&code)
                     .and_then(|node_id| nodes.iter().find(|node| node.id == *node_id));
                 RegionView {
-                    selected: data.selected_region.as_deref() == Some(code.as_str()),
+                    selected: data.default_exit_mode == crate::models::DefaultExitMode::Region
+                        && data.selected_region.as_deref() == Some(code.as_str()),
                     code,
                     node_count: nodes.len(),
                     best_latency_ms: fastest.and_then(|node| node.latency_ms),
@@ -476,11 +478,15 @@ impl AppInner {
             local_rule_count: rule_count.saturating_sub(subscription_rule_count),
             subscription_rule_count,
             selected_region: data.selected_region.clone(),
-            selected_region_pin: data
-                .selected_region
-                .as_ref()
-                .and_then(|code| data.region_pins.get(code))
-                .cloned(),
+            default_exit_mode: data.default_exit_mode,
+            selected_region_pin: (data.default_exit_mode == crate::models::DefaultExitMode::Region)
+                .then(|| {
+                    data.selected_region
+                        .as_ref()
+                        .and_then(|code| data.region_pins.get(code))
+                        .cloned()
+                })
+                .flatten(),
             fallback: data.fallback,
             direct_only: data.direct_only,
             global_proxy: data.global_proxy,

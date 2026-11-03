@@ -268,6 +268,7 @@ export interface Snapshot {
   enabledRuleCount: number;
   localRuleCount: number;
   subscriptionRuleCount: number;
+  defaultExitMode: "region" | "auto";
   selectedRegion?: string | null;
   selectedRegionPin?: string | null;
   fallback: DefaultFallback;

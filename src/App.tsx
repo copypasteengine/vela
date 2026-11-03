@@ -355,6 +355,11 @@ export default function App() {
     [runAction],
   );
 
+  const selectAutoExit = useCallback(
+    () => runAction("exit:auto", () => api.setDefaultExitMode("auto")),
+    [runAction],
+  );
+
   const setRegionPin = useCallback(
     async (region: string, nodeId: string | null) => {
       await runAction(`pin:${region}:${nodeId || "auto"}`, () =>
@@ -651,6 +656,7 @@ export default function App() {
         regionsOpen={regionsOpen}
         onRegionsOpenChange={setRegionsOpen}
         onSelectRegion={selectRegion}
+        onSelectAuto={selectAutoExit}
       />
 
       {toast && (

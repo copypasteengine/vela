@@ -77,6 +77,8 @@ export const api = {
     invoke<ActionResult>("add_manual_links", { links, name: name || null }),
   deleteManualNode: (nodeId: string) =>
     invoke<ActionResult>("delete_manual_node", { nodeId }),
+  setDefaultExitMode: (mode: "region" | "auto") =>
+    invoke<ActionResult>("set_default_exit_mode", { mode }),
   selectRegion: (code: string) =>
     invoke<ActionResult>("select_region", { input: { code } }),
   setRegionPin: (region: string, nodeId: string | null) =>

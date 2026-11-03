@@ -332,6 +332,14 @@ pub async fn reorder_rule(
 }
 
 #[tauri::command]
+pub async fn set_default_exit_mode(
+    state: State<'_, AppState>,
+    mode: crate::models::DefaultExitMode,
+) -> CommandResult<ActionResult> {
+    state.inner.set_default_exit_mode(mode).await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn start_scan(
     state: State<'_, AppState>,
     node_ids: Option<Vec<String>>,

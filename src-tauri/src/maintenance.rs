@@ -126,8 +126,13 @@ pub(crate) fn verification_routing_key(data: &StoredState) -> Vec<u8> {
             )
         })
         .collect::<Vec<_>>();
-    serde_json::to_vec(&(nodes, &data.selected_region, &data.region_pins))
-        .expect("serializable routing state")
+    serde_json::to_vec(&(
+        nodes,
+        data.default_exit_mode,
+        &data.selected_region,
+        &data.region_pins,
+    ))
+    .expect("serializable routing state")
 }
 
 fn same_source(a: &SubscriptionSource, b: &SubscriptionSource) -> bool {
@@ -1213,9 +1218,147 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
     async fn real_mihomo_failed_dials_trigger_same_region_failover() {
+        failed_dial_failover(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
+    async fn auto_country_change_keeps_default_stream_but_closes_region_stream() {
+        use crate::core::{ProbeCore, ProbePorts};
+        use crate::models::{DefaultExitMode, DefaultFallback, MatchType, RouteRule, RuleTarget};
+        let fixture = HttpFixture::new(|request| {
+            if request.lines().next().unwrap().contains("/stream") {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: keep-alive\r\n\r\nstream-start".to_vec()
+            } else { http_response("200 OK", "", b"available-exit") }
+        }).await;
+        let mut data = StoredState::default();
+        let proxy = serde_yaml::from_str(&format!(
+            "name: Rotating\ntype: http\nserver: 127.0.0.1\nport: {}\n",
+            fixture.port
+        ))
+        .unwrap();
+        let mut node =
+            nodes::build_manual_node(crate::manual::parsed_from_config(proxy).unwrap(), &[], None);
+        node.geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":Utc::now()})).unwrap());
+        data.nodes.push(node.clone());
+        data.default_exit_mode = DefaultExitMode::Auto;
+        data.fallback = DefaultFallback::Proxy;
+        data.rules.push(RouteRule {
+            id: "us-rule".into(),
+            match_type: MatchType::Domain,
+            value: "region.example".into(),
+            target: RuleTarget::region("US"),
+            enabled: true,
+            subscription_id: None,
+        });
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), data.clone());
+        let ports = ProbePorts::allocate().unwrap();
+        let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+        let controller = crate::mihomo_api::ControllerInfo {
+            port: ports.controller_port,
+            secret: ports.secret.clone(),
+        };
+        let config = crate::config::build_runtime_config_with_controller(
+            &data,
+            ports.proxy_port,
+            false,
+            controller.port,
+            &controller.secret,
+            exit_port,
+            &app.runtime_dir,
+        )
+        .unwrap();
+        let core = ProbeCore::start(
+            &app.core_path().unwrap(),
+            &app.runtime_dir,
+            &config.yaml,
+            ports,
+        )
+        .await
+        .unwrap();
+        app.runtime_proxy_port
+            .store(core.proxy_port, Ordering::SeqCst);
+        app.runtime_exit_probe_port
+            .store(exit_port, Ordering::SeqCst);
+        *app.runtime_controller.lock().unwrap() = Some(controller);
+        {
+            let mut c = app.connection.lock().await;
+            c.connected = true;
+            c.proxy_port = Some(core.proxy_port);
+        }
+        let client = core.proxied_client().unwrap();
+        let mut unrestricted = client
+            .get("http://default.example/stream")
+            .send()
+            .await
+            .unwrap();
+        let mut restricted = client
+            .get("http://region.example/stream")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            unrestricted.chunk().await.unwrap().unwrap().as_ref(),
+            b"stream-start"
+        );
+        assert_eq!(
+            restricted.chunk().await.unwrap().unwrap().as_ref(),
+            b"stream-start"
+        );
+        let mut changed = node.geo.clone().unwrap();
+        changed.country_code = "JP".into();
+        app.apply_probe_result(
+            &node,
+            crate::geo::ProbeResult {
+                geo: Some(changed),
+                latency_ms: Some(10),
+                error: None,
+            },
+            true,
+        )
+        .await;
+        app.reload_runtime_config().await.unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(2), restricted.chunk())
+            .await
+            .expect("country-constrained stream must close");
+        assert!(ended.is_err() || ended.unwrap().is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), unrestricted.chunk())
+                .await
+                .is_err(),
+            "unrestricted traffic must survive geography changes"
+        );
+        assert!(app.connection.lock().await.connected);
+        assert_eq!(
+            client
+                .get("http://default.example/")
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "available-exit"
+        );
+        let blocked = client.get("http://region.example/").send().await;
+        assert!(
+            blocked.is_err() || !blocked.unwrap().status().is_success(),
+            "US rule must not use the now-JP exit"
+        );
+        core.stop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local proxy sockets"]
+    async fn real_mihomo_auto_default_can_fail_over_across_countries() {
+        failed_dial_failover(true).await;
+    }
+
+    async fn failed_dial_failover(auto: bool) {
         use crate::core::{ProbeCore, ProbePorts};
         let first = HttpFixture::new(|_| http_response("200 OK", "", b"first-US")).await;
-        let second = HttpFixture::new(|_| http_response("200 OK", "", b"second-US")).await;
+        let second = HttpFixture::new(|_| http_response("200 OK", "", b"second-exit")).await;
         let dir = TestDir::new();
         let mut data = StoredState::default();
         for (name, port) in [("First", first.port), ("Second", second.port)] {
@@ -1230,6 +1373,10 @@ mod tests {
             );
             node.geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":Utc::now()})).unwrap());
             data.nodes.push(node);
+        }
+        if auto {
+            data.default_exit_mode = crate::models::DefaultExitMode::Auto;
+            data.nodes[1].geo.as_mut().unwrap().country_code = "JP".into();
         }
         data.selected_region = Some("US".into());
         data.fallback = crate::models::DefaultFallback::Proxy;
@@ -1299,7 +1446,7 @@ mod tests {
             loop {
                 if let Ok(response) = client.get("http://marker.example/").send().await {
                     if response.status().is_success() {
-                        assert_eq!(response.text().await.unwrap(), "second-US");
+                        assert_eq!(response.text().await.unwrap(), "second-exit");
                         break;
                     }
                 }
@@ -1326,10 +1473,10 @@ mod tests {
                 .text()
                 .await
                 .unwrap(),
-            "second-US"
+            "second-exit"
         );
         eprintln!(
-            "same-country failover after failed dials: {:?}",
+            "failover (all-node auto={auto}) after failed dials: {:?}",
             started.elapsed()
         );
         core.stop().await;

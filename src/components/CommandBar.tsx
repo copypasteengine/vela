@@ -52,6 +52,7 @@ export default function CommandBar({
   regionsOpen,
   onRegionsOpenChange,
   onSelectRegion,
+  onSelectAuto,
 }: {
   snapshot: Snapshot;
   page: Page;
@@ -62,6 +63,7 @@ export default function CommandBar({
   regionsOpen: boolean;
   onRegionsOpenChange: (open: boolean) => void;
   onSelectRegion: (code: string) => Promise<boolean>;
+  onSelectAuto: () => Promise<boolean>;
 }) {
   const dockRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -115,11 +117,13 @@ export default function CommandBar({
       document.removeEventListener("keydown", escape);
     };
   }, [regionsOpen, close]);
+  const autoExit = snapshot.defaultExitMode === "auto";
+  const autoCount = snapshot.nodes.filter(node => node.available).length;
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
   const directOnly = snapshot.directOnly;
-  const code = region?.code || snapshot.selectedRegion || undefined;
-  const unavailable = Boolean(snapshot.selectedRegion && !region);
+  const code = autoExit ? undefined : region?.code || snapshot.selectedRegion || undefined;
+  const unavailable = !autoExit && Boolean(snapshot.selectedRegion && !region);
   const connected = snapshot.connection.connected;
   const globalProxy = snapshot.globalProxy;
   const fallbackDirect =
@@ -132,7 +136,7 @@ export default function CommandBar({
   const connecting = starting || busyAction === "connect";
   const disconnecting = busyAction === "disconnect";
   const controlBusy = connecting || disconnecting;
-  const routeTitle = directOnly
+  const routeTitle = autoExit ? `全部节点 · 自动${directOnly ? " · 预设" : ""}` : directOnly
     ? code ? `${countryName(code)} · 预设` : "代理地区尚未预设"
     : region
       ? `${countryName(region.code)} · ${regionPinned ? "固定" : "自动"}`
@@ -143,7 +147,9 @@ export default function CommandBar({
       ? `正在启动${modeLabel}`
       : directOnly
         ? "当前全部直连 · 代理地区仅作预设"
-        : globalProxy
+        : autoExit
+          ? `${autoCount} 个启用节点 · 出口地区可变`
+          : globalProxy
           ? connected
             ? "全局流量经过所选代理地区"
             : "开启后将忽略全部分流规则"
@@ -171,12 +177,12 @@ export default function CommandBar({
             ? "全局"
             : fallbackDirect
               ? "规则"
-              : region
+              : autoExit ? "自动" : region
                 ? regionPinned
                   ? "固定"
                   : "自动"
                 : "待设置"
-        : directOnly || region
+        : directOnly || region || autoExit
           ? "未连接"
           : unavailable ? "不可用" : "待设置";
 
@@ -186,7 +192,8 @@ export default function CommandBar({
       <div className="command-reveal" inert={!expanded} aria-hidden={!expanded}>
       <div className="command-expansion">
         {RegionPanel && (expanded || mounted) && (
-          <RegionPanel regions={snapshot.regions} selected={snapshot.selectedRegion}
+          <RegionPanel regions={snapshot.regions} selected={autoExit ? null : snapshot.selectedRegion}
+            autoExit={autoExit} autoCount={autoCount} onSelectAuto={onSelectAuto}
             active={expanded}
             busy={Boolean(busyAction) || blockingScan || starting} directOnly={directOnly}
             onSelect={onSelectRegion} onClosed={close} />
@@ -227,10 +234,10 @@ export default function CommandBar({
         aria-expanded={expanded}
         aria-busy={loadingPanel}
         aria-controls="global-region-panel"
-        title="展开工具栏，选择代理地区"
+        title="展开工具栏，选择默认出口"
       >
         <span className={cx("route-flag", code && "known")}>
-          {countryMark(code)}
+          {autoExit ? "AUTO" : countryMark(code)}
         </span>
         <span className="route-copy">
           <strong>{routeTitle}</strong>

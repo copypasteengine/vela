@@ -343,6 +343,13 @@ def run():
             assert all(not child.get('children') for row in state()['items'] for child in row.get('children') or [])
             passed('every tray choice uses at most one submenu level')
 
+            click('exit-auto', 'regions')
+            wait(lambda: state().get('defaultExitMode') == 'auto' and item('exit-auto').get('checked') and not item('region:US').get('checked'), 'all-node automatic choice')
+            assert item('lines-auto')
+            click('region:US', 'regions')
+            wait(lambda: state().get('defaultExitMode') == 'region' and item('region:US').get('checked') and not item('exit-auto').get('checked'), 'restore country choice')
+            passed('all-node auto and regional default remain exclusive after native pointer clicks')
+
             pins = [v for v in item('lines')['children'] if v['id'].startswith('pin:')]
             pin = pins[0]['id']
             click(pin, 'lines')

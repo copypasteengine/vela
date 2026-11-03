@@ -297,6 +297,29 @@ async fn browser_backend() {
                 )
                 .unwrap(),
                 "disconnect" => serde_json::to_value(app.disconnect().await.unwrap()).unwrap(),
+                "fixture_nodes" => {
+                    let mut data = app.data.write().await;
+                    data.nodes = config().nodes;
+                    data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":chrono::Utc::now()})).unwrap());
+                    data.selected_region = Some("US".into());
+                    serde_json::Value::Null
+                }
+                "set_default_exit_mode" => serde_json::to_value(
+                    app.set_default_exit_mode(
+                        serde_json::from_value(request["args"]["mode"].clone()).unwrap(),
+                    )
+                    .await
+                    .unwrap(),
+                )
+                .unwrap(),
+                "select_region" => serde_json::to_value(
+                    app.select_region(
+                        serde_json::from_value(request["args"]["input"].clone()).unwrap(),
+                    )
+                    .await
+                    .unwrap(),
+                )
+                .unwrap(),
                 "fixture_connection" => {
                     let mut connection = app.connection.lock().await;
                     connection.connected = request["args"]["connected"].as_bool().unwrap_or(false);

@@ -157,6 +157,7 @@ pub fn run() {
             commands::set_routing_policy,
             commands::set_fallback,
             commands::select_region,
+            commands::set_default_exit_mode,
             commands::set_region_pin,
             commands::save_rule,
             commands::delete_rule,

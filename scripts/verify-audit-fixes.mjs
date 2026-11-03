@@ -218,6 +218,25 @@ try {
     }
   }
   assert.deepEqual(errors, []);
+  await invoke("fixture_nodes");
+  await until(`document.querySelector('.command-route')?.textContent.includes('美国')`);
+  await evaluate(`document.querySelector('.command-route').click()`);
+  await until(`document.querySelector('.region-auto-option')`);
+  await evaluate(`document.querySelector('.region-auto-option').click()`);
+  await until(`document.querySelector('.command-route')?.textContent.includes('全部节点')`);
+  assert.equal((await invoke("get_snapshot")).defaultExitMode, "auto");
+  await evaluate(`document.querySelector('.command-route').click()`);
+  await until(`document.querySelector('.region-auto-option')?.getAttribute('aria-pressed') === 'true'`);
+  assert.equal(await evaluate(`document.querySelector('[data-region="US"]')?.getAttribute('aria-selected')`), 'false');
+  await until(`document.querySelector(".command-dock.expanded")`);
+  await pause(350);
+  assert.equal(await evaluate(`(() => { const r = document.querySelector(".region-auto-option").getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest(".region-auto-option") !== null; })()`), true, "auto choice is visible and receives pointer input");
+  await writeFile(join(evidenceDir, "auto-exit-panel.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`document.querySelector('[data-region="US"]').click()`);
+  await until(`document.querySelector('.command-route')?.textContent.includes('美国')`);
+  assert.equal((await invoke("get_snapshot")).defaultExitMode, "region");
+  assert.equal(errors.length, 0, JSON.stringify(errors));
+  console.log("PASS: real React controls switch auto/region through Rust and keep checked states exclusive");
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);
   assert.equal(backend.exitCode, 0, backendLog);

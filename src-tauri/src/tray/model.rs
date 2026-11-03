@@ -1,6 +1,6 @@
 use super::operations::Busy;
 use crate::models::StrategyExitView;
-use crate::models::{AppSnapshot, RoutingPolicy};
+use crate::models::{AppSnapshot, DefaultExitMode, RoutingPolicy};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -18,6 +18,7 @@ pub enum Action {
     Connect,
     Disconnect,
     Region(String),
+    AutoExit,
     Pin(String, Option<String>),
     Policy(RoutingPolicy),
     Show(Page),
@@ -194,6 +195,7 @@ pub fn menu(
     let busy = busy.into();
     let c = &s.connection;
     let can_route = !busy.any() && !c.starting && !(s.scan.running && !s.scan.background);
+    let auto_exit = s.default_exit_mode == DefaultExitMode::Auto;
     let policy = if s.direct_only {
         "全部直连"
     } else if s.global_proxy {
@@ -216,12 +218,12 @@ pub fn menu(
                     latency(r.best_latency_ms)
                 ),
                 can_route,
-                s.selected_region.as_deref() == Some(&r.code),
+                !auto_exit && s.selected_region.as_deref() == Some(&r.code),
                 Action::Region(r.code.clone()),
             )
         })
         .collect::<Vec<_>>();
-    if let Some(code) = &s.selected_region {
+    if let Some(code) = s.selected_region.as_ref().filter(|_| !auto_exit) {
         if !s.regions.iter().any(|r| &r.code == code) {
             region_items.insert(
                 0,
@@ -238,6 +240,16 @@ pub fn menu(
     if region_items.is_empty() {
         region_items.push(Entry::info("regions-empty", "暂无已核验地区"));
     }
+    region_items.insert(
+        0,
+        Entry::check(
+            "exit-auto",
+            "自动选择全部节点",
+            can_route && s.nodes.iter().any(|n| n.available),
+            auto_exit,
+            Action::AutoExit,
+        ),
+    );
     region_items.push(Entry::separator("regions-separator"));
     region_items.push(Entry::show(
         "regions-manage",
@@ -246,7 +258,10 @@ pub fn menu(
     ));
 
     let mut lines = Vec::new();
-    if let Some(code) = &s.selected_region {
+    if auto_exit {
+        lines.push(Entry::info("lines-auto", "全部启用节点自动比速"));
+        lines.push(Entry::info("lines-auto-region", "出口地区可变"));
+    } else if let Some(code) = &s.selected_region {
         // A node may retain pins for older countries after its exit changes.
         // Use the exact selected-country pin, including quarantined nodes.
         let pinned = s
@@ -318,12 +333,24 @@ pub fn menu(
         Entry::group(
             "regions",
             format!(
-                "出口地区 · {}",
-                s.selected_region.as_deref().unwrap_or("未选择")
+                "默认出口 · {}",
+                if auto_exit {
+                    "自动"
+                } else {
+                    s.selected_region.as_deref().unwrap_or("未选择")
+                }
             ),
             region_items,
         ),
-        Entry::group("lines", "当前地区线路", lines),
+        Entry::group(
+            "lines",
+            if auto_exit {
+                "自动选择线路"
+            } else {
+                "当前地区线路"
+            },
+            lines,
+        ),
         Entry::group(
             "policies",
             format!("流量策略 · {policy}"),
