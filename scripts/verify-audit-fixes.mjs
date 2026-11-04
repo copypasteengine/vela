@@ -357,17 +357,23 @@ try {
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('数据与同步')).click()`);
   const davFiles = new Map();
+  let davWrites = 0, davIndexReads = 0;
   davServer = createServer(async (req, res) => {
     if (req.headers.authorization !== `Basic ${Buffer.from('test:secret').toString('base64')}`) return void res.writeHead(401).end();
     if (req.method === 'MKCOL') return void res.writeHead(201).end();
     if (req.method === 'DELETE') { davFiles.delete(req.url); return void res.writeHead(204).end(); }
     if (req.method === 'PUT') {
       if (req.headers['if-none-match'] === '*' && davFiles.has(req.url)) return void res.writeHead(412).end();
+      if (req.headers['if-match'] && (!davFiles.has(req.url) || req.headers['if-match'] !== `"${davWrites}"`)) return void res.writeHead(412).end();
       const chunks = []; for await (const chunk of req) chunks.push(chunk);
-      davFiles.set(req.url, Buffer.concat(chunks)); return void res.writeHead(201).end();
+      davFiles.set(req.url, Buffer.concat(chunks)); davWrites++; return void res.writeHead(201).end();
     }
     if (!davFiles.has(req.url)) return void res.writeHead(404).end();
-    res.setHeader('ETag', '"fixture"'); res.end(davFiles.get(req.url));
+    // Model a self-hosted service that omits ETag on GET but provides it on HEAD.
+    if (req.method === 'HEAD') { res.setHeader('ETag', `"${davWrites}"`); return void res.end(); }
+    if (req.method !== 'GET') return void res.writeHead(405).end();
+    if (req.url.endsWith('/index.json')) davIndexReads++;
+    res.end(davFiles.get(req.url));
   });
   await new Promise(done => davServer.listen(0, '127.0.0.1', done));
   const davUrl = `http://127.0.0.1:${davServer.address().port}/library/`;
@@ -391,6 +397,17 @@ try {
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '立即同步').click()`);
   await until(`document.querySelector('.sync-status')?.textContent.includes('加密配置版本已上传') && ![...document.querySelectorAll('button')].find(el => el.textContent === '立即同步')?.disabled`);
   assert([...davFiles.keys()].some(path => path.endsWith('.velabackup')), 'save then sync must publish an encrypted archive with the saved credentials');
+  const savedFiles = new Map(davFiles), savedWrites = davWrites;
+  for (let repeat = 0; repeat < 2; repeat++) {
+    const priorReads = davIndexReads;
+    await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '立即同步').click()`);
+    for (let attempt = 0; attempt < 100 && davIndexReads === priorReads; attempt++) await pause(50);
+    assert(davIndexReads > priorReads, 'each sync click must perform a new remote check');
+    await until(`document.querySelector('.sync-status')?.textContent.includes('配置已同步') && ![...document.querySelectorAll('button')].find(el => el.textContent === '立即同步')?.disabled`);
+    assert.equal(await evaluate(`Boolean(document.querySelector('.sync-settings [role="alert"]'))`), false);
+    assert.deepEqual(davFiles, savedFiles, 'repeated sync without GET ETag must preserve all remote files');
+    assert.equal(davWrites, savedWrites, 'unchanged sync must not attempt any upload');
+  }
   await writeFile(join(evidenceDir, "webdav-connection-test.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '创建新配置库' && !el.disabled)`);
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '创建新配置库').click()`);
@@ -459,7 +476,7 @@ try {
   const diagnosticsReport = await invoke('fixture_report');
   assert.equal(diagnosticsReport.schema, 1); assert.equal(diagnosticsReport.configuration.subscriptions, 1);
   assert(!JSON.stringify(diagnosticsReport).includes('browser-test-password') && !JSON.stringify(diagnosticsReport).includes('Preview node'));
-  console.log("PASS: WebDAV draft test, cleanup, missing encryption password recovery, saved credentials reused for sync; DNS test leaves settings untouched; subscription preview/apply and rule reasons; diagnostic filtering and private report.");
+  console.log("PASS: WebDAV draft test, conditional writes, cleanup, missing encryption password recovery, saved credentials reused for sync, repeated sync without GET ETag makes no uploads; DNS test leaves settings untouched; subscription preview/apply and rule reasons; diagnostic filtering and private report.");
   assert.equal(errors.length, 0, JSON.stringify(errors));
   console.log("PASS: delta polling, 215-node pagination and search reset, DNS option saved, cancel connection, 405-connection pagination/details/search");
   assert.equal(await evaluate('window.nativeThemeCalls'), 0, 'web UI must not overwrite native theme');

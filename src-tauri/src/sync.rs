@@ -14,6 +14,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod webdav;
+use webdav::IndexGuard;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
@@ -347,6 +350,16 @@ impl Dav {
                 .map_err(|_| anyhow::anyhow!("WebDAV 读取测试失败"))?;
             ensure!(response.status().is_success(), "WebDAV 读取测试失败：HTTP {}", response.status());
             ensure!(Self::body(response).await? == content.as_bytes(), "WebDAV 测试文件内容不一致");
+            for (header, value) in [
+                (reqwest::header::IF_NONE_MATCH, "*".to_owned()),
+                (reqwest::header::IF_MATCH, format!("\"vela-nonexistent-{}\"", uuid::Uuid::new_v4())),
+            ] {
+                let response = self.request(reqwest::Method::PUT, &name)?
+                    .header(header, value).body(content.clone()).send().await
+                    .context("WebDAV 条件写入测试失败")?;
+                ensure!(response.status() == reqwest::StatusCode::PRECONDITION_FAILED,
+                    "WebDAV 未正确执行条件写入，无法防止多设备互相覆盖；请检查自建服务的 If-Match / If-None-Match 实现");
+            }
             Ok::<_, anyhow::Error>(())
         }.await;
         let cleanup = self.request(reqwest::Method::DELETE, &name)?.send().await;
@@ -354,7 +367,7 @@ impl Dav {
             "测试文件清理失败，请检查删除权限并删除目录中的 {name}");
         result?;
         Ok(ConnectionTest { elapsed_ms: start.elapsed().as_millis() as u64,
-            message: "WebDAV 登录、写入、读取和删除测试通过，临时文件已清理".into() })
+            message: "WebDAV 登录、读写、删除和防覆盖测试通过，临时文件已清理".into() })
     }
     fn request(&self, method: reqwest::Method, relative: &str) -> Result<reqwest::RequestBuilder> {
         Ok(self
@@ -418,48 +431,20 @@ fn icloud_library_dir(selected: &Path) -> PathBuf {
 }
 
 impl Store {
-    async fn index(&self) -> Result<(Index, Option<String>)> {
+    async fn index(&self) -> Result<(Index, IndexGuard)> {
         match self {
-            Self::Dav(dav) => {
-                let response = dav
-                    .request(reqwest::Method::GET, "index.json")?
-                    .send()
-                    .await
-                    .context("WebDAV 连接失败")?;
-                if response.status() == reqwest::StatusCode::NOT_FOUND {
-                    return Ok((Index::default(), None));
-                }
-                ensure!(
-                    response.status().is_success(),
-                    "WebDAV 返回 HTTP {}",
-                    response.status()
-                );
-                let etag = response
-                    .headers()
-                    .get(reqwest::header::ETAG)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned)
-                    .context("WebDAV 服务未提供 ETag，无法安全同步，请更换支持条件写入的服务")?;
-                ensure!(
-                    !etag.starts_with("W/"),
-                    "WebDAV 仅提供弱 ETag，无法安全更新索引"
-                );
-                let index: Index = serde_json::from_slice(&Dav::body(response).await?)
-                    .context("WebDAV 索引格式损坏")?;
-                index.validate()?;
-                Ok((index, Some(etag)))
-            }
+            Self::Dav(dav) => dav.read_index().await,
             Self::Icloud(dir) => {
                 let dir = dir.clone();
                 if !dir.exists() {
-                    return Ok((Index::default(), None));
+                    return Ok((Index::default(), IndexGuard::Unavailable));
                 }
                 tokio::task::spawn_blocking(move || {
                     coordinated(&dir, false, |dir| {
                         if !dir.exists() {
-                            return Ok((Index::default(), None));
+                            return Ok((Index::default(), IndexGuard::Unavailable));
                         }
-                        Ok((read_local_index(dir)?, None))
+                        Ok((read_local_index(dir)?, IndexGuard::Unavailable))
                     })
                 })
                 .await?
@@ -514,7 +499,7 @@ impl Store {
                 dav.prepare().await?;
                 // Reject exhausted or invalid graphs before uploading. A later
                 // concurrent edit is revalidated before each conditional PUT.
-                self.index().await?.0.add_version(version.clone())?;
+                dav.writable_index().await?.0.add_version(version.clone())?;
                 let response = dav
                     .request(
                         reqwest::Method::PUT,
@@ -532,17 +517,12 @@ impl Store {
                     response.status()
                 );
                 for _ in 0..4 {
-                    let (mut index, etag) = self.index().await?;
+                    let (mut index, guard) = dav.writable_index().await?;
                     index.add_version(version.clone())?;
-                    let mut request = dav
+                    let request = dav
                         .request(reqwest::Method::PUT, "index.json")?
                         .header(reqwest::header::CONTENT_TYPE, "application/json");
-                    request = if let Some(etag) = etag {
-                        request.header(reqwest::header::IF_MATCH, etag)
-                    } else {
-                        request.header(reqwest::header::IF_NONE_MATCH, "*")
-                    };
-                    let response = request
+                    let response = guard.apply(request)?
                         .body(serde_json::to_vec(&index)?)
                         .send()
                         .await
@@ -940,6 +920,7 @@ impl AppInner {
             if let Err(e) = &result {
                 status.error = Some(e.to_string());
                 status.state = "error".into();
+                status.message = Some("同步未完成，请查看具体原因".into());
             }
         }
         self.publish_sync().await;
@@ -1403,6 +1384,15 @@ mod tests {
         assert!(store.read("../../private").await.is_err());
     }
 
+    #[derive(Clone, Copy)]
+    enum Etags {
+        Strong,
+        Weak,
+        Missing,
+        HeadOnly,
+        PropfindOnly,
+    }
+
     struct Fixture {
         url: String,
         stop: Arc<AtomicBool>,
@@ -1420,6 +1410,14 @@ mod tests {
     }
     impl Fixture {
         fn new(conflict: Option<CloudVersion>, weak: bool) -> Self {
+            Self::with_etags(conflict, if weak { Etags::Weak } else { Etags::Strong })
+        }
+
+        fn with_etags(conflict: Option<CloudVersion>, etags: Etags) -> Self {
+            Self::with_options(conflict, etags, None)
+        }
+
+        fn with_options(conflict: Option<CloudVersion>, etags: Etags, ignored_condition: Option<&'static str>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!("http://{}/library/", listener.local_addr().unwrap());
@@ -1496,9 +1494,23 @@ mod tests {
                     match method {
                         "MKCOL" => status = 201,
                         "DELETE" => { files.remove(path); status = 204; },
-                        "GET" => {
+                        "GET" | "HEAD" => {
+                            let condition = lower.lines().find_map(|line| line.strip_prefix("if-match:").map(str::trim));
                             if let Some(value) = files.get(path) {
-                                body = value.clone();
+                                if condition.is_some_and(|etag| etag != format!("\"{revision}\"")) {
+                                    status = 412;
+                                } else if method == "GET" {
+                                    body = value.clone();
+                                }
+                            } else {
+                                status = 404;
+                            }
+                        }
+                        "PROPFIND" if matches!(etags, Etags::PropfindOnly) => {
+                            assert!(lower.contains("depth: 0"));
+                            if files.contains_key(path) {
+                                status = 207;
+                                body = format!("<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{path}</d:href><d:propstat><d:prop><d:getetag>&quot;{revision}&quot;</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>").into_bytes();
                             } else {
                                 status = 404;
                             }
@@ -1512,7 +1524,10 @@ mod tests {
                                 .unwrap_or("")
                                 .to_string();
                             c.lock().unwrap().push(supplied.clone());
-                            if path.ends_with("index.json") {
+                            if ignored_condition.is_some_and(|name| supplied.starts_with(name)) {
+                                files.insert(path.into(), request[end..end + content_len].to_vec());
+                                status = 201;
+                            } else if path.ends_with("index.json") {
                                 if let Some(remote) = conflict.take() {
                                     let index = Index {
                                         versions: vec![remote],
@@ -1542,13 +1557,14 @@ mod tests {
                         }
                         _ => status = 405,
                     }
-                    let etag = if weak {
-                        format!("W/\"{revision}\"")
-                    } else {
-                        format!("\"{revision}\"")
+                    let etag = match etags {
+                        Etags::Strong => format!("ETag: \"{revision}\"\r\n"),
+                        Etags::Weak => format!("ETag: W/\"{revision}\"\r\n"),
+                        Etags::HeadOnly if method == "HEAD" => format!("ETag: \"{revision}\"\r\n"),
+                        _ => String::new(),
                     };
                     let response = format!(
-                        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\n{etag}Connection: close\r\n\r\n",
                         body.len()
                     );
                     if method == "GET" && path.ends_with(".velabackup") {
@@ -1557,8 +1573,6 @@ mod tests {
                             resume.recv_timeout(Duration::from_secs(15)).unwrap();
                         }
                     }
-                    // The client rejects weak ETags from the headers and may
-                    // close before consuming the body. That is a valid abort.
                     let _ = stream
                         .write_all(response.as_bytes())
                         .and_then(|_| stream.write_all(&body));
@@ -1624,6 +1638,127 @@ mod tests {
         let fixture = HttpFixture::new(|_| http_response("401 Unauthorized", "", b"")).await;
         let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
         assert!(Dav::new(&preferences, Zeroizing::new("wrong-password".into())).unwrap().test_connection().await.unwrap_err().to_string().contains("登录密码"));
+    }
+
+    #[tokio::test]
+    async fn webdav_second_sync_without_etag_is_read_only_and_keeps_the_remote_version() {
+        for etags in [Etags::Missing, Etags::Weak, Etags::HeadOnly, Etags::PropfindOnly] {
+            let fixture = Fixture::with_etags(None, etags);
+            let dir = TestDir::new();
+            let app = crate::test_support::app(dir.path(), Default::default());
+            {
+                let mut settings = app.sync_settings.lock().await;
+                settings.preferences.webdav_url = fixture.url.clone();
+                settings.preferences.webdav_username = "test".into();
+            }
+            let first = app.sync_now(Provider::Webdav, None, None).await.unwrap();
+            assert_eq!(first.state, "idle");
+            assert_eq!(first.version_count, 1);
+            let files = fixture.files.lock().unwrap().clone();
+            let writes = fixture.conditions.lock().unwrap().len();
+            app.check_sync(Provider::Webdav).await.unwrap();
+            for _ in 0..2 {
+                let next = app.sync_now(Provider::Webdav, None, None).await.unwrap();
+                assert_eq!(next.state, "idle");
+                assert_eq!(next.message.as_deref(), Some("配置已同步"));
+                assert_eq!(next.version_count, 1);
+                assert!(next.error.is_none());
+            }
+            assert_eq!(*fixture.files.lock().unwrap(), files);
+            assert_eq!(fixture.conditions.lock().unwrap().len(), writes);
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_test_rejects_ignored_preconditions_and_cleans_up() {
+        for ignored in ["if-none-match:", "if-match:"] {
+            let fixture = Fixture::with_options(None, Etags::Strong, Some(ignored));
+            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            let error = dav.test_connection().await.unwrap_err();
+            assert!(error.to_string().contains("未正确执行条件写入"), "{error:#}");
+            assert!(fixture.files.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn webdav_without_etag_can_preview_and_restore_a_new_remote_version() {
+        let fixture = Fixture::with_etags(None, Etags::Missing);
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), Default::default());
+        {
+            let mut settings = app.sync_settings.lock().await;
+            settings.preferences.webdav_url = fixture.url.clone();
+            settings.preferences.webdav_username = "test".into();
+        }
+        let first = app.sync_now(Provider::Webdav, None, None).await.unwrap();
+        let mut index = fixture.store().index().await.unwrap().0;
+        let mut remote_data = app.data.read().await.clone();
+        remote_data.rules.push(serde_json::from_value(serde_json::json!({
+            "id":"remote", "matchType":"domain", "value":"remote.example", "target":{"kind":"direct"}, "enabled":true,
+        })).unwrap());
+        let archive = backup::archive(&remote_data, false, true, vec![first.heads[0].id.clone()], &app.runtime_dir).unwrap();
+        index.add_version(CloudVersion {
+            id: archive.revision.clone(), parents: archive.parents.clone(),
+            created_at: archive.created_at, hash: archive.content_hash.clone(),
+        }).unwrap();
+        {
+            let mut files = fixture.files.lock().unwrap();
+            files.insert("/library/index.json".into(), serde_json::to_vec(&index).unwrap());
+            files.insert(format!("/library/versions/{}.velabackup", archive.revision), backup::encrypt(&archive, "audit-password").unwrap());
+        }
+        let files = fixture.files.lock().unwrap().clone();
+        let writes = fixture.conditions.lock().unwrap().len();
+        let preview = app.sync_now(Provider::Webdav, None, None).await.unwrap();
+        assert_eq!(preview.state, "pending");
+        assert!(app.data.read().await.rules.is_empty());
+        app.apply_restore(preview.pending_preview.unwrap().token).await.unwrap();
+        assert_eq!(app.data.read().await.rules[0].value, "remote.example");
+        assert_eq!(app.sync_now(Provider::Webdav, None, None).await.unwrap().state, "idle");
+        assert_eq!(*fixture.files.lock().unwrap(), files);
+        assert_eq!(fixture.conditions.lock().unwrap().len(), writes);
+        app.save_rule(None, serde_json::from_value(serde_json::json!({
+            "matchType":"domain", "value":"local.example", "target":{"kind":"direct"}, "enabled":true,
+        })).unwrap()).await.unwrap();
+        assert!(app.sync_now(Provider::Webdav, None, None).await.unwrap_err().to_string().contains("强 ETag"));
+        let failed = app.sync_status().await;
+        assert!(!failed.busy);
+        assert_eq!(failed.message.as_deref(), Some("同步未完成，请查看具体原因"));
+        assert_eq!(*fixture.files.lock().unwrap(), files);
+        assert_eq!(fixture.conditions.lock().unwrap().len(), writes);
+    }
+
+    #[tokio::test]
+    async fn webdav_metadata_etag_is_paired_with_a_fresh_index_after_concurrent_changes() {
+        use crate::test_support::{HttpFixture, http_response};
+        for changes_after_metadata in [false, true] {
+            let initial = version(vec![]);
+            let latest = version(vec![initial.id.clone()]);
+            let old_body = serde_json::to_vec(&Index { versions: vec![initial.clone()] }).unwrap();
+            let new_body = serde_json::to_vec(&Index { versions: vec![initial, latest.clone()] }).unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let recorded = requests.clone();
+            let fixture = HttpFixture::new(move |request| {
+                let mut requests = recorded.lock().unwrap();
+                requests.push(request.clone());
+                let condition = request.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("if-match:").map(|value| value.trim().to_owned()));
+                match request.split_whitespace().next().unwrap() {
+                    "HEAD" => {
+                        let revision = if changes_after_metadata && requests.len() == 2 { 1 } else { 2 };
+                        http_response("200 OK", &format!("ETag: \"{revision}\"\r\n"), b"")
+                    }
+                    "GET" if condition.as_deref() == Some("\"1\"") => http_response("412 Precondition Failed", "", b""),
+                    "GET" => http_response("200 OK", "", if requests.len() == 1 { &old_body } else { &new_body }),
+                    _ => panic!("unexpected request: {request}"),
+                }
+            }).await;
+            let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
+            let dav = Dav::new(&preferences, Zeroizing::new("secret".into())).unwrap();
+            let (index, guard) = dav.writable_index().await.unwrap();
+            assert_eq!(index.heads()[0].id, latest.id);
+            assert!(matches!(guard, IndexGuard::Etag(value) if value == "\"2\""));
+            assert_eq!(requests.lock().unwrap().len(), if changes_after_metadata { 6 } else { 3 });
+            assert!(requests.lock().unwrap().last().unwrap().to_ascii_lowercase().contains("if-match: \"2\""));
+        }
     }
 
     #[tokio::test]
@@ -1869,25 +2004,27 @@ mod tests {
 
     #[tokio::test]
     async fn webdav_retries_412_and_keeps_both_versions_with_conditional_writes() {
-        let remote = version(vec![]);
-        let fixture = Fixture::new(Some(remote.clone()), false);
-        let store = fixture.store();
-        let local = version(vec![]);
-        let result = store
-            .commit(local.clone(), b"encrypted-local".to_vec())
-            .await
-            .unwrap();
-        assert_eq!(result.heads().len(), 2);
-        assert!(result.versions.iter().any(|v| v.id == remote.id));
-        assert_eq!(store.read(&local.id).await.unwrap(), b"encrypted-local");
-        let conditions = fixture.conditions.lock().unwrap().clone();
-        assert!(conditions.iter().any(|v| v == "if-none-match: *"));
-        assert!(conditions.iter().any(|v| v.starts_with("if-match:")));
-        let merged = store
-            .commit(version(vec![remote.id, local.id]), b"resolved".to_vec())
-            .await
-            .unwrap();
-        assert_eq!(merged.heads().len(), 1);
+        for etags in [Etags::Strong, Etags::HeadOnly, Etags::PropfindOnly] {
+            let remote = version(vec![]);
+            let fixture = Fixture::with_etags(Some(remote.clone()), etags);
+            let store = fixture.store();
+            let local = version(vec![]);
+            let result = store
+                .commit(local.clone(), b"encrypted-local".to_vec())
+                .await
+                .unwrap();
+            assert_eq!(result.heads().len(), 2);
+            assert!(result.versions.iter().any(|v| v.id == remote.id));
+            assert_eq!(store.read(&local.id).await.unwrap(), b"encrypted-local");
+            let conditions = fixture.conditions.lock().unwrap().clone();
+            assert!(conditions.iter().any(|v| v == "if-none-match: *"));
+            assert!(conditions.iter().any(|v| v.starts_with("if-match:")));
+            let merged = store
+                .commit(version(vec![remote.id, local.id]), b"resolved".to_vec())
+                .await
+                .unwrap();
+            assert_eq!(merged.heads().len(), 1);
+        }
     }
     #[tokio::test]
     async fn webdav_version_limit_rejects_new_commits_without_corrupting_the_index() {
@@ -1943,21 +2080,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn webdav_refuses_weak_etags_instead_of_overwriting_an_index() {
-        let fixture = Fixture::new(None, true);
-        fixture.files.lock().unwrap().insert(
-            "/library/index.json".into(),
-            serde_json::to_vec(&Index::default()).unwrap(),
-        );
-        assert!(
-            fixture
-                .store()
-                .index()
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("弱 ETag")
-        );
-        assert!(fixture.conditions.lock().unwrap().is_empty());
+    async fn webdav_without_a_strong_validator_can_read_but_cannot_overwrite_an_index() {
+        for etags in [Etags::Missing, Etags::Weak] {
+            let fixture = Fixture::with_etags(None, etags);
+            fixture.files.lock().unwrap().insert(
+                "/library/index.json".into(),
+                serde_json::to_vec(&Index::default()).unwrap(),
+            );
+            let original = fixture.files.lock().unwrap().clone();
+            assert!(fixture.store().index().await.is_ok());
+            let error = fixture.store().commit(version(vec![]), b"never-uploaded".to_vec()).await.unwrap_err();
+            assert!(error.to_string().contains("强 ETag"));
+            assert_eq!(*fixture.files.lock().unwrap(), original);
+            assert!(fixture.conditions.lock().unwrap().is_empty());
+        }
     }
 }
