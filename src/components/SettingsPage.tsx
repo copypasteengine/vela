@@ -1,8 +1,11 @@
+import ShortcutSettings from "./ShortcutSettings";
+import ClientUpdateSettings from "./ClientUpdateSettings";
 import DiagnosticsLogs from "./DiagnosticsLogs";
 import BrandMark from "./BrandMark";
 import { interactionState } from "../experience";
 import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
+import RuleResourceSettings from "./RuleResourceSettings";
 import GeoSettings from "./GeoSettings";
 import DnsSettings from "./DnsSettings";
 import TerminalProxySettings from "./TerminalProxySettings";
@@ -220,6 +223,7 @@ export default function SettingsPage({
       )}
 
       <div className="settings-tabs segmented" role="group" aria-label="设置分类">{[{ id: "general", name: "通用" }, { id: "network", name: "网络与资源" }, { id: "data", name: "数据与同步" }, { id: "diagnostics", name: "诊断" }].map((item) => <button type="button" key={item.id} aria-pressed={section === item.id} className={cx(section === item.id && "active")} onClick={() => setSection(item.id)}>{item.name}</button>)}</div>
+      {section === "general" && <><ShortcutSettings /><ClientUpdateSettings currentVersion={snapshot.version} /></>}
       <section className="launch-strip" hidden={section !== "general"}>
         <div className="launch-strip-copy">
           <span className="settings-icon ready">
@@ -268,6 +272,7 @@ export default function SettingsPage({
 
       <div className="settings-board">
         {section === "network" && <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />}
+        {section === "network" && <RuleResourceSettings busy={resourceBusy} onAction={onAction} />}
         {section === "network" && <GeoSettings busy={resourceBusy} onAction={onAction} onToast={onToast} />}
         {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} />}
         <section className="setting-section" hidden={section !== "network"}>
@@ -464,6 +469,7 @@ export default function SettingsPage({
           <p className="settings-explanation" id="proxy-port-note">三种协议共用此端口，默认 7890；被占用时会提示，不自动改用其他端口。{connected ? `当前监听 ${snapshot.connection.proxyPort}，修改后重新连接生效。` : "下次连接使用已保存端口。"}</p>
           {connected && snapshot.connection.proxyPort !== snapshot.proxyPort && <p className="form-note">已保存端口 {snapshot.proxyPort}，重新连接后生效。</p>}
           {portError && <p className="form-error" role="alert">{portError}</p>}
+          <div className="field full inline-field route-switch-setting"><div><span>切换线路时结束受影响连接</span><small>切换默认地区或固定节点时生效。下载和通话可能中断；关闭则保留已有会话。</small></div><Switch checked={snapshot.closeConnectionsOnSwitch} disabled={controlsDisabled} label="切换线路时结束受影响连接" onChange={enabled => void onAction("close-on-switch", () => api.setCloseOnSwitch(enabled))} /></div>
           <TerminalProxySettings connection={snapshot.connection} onToast={onToast} />
           {snapshot.allowLan && (
             <div className="lan-warning">

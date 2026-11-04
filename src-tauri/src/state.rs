@@ -20,7 +20,12 @@ pub struct AppState {
 }
 
 pub struct AppInner {
+    #[cfg(test)]
+    pub network_fixture: Option<crate::network_diagnostics::NetworkDiagnostics>,
+    pub network_events: crate::network_events::Events,
     pub app_handle: Option<AppHandle>,
+    pub client_release: Mutex<Option<crate::client_update::ClientRelease>>,
+    pub client_update_operation: Mutex<()>,
     pub sync_credentials: Arc<crate::sync_credentials::SyncCredentials>,
     pub data_dir: PathBuf,
     pub resource_dir: PathBuf,
@@ -41,6 +46,7 @@ pub struct AppInner {
     pub storage_write: Mutex<()>,
     pub geo_status: Mutex<crate::geodata::GeoStatus>,
     pub geo_cancel: AtomicBool,
+    pub pending_connection_close: Mutex<HashMap<String, crate::connection_actions::ClosePlan>>,
     pub pending_subscription: Mutex<Option<crate::maintenance::PendingSubscription>>,
     pub pending_restore: Mutex<Option<crate::backup::PendingRestore>>,
     pub sync_settings: Mutex<crate::sync::SyncSettings>,
@@ -52,6 +58,8 @@ pub struct AppInner {
     pub runtime_readiness: std::sync::Mutex<Option<crate::core_readiness::CoreReadiness>>,
     pub runtime_probe_routes: std::sync::Mutex<Vec<crate::core::ProbeRoute>>,
     pub controller_monitor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub telemetry_demand: AtomicU16,
+    pub telemetry_notify: tokio::sync::Notify,
     pub kernel_status: std::sync::Mutex<KernelStatus>,
     pub direct_exit: std::sync::Mutex<Option<GeoInfo>>,
     pub helper_token: String,
@@ -139,7 +147,11 @@ impl AppState {
         let core_user_dir = core_manager::user_core_dir(&data_dir);
         Ok(Self {
             inner: Arc::new(AppInner {
+                #[cfg(test)] network_fixture: None,
+                network_events: Default::default(),
                 app_handle: Some(app.clone()),
+                client_release: Mutex::new(None),
+                client_update_operation: Mutex::new(()),
                 sync_credentials: Arc::new(Default::default()),
                 data_dir,
                 resource_dir,
@@ -164,6 +176,7 @@ impl AppState {
                 geo_status: Mutex::new(Default::default()),
                 geo_cancel: AtomicBool::new(false),
                 pending_restore: Mutex::new(None),
+        pending_connection_close: Mutex::new(HashMap::new()),
         pending_subscription: Mutex::new(None),
                 sync_settings: Mutex::new(sync_settings),
                 sync_status: Mutex::new(Default::default()),
@@ -174,6 +187,8 @@ impl AppState {
                 runtime_readiness: std::sync::Mutex::new(None),
                 runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
                 controller_monitor: std::sync::Mutex::new(None),
+                telemetry_demand: AtomicU16::new(0),
+                telemetry_notify: tokio::sync::Notify::new(),
                 kernel_status: std::sync::Mutex::new(KernelStatus::default()),
                 direct_exit: std::sync::Mutex::new(None),
                 helper_token,
@@ -522,6 +537,7 @@ impl AppInner {
             dns_enhanced: data.dns_enhanced,
             dns: data.dns.clone(),
             ipv6_enabled: data.ipv6_enabled,
+            close_connections_on_switch: data.close_connections_on_switch,
             theme: data.theme,
             maintenance: data.maintenance.clone(),
         }

@@ -19,7 +19,6 @@ import type {
   NodeView,
   NodeConfig,
   Snapshot,
-  SubscriptionInput,
   SubscriptionTraffic,
   SubscriptionView,
 } from "../types";
@@ -40,7 +39,6 @@ const NodeEditor = lazy(() => import("./NodeEditor"));
 export default function SubscriptionsPage({
   snapshot,
   busy,
-  onAddSubscription,
   onRefreshSubscription,
   onDeleteSubscription,
   onSetSubscriptionRuleImport,
@@ -51,10 +49,6 @@ export default function SubscriptionsPage({
 }: {
   snapshot: Snapshot;
   busy: string | null;
-  onAddSubscription: (
-    input: SubscriptionInput,
-    onError?: ActionErrorHandler,
-  ) => Promise<boolean>;
   onRefreshSubscription: (token: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onDeleteSubscription: (id: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onSetSubscriptionRuleImport: (
@@ -335,10 +329,10 @@ export default function SubscriptionsPage({
 
       {subscriptionModal && (
         <SubscriptionModal
-          busy={busy === "subscription"}
+          busy={busy === "apply-subscription"}
           onClose={() => setSubscriptionModal(false)}
-          onSubmit={async (input, onError) => {
-            const ok = await onAddSubscription(input, onError);
+          onApply={async (token, onError) => {
+            const ok = await onRefreshSubscription(token, onError);
             if (ok) setSubscriptionModal(false);
             return ok;
           }}
@@ -454,17 +448,20 @@ function SubscriptionTrafficMeter({
 }
 
 function SubscriptionModal({
-  busy,
+  busy: externalBusy,
   onClose,
-  onSubmit,
+  onApply,
 }: {
   busy: boolean;
   onClose: () => void;
-  onSubmit: (
-    input: SubscriptionInput,
+  onApply: (
+    token: string,
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
 }) {
+  const [working, setWorking] = useState(false);
+  const [preview, setPreview] = useState<SubscriptionPreview | null>(null);
+  const busy = externalBusy || working;
   const [mode, setMode] = useState<"url" | "content">("url");
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -485,43 +482,48 @@ function SubscriptionModal({
       document.getElementById(`${errorId}-value`)?.focus();
       return;
     }
-    await onSubmit(
+    if (busy) return;
+    setWorking(true);
+    try { setPreview(await api.previewNewSubscription(
       {
         name: name.trim() || null,
         url: mode === "url" ? url.trim() : null,
         content: mode === "content" ? content : null,
         importRules,
       },
-      (message) => {
-        setError(message);
-        document.getElementById(`${errorId}-value`)?.focus();
-      },
-    );
+    )); } catch (cause) { setError(String(cause)); } finally { setWorking(false); }
   };
 
   return (
     <Modal
-      title="添加订阅"
+      title={preview ? "订阅导入预览" : "添加订阅"}
       description="订阅会保存在本机，节点密码不会发送到任何第三方服务。"
-      onClose={onClose}
+      onClose={() => { if (busy) return; if (preview) void api.discardSubscriptionPreview(preview.token).catch(() => {}); onClose(); }}
       footer={
         <>
-          <button className="button ghost" type="button" onClick={onClose}>
-            取消
-          </button>
+          <button className="button ghost" type="button" disabled={busy} onClick={() => {
+            if (preview) { void api.discardSubscriptionPreview(preview.token).catch(() => {}); setPreview(null); setError(null); }
+            else onClose();
+          }}>{preview ? "返回修改" : "取消"}</button>
           <button
             className="button primary"
             type="button"
-            onClick={submit}
+            onClick={() => preview ? void onApply(preview.token, setError) : void submit()}
             disabled={busy}
           >
             {busy ? <Spinner /> : <Plus size={16} />}
-            导入订阅
+            {preview ? "确认导入" : "下载并预览"}
           </button>
         </>
       }
     >
-      <div className="form-grid">
+      {preview ? <div className="subscription-import-preview">
+        <p>{preview.note}</p>
+        <details><summary>节点列表（{preview.added.length}）</summary><p className="settings-explanation">{preview.added.slice(0, 100).join("、")}{preview.added.length > 100 ? "…仅展示前 100 个" : ""}</p></details>
+        {preview.ruleNote && <details open><summary>规则与资源导入详情</summary><pre className="log-view">{preview.ruleNote}</pre></details>}
+        <p className="settings-explanation">预览有效期为 5 分钟。配置变化后需返回重新预览。</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </div> : <fieldset className="form-grid subscription-input" disabled={busy}>
         <div className="field full">
           <span>导入方式</span>
           <div className="target-tabs">
@@ -625,7 +627,7 @@ function SubscriptionModal({
             AnyTLS / Snell
           </span>
         </div>
-      </div>
+      </fieldset>}
     </Modal>
   );
 }

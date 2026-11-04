@@ -254,23 +254,52 @@ fn handle_event(app: &AppHandle, id: &str) {
         }
         Action::Quit => app.exit(0),
         action => {
-            let Some(id) = state.operations.lock().unwrap().begin(&action) else {
-                return;
-            };
-            *state.feedback.lock().unwrap() = None;
-            state.wake.notify_one();
-            let inner = app.state::<AppState>().inner.clone();
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let result = execute(&inner, action).await;
-                let state = app.state::<TrayState>();
-                if state.operations.lock().unwrap().finish(id) {
-                    feedback(&app, result);
-                }
-                state.wake.notify_one();
-            });
+            queue_action(app, action);
         }
     }
+}
+fn queue_action(app: &AppHandle, action: Action) {
+    let state = app.state::<TrayState>();
+    let operation = state.operations.lock().unwrap().begin(&action);
+    let Some(id) = operation else {
+        notice(app, None, Some("正在执行上一项操作，请稍候".into()), false);
+        return;
+    };
+    *state.feedback.lock().unwrap() = None;
+    state.wake.notify_one();
+    let inner = app.state::<AppState>().inner.clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = execute(&inner, action).await;
+        let state = app.state::<TrayState>();
+        if state.operations.lock().unwrap().finish(id) { feedback(&app, result); }
+        state.wake.notify_one();
+    });
+}
+pub(crate) fn handle_shortcut(app: &AppHandle, action: crate::shortcuts::Action) {
+    if app.try_state::<TrayState>().is_none() { return; }
+    if action == crate::shortcuts::Action::Show { show_main_window(app); return; }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let inner = &app.state::<AppState>().inner;
+        if inner.shutting_down.load(Ordering::SeqCst) { return; }
+        let action = match action {
+            crate::shortcuts::Action::Connection => {
+                let connection = inner.connection.lock().await;
+                if connection.starting { Action::CancelConnect }
+                else if connection.connected { Action::Disconnect }
+                else { Action::Connect }
+            }
+            crate::shortcuts::Action::Policy => {
+                use crate::models::RoutingPolicy;
+                let snapshot = inner.snapshot().await;
+                let policy = if snapshot.direct_only { RoutingPolicy::Direct } else if snapshot.global_proxy { RoutingPolicy::Global } else { RoutingPolicy::Split };
+                Action::Policy(match policy { RoutingPolicy::Split => RoutingPolicy::Global, RoutingPolicy::Global => RoutingPolicy::Direct, RoutingPolicy::Direct => RoutingPolicy::Split })
+            }
+            crate::shortcuts::Action::Show => return,
+        };
+        queue_action(&app, action);
+    });
 }
 async fn execute(inner: &Arc<AppInner>, action: Action) -> Result<String> {
     let result = match action {
@@ -299,8 +328,11 @@ pub fn show_main_window(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+    let _ = app.emit("vela://visibility", true);
 }
 pub fn hide_main_window(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() { let _ = state.inner.set_telemetry_demand(0); }
+    let _ = app.emit("vela://visibility", false);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }

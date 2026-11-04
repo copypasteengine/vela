@@ -40,6 +40,7 @@ fn decode(bytes: &[u8]) -> Result<StoredState> {
     );
     state.normalize();
     state.dns.validate()?;
+    crate::rule_resources::validate_all(&state.rule_resources)?;
     Ok(state)
 }
 

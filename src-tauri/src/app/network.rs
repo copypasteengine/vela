@@ -3,7 +3,7 @@ use std::{net::UdpSocket, time::SystemTime};
 
 /// Observe local addresses and the OS-selected source address without sending
 /// traffic. Two equal samples debounce address churn during a network switch.
-pub(super) fn fingerprint() -> Result<Vec<String>> {
+pub(super) async fn fingerprint() -> Result<Vec<String>> {
     let mut addresses = if_addrs::get_if_addrs()?
         .into_iter()
         .filter(|interface| !interface.is_loopback())
@@ -19,6 +19,7 @@ pub(super) fn fingerprint() -> Result<Vec<String>> {
             }
         }
     }
+    addresses.extend(crate::network_diagnostics::fingerprint().await);
     addresses.sort();
     addresses.dedup();
     Ok(addresses)
@@ -68,7 +69,7 @@ impl NetworkWatch {
         } else if self.candidate.as_ref() == Some(&current) {
             self.stable = Some(current);
             self.candidate = None;
-            return Some("网络接口或出站地址已变化，正在检查连接");
+            return Some("网络接口、网关或 DNS 已变化，正在检查连接");
         } else {
             self.candidate = Some(current);
         }

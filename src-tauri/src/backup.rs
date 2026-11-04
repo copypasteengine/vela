@@ -101,6 +101,7 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         config.dns_enhanced = defaults.dns_enhanced;
         config.dns = defaults.dns;
         config.ipv6_enabled = defaults.ipv6_enabled;
+        config.close_connections_on_switch = false;
         config.silent_start = defaults.silent_start;
         config.core_auto_check = defaults.core_auto_check;
         config.core_auto_update = defaults.core_auto_update;
@@ -288,6 +289,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
 }
 pub fn validate_archive(archive: &Archive) -> Result<()> {
     archive.config.dns.validate()?;
+    crate::rule_resources::validate_all(&archive.config.rule_resources)?;
     ensure!(archive.config.proxy_port != 0, "备份中的代理端口无效");
     ensure!(
         archive.schema == 1 && archive.config.version <= DATA_VERSION,
@@ -552,6 +554,7 @@ impl AppInner {
             next.dns_enhanced = old.dns_enhanced;
             next.dns = old.dns.clone();
             next.ipv6_enabled = old.ipv6_enabled;
+            next.close_connections_on_switch = old.close_connections_on_switch;
             next.silent_start = old.silent_start;
             next.core_auto_check = old.core_auto_check;
             next.core_auto_update = old.core_auto_update;

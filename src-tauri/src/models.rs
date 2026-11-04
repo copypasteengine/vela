@@ -12,6 +12,8 @@ pub struct StoredState {
     pub subscriptions: Vec<SubscriptionSource>,
     pub nodes: Vec<ManagedNode>,
     pub rules: Vec<RouteRule>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rule_resources: BTreeMap<String, crate::rule_resources::Resource>,
     pub selected_region: Option<String>,
     pub default_exit_mode: DefaultExitMode,
     pub region_pins: BTreeMap<String, String>,
@@ -29,6 +31,8 @@ pub struct StoredState {
     #[serde(default, skip_serializing_if = "crate::dns::DnsPreferences::is_default")]
     pub dns: crate::dns::DnsPreferences,
     pub ipv6_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close_connections_on_switch: bool,
     pub silent_start: bool,
     pub theme: ThemePreference,
     pub core_auto_check: bool,
@@ -49,6 +53,7 @@ impl Default for StoredState {
             subscriptions: Vec::new(),
             nodes: Vec::new(),
             rules: Vec::new(),
+            rule_resources: BTreeMap::new(),
             selected_region: None,
             default_exit_mode: DefaultExitMode::Region,
             region_pins: BTreeMap::new(),
@@ -63,6 +68,7 @@ impl Default for StoredState {
             dns_enhanced: true,
             dns: Default::default(),
             ipv6_enabled: false,
+            close_connections_on_switch: false,
             silent_start: true,
             theme: ThemePreference::default(),
             core_auto_check: true,
@@ -185,6 +191,10 @@ impl StoredState {
             Some("GeoIP 已关闭".into())
         } else if rule.match_type == MatchType::GeoIp && geoip_unavailable {
             Some("等待 GeoIP 数据库；可先连接代理再下载".into())
+        } else if crate::rule_resources::key(rule.match_type, &rule.value).is_some_and(|key| !self.rule_resources.contains_key(&key)) {
+            Some("等待规则资源；请重新导入订阅或刷新资源".into())
+        } else if crate::rule_resources::key(rule.match_type, &rule.value).and_then(|key| self.rule_resources.get(&key)).is_some_and(|r| r.needs_geoip()) && (!self.geoip.enabled || geoip_unavailable) {
+            Some("规则集需要 GeoIP 数据库；请开启并下载数据库".into())
         } else if rule.target.kind == TargetKind::Node
             && rule
                 .target
@@ -393,6 +403,8 @@ pub enum MatchType {
     IpCidr,
     IpCidr6,
     GeoIp,
+    GeoSite,
+    RuleSet,
 }
 
 impl MatchType {
@@ -405,7 +417,7 @@ impl MatchType {
     }
 
     pub fn supports_resolution(self) -> bool {
-        matches!(self, Self::IpCidr | Self::IpCidr6 | Self::GeoIp)
+        matches!(self, Self::IpCidr | Self::IpCidr6 | Self::GeoIp | Self::RuleSet)
     }
 
     pub fn legacy_no_resolve(self) -> bool {
@@ -423,6 +435,8 @@ impl MatchType {
             Self::IpCidr => "IP-CIDR",
             Self::IpCidr6 => "IP-CIDR6",
             Self::GeoIp => "GEOIP",
+            Self::GeoSite => "GEOSITE",
+            Self::RuleSet => "RULE-SET",
         }
     }
 }
@@ -435,7 +449,8 @@ pub fn rule_condition_key(match_type: MatchType, value: &str) -> String {
             .trim_start_matches("*.")
             .trim_end_matches('.')
             .to_ascii_lowercase(),
-        MatchType::DomainKeyword => trimmed.to_ascii_lowercase(),
+        MatchType::DomainKeyword | MatchType::GeoSite => trimmed.to_ascii_lowercase(),
+        MatchType::RuleSet => trimmed.into(),
         MatchType::GeoIp => trimmed.to_ascii_uppercase(),
         MatchType::IpCidr | MatchType::IpCidr6 => trimmed
             .parse::<ipnet::IpNet>()
@@ -574,6 +589,8 @@ impl RouteRule {
                     return Err("IP-CIDR6 需要 IPv6 网段".into());
                 }
             }
+            MatchType::GeoSite => { crate::rule_resources::validate_geosite_name(value).map_err(|e| e.to_string())?; }
+            MatchType::RuleSet => { if value.len() > 192 || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@!".contains(&b)) { return Err("规则集标识无效，请选择已导入的资源".into()); } }
             MatchType::GeoIp => {
                 let normalized = value.to_ascii_uppercase();
                 if normalized.len() != 2 || !normalized.chars().all(|ch| ch.is_ascii_alphabetic()) {
@@ -602,6 +619,8 @@ impl RouteRule {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleInput {
+    #[serde(default)]
+    pub insert_first: bool,
     pub match_type: MatchType,
     pub value: String,
     pub target: RuleTarget,
@@ -884,6 +903,7 @@ pub struct AppSnapshot {
     pub dns_enhanced: bool,
     pub dns: crate::dns::DnsPreferences,
     pub ipv6_enabled: bool,
+    pub close_connections_on_switch: bool,
     pub theme: ThemePreference,
     pub maintenance: crate::maintenance::MaintenancePreferences,
 }

@@ -182,7 +182,11 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
     let core_user_dir = data_dir.join("core");
     let helper_token = "synthetic-helper-token-not-used".into();
     Arc::new(AppInner {
+        #[cfg(test)] network_fixture: Some(crate::network_diagnostics::NetworkDiagnostics { checked_at: chrono::Utc::now(), platform: "fixture".into(), issues: vec![], outbound_interface: None, external_tun: false, port_conflict: false }),
+        network_events: Default::default(),
         app_handle: None,
+        client_release: Mutex::new(None),
+        client_update_operation: Mutex::new(()),
         sync_credentials: Arc::new({
             #[cfg(test)] { crate::sync_credentials::SyncCredentials::fixture() }
             #[cfg(not(test))] { crate::sync_credentials::SyncCredentials::default() }
@@ -210,6 +214,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         geo_status: Mutex::new(Default::default()),
         geo_cancel: AtomicBool::new(false),
         pending_restore: Mutex::new(None),
+        pending_connection_close: Mutex::new(Default::default()),
         pending_subscription: Mutex::new(None),
         sync_settings: Mutex::new(sync_settings),
         sync_status: Mutex::new(Default::default()),
@@ -220,6 +225,8 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         runtime_readiness: std::sync::Mutex::new(None),
         runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
         controller_monitor: std::sync::Mutex::new(None),
+        telemetry_demand: AtomicU16::new(0),
+        telemetry_notify: tokio::sync::Notify::new(),
         kernel_status: std::sync::Mutex::new(KernelStatus::default()),
         direct_exit: std::sync::Mutex::new(None),
         helper_token,
@@ -272,6 +279,20 @@ async fn browser_backend() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(port_file, listener.local_addr().unwrap().port().to_string()).unwrap();
     let mut connection_count = 0;
+    let fixture_connections = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let fixture_closed = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::<String>::new()));
+    let controller = HttpFixture::new({ let count = fixture_connections.clone(); let closed = fixture_closed.clone(); move |request| {
+        let line = request.lines().next().unwrap_or("");
+        if line.starts_with("GET /connections ") {
+            let closed = closed.lock().unwrap();
+            let connections: Vec<_> = (0..count.load(std::sync::atomic::Ordering::SeqCst)).filter(|i| !closed.contains(&uuid::Uuid::from_u128(u128::from(*i) + 1).to_string())).map(|i| serde_json::json!({
+                "id":uuid::Uuid::from_u128(u128::from(i) + 1).to_string(), "chains":["DIRECT"], "rule":"Match", "start":chrono::Utc::now(),
+                "metadata":{"host":format!("fixture-{i}.example"),"destinationIP":"203.0.113.1","destinationPort":"443", "process":"Fixture", "processPath":"/fixture/app", "network":"tcp"}
+            })).collect();
+            http_response("200 OK", "", &serde_json::to_vec(&serde_json::json!({"uploadTotal":0,"downloadTotal":0,"connections":connections})).unwrap())
+        } else if let Some(path) = line.strip_prefix("DELETE /connections/") { closed.lock().unwrap().insert(path.split(' ').next().unwrap().into()); http_response("204 No Content", "", b"") }
+        else { http_response("200 OK", "", b"{}") }
+    }}).await;
     loop {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut header = Vec::new();
@@ -296,16 +317,28 @@ async fn browser_backend() {
         } else {
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let value = match request["command"].as_str().unwrap() {
+                "get_shortcuts" => serde_json::json!({"preferences":{"show":"","connection":"","policy":""},"available":false,"activeCount":0,"error":null}),
+                "get_client_update_status" => serde_json::to_value(app.client_update_status().await.unwrap()).unwrap(),
+                "set_client_update_token" => match app.set_client_update_token(request["args"]["token"].as_str().map(str::to_owned)).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
+                "get_rule_resources" => serde_json::to_value(app.rule_resources().await).unwrap(),
+                "delete_rule_resource" => match app.delete_rule_resource(request["args"]["id"].as_str().unwrap().into()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
+                "fixture_telemetry" => serde_json::json!(app.telemetry_demand.load(std::sync::atomic::Ordering::SeqCst)),
+                "fixture_closed" => serde_json::json!(*fixture_closed.lock().unwrap()),
+                "add_rule_resource" => match app.add_rule_resource(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
+                "preview_new_subscription" => match app.preview_new_subscription(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
+                "preview_close_connections" => match app.preview_close_connections(serde_json::from_value(request["args"]["scope"].clone()).unwrap(), serde_json::from_value(request["args"]["session"].clone()).unwrap()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
+                "apply_close_connections" => match app.apply_close_connections(request["args"]["token"].as_str().unwrap().into()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
                 "get_snapshot" => serde_json::to_value(app.snapshot().await).unwrap(),
                 "get_snapshot_update" => serde_json::to_value(app.snapshot_update(request["args"]["catalogueRevision"].as_u64()).await).unwrap(),
                 "check_helper" => serde_json::json!({"snapshot":app.snapshot().await}),
+                "set_telemetry_demand" => { app.set_telemetry_demand(request["args"]["mode"].as_u64().unwrap() as u16).unwrap(); serde_json::Value::Null },
                 "get_kernel_status" => {
                     let session = app.connection.lock().await.started_at;
                     let now = chrono::Utc::now();
                     let connections = (0..connection_count).map(|i| serde_json::json!({
-                        "id":format!("connection-{i}"), "host":format!("fixture-{i}.example"), "destinationIp":"203.0.113.1",
+                        "id":uuid::Uuid::from_u128(u128::from(i) + 1).to_string(), "host":format!("fixture-{i}.example"), "destinationIp":"203.0.113.1",
                         "destinationPort":"443", "network":"tcp", "inbound":"HTTP", "source":"127.0.0.1:1234",
-                        "process":"Fixture", "processPath":null, "rule":"Match", "rulePayload":"", "chains":["DIRECT"],
+                        "process":"Fixture", "processPath":"/fixture/app", "rule":"Match", "rulePayload":"", "chains":["DIRECT"],
                         "exitKind":"direct", "exitNode":null, "countryCode":null, "lastVerifiedIp":null, "lastVerifiedAt":null,
                         "startedAt":now - chrono::Duration::seconds(i as i64), "upload":10, "download":20,
                     })).collect::<Vec<_>>();
@@ -318,7 +351,7 @@ async fn browser_backend() {
                     Ok(result) => serde_json::to_value(result).unwrap(),
                     Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
-                "test_dns" => match crate::dns_probe::test(serde_json::from_value(request["args"]["preferences"].clone()).unwrap(), request["args"]["domain"].as_str().map(str::to_owned)).await {
+                "test_dns" => match crate::dns_probe::test_record(serde_json::from_value(request["args"]["preferences"].clone()).unwrap(), request["args"]["domain"].as_str().map(str::to_owned), serde_json::from_value(request["args"]["recordType"].clone()).unwrap_or_default()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
                 "configure_sync" => match app.configure_sync(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
@@ -343,16 +376,15 @@ async fn browser_backend() {
                 },
                 "fixture_subscription" => {
                     app.data.write().await.subscriptions.push(serde_json::from_value(serde_json::json!({
-                        "id":"fixture-preview", "name":"Preview fixture", "url":null, "content":"proxies:\n - {name: Preview node, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\nrules:\n - DOMAIN,preview.example,DIRECT\n - RULE-SET,remote,Proxy\n - MATCH,Proxy\n", "createdAt":chrono::Utc::now(), "nodeCount":0, "lastError":null, "enabled":false, "importRules":true
+                        "id":"fixture-preview", "name":"Preview fixture", "url":null, "content":"proxies:\n - {name: Preview node, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\nrules:\n - DOMAIN,preview.example,DIRECT\n - UNSUPPORTED,remote,Proxy\n - MATCH,Proxy\n", "createdAt":chrono::Utc::now(), "nodeCount":0, "lastError":null, "enabled":false, "importRules":true
                     })).unwrap());
                     app.invalidate_catalogue(); serde_json::Value::Null
                 },
                 "fixture_report" => app.diagnostic_report().await,
                 "get_sync_status" => serde_json::to_value(app.sync_status().await).unwrap(),
-                "save_rule" => serde_json::to_value(app.save_rule(
-                    request["args"]["ruleId"].as_str().map(str::to_owned),
-                    serde_json::from_value(request["args"]["input"].clone()).unwrap(),
-                ).await.unwrap()).unwrap(),
+                "save_rule" => match app.save_rule(request["args"]["ruleId"].as_str().map(str::to_owned), serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
+                },
                 "get_launch_settings" => {
                     serde_json::json!({"autostartEnabled":false,"silentStart":true})
                 }
@@ -405,6 +437,8 @@ async fn browser_backend() {
                     connection.connected = request["args"]["connected"].as_bool().unwrap_or(false);
                     connection.starting = request["args"]["starting"].as_bool().unwrap_or(false);
                     connection_count = request["args"]["count"].as_u64().unwrap_or(0);
+                    fixture_connections.store(connection_count, std::sync::atomic::Ordering::SeqCst); fixture_closed.lock().unwrap().clear();
+                    *app.runtime_controller.lock().unwrap() = connection.connected.then(|| crate::mihomo_api::ControllerInfo { port: controller.port, secret: "fixture".into() });
                     connection.started_at = connection.connected.then(chrono::Utc::now);
                     connection.proxy_port = connection.connected.then(|| request["args"]["proxyPort"].as_u64().unwrap_or(7890) as u16);
                     connection.routing_warning =

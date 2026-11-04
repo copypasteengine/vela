@@ -237,7 +237,11 @@ fn build_runtime_config_inner(
             .filter(|rule| !paused.contains_key(&rule.id))
         {
             rule.validate().map_err(|error| anyhow!(error))?;
-            if rule.match_type.is_process() {
+            if rule.match_type.is_process()
+                || crate::rule_resources::key(rule.match_type, &rule.value)
+                    .and_then(|key| state.rule_resources.get(&key))
+                    .is_some_and(|resource| resource.needs_process())
+            {
                 insert_str(&mut root, "find-process-mode", "strict");
             }
             let target = match rule.target.kind {
@@ -299,6 +303,7 @@ fn build_runtime_config_inner(
                 MatchType::IpCidr | MatchType::IpCidr6 => {
                     format!("{},{}", rule.match_type.clash_name(), rule.value.trim())
                 }
+                MatchType::GeoSite => format!("RULE-SET,{}", crate::rule_resources::key(rule.match_type, &rule.value).unwrap()),
                 MatchType::GeoIp => format!(
                     "{},{}",
                     rule.match_type.clash_name(),
@@ -339,6 +344,7 @@ fn build_runtime_config_inner(
         Value::Sequence(groups),
     );
     root.insert(Value::String("rules".into()), Value::Sequence(rules));
+    crate::rule_resources::attach(&mut root, state)?;
 
     let mapping = Value::Mapping(root);
     let yaml = serde_yaml::to_string(&mapping)?;
@@ -620,6 +626,8 @@ fn root_base(
     insert_bool(&mut tun, "enable", enable_tun);
     #[cfg(target_os = "windows")]
     insert_str(&mut tun, "device", "Vela");
+    #[cfg(target_os = "linux")]
+    insert_str(&mut tun, "device", "vela0");
     insert_str(&mut tun, "stack", "mixed");
     insert_bool(&mut tun, "auto-route", true);
     insert_bool(&mut tun, "auto-detect-interface", true);

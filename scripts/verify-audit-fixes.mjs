@@ -91,6 +91,8 @@ try {
   const until = async (expression) => {
     for (let i = 0; i < 120; i++) { if (await evaluate(`Boolean(${expression})`)) return; await pause(100); }
     await writeFile(join(evidenceDir, "failure-page.txt"), await evaluate("document.body.innerText"));
+    // Capture synthetic form state only. Never persist password/token fields.
+    await writeFile(join(evidenceDir, "failure-form.json"), JSON.stringify(await evaluate(`[...document.querySelectorAll('.rule-resource-settings input, .rule-resource-settings textarea, .rule-resource-settings button')].map(el => ({tag:el.tagName, text:el.textContent, value:el.value, disabled:el.disabled}))`), null, 2));
     await writeFile(join(evidenceDir, "failure.png"), Buffer.from((await cdp("Page.captureScreenshot", { format: "png" })).data, "base64"));
     throw new Error(`Timed out: ${expression}`);
   };
@@ -364,6 +366,27 @@ try {
   await writeFile(join(evidenceDir, "connections-pagination.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索活动连接"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'fixture-0.example'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
   await until(`document.querySelectorAll('.connection-entry').length === 1 && document.body.textContent.includes('fixture-0.example')`);
+  assert.equal(await invoke('fixture_telemetry'), 2, 'connection page requests detailed telemetry');
+  await evaluate(`window.callbacks[window.eventHandlers['vela://visibility']]({payload:false})`);
+  await pause(150); assert.equal(await invoke('fixture_telemetry'), 0, 'hidden window stops detailed stream');
+  await evaluate(`window.callbacks[window.eventHandlers['vela://visibility']]({payload:true})`);
+  await until(`document.querySelectorAll('.connection-entry').length === 1`);
+  assert.equal(await invoke('fixture_telemetry'), 2, 'showing the page restores its demand');
+  await evaluate(`document.querySelector('.connection-row').click()`);
+  await until(`document.querySelector('.connection-entry.expanded')`);
+  await evaluate(`[...document.querySelectorAll('.connection-entry.expanded button')].find(el => el.textContent.includes('按域名创建规则')).click()`);
+  await until(`document.querySelector('[role="dialog"] input')?.value === 'fixture-0.example'`);
+  assert.equal(await evaluate(`document.querySelector('[aria-label="置于本地规则首位"]').getAttribute('aria-checked')`), 'true');
+  await writeFile(join(evidenceDir, "connection-rule-draft.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '取消').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await evaluate(`document.querySelector('.connection-select input').click()`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '结束选中连接').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('结束这 1 条连接')`);
+  assert.equal((await invoke('fixture_closed')).length, 0, 'preview cannot close connections');
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '结束连接').click()`);
+  await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('已处理 1 条连接')`);
+  assert.equal((await invoke('fixture_closed')).length, 1, 'confirmation uses production controller DELETE');
   await invoke("fixture_connection", { connected: false });
   await until(`document.querySelector('.connect-control').textContent.includes('连接') && !document.querySelector('.connect-control').textContent.includes('断开')`);
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
@@ -465,6 +488,13 @@ try {
   await until(`document.querySelectorAll('.dns-test-result').length === 1 && document.querySelector('.dns-test-results').textContent.includes('192.0.2.10')`);
   assert(await evaluate(`document.querySelector('.dns-test-results').textContent.includes('命中：nas.corp.example')`));
   assert.deepEqual((await invoke("get_snapshot")).dns, dns, 'testing private draft must not save');
+  await evaluate(`(() => { const select = document.querySelector('[aria-label="DNS 记录类型"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'AAAA'); select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+  await pause(100);
+  assert.equal(await evaluate(`document.querySelectorAll('.dns-test-result').length`), 0, 'record type change clears stale results');
+  await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '测试 DNS 解析').click()`);
+  await until(`document.querySelector('.dns-test-results')?.textContent.includes('fd00::10')`);
+  assert(!(await evaluate(`document.querySelector('.dns-test-results').textContent`)).includes('192.0.2.10'), 'AAAA excludes IPv4 hosts');
+
   await setDnsDomain("offline.corp.example");
   await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '测试 DNS 解析').click()`);
   await until(`document.querySelectorAll('.dns-test-result').length === 1 && document.querySelector('.dns-test-results').textContent.includes('失败')`);
@@ -517,6 +547,19 @@ try {
   await writeFile(join(evidenceDir, "failed-node-history.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   console.log("PASS: private DNS validation, draft tests and save/reset; terminal proxy commands follow current port and shell; failed nodes show history without stale latency");
   console.log("PASS: process name/path rules preserve exact values; custom DNS rejects invalid input, saves through Rust, resets explicitly, fits both themes");
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '通用').click()`);
+  await until(`document.querySelector('.client-update-settings')`);
+  await evaluate(`document.querySelector('.client-update-settings summary').click(); (() => { const input = document.querySelector('[aria-label="GitHub 更新令牌"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'github_fixture_secret'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await evaluate(`[...document.querySelectorAll('.client-update-settings button')].find(el => el.textContent === '保存令牌').click()`);
+  await until(`document.querySelector('.client-update-settings')?.textContent.includes('令牌已保存到系统凭据库')`);
+  assert.equal((await invoke('get_client_update_status')).tokenSaved, true);
+  assert(!JSON.stringify(await invoke('get_snapshot')).includes('github_fixture_secret'));
+  await evaluate(`[...document.querySelectorAll('.client-update-settings button')].find(el => el.textContent === '清除令牌').click()`);
+  await until(`document.querySelector('.client-update-settings')?.textContent.includes('更新令牌已清除')`);
+  assert.equal((await invoke('get_client_update_status')).tokenSaved, false);
+  assert(await evaluate(`document.querySelector('.shortcut-settings').textContent.includes('当前桌面会话不支持')`));
   await invoke("fixture_subscription");
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('订阅')).click()`);
   await until(`document.body.textContent.includes('Preview fixture')`);
@@ -527,6 +570,61 @@ try {
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '确认更新').click()`);
   await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('暂不支持此规则类型')`);
   assert((await invoke('get_snapshot')).nodes.some(n => n.name === 'Preview node'));
+  const importedContent = `proxy-providers:
+  local:
+    type: inline
+    payload: [{name: Provider preview node, type: socks5, server: 127.0.0.1, port: 1080}]
+rule-providers:
+  sites: {type: inline, behavior: domain, payload: ['+.import-preview.example']}
+rules: ['RULE-SET,sites,DIRECT']`;
+  const resourceCount = (await invoke('get_rule_resources')).length;
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.trim() === '添加订阅').click()`);
+  await until(`document.querySelector('[role="dialog"] .subscription-input')`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '粘贴内容').click()`);
+  await evaluate(`(() => {
+    const name = document.querySelector('[role="dialog"] input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'Provider import'); name.dispatchEvent(new Event('input', {bubbles:true}));
+    const content = document.querySelector('[role="dialog"] textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(content, ${JSON.stringify(importedContent)}); content.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('下载并预览')).click()`);
+  await until(`document.querySelector('.subscription-import-preview')?.textContent.includes('已验证')`);
+  assert(!(await invoke('get_snapshot')).nodes.some(n => n.name === 'Provider preview node'));
+  assert.equal((await invoke('get_rule_resources')).length, resourceCount, 'initial preview must not publish resources');
+  await writeFile(join(evidenceDir, 'subscription-import-preview.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '返回修改').click()`);
+  await until(`document.querySelector('[role="dialog"] textarea')`);
+  assert.equal(await evaluate(`document.querySelector('[role="dialog"] textarea').value`), importedContent, 'back preserves draft');
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('下载并预览')).click()`);
+  await until(`document.querySelector('.subscription-import-preview')`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('确认导入')).click()`);
+  await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('Provider import')`);
+  assert((await invoke('get_snapshot')).nodes.some(n => n.name === 'Provider preview node'));
+  assert.equal((await invoke('get_rule_resources')).length, resourceCount + 1);
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '网络与资源').click()`);
+  await until(`document.querySelector('.rule-resource-list')?.textContent.includes('sites')`);
+  assert(await evaluate(`document.querySelector('[aria-label="删除 sites"]').disabled`), 'referenced resource cannot be deleted');
+  await evaluate(`document.querySelector('.rule-resource-settings').scrollIntoView(); document.querySelector('.rule-resource-settings details summary').click(); (() => {
+    const name = document.querySelector('.rule-resource-settings details input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'Temporary resource'); name.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await until(`document.querySelector('.rule-resource-settings details input').value === 'Temporary resource'`);
+  await evaluate(`(() => {
+    const content = document.querySelector('.rule-resource-settings textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(content, "payload: ['+.manual.example']"); content.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await until(`[...document.querySelectorAll('.rule-resource-settings button')].some(el => el.textContent === '验证并导入' && !el.disabled)`);
+  await evaluate(`[...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '验证并导入').click()`);
+  await until(`document.querySelector('[aria-label="删除 Temporary resource"]')`);
+  await writeFile(join(evidenceDir, 'rule-resource-settings.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`document.querySelector('[aria-label="删除 Temporary resource"]').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('删除规则资源')`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '删除').click()`);
+  await until(`!document.querySelector('[role="dialog"]') && !document.querySelector('[aria-label="删除 Temporary resource"]')`);
+  assert.equal((await invoke('get_rule_resources')).length, resourceCount + 1);
+  console.log('PASS: initial provider import preview preserves draft and defers all state changes; resource import, references and confirmed deletion');
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '诊断').click()`);
@@ -536,7 +634,7 @@ try {
   await evaluate(`(() => { const input = document.querySelector('.diagnostic-filters input[type=search]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'timeout'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
   await until(`document.querySelector('[aria-label="筛选后的诊断日志"]')?.textContent.includes('DNS timeout') && !document.querySelector('[aria-label="筛选后的诊断日志"]')?.textContent.includes('连接测试')`);
   const diagnosticsReport = await invoke('fixture_report');
-  assert.equal(diagnosticsReport.schema, 1); assert.equal(diagnosticsReport.configuration.subscriptions, 1);
+  assert.equal(diagnosticsReport.schema, 1); assert.equal(diagnosticsReport.configuration.subscriptions, 2);
   assert(!JSON.stringify(diagnosticsReport).includes('browser-test-password') && !JSON.stringify(diagnosticsReport).includes('Preview node'));
   console.log("PASS: WebDAV draft test, conditional writes, cleanup, missing encryption password recovery, saved credentials reused for sync, repeated sync without GET ETag makes no uploads; DNS test leaves settings untouched; subscription preview/apply and rule reasons; diagnostic filtering and private report.");
   assert.equal(errors.length, 0, JSON.stringify(errors));

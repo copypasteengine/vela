@@ -58,6 +58,8 @@ const matchTypes: MatchType[] = [
   "ipCidr",
   "ipCidr6",
   "geoIp",
+  "geoSite",
+  "ruleSet",
   "processName",
   "processPath",
 ];
@@ -70,6 +72,8 @@ const placeholders: Record<MatchType, string> = {
   ipCidr: "10.0.0.0/8",
   ipCidr6: "2001:db8::/32",
   geoIp: "JP",
+  geoSite: "cn 或 geolocation-!cn",
+  ruleSet: "从已导入资源中选择",
   processName: "firefox",
   processPath: "/usr/bin/firefox",
 };
@@ -661,15 +665,17 @@ function RuleRow({
   );
 }
 
-function RuleModal({
+export function RuleModal({
   snapshot,
   existing,
+  initial,
   busy,
   onClose,
   onSubmit,
 }: {
   snapshot: Snapshot;
   existing: RouteRule | null;
+  initial?: RuleInput;
   busy: boolean;
   onClose: () => void;
   onSubmit: (
@@ -678,20 +684,25 @@ function RuleModal({
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
 }) {
+  const [resources, setResources] = useState<import("../types").RuleResource[]>([]);
+  const [resourceError, setResourceError] = useState<string | null>(null);
+  useEffect(() => { let active = true; void api.ruleResources().then(value => { if (active) setResources(value); }).catch(cause => { if (active) setResourceError(String(cause)); }); return () => { active = false; }; }, []);
+  const seed = existing || initial;
+  const [insertFirst, setInsertFirst] = useState(initial?.insertFirst ?? false);
   const regions = useMemo(() => snapshot.regions, [snapshot.regions]);
   const verifiedNodes = useMemo(
     () => snapshot.nodes.filter((node) => node.geo && (node.available || node.id === existing?.target.value)),
     [snapshot.nodes],
   );
   const [matchType, setMatchType] = useState<MatchType>(
-    existing?.matchType ?? "domainSuffix",
+    seed?.matchType ?? "domainSuffix",
   );
-  const [value, setValue] = useState(existing?.value ?? "");
-  const [noResolve, setNoResolve] = useState(existing
-    ? existing.noResolve ?? ["ipCidr", "ipCidr6"].includes(existing.matchType)
+  const [value, setValue] = useState(seed?.value ?? "");
+  const [noResolve, setNoResolve] = useState(seed
+    ? seed.noResolve ?? ["ipCidr", "ipCidr6"].includes(seed.matchType)
     : false);
   const [targetKind, setTargetKind] = useState<TargetKind>(
-    existing?.target.kind ??
+    seed?.target.kind ??
       (snapshot.selectedRegion
         ? "default"
         : regions.length
@@ -699,16 +710,16 @@ function RuleModal({
           : "direct"),
   );
   const [regionCode, setRegionCode] = useState(
-    existing?.target.kind === "region"
-      ? existing.target.value || regions[0]?.code || ""
+    seed?.target.kind === "region"
+      ? seed.target.value || regions[0]?.code || ""
       : snapshot.selectedRegion || regions[0]?.code || "",
   );
   const [nodeId, setNodeId] = useState(
-    existing?.target.kind === "node"
-      ? existing.target.value || ""
+    seed?.target.kind === "node"
+      ? seed.target.value || ""
       : verifiedNodes[0]?.id || "",
   );
-  const [enabled, setEnabled] = useState(existing?.enabled ?? true);
+  const [enabled, setEnabled] = useState(seed?.enabled ?? true);
   const [localError, setLocalError] = useState<{
     field: "value" | "target" | "form";
     message: string;
@@ -753,7 +764,8 @@ function RuleModal({
       existing?.id ?? null,
       {
         matchType,
-        noResolve: ["ipCidr", "ipCidr6", "geoIp"].includes(matchType) && noResolve,
+        insertFirst,
+        noResolve: ["ipCidr", "ipCidr6", "geoIp", "ruleSet"].includes(matchType) && noResolve,
         value: value.trim(),
         target,
         enabled,
@@ -813,6 +825,7 @@ function RuleModal({
         </div>
         <label className="field">
           <span>匹配内容</span>
+          {matchType === "ruleSet" ? <Select value={value} onChange={setValue} disabled={busy} options={[{ value: "", label: "选择规则集资源" }, ...resources.map(resource => ({ value: resource.id, label: `${resource.name} · ${resource.entries} 条` }))]} /> : (
           <input
             ref={valueRef}
             aria-invalid={localError?.field === "value"}
@@ -827,6 +840,8 @@ function RuleModal({
             placeholder={matchType === "processPath" && snapshot.platform.startsWith("windows") ? "C:\\Program Files\\Mozilla Firefox\\firefox.exe" : matchType === "processName" && snapshot.platform.startsWith("windows") ? "firefox.exe" : placeholders[matchType]}
             autoFocus
           />
+          )}
+          {matchType === "ruleSet" && resourceError && <small role="alert">{resourceError}</small>}
           {localError?.field === "value" && (
             <small className="field-error" role="alert" id={errorId}>
               {localError.message}
@@ -836,7 +851,7 @@ function RuleModal({
         </label>
 
         {["processName", "processPath"].includes(matchType) && <p className="form-note field full">仅匹配本机可识别的进程；局域网客户端不适用。无法识别进程时继续匹配后续规则。不同设备的可执行文件名与路径可能不同。</p>}
-        {["ipCidr", "ipCidr6", "geoIp"].includes(matchType) && <div className="field full inline-field">
+        {["ipCidr", "ipCidr6", "geoIp", "ruleSet"].includes(matchType) && <div className="field full inline-field">
           <div><span>仅匹配已有 IP</span><small>开启后不为这条规则解析域名；尚无真实 IP 的请求会继续匹配后续规则。</small></div>
           <Switch checked={noResolve} onChange={setNoResolve} disabled={busy} label="仅匹配已有 IP" />
         </div>}
@@ -859,7 +874,7 @@ function RuleModal({
             >
               按地区
             </button>
-            {existing?.target.kind === "node" && (
+            {verifiedNodes.length > 0 && (
               <button
                 type="button"
                 className={cx(targetKind === "node" && "active")}
@@ -942,11 +957,13 @@ function RuleModal({
               />
             )}
             <small>
-              旧版指定节点规则继续保留；新建规则请使用地区，并在节点页锁定线路。
+              指定节点会固定这条规则的出口；需要地区内自动选择时请使用“按地区”。
             </small>
           </div>
         )}
 
+        {!existing && <div className="field full inline-field"><div><span>置于本地规则首位</span><small>优先于已有本地与订阅规则；关闭则添加到本地规则末尾。</small></div><Switch checked={insertFirst} onChange={setInsertFirst} label="置于本地规则首位" disabled={busy} /></div>}
+        {(snapshot.directOnly || snapshot.globalProxy) && <p className="form-note field full">当前模式暂停分流规则，保存后需切换到“分流”才能生效。已有连接保持原线路，可在连接页结束后重新建立。</p>}
         <div className="field full inline-field">
           <div>
             <span>启用规则</span>
@@ -977,6 +994,10 @@ function hintFor(type: MatchType) {
       return "填写可执行文件名，例如 firefox.exe；保留大小写，不支持通配符。";
     case "processPath":
       return "填写可执行文件的完整绝对路径，不支持通配符。";
+    case "geoSite":
+      return "保存时下载并验证 MetaCubeX GEOSITE 分类，支持如 google@cn 的属性筛选。";
+    case "ruleSet":
+      return "可在设置 → 网络与资源中导入和刷新规则集。";
     case "geoIp":
       return "按目标 IP 的两位国家代码匹配，例如 JP、US。";
   }

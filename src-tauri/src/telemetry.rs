@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use crate::app::{join_host_port, process_name};
 use crate::mihomo_api::{self, ConnectionsResponse, ControllerEvent, ControllerInfo};
 use crate::models::{
@@ -172,6 +173,17 @@ mod tests {
 }
 
 impl AppInner {
+    pub fn set_telemetry_demand(&self, mode: u16) -> anyhow::Result<()> {
+        use tauri::Manager;
+        let mode = if self.app_handle.as_ref().and_then(|app| app.get_webview_window("main")).is_some_and(|window| !window.is_visible().unwrap_or(false)) { 0 } else { mode };
+        anyhow::ensure!(mode <= 2, "无效的实时数据订阅");
+        if self.telemetry_demand.swap(mode, Ordering::SeqCst) != mode {
+            if mode == 0 { self.kernel_status.lock().unwrap().connections = None; }
+            self.telemetry_notify.notify_one();
+        }
+        Ok(())
+    }
+
     pub(crate) fn start_controller_monitor(
         self: &Arc<Self>,
         controller: ControllerInfo,
@@ -193,9 +205,15 @@ impl AppInner {
             };
             let connections = async {
                 loop {
-                    let _ =
-                        mihomo_api::stream_connections(controller.clone(), sender.clone()).await;
-                    sleep(Duration::from_secs(1)).await;
+                    let changed = inner.telemetry_notify.notified();
+                    let mode = inner.telemetry_demand.load(Ordering::SeqCst);
+                    if mode == 0 { changed.await; continue; }
+                    tokio::select! {
+                        _ = changed => continue,
+                        _ = mihomo_api::stream_connections_interval(controller.clone(), sender.clone(), if mode == 1 { 3000 } else { 1000 }) => {},
+                    }
+                    tokio::select! { _ = sleep(Duration::from_secs(1)) => {}, _ = inner.telemetry_notify.notified() => {} }
+
                 }
             };
             let memory = async {
@@ -229,9 +247,14 @@ impl AppInner {
                                 download_bps: sample.down,
                             };
                             inner.kernel_status.lock().unwrap().traffic = Some(traffic.clone());
-                            inner.emit("kernel-traffic", &traffic);
+                            if inner.telemetry_demand.load(Ordering::SeqCst) != 0 { inner.emit("kernel-traffic", &traffic); }
                         }
-                        ControllerEvent::Connections(raw) => {
+                        ControllerEvent::Connections(mut raw) => {
+                            match inner.telemetry_demand.load(Ordering::SeqCst) {
+                                0 => continue,
+                                1 => raw.connections.clear(),
+                                _ => {},
+                            }
                             let mut snapshot = {
                                 let data = inner.data.read().await;
                                 enrich_connections(raw, &data.nodes, session_id)
@@ -260,5 +283,68 @@ impl AppInner {
             }
         });
         *self.controller_monitor.lock().unwrap() = Some(monitor);
+    }
+}
+
+#[cfg(test)]
+mod demand_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use std::sync::atomic::AtomicUsize;
+    use tokio_tungstenite::{accept_hdr_async, tungstenite::{Message, handshake::server::{Request, Response}}};
+
+    #[tokio::test]
+    async fn detailed_stream_stops_when_hidden_and_resumes_without_stale_rows() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let controller = ControllerInfo { port: listener.local_addr().unwrap().port(), secret: "fixture".into() };
+        let active = Arc::new(AtomicUsize::new(0)); let intervals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server = tokio::spawn({ let active = active.clone(); let intervals = intervals.clone(); async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap(); let active = active.clone(); let intervals = intervals.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut socket = socket;
+                    let mut header = [0u8; 4096];
+                    let size = socket.peek(&mut header).await.unwrap();
+                    let request = String::from_utf8_lossy(&header[..size]);
+                    if request.starts_with("GET /traffic") || request.starts_with("GET /memory") {
+                        let body = if request.starts_with("GET /traffic") { b"{\"up\":1,\"down\":2}\n".as_slice() } else { b"{\"inuse\":1024}\n".as_slice() };
+                        let _ = socket.read(&mut header).await;
+                        if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n").await.is_err() { return; }
+                        loop { if socket.write_all(body).await.is_err() { return; } sleep(Duration::from_millis(50)).await; }
+                    }
+                    let path = Arc::new(std::sync::Mutex::new(String::new())); let route = path.clone();
+                    let socket = accept_hdr_async(socket, move |request: &Request, response: Response| { *route.lock().unwrap() = request.uri().to_string(); Ok(response) }).await;
+                    let Ok(mut socket) = socket else { return; };
+                    let path = path.lock().unwrap().clone(); let connections = path.starts_with("/connections");
+                    if connections { active.fetch_add(1, Ordering::SeqCst); intervals.lock().unwrap().push(path.clone()); }
+                    let body = if connections { r#"{"uploadTotal":10,"downloadTotal":20,"connections":[{"id":"00000000-0000-0000-0000-000000000001","chains":["DIRECT"],"metadata":{"host":"example.test"}}]}"# }
+                        else if path.starts_with("/memory") { r#"{"inuse":1024}"# } else { r#"{"up":1,"down":2}"# };
+                    loop {
+                        tokio::select! {
+                            _ = sleep(Duration::from_millis(50)) => { if socket.send(Message::Text(body.into())).await.is_err() { break; } },
+                            frame = socket.next() => if !matches!(frame, Some(Ok(Message::Ping(_) | Message::Pong(_)))) { break; },
+                        }
+                    }
+                    if connections { active.fetch_sub(1, Ordering::SeqCst); }
+                });
+            }
+        }});
+        let dir = crate::test_support::TestDir::new(); let app = crate::test_support::app(dir.path(), Default::default());
+        let session = Utc::now(); app.connection.lock().await.connected = true;
+        *app.runtime_controller.lock().unwrap() = Some(controller.clone());
+        app.start_controller_monitor(controller, session);
+        app.set_telemetry_demand(2).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async { while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.len() == 1) { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+        app.set_telemetry_demand(1).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async { while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.is_empty()) || !intervals.lock().unwrap().iter().any(|p| p.contains("interval=3000")) { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+        app.set_telemetry_demand(0).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async { while active.load(Ordering::SeqCst) != 0 { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+        assert!(app.kernel_status.lock().unwrap().connections.is_none());
+        assert!(app.kernel_status.lock().unwrap().traffic.is_some());
+        app.set_telemetry_demand(2).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async { while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.len() == 1) { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+        assert_eq!(intervals.lock().unwrap().iter().filter(|p| p.contains("interval=1000")).count(), 2);
+        app.controller_monitor.lock().unwrap().take().unwrap().abort(); server.abort();
     }
 }

@@ -62,6 +62,24 @@ pub async fn close_connection(
 }
 
 #[tauri::command]
+pub async fn preview_close_connections(state: State<'_, AppState>, scope: crate::connection_actions::CloseScope, session: chrono::DateTime<chrono::Utc>) -> CommandResult<crate::connection_actions::ClosePreview> {
+    state.inner.preview_close_connections(scope, session).await.map_err(err)
+}
+#[tauri::command]
+pub async fn apply_close_connections(state: State<'_, AppState>, token: String) -> CommandResult<crate::connection_actions::CloseResult> {
+    state.inner.apply_close_connections(token).await.map_err(err)
+}
+#[tauri::command]
+pub async fn set_close_on_switch(state: State<'_, AppState>, enabled: bool) -> CommandResult<ActionResult> {
+    state.inner.set_close_on_switch(enabled).await.map_err(err)
+}
+
+#[tauri::command]
+pub fn set_telemetry_demand(state: State<'_, AppState>, mode: u16) -> CommandResult<()> {
+    state.inner.set_telemetry_demand(mode).map_err(err)
+}
+
+#[tauri::command]
 pub fn get_kernel_status(state: State<'_, AppState>) -> crate::models::KernelStatus {
     state.inner.kernel_status.lock().unwrap().clone()
 }
@@ -577,8 +595,9 @@ pub async fn discard_restore(state: State<'_, AppState>, token: String) -> Comma
 pub async fn test_dns(
     preferences: crate::dns::DnsPreferences,
     domain: Option<String>,
+    record_type: Option<crate::dns_probe::RecordType>,
 ) -> CommandResult<Vec<crate::dns_probe::DnsTestResult>> {
-    crate::dns_probe::test(preferences, domain).await.map_err(err)
+    crate::dns_probe::test_record(preferences, domain, record_type.unwrap_or_default()).await.map_err(err)
 }
 
 #[tauri::command]
@@ -598,3 +617,24 @@ pub async fn discard_subscription_preview(state: State<'_, AppState>, token: Str
 pub async fn export_diagnostics(state: State<'_, AppState>) -> CommandResult<Option<String>> {
     state.inner.export_diagnostics().await.map_err(err)
 }
+
+#[tauri::command]
+pub async fn get_client_update_status(state: State<'_, AppState>) -> CommandResult<crate::client_update::UpdateStatus> { state.inner.client_update_status().await.map_err(err) }
+#[tauri::command]
+pub async fn set_client_update_token(state: State<'_, AppState>, token: Option<String>) -> CommandResult<crate::client_update::UpdateStatus> { state.inner.set_client_update_token(token).await.map_err(err) }
+#[tauri::command]
+pub async fn check_client_update(state: State<'_, AppState>) -> CommandResult<crate::client_update::UpdateStatus> { state.inner.check_client_update().await.map_err(err) }
+#[tauri::command]
+pub async fn open_client_release(state: State<'_, AppState>, download: bool) -> CommandResult<()> { state.inner.open_client_release(download).await.map_err(err) }
+
+#[tauri::command]
+pub async fn get_rule_resources(state: State<'_, AppState>) -> CommandResult<Vec<crate::rule_resources::View>> { Ok(state.inner.rule_resources().await) }
+#[tauri::command]
+pub async fn add_rule_resource(state: State<'_, AppState>, input: crate::rule_resources::Input) -> CommandResult<ActionResult> { state.inner.add_rule_resource(input).await.map_err(err) }
+#[tauri::command]
+pub async fn refresh_rule_resource(state: State<'_, AppState>, id: String) -> CommandResult<ActionResult> { state.inner.refresh_rule_resource(id).await.map_err(err) }
+#[tauri::command]
+pub async fn delete_rule_resource(state: State<'_, AppState>, id: String) -> CommandResult<ActionResult> { state.inner.delete_rule_resource(id).await.map_err(err) }
+
+#[tauri::command]
+pub async fn preview_new_subscription(state: State<'_, AppState>, input: SubscriptionInput) -> CommandResult<crate::maintenance::SubscriptionPreview> { state.inner.preview_new_subscription(input).await.map_err(err) }

@@ -85,6 +85,7 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
   const [draft, setDraft] = useState(() => draftOf(preferences));
   const [errors, setErrors] = useState<Partial<Record<Field | "domain", string | null>>>({});
   const [error, setError] = useState<string | null>(null);
+  const [recordType, setRecordType] = useState<"A" | "AAAA">("A");
   const [testDomain, setTestDomain] = useState("example.com");
   const [testing, setTesting] = useState(false);
   const [results, setResults] = useState<DnsTestResult[] | null>(null);
@@ -97,7 +98,7 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
   const blocked = busy || saving || testing;
   const dirty = JSON.stringify(draft) !== saved;
   useEffect(() => { setDraft(JSON.parse(saved)); setErrors({}); setError(null); }, [saved]);
-  useEffect(() => setResults(null), [draft, testDomain]);
+  useEffect(() => setResults(null), [draft, testDomain, recordType]);
 
   const parsed = (): DnsPreferences | null => {
     const nextErrors = Object.fromEntries(fields.map(({ key }) => [key, validate(key, draft[key])]));
@@ -129,7 +130,7 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
     try { target = domain(testDomain, false); }
     catch { setErrors(current => ({ ...current, domain: "请输入完整域名，不含协议、端口或通配符。" })); domainRef.current?.focus(); return; }
     setTesting(true);
-    try { setResults(await api.testDns(next, target)); }
+    try { setResults(await api.testDns(next, target, recordType)); }
     catch (cause) { setError(String(cause)); requestAnimationFrame(() => errorRef.current?.focus()); }
     finally { setTesting(false); }
   };
@@ -154,11 +155,12 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
         <div className="dns-advanced-fields">{fields.slice(2).map(field)}</div>
       </details>
       <label className="field dns-test-domain">
-        <span>测试域名（A / IPv4）</span>
+        <span>测试域名</span>
         <input ref={domainRef} aria-label="DNS 测试域名" value={testDomain} disabled={blocked} spellCheck={false} aria-invalid={Boolean(errors.domain)} aria-describedby={`${id}-domain`}
           onChange={event => { setTestDomain(event.target.value); setErrors(current => ({ ...current, domain: null })); }} />
         <small id={`${id}-domain`} className={errors.domain ? "field-error" : undefined}>{errors.domain || "优先静态 hosts，其次匹配专用 DNS；无匹配时测试默认地址。测试不保存配置。"}</small>
       </label>
+      <label className="field"><span>DNS 记录类型</span><select aria-label="DNS 记录类型" value={recordType} disabled={blocked} onChange={event => setRecordType(event.target.value as "A" | "AAAA")}><option value="A">A / IPv4</option><option value="AAAA">AAAA / IPv6</option></select><small>查询 IPv6 记录不代表当前网络或节点具备 IPv6 连通性。</small></label>
       <div className="settings-actions">
         <button type="button" className="button subtle" disabled={blocked} onClick={() => { setDraft(draftOf(defaults)); setErrors({}); setError(null); }}>恢复默认 DNS 设置</button>
         <button type="button" className="button subtle" disabled={blocked} onClick={() => void test()}>{testing && <Spinner />}测试 DNS 解析</button>
@@ -167,7 +169,7 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
       <p className="settings-explanation">恢复默认会清空专用策略、额外例外与静态 hosts，保存后生效。测试通过当前网络直连，系统 TUN 仍可能影响路径；system 使用系统解析器。HTTPS 服务域名仍由引导 DNS 解析。</p>
       {results && <div role="status" className="dns-test-results">{results.map((result, index) => <div className="dns-test-result" key={index}>
         <strong>{({ bootstrap: "引导 DNS", https: "HTTPS DNS", udp: "UDP DNS", system: "系统 DNS", hosts: "静态 hosts" } as Record<string, string>)[result.kind] || result.kind} · {result.server}</strong>
-        <span>{result.domain} · {result.matchedRule ? `命中：${result.matchedRule}` : "默认解析测试"}</span>
+        <span>{result.domain} · {result.recordType} · {result.matchedRule ? `命中：${result.matchedRule}` : "默认解析测试"}</span>
         <span>{result.error ? `失败：${result.error}` : `成功：${result.addresses.join("、")}`} · {result.elapsedMs} ms</span>
       </div>)}</div>}
       <p className="settings-explanation">保存前检查格式和内核兼容性，实际可达性取决于当前网络。DNS 设置属于本机偏好，云同步沿用各设备的设置。</p>

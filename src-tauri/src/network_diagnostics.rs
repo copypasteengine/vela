@@ -1,5 +1,8 @@
 use anyhow::Result;
 use serde::Serialize;
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod unix;
 
 #[cfg(any(target_os = "windows", test))]
 #[path = "network_diagnostics/windows.rs"]
@@ -79,14 +82,8 @@ pub async fn inspect(
         allow_lan,
     )
     .await?;
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (own_core_pid, own_tun_running, proxy_port, allow_lan);
-        report.issues.push(NetworkIssue {
-            level: "info".into(),
-            message: "其他客户端进程、系统代理和虚拟网卡的自动冲突检查目前支持 Windows；本平台请确认没有其他 VPN / TUN 同时接管".into(),
-        });
-    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    unix::inspect(&mut report, own_core_pid, own_tun_running, proxy_port, allow_lan).await;
     let proxy_vars = [
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -108,4 +105,11 @@ pub async fn inspect(
         });
     }
     Ok(report)
+}
+
+pub(crate) async fn fingerprint() -> Vec<String> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    { unix::routing_facts().await.fingerprint }
+    #[cfg(target_os = "windows")]
+    { windows::fingerprint().await }
 }

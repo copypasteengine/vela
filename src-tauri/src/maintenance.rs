@@ -3,7 +3,7 @@ use crate::{
     models::{ActionResult, ManagedNode, StoredState, SubscriptionSource},
     nodes,
     state::AppInner,
-    subscription::{fetch_subscription_conditional, parse_subscription_bundle},
+    subscription::fetch_subscription_conditional,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -50,6 +50,8 @@ impl MaintenancePreferences {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RefreshMetadata {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_resources: bool,
     pub checked_at: Option<DateTime<Utc>>,
     pub failures: u32,
     pub etag: Option<String>,
@@ -314,6 +316,7 @@ impl AppInner {
             }
         } else {
             let can_revalidate = conditional
+                && !source.refresh.has_resources
                 && source.refresh.content_hash.is_some()
                 && source
                     .refresh
@@ -336,12 +339,12 @@ impl AppInner {
         } else {
             Some(format!("{:x}", Sha256::digest(fetched.content.as_bytes())))
         };
-        let unchanged =
-            fetched.not_modified || (hash.is_some() && hash == source.refresh.content_hash);
+        let has_resources = if fetched.not_modified { source.refresh.has_resources } else { crate::rule_resources::has_dependencies(&fetched.content) };
+        let unchanged = !has_resources && (fetched.not_modified || (hash.is_some() && hash == source.refresh.content_hash));
         let parsed = if unchanged {
             None
         } else {
-            let parsed = parse_subscription_bundle(&fetched.content)?;
+            let parsed = crate::rule_resources::resolve(&fetched.content, &source.id, &self.data_dir, port, source.import_rules).await?;
             ensure!(
                 parsed.proxies.len() <= 2000,
                 "订阅包含超过 2000 个节点，已拒绝导入"
@@ -367,6 +370,7 @@ impl AppInner {
         let mut next = current.clone();
         let mut note = "订阅内容未变化".to_string();
         if let Some(parsed) = parsed {
+            crate::rule_resources::merge(&mut next, parsed.resources.clone());
             let previous = current
                 .nodes
                 .iter()
@@ -479,6 +483,7 @@ impl AppInner {
             item.usage = fetched.usage;
         }
         item.refresh = RefreshMetadata {
+            has_resources,
             checked_at: Some(Utc::now()),
             failures: 0,
             etag: fetched.etag.or_else(|| {

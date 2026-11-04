@@ -53,6 +53,9 @@ argon2 = "0.5"
 zeroize = "1"
 maxminddb = "0.26"
 keyring = "3"
+tauri-plugin-global-shortcut = "2"
+semver = "1"
+libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
@@ -64,7 +67,7 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSRunLoop", "NSTimer", "NSFileCoordinator", "NSFilePresenter", "NSFileManager", "NSString", "NSURL", "NSError", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData", "NSNotification", "NSOperation", "NSRunLoop", "NSTimer", "NSFileCoordinator", "NSFilePresenter", "NSFileManager", "NSString", "NSURL", "NSError", "block2"] }
 
 block2 = "0.6"

@@ -30,6 +30,7 @@ impl ParsedProxy {
 
 #[derive(Debug, Clone)]
 pub struct ParsedSubscription {
+    pub resources: std::collections::BTreeMap<String, crate::rule_resources::Resource>,
     pub proxies: Vec<ParsedProxy>,
     pub rules: Vec<ParsedSubscriptionRule>,
     pub skipped_unsupported: usize,
@@ -61,6 +62,7 @@ pub struct FetchedSubscription {
 // actually refreshes nodes may persist a subscription update error.
 pub async fn read_subscription_bundle(
     source: &SubscriptionSource,
+    data_dir: &std::path::Path,
     proxy_port: Option<u16>,
 ) -> Result<(ParsedSubscription, Option<SubscriptionUsage>)> {
     let (content, usage) = if let Some(content) = source.content.clone() {
@@ -73,7 +75,7 @@ pub async fn read_subscription_bundle(
     } else {
         bail!("订阅没有可用的下载地址");
     };
-    let parsed = parse_subscription_bundle(&content)?;
+    let parsed = crate::rule_resources::resolve(&content, &source.id, data_dir, proxy_port, true).await?;
     if parsed.proxies.len() > 2000 {
         bail!("订阅包含超过 2000 个节点，已拒绝导入");
     }
@@ -279,6 +281,7 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
 
     if looks_like_share_links(trimmed) {
         return Ok(ParsedSubscription {
+            resources: Default::default(),
             proxies: parse_subscription_share_links(trimmed)?,
             rules: Vec::new(),
             skipped_unsupported: 0,
@@ -299,6 +302,7 @@ pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
         }
         if looks_like_share_links(&decoded) {
             return Ok(ParsedSubscription {
+                resources: Default::default(),
                 proxies: parse_subscription_share_links(&decoded)?,
                 rules: Vec::new(),
                 skipped_unsupported: 0,
@@ -399,6 +403,7 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         );
     }
     let mut parsed = ParsedSubscription {
+        resources: Default::default(),
         proxies: nodes,
         rules: Vec::new(),
         skipped_unsupported: 0,
@@ -419,6 +424,10 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         }
         match parse_subscription_rule(&raw) {
             ParsedRuleOutcome::Rule(rule) => {
+                if rule.target.kind == TargetKind::Default && parsed.diagnostics.len() < 200 {
+                    add_diagnostic(&mut parsed, "订阅策略组映射到 Vela 默认出口，原分组与测速策略不会导入");
+                }
+
                 let candidate = crate::models::RouteRule { id: "validate".into(), enabled: true, match_type: rule.match_type,
                     value: rule.value.clone(), target: rule.target.clone(), no_resolve: Some(rule.no_resolve), subscription_id: None };
                 if let Err(error) = candidate.validate() {
@@ -476,6 +485,8 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         "IP-CIDR" => MatchType::IpCidr,
         "IP-CIDR6" => MatchType::IpCidr6,
         "GEOIP" => MatchType::GeoIp,
+        "GEOSITE" => MatchType::GeoSite,
+        "RULE-SET" => MatchType::RuleSet,
         _ => return ParsedRuleOutcome::Unsupported("暂不支持此规则类型"),
     };
     if match_type != MatchType::DomainRegex && (parts.len() > 4 || parts.get(3).is_some_and(|option| !option.eq_ignore_ascii_case("no-resolve") || !match_type.supports_resolution())) {
@@ -546,9 +557,14 @@ fn map_imported_target(raw: &str) -> RuleTarget {
     }
 }
 
+pub(crate) fn decoded_clash(input: &str) -> String {
+    if is_clash_config(input) { input.into() }
+    else { decode_base64_text(input).filter(|v| is_clash_config(v)).unwrap_or_else(|| input.into()) }
+}
+
 fn is_clash_config(text: &str) -> bool {
     match serde_yaml::from_str::<Value>(text) {
-        Ok(Value::Mapping(map)) => map.contains_key(Value::String("proxies".into())),
+        Ok(Value::Mapping(map)) => ["proxies", "proxy-providers", "rule-providers", "rules"].iter().any(|key| map.contains_key(Value::String((*key).into()))),
         Ok(Value::Sequence(_)) => true,
         _ => false,
     }
@@ -1410,7 +1426,7 @@ mod tests {
 
     #[test]
     fn skipped_rules_include_bounded_individual_reasons() {
-        let content = "proxies:\n - {name: test, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\nrules:\n - RULE-SET,remote,Proxy\n - DOMAIN,example.com,DIRECT,unknown\n - MATCH,Proxy\n - DOMAIN,example.org,DIRECT\n - DOMAIN,example.org,DIRECT\n - GEOIP,INVALID,DIRECT\n";
+        let content = "proxies:\n - {name: test, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: test}\nrules:\n - UNSUPPORTED,remote,Proxy\n - DOMAIN,example.com,DIRECT,unknown\n - MATCH,Proxy\n - DOMAIN,example.org,DIRECT\n - DOMAIN,example.org,DIRECT\n - GEOIP,INVALID,DIRECT\n";
         let parsed = parse_subscription_bundle(content).unwrap();
         assert_eq!(parsed.rules.len(), 1);
         assert_eq!(parsed.skipped_unsupported, 3);
@@ -1418,7 +1434,7 @@ mod tests {
         assert_eq!(parsed.duplicate_rules, 1);
         assert!(parsed.diagnostics[0].contains("第 1 条") && parsed.diagnostics[0].contains("规则类型"));
         assert!(parsed.diagnostics[1].contains("附加选项"));
-        let many = format!("{content}{}", " - RULE-SET,remote,Proxy\n".repeat(220));
+        let many = format!("{content}{}", " - UNSUPPORTED,remote,Proxy\n".repeat(220));
         assert_eq!(parse_subscription_bundle(&many).unwrap().diagnostics.len(), 200);
     }
 
@@ -1497,8 +1513,9 @@ mod tests {
             usage: None,
             refresh: Default::default(),
         };
-        assert!(read_subscription_bundle(&source, None).await.is_err());
-        let (parsed, _) = read_subscription_bundle(&source, None).await.unwrap();
+        let dir = crate::test_support::TestDir::new();
+        assert!(read_subscription_bundle(&source, dir.path(), None).await.is_err());
+        let (parsed, _) = read_subscription_bundle(&source, dir.path(), None).await.unwrap();
         assert_eq!(parsed.proxies.len(), 1);
         assert_eq!(parsed.rules.len(), 1);
         server.join().unwrap();
@@ -1702,9 +1719,10 @@ rules:
 "#;
         let bundle = parse_subscription_bundle(text).unwrap();
         assert_eq!(bundle.proxies.len(), 1);
-        assert_eq!(bundle.rules.len(), 2);
+        assert_eq!(bundle.rules.len(), 3);
         assert_eq!(bundle.skipped_catch_all, 1);
-        assert_eq!(bundle.skipped_unsupported, 1);
+        assert_eq!(bundle.skipped_unsupported, 0);
+        assert_eq!(bundle.rules[2].match_type, MatchType::RuleSet);
         assert_eq!(bundle.rules[0].match_type, MatchType::DomainSuffix);
         assert_eq!(bundle.rules[0].target.kind, TargetKind::Default);
         assert_eq!(bundle.rules[1].target.kind, TargetKind::Direct);

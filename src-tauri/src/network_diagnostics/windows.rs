@@ -278,3 +278,9 @@ mod tests {
         assert_eq!(report.platform, "windows");
     }
 }
+
+pub(super) async fn fingerprint() -> Vec<String> {
+    let script = "$ErrorActionPreference='Stop'; $r=@(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1') } | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.DestinationPrefix,$_.NextHop,$_.InterfaceIndex,$_.RouteMetric }); $d=@(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object { '{0}|{1}' -f $_.InterfaceIndex,($_.ServerAddresses -join ',') }); @($r+$d) | ConvertTo-Json -Compress";
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), crate::process::command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).kill_on_drop(true).output()).await;
+    match result { Ok(Ok(output)) if output.status.success() => serde_json::from_slice::<Vec<String>>(&output.stdout).unwrap_or_default(), _ => Vec::new() }
+}

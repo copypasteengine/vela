@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
+pub const CLIENT_UPDATE: &str = "github-update-token";
 pub const WEBDAV: &str = "webdav-password";
 pub const ENCRYPTION: &str = "encryption-password";
 pub type Rollback = Vec<(&'static str, Option<Zeroizing<String>>)>;
@@ -76,6 +77,7 @@ impl Default for SyncCredentials {
 
 fn label(key: &str) -> &str {
     match key {
+        CLIENT_UPDATE => "GitHub 更新令牌",
         WEBDAV => "WebDAV 登录密码",
         ENCRYPTION => "配置加密密码",
         _ => "同步密码",
@@ -105,6 +107,8 @@ impl SyncCredentials {
         self.get(key)?
             .with_context(|| format!("尚未保存{}，请在数据与同步中填写并保存", label(key)))
     }
+
+    pub fn clear(&self, key: &str) -> Result<()> { self.put(key, None) }
 
     fn put(&self, key: &str, password: Option<&str>) -> Result<()> {
         #[cfg(test)]
@@ -146,7 +150,7 @@ impl SyncCredentials {
         }
         ensure!(
             failures.is_empty(),
-            "未能恢复{}，请重新保存同步凭据",
+            "未能恢复{}，请重新保存凭据",
             failures.join("、")
         );
         Ok(())
@@ -160,7 +164,7 @@ impl SyncCredentials {
         for (key, value) in updates {
             if let Err(error) = self.put(key, Some(&value)) {
                 return match self.restore(&previous) {
-                    Ok(()) => Err(error).context("同步凭据保存失败，原密码已恢复"),
+                    Ok(()) => Err(error).context("凭据保存失败，原有内容已恢复"),
                     Err(rollback) => Err(error).context(rollback.to_string()),
                 };
             }

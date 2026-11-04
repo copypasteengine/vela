@@ -1,14 +1,41 @@
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     net::{IpAddr, SocketAddr},
     time::{Duration, Instant},
 };
 
 const DOMAIN: &str = "example.com";
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub enum RecordType {
+    #[default]
+    A,
+    AAAA,
+}
+impl RecordType {
+    fn code(self) -> u16 {
+        match self {
+            Self::A => 1,
+            Self::AAAA => 28,
+        }
+    }
+    fn matches(self, ip: IpAddr) -> bool {
+        match self {
+            Self::A => ip.is_ipv4(),
+            Self::AAAA => ip.is_ipv6(),
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::A => "A / IPv4",
+            Self::AAAA => "AAAA / IPv6",
+        }
+    }
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DnsTestResult {
+    pub record_type: RecordType,
     pub kind: String,
     pub server: String,
     pub domain: String,
@@ -180,8 +207,13 @@ async fn udp(server: SocketAddr, domain: &str, kind: u16) -> Result<Vec<IpAddr>>
     .await
     .context("引导 DNS 查询超时（3 秒）")?
 }
-async fn doh(client: &reqwest::Client, url: &url::Url, domain: &str) -> Result<Vec<IpAddr>> {
-    let request = query(domain, 1)?;
+async fn doh(
+    client: &reqwest::Client,
+    url: &url::Url,
+    domain: &str,
+    record_type: RecordType,
+) -> Result<Vec<IpAddr>> {
+    let request = query(domain, record_type.code())?;
     let mut response = client
         .post(url.clone())
         .header("Content-Type", "application/dns-message")
@@ -225,7 +257,12 @@ async fn doh(client: &reqwest::Client, url: &url::Url, domain: &str) -> Result<V
     }
     answers(&bytes, &request)
 }
-async fn upstream(server: &str, bootstrap: &[String], domain: &str) -> Result<Vec<IpAddr>> {
+async fn upstream(
+    server: &str,
+    bootstrap: &[String],
+    domain: &str,
+    record_type: RecordType,
+) -> Result<Vec<IpAddr>> {
     let url = url::Url::parse(server)?;
     let host = url.host_str().context("DNS 服务缺少域名")?;
     let mut client = reqwest::Client::builder()
@@ -259,11 +296,19 @@ async fn upstream(server: &str, bootstrap: &[String], domain: &str) -> Result<Ve
             .collect::<Vec<_>>();
         client = client.resolve_to_addrs(host, &sockets);
     }
-    doh(&client.build()?, &url, domain).await
+    doh(&client.build()?, &url, domain, record_type).await
 }
+#[cfg(test)]
 pub async fn test(
+    preferences: crate::dns::DnsPreferences,
+    domain: Option<String>,
+) -> Result<Vec<DnsTestResult>> {
+    test_record(preferences, domain, RecordType::A).await
+}
+pub async fn test_record(
     mut preferences: crate::dns::DnsPreferences,
     domain: Option<String>,
+    record_type: RecordType,
 ) -> Result<Vec<DnsTestResult>> {
     preferences.normalize();
     preferences.validate()?;
@@ -271,13 +316,14 @@ pub async fn test(
     if let Some(addresses) = preferences.host_for(&domain) {
         let addresses: Vec<String> = addresses
             .iter()
-            .filter(|ip| ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv4()))
+            .filter(|ip| ip.parse::<IpAddr>().is_ok_and(|ip| record_type.matches(ip)))
             .cloned()
             .collect();
         let error = addresses
             .is_empty()
-            .then(|| "静态 hosts 中没有 A（IPv4）记录".into());
+            .then(|| format!("静态 hosts 中没有 {} 记录", record_type.label()));
         return Ok(vec![DnsTestResult {
+            record_type,
             kind: "hosts".into(),
             server: "本机静态 hosts".into(),
             domain: domain.clone(),
@@ -329,20 +375,26 @@ pub async fn test(
             let result = tokio::time::timeout(Duration::from_secs(12), async {
                 let mut result = match kind.as_str() {
                     "bootstrap" | "udp" => {
-                        udp(crate::dns::resolver_address(&server)?, &domain, 1).await?
+                        udp(
+                            crate::dns::resolver_address(&server)?,
+                            &domain,
+                            record_type.code(),
+                        )
+                        .await?
                     }
                     "system" => tokio::net::lookup_host((domain.as_str(), 0))
                         .await?
-                        .filter(|address| address.is_ipv4())
+                        .filter(|address| record_type.matches(address.ip()))
                         .map(|address| address.ip())
                         .collect(),
-                    _ => upstream(&server, &bootstrap, &domain).await?,
+                    _ => upstream(&server, &bootstrap, &domain, record_type).await?,
                 };
                 result.sort();
                 result.dedup();
                 ensure!(
                     !result.is_empty(),
-                    "DNS 响应成功但没有返回测试域名的 A 记录"
+                    "DNS 响应成功但没有返回测试域名的 {} 记录",
+                    record_type.label()
                 );
                 Ok::<_, anyhow::Error>(result)
             })
@@ -355,6 +407,7 @@ pub async fn test(
             (
                 index,
                 DnsTestResult {
+                    record_type,
                     kind,
                     server,
                     domain,
@@ -413,6 +466,42 @@ mod tests {
             });
             Self { address, task }
         }
+    }
+
+    #[tokio::test]
+    async fn aaaa_uses_selected_type_for_hosts_and_real_udp_queries() {
+        let mut prefs = crate::dns::DnsPreferences::default();
+        prefs.hosts.insert(
+            "nas.example".into(),
+            vec!["192.0.2.1".into(), "fd00::1".into()],
+        );
+        let result = test_record(prefs.clone(), Some("nas.example".into()), RecordType::AAAA)
+            .await
+            .unwrap();
+        assert_eq!(result[0].addresses, ["fd00::1"]);
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        prefs.policies.insert(
+            "+.corp.example".into(),
+            vec![socket.local_addr().unwrap().to_string()],
+        );
+        let fixture = tokio::spawn(async move {
+            let mut bytes = [0; 512];
+            let (n, peer) = socket.recv_from(&mut bytes).await.unwrap();
+            assert_eq!(word(&bytes[..n], n - 4).unwrap(), 28);
+            let mut answer = bytes[..n].to_vec();
+            answer[2] = 0x81;
+            answer[3] = 0x80;
+            answer[7] = 1;
+            answer.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+            answer.extend_from_slice(&"fd00::2".parse::<std::net::Ipv6Addr>().unwrap().octets());
+            socket.send_to(&answer, peer).await.unwrap();
+        });
+        let result = test_record(prefs, Some("nas.corp.example".into()), RecordType::AAAA)
+            .await
+            .unwrap();
+        fixture.await.unwrap();
+        assert_eq!(result[0].addresses, ["fd00::2"]);
+        assert_eq!(result[0].matched_rule.as_deref(), Some("+.corp.example"));
     }
 
     #[tokio::test]
@@ -701,18 +790,18 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(
-            doh(&client, &url, DOMAIN).await.unwrap(),
+            doh(&client, &url, DOMAIN, RecordType::A).await.unwrap(),
             ["192.0.2.9".parse::<IpAddr>().unwrap()]
         );
         assert!(
-            doh(&client, &url, DOMAIN)
+            doh(&client, &url, DOMAIN, RecordType::A)
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("编号不匹配")
         );
         assert!(
-            doh(&client, &url, DOMAIN)
+            doh(&client, &url, DOMAIN, RecordType::A)
                 .await
                 .unwrap_err()
                 .to_string()

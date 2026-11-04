@@ -115,6 +115,7 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
         system_theme: format!("{:?}", _host.theme()?).to_lowercase(),
     });
     super::setup(app)?;
+    crate::shortcuts::setup(app);
     super::show_main_window(app);
     let observer_app = app.clone();
     let observer_dir = dir.to_owned();
@@ -252,6 +253,17 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                         };
                         write(dir, "opened-directory.json", &json!({"path":directory}))?;
                     }
+                    "shortcuts-save" => {
+                        let result = crate::shortcuts::set_shortcuts(app.clone(), serde_json::from_value(request["preferences"].clone())?).await;
+                        write(dir, "shortcuts-result.json", &match result { Ok(status) => json!({"status":status}), Err(error) => json!({"error":error}) })?;
+                    }
+                    "shortcuts-status" => write(dir, "shortcuts-status.json", &serde_json::to_value(crate::shortcuts::get_shortcuts(app.clone()))?)?,
+                    "shortcuts-occupy" => {
+                        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                        let handle = app.clone();
+                        tokio::task::spawn_blocking(move || handle.global_shortcut().register("Ctrl+Alt+Shift+F11")).await??;
+                    }
+                    "network-diagnostics" => write(dir, "network-diagnostics.json", &serde_json::to_value(inner.network_diagnostics().await?)?)?,
                     "exit-for-restart" => {
                         // Theme restart checks use the normal application exit
                         // path. Tray Quit is still exercised by pointer input

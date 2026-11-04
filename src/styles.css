@@ -5682,3 +5682,24 @@ button.node-book-empty {
 .terminal-proxy { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .terminal-proxy > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .terminal-proxy pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; }
+
+.connection-batch-toolbar, .connection-detail-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 0; font-size: 12px; }
+.connection-batch-toolbar label { display: flex; align-items: center; gap: 8px; }
+.connection-entry.selectable { display: grid; grid-template-columns: 32px minmax(0, 1fr); }
+.connection-entry.selectable .connection-row { grid-column: 2; width: 100%; }
+.connection-entry.selectable .connection-detail { grid-column: 1 / -1; }
+.connection-select { display: flex; align-items: center; justify-content: center; }
+.route-switch-setting { margin-top: 20px; }
+
+.client-update-settings details > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.client-update-settings details .field { margin-top: 12px; }
+.client-release-notes pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; max-height: 360px; overflow-y: auto; font: inherit; font-size: 12px; }
+
+.shortcut-settings .field, .rule-resource-settings .field { margin: 12px 0; }
+.rule-resource-list { padding: 0; list-style: none; }
+.rule-resource-list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.rule-resource-list li > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.rule-resource-list small { display: block; margin-top: 5px; color: var(--muted); }
+.rule-resource-settings textarea { resize: vertical; min-height: 90px; }
+
+.subscription-input { border: 0; padding: 0; margin: 0; min-width: 0; }

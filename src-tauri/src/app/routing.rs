@@ -9,6 +9,7 @@ pub(super) fn prepare_routing_change(
     change(&mut next)?;
     crate::nodes::invalidate_changed_verification(&current.nodes, &mut next.nodes);
     next.normalize();
+    crate::rule_resources::validate_all(&next.rule_resources)?;
     crate::nodes::validate_dependencies(&next.nodes)?;
     if connected {
         validate_for_connect(&next).map_err(|error| {
@@ -97,6 +98,8 @@ impl AppInner {
             return Ok(());
         }
         let mut old_runtime = None;
+        let mut close_after_apply = None;
+        let close_revision = self.connect_revision.load(Ordering::SeqCst);
         if connected {
             let controller = self
                 .runtime_controller
@@ -138,6 +141,17 @@ impl AppInner {
             let core = self.core_path().ok_or_else(|| anyhow!("内核未就绪"))?;
             crate::core::validate_config(&core, &self.runtime_dir, &candidate.yaml).await?;
             let client = mihomo_api::client()?;
+            if next.close_connections_on_switch {
+                let groups = crate::connection_actions::affected_groups(&previous, &next);
+                if !groups.is_empty() {
+                    let raw = mihomo_api::connections(&client, &controller).await.context("无法预览受影响连接，尚未切换线路")?;
+                    let ids = raw.connections.into_iter().filter(|item| item.chains.iter().any(|name| groups.contains(name))
+                        && !item.metadata.inbound_name.starts_with("PIN-PROBE-") && item.metadata.inbound_name != "vela-exit-check")
+                        .map(|item| item.id).collect::<Vec<_>>();
+                    anyhow::ensure!(ids.len() <= 1000, "受影响连接超过 1000 条，请先在连接页分批结束，或关闭切换时结束连接");
+                    close_after_apply = Some((controller.clone(), ids));
+                }
+            }
             let apply = async {
                 mihomo_api::reload_config(&client, &controller, &candidate.yaml).await?;
                 if previous.allow_lan != next.allow_lan {
@@ -176,6 +190,13 @@ impl AppInner {
                 }
             }
             return Err(error);
+        }
+        if let Some((controller, ids)) = close_after_apply {
+            match self.close_connection_ids(&controller, ids, close_revision).await {
+                Ok(result) if result.failed == 0 => {},
+                Ok(result) => self.connection.lock().await.warning = Some(format!("线路已切换，{} 条旧连接未能结束，请在连接页重试", result.failed)),
+                Err(error) => self.connection.lock().await.warning = Some(format!("线路已切换，结束旧连接失败：{error}")),
+            }
         }
         if connected {
             self.invalidate_exit_check().await;

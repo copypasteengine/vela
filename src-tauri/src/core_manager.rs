@@ -559,7 +559,7 @@ mod windows_shell {
     }
 }
 
-fn open_url(url: &str) -> Result<()> {
+pub(crate) fn open_url(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = vela_runtime::background_command("open");
@@ -578,7 +578,7 @@ fn open_url(url: &str) -> Result<()> {
         command.arg(url);
         command
     };
-    let status = command.status().context("无法打开内核下载页")?;
+    let status = command.status().context("无法打开下载页")?;
     if status.success() {
         Ok(())
     } else {

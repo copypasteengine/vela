@@ -55,7 +55,9 @@ jobs:
       - run: cargo build -p vela --locked --features tray-smoke
       - name: Windows native menu clicks
         if: runner.os == 'Windows'
-        run: python scripts/verify-native-tray.py
+        run: |
+          python scripts/verify-native-tray.py
+          python scripts/verify-shortcuts.py --keyboard --out native-tray-evidence/shortcuts
       - name: Linux native menu clicks
         if: runner.os == 'Linux'
         run: |
@@ -66,7 +68,7 @@ jobs:
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
           echo 'user-db:vela_native' > "$DCONF_PROFILE"
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1200x24' bash -c 'openbox > /tmp/openbox.log 2>&1 & python scripts/verify-native-tray.py'
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1200x24' bash -c 'openbox > /tmp/openbox.log 2>&1 & python scripts/verify-native-tray.py && python scripts/verify-shortcuts.py --keyboard --out native-tray-evidence/shortcuts'
       - name: Upload native interaction evidence
         if: always()
         uses: actions/upload-artifact@v7

@@ -151,7 +151,7 @@ impl AppInner {
         let needed = data
             .rules
             .iter()
-            .any(|r| r.match_type == MatchType::GeoIp && !paused.contains_key(&r.id));
+            .any(|r| !paused.contains_key(&r.id) && (r.match_type == MatchType::GeoIp || crate::rule_resources::key(r.match_type, &r.value).and_then(|key| data.rule_resources.get(&key)).is_some_and(|r| r.needs_geoip())));
         if needed {
             inspect(&tokio::fs::read(path(&self.data_dir)).await?)?;
         }

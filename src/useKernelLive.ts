@@ -8,6 +8,12 @@ type Update =
   | { type: "reset" }
   | { type: "traffic"; value: KernelTraffic }
   | { type: "connections"; value: ConnectionsSnapshot };
+// Preserve command ordering across effect cleanup/re-entry during fast navigation.
+let demandQueue: Promise<unknown> = Promise.resolve();
+const setDemand = (mode: number) => {
+  const result = demandQueue.catch(() => undefined).then(() => api.setTelemetryDemand(mode));
+  demandQueue = result; return result;
+};
 const empty: LiveState = { traffic: null, connections: null, history: [] };
 
 function reduce(state: LiveState, update: Update): LiveState {
@@ -32,7 +38,15 @@ function reduce(state: LiveState, update: Update): LiveState {
   };
 }
 
-export function useKernelLive(connected: boolean, sessionId?: string | null) {
+export function useKernelLive(connected: boolean, sessionId?: string | null, page = "overview") {
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", update);
+    const stop = listen<boolean>("vela://visibility", event => setVisible(event.payload && !document.hidden));
+    return () => { document.removeEventListener("visibilitychange", update); void stop.then(fn => fn()).catch(() => undefined); };
+  }, []);
+  const demand = visible ? (page === "connections" ? 2 : page === "overview" ? 1 : 0) : 0;
   const [state, dispatch] = useReducer(reduce, empty);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -40,7 +54,9 @@ export function useKernelLive(connected: boolean, sessionId?: string | null) {
   useEffect(() => {
     dispatch({ type: "reset" });
     setError(null);
-    if (!connected || !sessionId) return;
+    const mode = connected && sessionId ? demand : 0;
+    void setDemand(mode).catch(cause => setError(String(cause)));
+    if (!mode || !sessionId) return;
     let active = true;
     const stops: UnlistenFn[] = [];
     const matches = (id: string | null) =>
@@ -90,10 +106,11 @@ export function useKernelLive(connected: boolean, sessionId?: string | null) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => {
       active = false;
+      void setDemand(0).catch(() => undefined);
       window.clearInterval(timer);
       stops.forEach((stop) => stop());
     };
-  }, [connected, sessionId]);
+  }, [connected, sessionId, demand]);
 
   const sameSession = (id?: string | null) =>
     connected &&

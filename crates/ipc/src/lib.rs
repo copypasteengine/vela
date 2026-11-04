@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub const MAX_HELPER_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+
 pub const HELPER_LABEL: &str = "app.vela.helper";
 pub const HELPER_ADDRESS: &str = "127.0.0.1:47832";
 pub const HELPER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-ipc3");

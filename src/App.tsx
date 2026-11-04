@@ -20,7 +20,6 @@ import type {
   RoutingPolicy,
   RuleInput,
   Snapshot,
-  SubscriptionInput,
   ThemePreference,
 } from "./types";
 import CommandBar, { type Page } from "./components/CommandBar";
@@ -67,6 +66,7 @@ export default function App() {
   const live = useKernelLive(
     snapshot?.connection.connected ?? false,
     snapshot?.connection.startedAt,
+    page,
   );
 
   useEffect(() => {
@@ -389,11 +389,6 @@ export default function App() {
     [runAction],
   );
 
-  const addSubscription = useCallback(
-    async (input: SubscriptionInput, onError?: ActionErrorHandler) =>
-      runAction("subscription", () => api.addSubscription(input), { onError }),
-    [runAction],
-  );
   const refreshSubscription = useCallback(
     async (token: string, onError?: ActionErrorHandler) =>
       runAction("apply-subscription", () => api.applySubscriptionPreview(token), { onError }),
@@ -614,7 +609,7 @@ export default function App() {
               />
             )}
             {page === "connections" && (
-              <ConnectionsPage snapshot={snapshot} live={live} />
+              <ConnectionsPage snapshot={snapshot} live={live} busy={busy} onSaveRule={saveRule} onToast={showToast} />
             )}
             {page === "rules" && (
               <RulesPage
@@ -630,7 +625,6 @@ export default function App() {
               <SubscriptionsPage
                 snapshot={snapshot}
                 busy={busy}
-                onAddSubscription={addSubscription}
                 onRefreshSubscription={refreshSubscription}
                 onDeleteSubscription={deleteSubscription}
                 onSetSubscriptionRuleImport={setSubscriptionRuleImport}

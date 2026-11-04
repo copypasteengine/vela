@@ -1,6 +1,8 @@
 mod app;
 mod backup;
 mod commands;
+mod client_update;
+mod connection_actions;
 mod config;
 mod core;
 mod core_manager;
@@ -23,6 +25,7 @@ mod macos_registration;
 mod mihomo_api;
 mod models;
 mod network_diagnostics;
+mod network_events;
 mod node_files;
 mod nodes;
 mod process;
@@ -32,6 +35,8 @@ mod protocol_tests;
 mod network_preferences_tests;
 #[cfg(test)]
 mod reliability_tests;
+mod rule_resources;
+mod shortcuts;
 mod state;
 mod storage;
 mod subscription;
@@ -76,12 +81,13 @@ pub fn run() {
             window.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
         }
     }
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             crate::tray::show_main_window(app);
-        }))
-        .setup(|app| {
+        }));
+    if shortcuts::platform_available() { builder = builder.plugin(shortcuts::plugin()); }
+    builder.setup(|app| {
             #[cfg(feature = "tray-smoke")]
             if let Some(dir) = tray::smoke::directory() {
                 return tray::smoke::setup(app.handle(), &dir).map_err(Into::into);
@@ -102,9 +108,11 @@ pub fn run() {
             inner.start_sync_monitor();
             inner.start_maintenance_monitor();
             app.manage(state);
+            crate::network_events::start(&inner);
             #[cfg(target_os = "macos")]
             crate::dock_icon::apply();
             crate::tray::setup(app.handle())?;
+            crate::shortcuts::setup(app.handle());
             if hide_on_start {
                 crate::tray::hide_main_window(app.handle());
             } else {
@@ -141,10 +149,16 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             tray::take_tray_notice,
+            shortcuts::get_shortcuts,
+            shortcuts::set_shortcuts,
             commands::set_subscription_enabled,
             commands::get_node_config,
             commands::save_node_config,
             commands::get_geo_status,
+            commands::get_rule_resources,
+            commands::add_rule_resource,
+            commands::refresh_rule_resource,
+            commands::delete_rule_resource,
             commands::open_geo_dir,
             commands::discard_restore,
             commands::set_geo_preferences,
@@ -169,13 +183,18 @@ pub fn run() {
             commands::get_rules,
             commands::get_connections,
             commands::close_connection,
+            commands::preview_close_connections,
+            commands::apply_close_connections,
+            commands::set_close_on_switch,
             commands::get_kernel_status,
+            commands::set_telemetry_demand,
             commands::get_network_diagnostics,
             commands::get_launch_settings,
             commands::set_autostart,
             commands::set_silent_start,
             commands::quit_app,
             commands::add_subscription,
+            commands::preview_new_subscription,
             commands::refresh_subscription,
             commands::preview_subscription,
             commands::apply_subscription_preview,
@@ -203,6 +222,10 @@ pub fn run() {
             commands::set_ipv6_enabled,
             commands::set_theme,
             commands::check_core_update,
+            commands::get_client_update_status,
+            commands::set_client_update_token,
+            commands::check_client_update,
+            commands::open_client_release,
             commands::install_core_update,
             commands::recheck_core,
             commands::set_core_update_preferences,

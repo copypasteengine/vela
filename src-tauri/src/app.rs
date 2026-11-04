@@ -28,7 +28,7 @@ use crate::nodes::{
 use crate::state::AppInner;
 use crate::subscription::{
     ParsedSubscription, ParsedSubscriptionRule, fetch_subscription, parse_share_links,
-    parse_subscription_bundle, read_subscription_bundle,
+    read_subscription_bundle,
 };
 use crate::system_proxy;
 use anyhow::{Context, Result, anyhow, bail};
@@ -79,6 +79,8 @@ impl AppInner {
     pub async fn network_diagnostics(
         &self,
     ) -> Result<crate::network_diagnostics::NetworkDiagnostics> {
+        #[cfg(test)]
+        if let Some(report) = &self.network_fixture { return Ok(report.clone()); }
         let (pid, connected) = {
             let connection = self.connection.lock().await;
             (connection.core_pid, connection.connected)
@@ -806,10 +808,16 @@ impl AppInner {
         });
     }
 
-    pub async fn add_subscription(
-        self: &Arc<Self>,
-        input: SubscriptionInput,
-    ) -> Result<ActionResult> {
+    pub async fn add_subscription(self: &Arc<Self>, input: SubscriptionInput) -> Result<ActionResult> {
+        self.import_subscription(input, false).await?.context("导入结果缺失")
+    }
+    pub async fn preview_new_subscription(self: &Arc<Self>, input: SubscriptionInput) -> Result<crate::maintenance::SubscriptionPreview> {
+        let _refresh = self.subscription_refresh.try_lock().context("已有订阅正在处理，请稍候")?;
+        *self.pending_subscription.lock().await = None;
+        self.import_subscription(input, true).await?;
+        Ok(self.pending_subscription.lock().await.as_ref().context("预览已失效")?.view.clone())
+    }
+    async fn import_subscription(self: &Arc<Self>, input: SubscriptionInput, preview_only: bool) -> Result<Option<ActionResult>> {
         self.prepare_user_edit().await?;
         let import_rules = input.import_rules.unwrap_or(true);
         let inline = input
@@ -841,11 +849,11 @@ impl AppInner {
             }
             (fetched.content, fetched.usage)
         };
-        let parsed = parse_subscription_bundle(&content)?;
+        let source_id = format!("sub-{}", Uuid::new_v4().simple());
+        let parsed = crate::rule_resources::resolve(&content, &source_id, &self.data_dir, self.subscription_proxy_port().await, import_rules).await?;
         if parsed.proxies.len() > 2000 {
             bail!("订阅包含超过 2000 个节点，已拒绝导入");
         }
-        let source_id = format!("sub-{}", Uuid::new_v4().simple());
         let (imported_rules, invalid_rules) = if import_rules {
             build_imported_rules(&source_id, &parsed.rules, &HashMap::new())
         } else {
@@ -861,7 +869,7 @@ impl AppInner {
             enabled: true,
             name: suggested_name.unwrap_or_else(|| "订阅".into()),
             url: if is_inline { None } else { url },
-            content: if is_inline { Some(content) } else { None },
+            content: if is_inline { Some(content.clone()) } else { None },
             created_at: Utc::now(),
             updated_at: Some(Utc::now()),
             node_count,
@@ -872,6 +880,7 @@ impl AppInner {
             usage,
             refresh: crate::maintenance::RefreshMetadata {
                 checked_at: Some(Utc::now()),
+                has_resources: crate::rule_resources::has_dependencies(&content),
                 ..Default::default()
             },
         };
@@ -887,8 +896,25 @@ impl AppInner {
             build_subscription_nodes(&source_id, &[], &data.nodes, parsed.proxies)?
         };
         self.validate_imported_nodes(&nodes).await?;
+        if preview_only {
+            let current = self.data.read().await.clone();
+            let baseline = serde_json::to_vec(&current)?;
+            let view = crate::maintenance::SubscriptionPreview {
+                token: Uuid::new_v4().to_string(), source_name: source.name.clone(),
+                added: nodes.iter().map(|n| n.name.clone()).collect(), removed: Vec::new(), changed: Vec::new(),
+                rules_before: 0, rules_after: imported_rules.len(), rule_note: source.rule_import_note.clone(),
+                note: format!("即将导入 {} 个节点、{} 条规则；确认后才保存并检测出口", nodes.len(), imported_rules.len()),
+            };
+            let next = routing::prepare_routing_change(&current, false, |data| {
+                crate::rule_resources::merge(data, parsed.resources);
+                data.subscriptions.push(source.clone()); data.nodes.extend(nodes); data.rules.extend(imported_rules); Ok(())
+            })?;
+            *self.pending_subscription.lock().await = Some(crate::maintenance::PendingSubscription { view, baseline, next, source, created: std::time::Instant::now() });
+            return Ok(None);
+        }
         let node_ids = nodes.iter().map(|node| node.id.clone()).collect::<Vec<_>>();
         self.transact_routing_data(|data| {
+            crate::rule_resources::merge(data, parsed.resources);
             data.subscriptions.push(source);
             data.nodes.extend(nodes);
             data.rules.extend(imported_rules);
@@ -898,7 +924,7 @@ impl AppInner {
         .await?;
         self.verification_queue.lock().await.extend(node_ids);
         let _ = self.start_queued_verification().await;
-        Ok(ActionResult {
+        Ok(Some(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(if import_rules && imported_rule_count == 0 {
                 format!("订阅已导入 {node_count} 个节点；未发现可导入规则，正在分批检测真实出口")
@@ -909,7 +935,7 @@ impl AppInner {
             } else {
                 format!("订阅已导入 {node_count} 个节点，正在分批检测真实出口")
             }),
-        })
+        }))
     }
 
     pub async fn delete_subscription(
@@ -1008,7 +1034,7 @@ impl AppInner {
         }
         let mut usage = None;
         let parsed = if enabled {
-            let (parsed, fetched_usage) = read_subscription_bundle(&source, self.subscription_proxy_port().await)
+            let (parsed, fetched_usage) = read_subscription_bundle(&source, &self.data_dir, self.subscription_proxy_port().await)
                 .await
                 .map_err(|error| anyhow!("启用订阅规则失败：{error}；订阅规则仍保持关闭"))?;
             usage = fetched_usage;
@@ -1027,6 +1053,7 @@ impl AppInner {
             data.rules
                 .retain(|rule| rule.subscription_id.as_deref() != Some(subscription_id.as_str()));
             let (imported, note) = if let Some(parsed) = parsed.as_ref() {
+                crate::rule_resources::merge(data, parsed.resources.clone());
                 let (imported, invalid) =
                     build_imported_rules(&subscription_id, &parsed.rules, &previous_enabled);
                 let note = subscription_rule_note(parsed, imported.len(), invalid);
@@ -1583,7 +1610,15 @@ impl AppInner {
             );
         }
         rule.validate().map_err(|error| anyhow!(error))?;
+        let resource = if rule.match_type == crate::models::MatchType::GeoSite && !self.data.read().await.rule_resources.contains_key(&crate::rule_resources::key(rule.match_type, &rule.value).unwrap()) {
+            Some(self.load_geosite(&rule.value).await?)
+        } else { None };
         self.transact_routing_data(|data| {
+            if let Some(key) = crate::rule_resources::key(rule.match_type, &rule.value) {
+                if let Some(resource) = resource { data.rule_resources.insert(key.clone(), resource); }
+                anyhow::ensure!(data.rule_resources.contains_key(&key), "请先导入此规则集资源");
+            }
+
             if rule.target.kind == TargetKind::Node {
                 let node_id = rule.target.value.as_deref().unwrap_or_default();
                 data.node(node_id)
@@ -1612,7 +1647,7 @@ impl AppInner {
                     .iter()
                     .position(|rule| rule.subscription_id.is_some())
                     .unwrap_or(data.rules.len());
-                data.rules.insert(insert_at, rule);
+                data.rules.insert(if input.insert_first { 0 } else { insert_at }, rule);
             }
             Ok(())
         })
@@ -2425,10 +2460,9 @@ impl AppInner {
             let mut sampled = false;
             let mut pending_exit_check = false;
             let mut last_exit_check = Instant::now();
-            let mut network = network::NetworkWatch::new(
-                std::time::SystemTime::now(),
-                network::fingerprint().ok(),
-            );
+            inner.network_events.take();
+            let mut fingerprint = network::fingerprint().await.ok();
+            let mut network = network::NetworkWatch::new(std::time::SystemTime::now(), fingerprint.clone());
             let mut pending_network = None;
             while inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
                 let _ = helper::request_async(
@@ -2513,22 +2547,34 @@ impl AppInner {
                 }
                 active_node = current_node;
                 tick = tick.wrapping_add(1);
-                sleep(Duration::from_secs(10)).await;
+                tokio::select! {
+                    _ = sleep(Duration::from_secs(10)) => {},
+                    _ = inner.network_events.changed.notified() => { sleep(Duration::from_millis(750)).await; }
+                }
                 if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
                     break;
                 }
                 if !inner.connection.lock().await.connected {
                     break;
                 }
-                pending_network = network
-                    .observe(std::time::SystemTime::now(), network::fingerprint().ok())
-                    .or(pending_network);
+                let signals = inner.network_events.take();
+                if signals != 0 || tick % 6 == 0 || network.settling() {
+                    fingerprint = network::fingerprint().await.ok();
+                }
+                if signals & crate::network_events::WAKE != 0 {
+                    pending_network = Some("系统已从睡眠恢复，正在检查连接");
+                }
+                pending_network = network.observe(std::time::SystemTime::now(), fingerprint.clone()).or(pending_network);
                 if let Some(reason) = pending_network {
                     match inner
                         .recover_network_change(connection_revision, revision, reason)
                         .await
                     {
                         Ok(network::Recovery::Refreshed) => {
+                            // Reloading TUN/DNS can generate our own route events.
+                            // Establish the post-recovery baseline before observing again.
+                            fingerprint = network::fingerprint().await.ok();
+                            network = network::NetworkWatch::new(std::time::SystemTime::now(), fingerprint.clone());
                             pending_network = None;
                             closed_checks = 0;
                         }
@@ -2866,6 +2912,8 @@ fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> St
         | crate::models::MatchType::IpCidr
         | crate::models::MatchType::IpCidr6 => trimmed.to_string(),
         crate::models::MatchType::GeoIp => trimmed.to_ascii_uppercase(),
+        crate::models::MatchType::GeoSite => trimmed.to_ascii_lowercase(),
+        crate::models::MatchType::RuleSet => trimmed.into(),
     }
 }
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_REQUEST_BYTES: usize = vela_ipc::MAX_HELPER_REQUEST_BYTES;
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(50);
 
 #[cfg(windows)]

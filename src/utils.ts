@@ -107,6 +107,8 @@ export const matchTypeLabels: Record<MatchType, string> = {
   ipCidr: "IP 段",
   ipCidr6: "IPv6 段",
   geoIp: "IP 归属国",
+  geoSite: "域名分类",
+  ruleSet: "规则集",
   processName: "进程名",
   processPath: "进程路径",
 };
@@ -119,6 +121,8 @@ export const matchTypeClash: Record<MatchType, string> = {
   ipCidr: "IP-CIDR",
   ipCidr6: "IP-CIDR6",
   geoIp: "GEOIP",
+  geoSite: "GEOSITE",
+  ruleSet: "RULE-SET",
   processName: "PROCESS-NAME",
   processPath: "PROCESS-PATH",
 };

@@ -1,3 +1,6 @@
+import { RuleModal } from "./RulesPage";
+import { ConfirmDialog } from "./ui";
+import { interactionState } from "../experience";
 import { api } from "../api";
 import { usePageState, usePageScroll } from "../usePageState";
 import { useEffect, useMemo, useState } from "react";
@@ -14,6 +17,7 @@ import {
 } from "lucide-react";
 import type { KernelLive } from "../useKernelLive";
 import type {
+  ActionErrorHandler, RuleInput, ClosePreview, CloseScope,
   ConnectionExitKind,
   LiveConnectionView,
   Snapshot,
@@ -44,11 +48,39 @@ const ruleLabels: Record<string, string> = {
 
 export default function ConnectionsPage({
   snapshot,
-  live,
+  live, busy, onSaveRule, onToast,
 }: {
   snapshot: Snapshot;
   live: KernelLive;
+  busy: string | null;
+  onSaveRule: (id: string | null, input: RuleInput, onError?: ActionErrorHandler) => Promise<boolean>;
+  onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
+  const [ruleDraft, setRuleDraft] = useState<RuleInput | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [preview, setPreview] = useState<ClosePreview | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const { routingBusy } = interactionState(snapshot, busy);
+  const createRule = (matchType: RuleInput["matchType"], value: string) => setRuleDraft({ matchType, value, noResolve: false, enabled: true, insertFirst: true, target: { kind: "default", value: null } });
+  const prepareClose = async (scope: CloseScope) => {
+    const session = snapshot.connection.startedAt;
+    if (!session || batchBusy) return;
+    setBatchBusy(true); setCloseError(null);
+    try { const next = await api.previewCloseConnections(scope, session); if (!next.count) onToast("匹配的连接已结束", "neutral"); else setPreview(next); }
+    catch (error) { setCloseError(String(error)); }
+    finally { setBatchBusy(false); }
+  };
+  const closeBatch = async () => {
+    if (!preview || batchBusy) return;
+    setBatchBusy(true); setCloseError(null);
+    try {
+      const result = await api.applyCloseConnections(preview.token);
+      onToast(`已处理 ${result.closed} 条连接${result.failed ? `，${result.failed} 条未完成，请重新选择后重试` : ""}`, result.failed ? "neutral" : "success");
+      setPreview(null); setSelected([]);
+    } catch (error) { setCloseError(String(error)); setPreview(null); }
+    finally { setBatchBusy(false); }
+  };
+  useEffect(() => { setPreview(null); setSelected([]); setCloseError(null); }, [snapshot.connection.startedAt]);
   const data = live.connections;
   const connected = snapshot.connection.connected;
   const error =
@@ -185,6 +217,13 @@ export default function ConnectionsPage({
         </div>
       )}
 
+      {connected && <div className="connection-batch-toolbar">
+        <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={!live.connectionsFresh || batchBusy || !rendered.length}
+          onChange={event => setSelected(current => event.target.checked ? [...new Set([...current, ...rendered.map(item => item.id)])].slice(0, 1000) : current.filter(id => !rendered.some(item => item.id === id)))} />选中本页</label>
+        <span>已选 {selected.length} 条（最多 1000 条）</span>
+        <button className="button subtle tiny" disabled={!selected.length || batchBusy} onClick={() => setSelected([])}>清除选择</button>
+        <button className="button subtle tiny" disabled={!selected.length || batchBusy || !live.connectionsFresh} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
+      </div>}
       {closeError && <div className="connection-warning" role="alert">{closeError}</div>}
       {!connected ? (
         <div className="connection-empty">
@@ -228,6 +267,12 @@ export default function ConnectionsPage({
                   <ConnectionRow
                     key={connection.id}
                     connection={connection}
+                    selected={selected.includes(connection.id)}
+                    selectDisabled={batchBusy || !live.connectionsFresh}
+                    actionsDisabled={routingBusy || batchBusy}
+                    onSelect={() => setSelected(current => current.includes(connection.id) ? current.filter(id => id !== connection.id) : [...current, connection.id].slice(0, 1000))}
+                    onCreateRule={createRule}
+                    onCloseGroup={scope => void prepareClose(scope)}
                     snapshot={snapshot}
                     expanded={expanded === connection.id}
                     closing={closing === connection.id}
@@ -259,6 +304,9 @@ export default function ConnectionsPage({
           )}
         </>
       )}
+      {ruleDraft && <RuleModal snapshot={snapshot} existing={null} initial={ruleDraft} busy={busy === "rule"} onClose={() => setRuleDraft(null)} onSubmit={async (id, input, onError) => { const ok = await onSaveRule(id, input, onError); if (ok) { setRuleDraft(null); onToast("规则已保存；新连接按当前分流规则生效"); } return ok; }} />}
+      {preview && <ConfirmDialog title={`结束这 ${preview.count} 条连接？`} description={`例如：${preview.examples.join("、")}。只结束本次预览中的连接；下载和通话可能中断，应用可能自动重连。预览 60 秒内有效。`} confirmLabel="结束连接" danger busy={batchBusy} error={closeError} onClose={() => { if (!batchBusy) setPreview(null); }} onConfirm={() => void closeBatch()} />}
+
     </div>
   );
 }
@@ -293,8 +341,12 @@ function ConnectionRow({
   expanded,
   onToggle,
   closing,
-  onClose,
+  onClose, selected, selectDisabled, actionsDisabled, onSelect, onCreateRule, onCloseGroup,
 }: {
+  selected: boolean; selectDisabled: boolean; actionsDisabled: boolean;
+  onSelect: () => void;
+  onCreateRule: (type: RuleInput["matchType"], value: string) => void;
+  onCloseGroup: (scope: CloseScope) => void;
   connection: LiveConnectionView;
   snapshot: Snapshot;
   expanded: boolean;
@@ -308,7 +360,8 @@ function ConnectionRow({
   const target = targetText(connection);
 
   return (
-    <div className={cx("connection-entry", expanded && "expanded")}>
+    <div className={cx("connection-entry selectable", expanded && "expanded")}>
+      <label className="connection-select"><input type="checkbox" aria-label={`选择连接 ${target}`} checked={selected} disabled={selectDisabled} onChange={onSelect} /></label>
       <button
         type="button"
         className="connection-row"
@@ -412,6 +465,13 @@ function ConnectionRow({
           <div className="connection-detail-note">
             <button className="button subtle tiny" type="button" disabled={closing} onClick={onClose}>{closing ? "正在结束…" : "结束此连接"}</button>
             <span>应用可能自动重连，新请求将按当前路由建立。</span>
+          </div>
+          <div className="connection-detail-actions">
+            {connection.host && !connection.host.includes(":") && !/^\d+\.\d+\.\d+\.\d+$/.test(connection.host) && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule("domain", connection.host)}>按域名创建规则</button>}
+            {connection.destinationIp && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule(connection.destinationIp.includes(":") ? "ipCidr6" : "ipCidr", `${connection.destinationIp}/${connection.destinationIp.includes(":") ? 128 : 32}`)}>按 IP 创建规则</button>}
+            {(connection.processPath || connection.process) && <><button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule(connection.processPath ? "processPath" : "processName", connection.processPath || connection.process!)}>按进程创建规则</button>
+              <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: connection.processPath ? "processPath" : "processName", value: connection.processPath || connection.process!})}>结束此进程的连接</button></>}
+            {connection.exitNode && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: "node", value: connection.exitNode!})}>结束此节点的连接</button>}
           </div>
           <div className="connection-detail-note">
             <ShieldCheck size={14} />

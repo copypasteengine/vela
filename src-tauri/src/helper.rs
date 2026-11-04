@@ -23,6 +23,7 @@ pub fn helper_request(
         command,
     };
     let payload = serde_json::to_vec(&request)?;
+    anyhow::ensure!(payload.len() <= vela_ipc::MAX_HELPER_REQUEST_BYTES, "运行配置超过 TUN 助手的 8 MB 限制，请减少大型规则集或节点配置");
     stream.write_all(&payload)?;
     stream.flush()?;
     stream.shutdown(Shutdown::Write)?;

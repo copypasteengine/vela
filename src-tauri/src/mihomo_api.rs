@@ -192,6 +192,12 @@ pub async fn proxies(
     response.json().await.context("内核代理状态返回无效 JSON")
 }
 
+pub async fn connections(client: &reqwest::Client, controller: &ControllerInfo) -> Result<ConnectionsResponse> {
+    client.get(format!("http://127.0.0.1:{}/connections", controller.port))
+        .bearer_auth(&controller.secret).send().await.context("读取活动连接失败")?
+        .error_for_status().context("内核拒绝读取活动连接")?.json().await.context("活动连接响应无效")
+}
+
 pub async fn close_connection(
     client: &reqwest::Client,
     controller: &ControllerInfo,
@@ -320,15 +326,20 @@ async fn stream_stats<T: DeserializeOwned>(
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn stream_connections(
     controller: ControllerInfo,
     sender: Sender<ControllerEvent>,
 ) -> Result<()> {
+    stream_connections_interval(controller, sender, 1000).await
+}
+
+pub async fn stream_connections_interval(controller: ControllerInfo, sender: Sender<ControllerEvent>, interval_ms: u16) -> Result<()> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 
     let mut request = format!(
-        "ws://127.0.0.1:{}/connections?interval=1000",
+        "ws://127.0.0.1:{}/connections?interval={interval_ms}",
         controller.port
     )
     .into_client_request()?;
