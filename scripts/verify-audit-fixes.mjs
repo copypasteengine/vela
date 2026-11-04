@@ -46,12 +46,23 @@ try {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   const profile = join(dir, "chrome");
   chrome = spawn(chromePath, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--use-mock-keychain", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  let chromeLaunchError;
+  chrome.once("error", error => { chromeLaunchError = error; });
   chrome.stderr.on("data", (v) => { chromeLog += v; });
   let port;
-  for (let i = 0; i < 100; i++) {
-    try { port = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; break; } catch { await pause(100); }
+  // Fresh Linux runners can spend more than ten seconds initializing fonts.
+  // Wait for a complete port file, but fail immediately if Chrome exits.
+  const chromeDeadline = Date.now() + 30000;
+  while (Date.now() < chromeDeadline) {
+    assert(!chromeLaunchError, `Chrome launch failed: ${chromeLaunchError?.message}`);
+    assert(chrome.exitCode == null && chrome.signalCode == null, `Chrome exited before startup (code=${chrome.exitCode}, signal=${chrome.signalCode}): ${chromeLog}`);
+    try {
+      const candidate = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0];
+      if (/^\d+$/.test(candidate) && Number(candidate) > 0) { port = candidate; break; }
+    } catch {}
+    await pause(100);
   }
-  assert(port, `Chrome did not start: ${chromeLog}`);
+  assert(port, `Chrome did not become ready within 30 seconds: ${chromeLog}`);
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(15000) })).json();
   socket = new WebSocket(targets.find((v) => v.type === "page").webSocketDebuggerUrl);
   await new Promise((done) => socket.addEventListener("open", done, { once: true }));
