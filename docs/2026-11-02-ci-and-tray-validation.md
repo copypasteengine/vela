@@ -4,8 +4,8 @@
 
 提交 `b3530cb7de417c5d5193f89a138ff5d3124e1df9` 已完成 Windows x64、macOS Apple Silicon、Linux x64 原生测试、应用构建、安装包生成及统一发布。
 
-- Actions：https://github.com/copypasteengine/pinroute/actions/runs/41438890697
-- 发布：https://github.com/copypasteengine/pinroute/releases/tag/v0.1.31
+- Actions：https://github.com/copypasteengine/vela/actions/runs/41438890697
+- 发布：https://github.com/copypasteengine/vela/releases/tag/v0.1.31
 - Windows 初始失败为测试进程启动时缺少 Common Controls v6 激活清单，退出码 `0xc0000139`。清单覆盖所有相关构建目标；Windows 原生测试验证实际加载的 DLL 主版本和 `TaskDialogIndirect` 入口。
 - Linux 原生系统代理测试的 dconf 数据库名原为 `pinroute-audit`。dconf 将名称拼接到 D-Bus 对象路径，连字符使路径非法；原生诊断得到 `g_variant_is_object_path` 断言。改为 `pinroute_audit`，并隔离配置、运行目录和会话。实际 gsettings 调用保留超时与输出上限，避免用户操作被异常子进程永久阻塞。
 - Mihomo 的控制 API 和个别监听端口可能早于转发就绪。这导致并发启动测试偶发节点组 404、监听端口拒绝连接，以及引导请求空响应。现在用仅转发到认证控制器的本地 TCP 隧道完成真实内核转发往返，再检查所需监听端口；不依赖外网或固定等待时间。探测内核、普通连接、助手启动路径均采用此检查。
@@ -58,7 +58,7 @@
 
 验证提交：`9b290a250fa460277872f1d2f8f350cec64f1958`，分支 `tray-native-validation`。
 
-Actions：https://github.com/copypasteengine/pinroute/actions/runs/41459625802 ，整轮 **success**。本分支未触发 main 正式发布。
+Actions：https://github.com/copypasteengine/vela/actions/runs/41459625802 ，整轮 **success**。本分支未触发 main 正式发布。
 
 | 环境 | 完整 Rust 回归 | 原生交互结果 |
 | --- | --- | --- |

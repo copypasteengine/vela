@@ -1,6 +1,6 @@
 # 2026-11-03 DNS 上游与进程规则
 
-本轮基于已发布至 `main` 的 `5b2626e` 开发，DNS 与进程规则随本次主分支更新交由 GitHub Actions 构建发布。它们不包含在上一版 [v0.1.35](https://github.com/copypasteengine/pinroute/releases/tag/v0.1.35) 中。
+本轮基于已发布至 `main` 的 `5b2626e` 开发，DNS 与进程规则随本次主分支更新交由 GitHub Actions 构建发布。它们不包含在上一版 [v0.1.35](https://github.com/copypasteengine/vela/releases/tag/v0.1.35) 中。
 
 ## 实现
 

@@ -6,11 +6,11 @@
 
 Vela（原名 PinRoute）基于 Tauri 2、React 和 Mihomo，支持 macOS、Windows 与 Linux。它将订阅、手动节点、真实出口核验、地区选路、规则分流和加密同步放在同一个桌面应用中，提供系统代理与 TUN 两种接管方式。
 
-[下载最新版](https://github.com/copypasteengine/pinroute/releases/latest) · [更新记录](CHANGELOG.md) · [构建状态](https://github.com/copypasteengine/pinroute/actions/workflows/release.yml) · [反馈问题](https://github.com/copypasteengine/pinroute/issues)
+[下载最新版](https://github.com/copypasteengine/vela/releases/latest) · [更新记录](CHANGELOG.md) · [构建状态](https://github.com/copypasteengine/vela/actions/workflows/release.yml) · [反馈问题](https://github.com/copypasteengine/vela/issues)
 
 ## 下载与平台
 
-从 [GitHub Releases](https://github.com/copypasteengine/pinroute/releases/latest) 下载对应安装包。每个版本提供独立 SHA-256 校验文件及 `SHA256SUMS.txt`，更新明细写在该版本的发布说明中。
+从 [GitHub Releases](https://github.com/copypasteengine/vela/releases/latest) 下载对应安装包。每个版本提供独立 SHA-256 校验文件及 `SHA256SUMS.txt`，更新明细写在该版本的发布说明中。
 
 | 平台 | 安装包 | 系统代理与 TUN |
 | --- | --- | --- |

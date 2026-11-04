@@ -29,8 +29,8 @@
 - 本机 `cargo test --workspace --locked --offline -- --include-ignored`：173 项通过（163 + 5 + 5）。真实 Mihomo 用例覆盖跨地区自动故障转移、同地区限制、同 IP 地区变化、多通道不串线、源服务优先、普通长连接保留与地区长连接关闭。
 - `npm run build` 通过。Chrome 加真实 Rust 后端验证新选项点击、勾选互斥、最小窗口可见性、六页后台可用、后台静默与前台反馈。
 - macOS AppKit：展开菜单内连接状态、动作和重试状态实时更新，四种图标维持模板渲染，根菜单仍为 11 行、宽度 200。
-- [Windows/Linux 原生点击验证](https://github.com/copypasteengine/pinroute/actions/runs/41566224719)：两平台均通过。包括自动/地区互斥勾选、展开中状态更新、窗口恢复和退出时真实内核/系统代理清理。测试操作真实原生菜单对象，未覆盖通知区域图标发现，也未访问用户另一台 Windows 设备。
-- [三平台安装包构建](https://github.com/copypasteengine/pinroute/actions/runs/41566302942)：全部成功，版本 `0.1.32`。验证分支跳过正式发布，不创建 Release 或标签。
-- [Windows 安装包产物](https://github.com/copypasteengine/pinroute/actions/runs/41566302942/artifacts/13199052877)：解压 `windows-x64` 后运行 `PinRoute-0.1.32-x64-windows-setup.exe`，旁边的构建信息包含准确提交 SHA。
+- [Windows/Linux 原生点击验证](https://github.com/copypasteengine/vela/actions/runs/41566224719)：两平台均通过。包括自动/地区互斥勾选、展开中状态更新、窗口恢复和退出时真实内核/系统代理清理。测试操作真实原生菜单对象，未覆盖通知区域图标发现，也未访问用户另一台 Windows 设备。
+- [三平台安装包构建](https://github.com/copypasteengine/vela/actions/runs/41566302942)：全部成功，版本 `0.1.32`。验证分支跳过正式发布，不创建 Release 或标签。
+- [Windows 安装包产物](https://github.com/copypasteengine/vela/actions/runs/41566302942/artifacts/13199052877)：解压 `windows-x64` 后运行 `PinRoute-0.1.32-x64-windows-setup.exe`，旁边的构建信息包含准确提交 SHA。
 
 用户此前提示原文对应公开的 `v0.1.31`（`b3530cb`），当前验证分支已无该文本。此前原生托盘工作流仅上传报告/截图，没有生成可安装的 Windows 包；本次同时补齐安装产物交付。

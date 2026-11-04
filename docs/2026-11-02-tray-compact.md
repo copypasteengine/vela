@@ -20,7 +20,7 @@
 
 ## Windows/Linux 原生验证
 
-Actions：https://github.com/copypasteengine/pinroute/actions/runs/41468710600
+Actions：https://github.com/copypasteengine/vela/actions/runs/41468710600
 
 最终整轮 **success**，两平台前端构建、Rust 回归、测试应用构建与原生交互全部通过。
 

@@ -1,6 +1,6 @@
 # Windows 自动构建端口分配修复
 
-发布构建 [41590528338](https://github.com/copypasteengine/pinroute/actions/runs/41590528338) 的 Windows 测试失败；GeoIP 首次下载和节点失败切换测试均报“无法分配 TCP/UDP 均可用的本地端口”，底层为 Windows `WSAEACCES`（10013）。同一提交的 macOS 构建及另一台 Windows runner 的原生验证通过，表明该问题与 runner 的端口占用 / 保留状态有关。
+发布构建 [41590528338](https://github.com/copypasteengine/vela/actions/runs/41590528338) 的 Windows 测试失败；GeoIP 首次下载和节点失败切换测试均报“无法分配 TCP/UDP 均可用的本地端口”，底层为 Windows `WSAEACCES`（10013）。同一提交的 macOS 构建及另一台 Windows runner 的原生验证通过，表明该问题与 runner 的端口占用 / 保留状态有关。
 
 ## 原因与修复
 

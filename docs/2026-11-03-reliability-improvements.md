@@ -1,6 +1,6 @@
 # 2026-11-03 可靠性与使用体验优化
 
-本轮基于当前 PinRoute 的 React / Tauri / Rust / Mihomo 实现，先复现影响配置一致性和规则行为的问题，再推进连接取消、状态刷新、大列表和同步库维护。实现已通过提交 `746cdcb` 发布至 `main`；`5b2626e` 修正浏览器回归工作流中 `runner.temp` 的作用域。[自动构建](https://github.com/copypasteengine/pinroute/actions/runs/41587879427)全部通过并发布 [v0.1.35](https://github.com/copypasteengine/pinroute/releases/tag/v0.1.35)，标签指向 `5b2626e`。
+本轮基于当前 PinRoute 的 React / Tauri / Rust / Mihomo 实现，先复现影响配置一致性和规则行为的问题，再推进连接取消、状态刷新、大列表和同步库维护。实现已通过提交 `746cdcb` 发布至 `main`；`5b2626e` 修正浏览器回归工作流中 `runner.temp` 的作用域。[自动构建](https://github.com/copypasteengine/vela/actions/runs/41587879427)全部通过并发布 [v0.1.35](https://github.com/copypasteengine/vela/releases/tag/v0.1.35)，标签指向 `5b2626e`。
 
 ## 已修复的问题
 

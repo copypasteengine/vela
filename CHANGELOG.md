@@ -1,6 +1,6 @@
 # 更新记录
 
-本文件记录用户可感知的变化。版本号由发布工作流分配，编号不连续不代表缺少可下载版本。安装包与构建状态以 [GitHub Releases](https://github.com/copypasteengine/pinroute/releases) 为准。
+本文件记录用户可感知的变化。版本号由发布工作流分配，编号不连续不代表缺少可下载版本。安装包与构建状态以 [GitHub Releases](https://github.com/copypasteengine/vela/releases) 为准。
 
 ## [Unreleased]
 
@@ -10,6 +10,7 @@
 - 采用确认的黑金 V 形图标；左右镜像一致，提供 Windows / macOS / Linux 应用图标与菜单栏单色图标。
 - 保持原有配置、加密备份和云同步格式兼容，已有 `.prbackup` 文件可继续导入。
 - 按新名称安装发布；原 PinRoute 用户可卸载旧版后重新安装 Vela。
+- GitHub 仓库更名为 `copypasteengine/vela`，同步更新下载、反馈与构建入口。
 
 ## [0.1.47] - 2026-11-03
 
@@ -55,7 +56,7 @@
 
 ### 升级说明
 
-- 应用功能沿用 v0.1.38 的 WebDAV、DNS、订阅预览和可靠性修复，详细变更见 [v0.1.38 发布说明](https://github.com/copypasteengine/pinroute/releases/tag/v0.1.38)。
+- 应用功能沿用 v0.1.38 的 WebDAV、DNS、订阅预览和可靠性修复，详细变更见 [v0.1.38 发布说明](https://github.com/copypasteengine/vela/releases/tag/v0.1.38)。
 - WebDAV 同步需分别保存登录密码和配置加密密码；已有密码留空可保留，无需重新创建同步库。
 
 ## [0.1.38] - 2026-11-03
@@ -120,4 +121,4 @@
 
 ## 更早版本
 
-更早版本的发布记录见 [Releases](https://github.com/copypasteengine/pinroute/releases)。日期审计文档保留当时的实现和验证范围，不作为后续版本仍有缺陷的判定依据。
+更早版本的发布记录见 [Releases](https://github.com/copypasteengine/vela/releases)。日期审计文档保留当时的实现和验证范围，不作为后续版本仍有缺陷的判定依据。
