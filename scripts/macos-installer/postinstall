@@ -2,14 +2,14 @@
 set -eu
 
 app="${3%/}/Applications/Vela.app"
-test -x "$app/Contents/MacOS/pinroute"
+test -x "$app/Contents/MacOS/vela"
 console_user=$(/usr/bin/stat -f %Su /dev/console)
 case "$console_user" in
     root|loginwindow|_mbsetupuser|'') ;;
     *)
         console_uid=$(/usr/bin/id -u "$console_user")
         if ! /bin/launchctl asuser "$console_uid" /usr/bin/sudo -H -u "$console_user" -- \
-            "$app/Contents/MacOS/pinroute" --register-installation; then
+            "$app/Contents/MacOS/vela" --register-installation; then
             # No GUI session (e.g. managed deployment): normal app startup retries this.
             /bin/echo "Vela installed; application registration will retry at first launch." >&2
         fi

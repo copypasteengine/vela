@@ -26,6 +26,8 @@ const fresh = renderReleaseNotes({ ...identity, changelog: draftChangelog });
 assert(fresh.includes("当前测试版本的新功能"));
 assert(fresh.includes("Vela-0.1.999-aarch64-macos.pkg"));
 assert(fresh.startsWith("# Vela "));
+assert(fresh.includes(".velabackup") && fresh.includes("独立的 Vela 配置目录"));
+assert(!renderReleaseNotes({ ...identity, version: "0.1.49", changelog }).includes(".velabackup"));
 assert(renderReleaseNotes({ ...identity, version: "0.1.47", changelog }).includes("PinRoute-0.1.47-aarch64-macos.pkg"));
 assert(renderReleaseNotes({ ...identity, version: "0.1.48", changelog }).includes("Vela-0.1.48-x64-windows-setup.exe"));
 assert(fresh.includes("/actions/runs/123") && fresh.includes("/compare/v0.1.37...v0.1.999"));
@@ -34,7 +36,7 @@ const stale = renderReleaseNotes({ ...identity, changelog: draftChangelog, previ
 assert(stale.includes("Fix current issue \\[details\\]"));
 assert(!stale.includes("当前测试版本的新功能"), "unchanged notes must not repeat old features");
 
-const dir = await mkdtemp(join(tmpdir(), "pinroute-release-check-"));
+const dir = await mkdtemp(join(tmpdir(), "vela-release-check-"));
 try {
   await mkdir(join(dir, "artifacts"));
   await mkdir(join(dir, "scripts"));

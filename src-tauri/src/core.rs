@@ -251,7 +251,7 @@ mod validation_tests {
         } else {
             "mihomo"
         };
-        let core = std::env::var_os("PINROUTE_TEST_CORE")
+        let core = std::env::var_os("VELA_TEST_CORE")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -259,7 +259,7 @@ mod validation_tests {
                     .join(binary_name)
             });
         let directory =
-            std::env::temp_dir().join(format!("pinroute-validate-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("vela-validate-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         crate::storage::restrict_dir(&directory).unwrap();
         let input = serde_json::json!({
@@ -302,7 +302,7 @@ mod validation_tests {
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core"]
     async fn manual_and_share_link_transports_are_accepted_by_mihomo() {
-        let core = std::env::var_os("PINROUTE_TEST_CORE")
+        let core = std::env::var_os("VELA_TEST_CORE")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -310,7 +310,7 @@ mod validation_tests {
                     .join(crate::core_manager::binary_name())
             });
         let directory =
-            std::env::temp_dir().join(format!("pinroute-transports-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("vela-transports-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         crate::storage::restrict_dir(&directory).unwrap();
         let mut nodes = Vec::new();
@@ -483,9 +483,9 @@ impl ProbeCore {
         };
         tokio::fs::write(&config_path, yaml).await?;
         crate::storage::restrict_file(&config_path)?;
-        let log = pinroute_runtime::logs::RotatingLog::open(
+        let log = vela_runtime::logs::RotatingLog::open(
             &log_path,
-            pinroute_runtime::logs::PROBE_POLICY,
+            vela_runtime::logs::PROBE_POLICY,
         )?;
         let mut child = crate::process::command(core_path)
             .arg("-d")
@@ -647,7 +647,7 @@ impl Drop for ProbeCore {
 
 fn pump_probe_log(
     mut input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
-    log: std::sync::Arc<std::sync::Mutex<pinroute_runtime::logs::RotatingLog>>,
+    log: std::sync::Arc<std::sync::Mutex<vela_runtime::logs::RotatingLog>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         use tokio::io::AsyncReadExt;

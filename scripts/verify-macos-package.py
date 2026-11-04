@@ -25,7 +25,7 @@ def main():
     parser.add_argument("--evidence-dir", type=pathlib.Path, required=True)
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="pinroute-package-") as temp:
+    with tempfile.TemporaryDirectory(prefix="vela-package-") as temp:
         work = pathlib.Path(temp)
         checker = work / "verify-icon"
         run("xcrun", "swiftc", "-module-cache-path", work / "module-cache",

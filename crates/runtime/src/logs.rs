@@ -246,7 +246,7 @@ mod tests {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "pinroute-log-test-{}-{}-{id}",
+            "vela-log-test-{}-{}-{id}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -314,7 +314,7 @@ mod tests {
     }
     #[test]
     fn child_fixture() {
-        if std::env::var_os("PINROUTE_LOG_FIXTURE").is_some() {
+        if std::env::var_os("VELA_LOG_FIXTURE").is_some() {
             for index in 0..300 {
                 println!("stdout line {index}");
                 eprintln!("stderr line {index}");
@@ -336,7 +336,7 @@ mod tests {
         .unwrap();
         let mut child = crate::background_command(std::env::current_exe().unwrap())
             .args(["--exact", "logs::tests::child_fixture", "--nocapture"])
-            .env("PINROUTE_LOG_FIXTURE", "1")
+            .env("VELA_LOG_FIXTURE", "1")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()

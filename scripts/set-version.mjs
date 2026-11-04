@@ -86,7 +86,7 @@ for (const path of [
   updateCargoManifest(path);
 }
 
-updateCargoLock("Cargo.lock", ["pinroute", "pinroute-helper", "pinroute-ipc"]);
+updateCargoLock("Cargo.lock", ["vela", "vela-helper", "vela-ipc"]);
 
 console.log(`Vela version set to ${version}${buildNumber ? ` (build ${buildNumber})` : ""}.`);
 for (const path of sortedRelativePaths()) {

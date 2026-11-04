@@ -46,9 +46,9 @@ $adapters = @(Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' 
 })
 $settings = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 $processes = @(Get-Process | ForEach-Object { @{ name = [string]$_.ProcessName; pid = [long]$_.Id } })
-$tcpOwners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $pinroutePort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($pinrouteAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
-$udpOwners = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $pinroutePort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($pinrouteAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
-@{ processes = $processes; adapters = $adapters; proxyEnabled = [bool]$settings.ProxyEnable; proxyServer = [string]$settings.ProxyServer; pacEnabled = -not [string]::IsNullOrWhiteSpace($settings.AutoConfigURL); autoDetect = [bool]$settings.AutoDetect; portOwners = @($tcpOwners + $udpOwners | Select-Object -Unique); proxyPort = $pinroutePort } | ConvertTo-Json -Depth 5 -Compress
+$tcpOwners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
+$udpOwners = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
+@{ processes = $processes; adapters = $adapters; proxyEnabled = [bool]$settings.ProxyEnable; proxyServer = [string]$settings.ProxyServer; pacEnabled = -not [string]::IsNullOrWhiteSpace($settings.AutoConfigURL); autoDetect = [bool]$settings.AutoDetect; portOwners = @($tcpOwners + $udpOwners | Select-Object -Unique); proxyPort = $velaPort } | ConvertTo-Json -Depth 5 -Compress
 "#;
 
 pub async fn inspect(
@@ -60,7 +60,7 @@ pub async fn inspect(
 ) -> Result<()> {
     let allow_lan = if allow_lan { "$true" } else { "$false" };
     let script =
-        format!("$pinroutePort = {proxy_port}\n$pinrouteAllowLan = {allow_lan}\n{SNAPSHOT_SCRIPT}");
+        format!("$velaPort = {proxy_port}\n$velaAllowLan = {allow_lan}\n{SNAPSHOT_SCRIPT}");
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(12),
         crate::process::command("powershell.exe")
@@ -165,7 +165,7 @@ fn analyze(
                 "meta",
                 "hiddify",
                 "warp",
-                "pinroute",
+                "pinroute", // Detect a still-running old client as a separate VPN.
                 "vela",
             ]
             .iter()

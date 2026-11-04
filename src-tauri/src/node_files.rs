@@ -9,10 +9,15 @@ use std::{
 
 pub const MAX_FILE: u64 = 4 * 1024 * 1024;
 
+pub(crate) fn attachment_id(text: &str) -> Option<&str> {
+    text.strip_prefix("$vela-file:")
+        .or_else(|| text.strip_prefix("$pinroute-file:"))
+}
+
 pub fn is_reference(text: &str) -> bool {
     if text.contains(['\n', '\r'])
         || text.starts_with("-----BEGIN")
-        || text.starts_with("$pinroute-file:")
+        || attachment_id(text).is_some()
         || (text.len() == 44 && STANDARD.decode(text).is_ok_and(|bytes| bytes.len() == 32))
     {
         return false;
@@ -144,6 +149,7 @@ mod tests {
         for text in [
             "-----BEGIN CERTIFICATE-----\nPEM\n-----END CERTIFICATE-----",
             "abc/def+BASE64=",
+            "$vela-file:abc",
             "$pinroute-file:abc",
             "fixture-key",
         ] {

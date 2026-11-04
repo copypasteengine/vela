@@ -14,7 +14,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = Path(os.environ.get('PINROUTE_NATIVE_EVIDENCE', ROOT / 'native-tray-evidence')).resolve()
+OUT = Path(os.environ.get('VELA_NATIVE_EVIDENCE', ROOT / 'native-tray-evidence')).resolve()
 OUT.mkdir(parents=True, exist_ok=True)
 DATA = Path(tempfile.mkdtemp(prefix='fixture-', dir=OUT))
 WINDOWS = sys.platform == 'win32'
@@ -149,7 +149,7 @@ def verify_windows_core_directories():
     # A successful launch/ack alone cannot prove the expected folder opened.
     script = r'''
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$expected = [IO.Path]::GetFullPath($env:PINROUTE_EXPECTED_DIRECTORY).TrimEnd('\')
+$expected = [IO.Path]::GetFullPath($env:VELA_EXPECTED_DIRECTORY).TrimEnd('\')
 $shell = New-Object -ComObject Shell.Application
 $deadline = [DateTime]::UtcNow.AddSeconds(15)
 while ([DateTime]::UtcNow -lt $deadline) {
@@ -177,7 +177,7 @@ throw "Explorer did not open the expected directory: $expected"
             assert (directory / 'README.txt').is_file()
             assert not (directory / 'mihomo.exe').exists()
         result = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
-                                env=dict(os.environ, PINROUTE_EXPECTED_DIRECTORY=str(directory)),
+                                env=dict(os.environ, VELA_EXPECTED_DIRECTORY=str(directory)),
                                 capture_output=True, encoding='utf-8-sig', timeout=25,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -380,8 +380,8 @@ def run():
         os.environ.setdefault('XDG_RUNTIME_DIR', str(OUT / 'os-runtime'))
         Path(os.environ['XDG_RUNTIME_DIR']).mkdir(mode=0o700, exist_ok=True)
     original_proxy = proxy_settings()
-    exe = ROOT / 'target' / 'debug' / ('pinroute.exe' if WINDOWS else 'pinroute')
-    env = dict(os.environ, PINROUTE_TRAY_SMOKE_DIR=str(DATA))
+    exe = ROOT / 'target' / 'debug' / ('vela.exe' if WINDOWS else 'vela')
+    env = dict(os.environ, VELA_TRAY_SMOKE_DIR=str(DATA))
     with (OUT / 'app.log').open('w', encoding='utf-8') as log:
         app = subprocess.Popen([str(exe)], env=env, stdout=log, stderr=log)
         try:
@@ -505,7 +505,7 @@ def run():
 
             command('start-core')
             core = read(DATA / 'core.json')
-            if os.environ.get('PINROUTE_TRAY_SMOKE_PROXY') == '1':
+            if os.environ.get('VELA_TRAY_SMOKE_PROXY') == '1':
                 assert proxy_settings() != original_proxy, 'system proxy was not applied'
                 assert list(DATA.glob('*proxy*backup*')), 'missing proxy recovery backup'
             assert process_exists(core['pid'])

@@ -21,7 +21,7 @@ use windows_service::{
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 
-const NAME: &str = "PinRouteHelper";
+const NAME: &str = "VelaHelper";
 define_windows_service!(service_entry, service_main);
 
 pub fn uninstall() -> Result<(), String> {

@@ -1,4 +1,4 @@
-/* Confirmed overview: design-system/pinroute/pages/overview.md. */
+/* Confirmed overview: design-system/vela/pages/overview.md. */
 .network-overview {
   display: grid;
   grid-template-rows: 52px 216px minmax(0, 1fr);

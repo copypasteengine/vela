@@ -211,7 +211,7 @@ fn build_runtime_config_inner(
     // the lookup provider. This private listener measures the selected default
     // exit itself, even when the provider would otherwise go DIRECT or elsewhere.
     let mut exit_listener = Mapping::new();
-    insert_str(&mut exit_listener, "name", "pinroute-exit-check");
+    insert_str(&mut exit_listener, "name", "vela-exit-check");
     insert_str(&mut exit_listener, "type", "http");
     insert_str(&mut exit_listener, "listen", "127.0.0.1");
     insert_num(&mut exit_listener, "port", exit_probe_port);
@@ -1324,7 +1324,7 @@ mod tests {
     #[test]
     #[ignore = "requires a prepared Mihomo binary; run npm run prepare:sidecars first"]
     fn runtime_configs_are_accepted_by_mihomo() {
-        let core = std::env::var_os("PINROUTE_TEST_CORE")
+        let core = std::env::var_os("VELA_TEST_CORE")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1337,7 +1337,7 @@ mod tests {
             core.display()
         );
         let directory =
-            std::env::temp_dir().join(format!("pinroute-config-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("vela-config-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
         let result = (|| -> anyhow::Result<()> {
             for policy in ["direct", "split", "global"] {

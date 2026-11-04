@@ -152,7 +152,7 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
             .with_context(|| format!("读取系统代理备份失败：{}", path.display()))?;
         let backup: ProxyBackup = serde_json::from_slice(&bytes).context("解析系统代理备份失败")?;
         restore_backup(&backup)?;
-        verify_no_pinroute_proxy(&backup)?;
+        verify_no_vela_proxy(&backup)?;
         std::fs::remove_file(&path)
             .with_context(|| format!("删除系统代理备份失败：{}", path.display()))?;
         Ok(backup.services.len())
@@ -412,7 +412,7 @@ fn restore_proxy(service: &str, setting: &ProxySetting, set: &str, state: &str) 
 }
 
 #[cfg(target_os = "macos")]
-fn verify_no_pinroute_proxy(backup: &ProxyBackup) -> Result<()> {
+fn verify_no_vela_proxy(backup: &ProxyBackup) -> Result<()> {
     let services = existing_services()?;
     for service in &backup.services {
         if !services.contains(&service.name) {
@@ -437,9 +437,9 @@ fn verify_no_pinroute_proxy(backup: &ProxyBackup) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn networksetup(args: &[&str]) -> Result<String> {
-    let mut command = pinroute_runtime::background_command("/usr/sbin/networksetup");
+    let mut command = vela_runtime::background_command("/usr/sbin/networksetup");
     command.args(args);
-    let output = pinroute_runtime::probe::command_output(command, std::time::Duration::from_secs(3))
+    let output = vela_runtime::probe::command_output(command, std::time::Duration::from_secs(3))
         .context("无法执行 networksetup")?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).trim().to_string();

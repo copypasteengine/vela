@@ -23,7 +23,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
-      PINROUTE_TRAY_SMOKE_PROXY: '1'
+      VELA_TRAY_SMOKE_PROXY: '1'
     defaults:
       run:
         shell: bash
@@ -52,20 +52,20 @@ jobs:
       - run: npm run build
       - run: npm run prepare:sidecars
       - run: cargo test --workspace --locked -- --include-ignored
-      - run: cargo build -p pinroute --locked --features tray-smoke
+      - run: cargo build -p vela --locked --features tray-smoke
       - name: Windows native menu clicks
         if: runner.os == 'Windows'
         run: python scripts/verify-native-tray.py
       - name: Linux native menu clicks
         if: runner.os == 'Linux'
         run: |
-          export XDG_CONFIG_HOME="$RUNNER_TEMP/pinroute-native/config"
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/pinroute-native/runtime"
-          export DCONF_PROFILE="$RUNNER_TEMP/pinroute-native/profile"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/vela-native/config"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/vela-native/runtime"
+          export DCONF_PROFILE="$RUNNER_TEMP/vela-native/profile"
           export GSETTINGS_BACKEND=dconf
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
-          echo 'user-db:pinroute_native' > "$DCONF_PROFILE"
+          echo 'user-db:vela_native' > "$DCONF_PROFILE"
           dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1200x24' bash -c 'openbox > /tmp/openbox.log 2>&1 & python scripts/verify-native-tray.py'
       - name: Upload native interaction evidence
         if: always()

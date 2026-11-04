@@ -8,22 +8,22 @@ import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 
 const root = resolve(import.meta.dirname, "..");
-const evidenceDir = process.env.PINROUTE_AUDIT_EVIDENCE_DIR || join(root, "docs/audit-evidence");
+const evidenceDir = process.env.VELA_AUDIT_EVIDENCE_DIR || join(root, "docs/audit-evidence");
 await mkdir(evidenceDir, { recursive: true });
-const dir = await mkdtemp(join(tmpdir(), "pinroute-audit-browser-"));
+const dir = await mkdtemp(join(tmpdir(), "vela-audit-browser-"));
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-const chromePath = process.env.PINROUTE_TEST_CHROME || (process.platform === "darwin"
+const chromePath = process.env.VELA_TEST_CHROME || (process.platform === "darwin"
   ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
 let backend, chrome, socket, server, davServer, backendPort;
 let backendLog = "", chromeLog = "";
 try {
-  const build = spawnSync("cargo", ["test", "-p", "pinroute", "--lib", "--locked", "--offline", "--no-run", "--message-format=json"], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  const build = spawnSync("cargo", ["test", "-p", "vela", "--lib", "--locked", "--offline", "--no-run", "--message-format=json"], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   assert.equal(build.status, 0, build.stderr);
-  const executable = build.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)).find((v) => v.executable && v.target.name === "pinroute_lib")?.executable;
+  const executable = build.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)).find((v) => v.executable && v.target.name === "vela_lib")?.executable;
   assert(executable, "missing backend test executable");
   const portFile = join(dir, "backend-port");
   backend = spawn(executable, ["--exact", "test_support::browser_backend", "--ignored", "--nocapture"], {
-    cwd: root, env: { ...process.env, PINROUTE_BROWSER_FIXTURE_PORT: portFile }, stdio: ["ignore", "pipe", "pipe"],
+    cwd: root, env: { ...process.env, VELA_BROWSER_FIXTURE_PORT: portFile }, stdio: ["ignore", "pipe", "pipe"],
   });
   backend.stdout.on("data", (v) => { backendLog += v; });
   backend.stderr.on("data", (v) => { backendLog += v; });
@@ -128,7 +128,7 @@ try {
   await until(`document.querySelector('.command-nav-item')`);
   await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('节点')`);
   await until(`document.body.textContent.includes('托盘启动跳转已保留')`);
-  await evaluate(`window.pendingTrayNotice = { id: 2, page: 'rules', message: '托盘操作失败测试', error: true }; window.callbacks[window.eventHandlers['pinroute://tray']]({ event: 'pinroute://tray', payload: null, id: 1 });`);
+  await evaluate(`window.pendingTrayNotice = { id: 2, page: 'rules', message: '托盘操作失败测试', error: true }; window.callbacks[window.eventHandlers['vela://tray']]({ event: 'vela://tray', payload: null, id: 1 });`);
   await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('规则')`);
   await until(`document.body.textContent.includes('托盘操作失败测试')`);
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
@@ -390,7 +390,7 @@ try {
   assert.equal(await evaluate(`[...document.querySelectorAll('.sync-settings input[type=password]')].every(el => el.value === '')`), true);
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '立即同步').click()`);
   await until(`document.querySelector('.sync-status')?.textContent.includes('加密配置版本已上传') && ![...document.querySelectorAll('button')].find(el => el.textContent === '立即同步')?.disabled`);
-  assert([...davFiles.keys()].some(path => path.endsWith('.prbackup')), 'save then sync must publish an encrypted archive with the saved credentials');
+  assert([...davFiles.keys()].some(path => path.endsWith('.velabackup')), 'save then sync must publish an encrypted archive with the saved credentials');
   await writeFile(join(evidenceDir, "webdav-connection-test.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '创建新配置库' && !el.disabled)`);
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '创建新配置库').click()`);

@@ -43,7 +43,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   const [confirmRotate, setConfirmRotate] = useState(false);
   useEffect(() => {
     let active = true;
-    const stop = listen<SyncStatus>("pinroute://sync", (event) => { if (active) updateStatus(event.payload); });
+    const stop = listen<SyncStatus>("vela://sync", (event) => { if (active) updateStatus(event.payload); });
     void stop.catch((e) => { if (active) setError(String(e)); });
     void api.syncStatus().then((s) => { if (active) { updateStatus(s); const current = latestStatus.current || s; setPrefs(current.preferences); if (current.preferences.active && (current.preferences.active !== "icloud" || supportsIcloud)) setProvider(current.preferences.active); setReady(true); } }).catch((e) => { if (active) setError(String(e)); });
     return () => { active = false; void stop.then((fn) => fn()).catch(() => {}); };
@@ -69,7 +69,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   return <>
     <section className="setting-section data-settings">
       <div className="settings-card-head"><span className="settings-icon"><LockKeyhole size={19} /></span><div><h2>备份与恢复</h2><p>订阅、完整节点参数、规则顺序与地区偏好一起保存。</p></div></div>
-      <p className="settings-explanation">备份使用密码加密。助手令牌、管理员授权、云服务密码和运行会话保留在本机。恢复前先预览，应用时保留原配置快照。</p>
+      <p className="settings-explanation">导出为 .velabackup 加密文件，也可导入旧 .prbackup 备份。助手令牌、管理员授权、云服务密码和运行会话保留在本机。恢复前先预览，应用时保留原配置快照。</p>
       <div className="settings-actions">
         <button className="button subtle" disabled={blocked} onClick={() => openBackup("export")}><Upload size={15} />导出备份</button>
         <button className="button subtle" disabled={blocked} onClick={() => openBackup("import")}><Download size={15} />导入备份</button>
@@ -88,7 +88,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
           <label className="field full"><span>WebDAV 专用目录地址</span><input value={prefs.webdavUrl} onChange={(e) => setPrefs({ ...prefs, webdavUrl: e.target.value })} placeholder="https://dav.example.com/Vela/" spellCheck={false} disabled={blocked} /><small>可使用坚果云、NAS 或自建服务；此目录用于 Vela 配置版本。</small></label>
           <label className="field"><span>用户名</span><input autoComplete="off" value={prefs.webdavUsername} onChange={(e) => setPrefs({ ...prefs, webdavUsername: e.target.value })} disabled={blocked} /></label>
           <label className="field"><span>WebDAV 登录密码</span><input type="password" autoComplete="new-password" value={webdavPassword} onChange={(e) => setWebdavPassword(e.target.value)} placeholder="留空保留系统凭据库中的密码" disabled={blocked} /><small>{status?.credentials?.webdavPasswordSaved ? "已保存；留空保留原密码。" : "尚未保存，请填写服务商提供的登录密码或应用密码。"}</small></label>
-        </> : <div className="field full"><span>iCloud Drive 专用目录</span><div className="sync-directory"><code>{prefs.icloudDir || "尚未选择"}</code><button className="button subtle tiny" disabled={blocked} onClick={() => void perform("directory", async () => { const path = await api.pickIcloudDir(); if (path) setPrefs({ ...prefs, icloudDir: path }); })}><FolderOpen size={14} />选择目录</button></div><small>请选择已由 iCloud Drive 管理的文件夹。文件写入后，系统继续上传；离线时保留本地版本。</small></div>}
+        </> : <div className="field full"><span>iCloud Drive 专用目录</span><div className="sync-directory"><code>{prefs.icloudDir || "尚未选择"}</code><button className="button subtle tiny" disabled={blocked} onClick={() => void perform("directory", async () => { const path = await api.pickIcloudDir(); if (path) setPrefs({ ...prefs, icloudDir: path }); })}><FolderOpen size={14} />选择目录</button></div><small>新库会创建 Vela-configuration 子目录；使用已有库时请选择包含版本文件的目录。文件写入后，系统继续上传；离线时保留本地版本。</small></div>}
         <label className="field full"><span>配置加密密码</span><input type="password" autoComplete="new-password" value={encryptionPassword} onChange={(e) => setEncryptionPassword(e.target.value)} placeholder="首次设置至少 8 位；留空保留已存密码" disabled={blocked} /><small>{status?.credentials?.encryptionPasswordSaved ? "已保存。" : "尚未保存；首次使用必须填写。"}这是独立的配置加密密码，两种服务共用，请在其它设备输入同一密码。密码保存在系统凭据库，更改密码不会重新加密历史版本。</small></label>
         <div className="field"><span>自动同步来源</span><Select ariaLabel="自动同步来源" value={prefs.active || "off"} onChange={(v) => setPrefs({ ...prefs, active: v === "off" ? null : v as SyncProvider, autoSync: v === "off" ? false : prefs.autoSync })} options={[{ value: "off", label: "不启用自动同步" }, { value: "webdav", label: "WebDAV" }, ...(supportsIcloud ? [{ value: "icloud", label: "iCloud Drive" }] : prefs.active === "icloud" ? [{ value: "icloud", label: "iCloud Drive（此平台不可用）" }] : [])]} disabled={blocked} /></div>
         <div className="inline-field compact-inline"><div><span>自动同步配置</span><small>配置变更后后台同步；远端修改先等待确认。</small></div><Switch checked={prefs.autoSync} onChange={(v) => setPrefs({ ...prefs, autoSync: v })} disabled={blocked || !prefs.active} label="自动同步配置" /></div>

@@ -268,7 +268,7 @@ fn atomic_sync(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = path.parent().context("目录无效")?;
     std::fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(".pinroute-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = parent.join(format!(".vela-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut file = std::fs::OpenOptions::new()
             .create_new(true)
@@ -333,7 +333,7 @@ impl Dav {
             .send().await.map_err(|_| anyhow::anyhow!("无法连接 WebDAV，请检查地址、网络与证书"))?;
         ensure!(response.status().is_success() || response.status() == 405,
             "WebDAV 目录不可用：HTTP {}，请检查登录密码及目录权限", response.status());
-        let name = format!(".pinroute-test-{}.txt", uuid::Uuid::new_v4());
+        let name = format!(".vela-test-{}.txt", uuid::Uuid::new_v4());
         let content = format!("Vela connection test {}", uuid::Uuid::new_v4());
         let response = self.request(reqwest::Method::PUT, &name)?.header("If-None-Match", "*")
             .body(content.clone()).send().await;
@@ -401,6 +401,22 @@ enum Store {
     Dav(Dav),
     Icloud(PathBuf),
 }
+
+// A user may select an existing library itself, including one created by an
+// earlier version. New libraries always use the Vela directory name.
+fn icloud_library_dir(selected: &Path) -> PathBuf {
+    let is_library = selected.file_name().is_some_and(|name| name == "Vela-configuration")
+        || std::fs::read_dir(selected).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let name = name.strip_suffix(".icloud").unwrap_or(&name).trim_start_matches('.');
+                name.starts_with("revision-") && name.ends_with(".json")
+            })
+        });
+    if is_library { selected.to_owned() } else { selected.join("Vela-configuration") }
+}
+
 impl Store {
     async fn index(&self) -> Result<(Index, Option<String>)> {
         match self {
@@ -454,31 +470,39 @@ impl Store {
         ensure!(uuid::Uuid::parse_str(id).is_ok(), "云端版本 ID 无效");
         match self {
             Self::Dav(dav) => {
-                let response = dav
-                    .request(reqwest::Method::GET, &format!("versions/{id}.prbackup"))?
-                    .send()
-                    .await
-                    .context("无法下载云端配置")?;
-                ensure!(
-                    response.status().is_success(),
-                    "下载云端配置返回 HTTP {}",
-                    response.status()
-                );
-                Dav::body(response).await
+                for extension in [backup::EXTENSION, backup::LEGACY_EXTENSION] {
+                    let response = dav
+                        .request(reqwest::Method::GET, &format!("versions/{id}.{extension}"))?
+                        .send().await.context("无法下载云端配置")?;
+                    if response.status() == reqwest::StatusCode::NOT_FOUND { continue; }
+                    ensure!(response.status().is_success(), "下载云端配置返回 HTTP {}", response.status());
+                    return Dav::body(response).await;
+                }
+                bail!("云端配置文件不存在，请等待同步完成后重试")
             }
             Self::Icloud(dir) => {
-                let path = dir.join(format!("{id}.prbackup"));
+                let directory = dir.clone();
+                let id = id.to_owned();
                 tokio::task::spawn_blocking(move || {
-                    coordinated(&path, false, |path| {
-                        ensure!(
-                            std::fs::metadata(path)
-                                .context("云端版本正在等待 iCloud 下载，请稍后重试")?
-                                .len()
-                                <= backup::MAX_ARCHIVE as u64,
-                            "配置包过大"
-                        );
-                        Ok(std::fs::read(path)?)
-                    })
+                    for extension in [backup::EXTENSION, backup::LEGACY_EXTENSION] {
+                        let path = directory.join(format!("{id}.{extension}"));
+                        match std::fs::metadata(&path) {
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                // An evicted iCloud file may only have a placeholder.
+                                // Still coordinate its logical path so macOS can download it.
+                                if !directory.join(format!(".{id}.{extension}.icloud")).try_exists()? {
+                                    continue;
+                                }
+                            }
+                            Err(error) => return Err(error.into()),
+                            Ok(_) => {}
+                        }
+                        return coordinated(&path, false, |path| {
+                            ensure!(std::fs::metadata(path)?.len() <= backup::MAX_ARCHIVE as u64, "配置包过大");
+                            Ok(std::fs::read(path)?)
+                        });
+                    }
+                    bail!("云端版本正在等待 iCloud 下载，请稍后重试")
                 })
                 .await?
             }
@@ -494,7 +518,7 @@ impl Store {
                 let response = dav
                     .request(
                         reqwest::Method::PUT,
-                        &format!("versions/{}.prbackup", version.id),
+                        &format!("versions/{}.velabackup", version.id),
                     )?
                     .header(reqwest::header::IF_NONE_MATCH, "*")
                     .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
@@ -542,11 +566,12 @@ impl Store {
                     coordinated(&dir, true, |dir| {
                         read_local_index(dir)?.add_version(version.clone())?;
                         ensure!(
-                            !dir.join(format!("{}.prbackup", version.id)).exists()
+                            !dir.join(format!("{}.velabackup", version.id)).exists()
+                                && !dir.join(format!("{}.{}", version.id, backup::LEGACY_EXTENSION)).exists()
                                 && !dir.join(format!("revision-{}.json", version.id)).exists(),
                             "此配置版本已存在，未覆盖原文件"
                         );
-                        atomic_sync(&dir.join(format!("{}.prbackup", version.id)), &bytes)?;
+                        atomic_sync(&dir.join(format!("{}.velabackup", version.id)), &bytes)?;
                         // Immutable manifests preserve branches across devices; local coordination is not a cloud lock.
                         atomic_sync(
                             &dir.join(format!("revision-{}.json", version.id)),
@@ -600,7 +625,7 @@ impl AppInner {
             Store::Icloud(directory) => {
                 let parent = directory.parent().context("iCloud 目录无效")?.join(name);
                 let location = parent.to_string_lossy().into_owned();
-                (Store::Icloud(parent.join("PinRoute-configuration")), location)
+                (Store::Icloud(parent.join("Vela-configuration")), location)
             }
         };
         let (uploaded, index) = self.upload_revision(&store, Vec::new()).await?;
@@ -665,7 +690,7 @@ impl AppInner {
         snapshot
     }
     async fn publish_sync(&self) {
-        self.emit("pinroute://sync", self.sync_status().await);
+        self.emit("vela://sync", self.sync_status().await);
     }
 
     async fn sync_secret(&self, key: &'static str) -> Result<Zeroizing<String>> {
@@ -822,7 +847,7 @@ impl AppInner {
                     dir.is_dir(),
                     "iCloud Drive 目录不可用，请登录 iCloud 或等待目录下载"
                 );
-                Ok(Store::Icloud(dir.join("PinRoute-configuration")))
+                Ok(Store::Icloud(icloud_library_dir(&dir)))
             }
         }
     }
@@ -1034,7 +1059,7 @@ impl AppInner {
         .await??;
         storage::atomic_write(
             &self.data_dir.join(format!(
-                "sync-conflicts/local-{}.prbackup",
+                "sync-conflicts/local-{}.velabackup",
                 Utc::now().format("%Y%m%dT%H%M%S%.3f")
             )),
             &bytes,
@@ -1227,6 +1252,57 @@ mod tests {
             hash: "a".repeat(64),
         }
     }
+
+    #[tokio::test]
+    async fn cloud_libraries_read_legacy_backups_and_write_only_vela_versions() {
+        let bytes = include_bytes!("../test-data/legacy-pinroute.prbackup").to_vec();
+        let archived = backup::decrypt(&bytes, "legacy-fixture-password").unwrap();
+        let old = CloudVersion { id: archived.revision.clone(), parents: vec![], created_at: archived.created_at, hash: archived.content_hash.clone() };
+        let index = Index { versions: vec![old.clone()] };
+        let fixture = Fixture::new(None, false);
+        {
+            let mut files = fixture.files.lock().unwrap();
+            files.insert("/library/index.json".into(), serde_json::to_vec(&index).unwrap());
+            files.insert(format!("/library/versions/{}.prbackup", old.id), bytes.clone());
+        }
+        let dir = TestDir::new();
+        let library = dir.path().join("old-library");
+        std::fs::create_dir(&library).unwrap();
+        std::fs::write(library.join(format!("{}.prbackup", old.id)), &bytes).unwrap();
+        std::fs::write(library.join(format!("revision-{}.json", old.id)), serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(icloud_library_dir(&library), library);
+        assert_eq!(icloud_library_dir(dir.path()), dir.path().join("Vela-configuration"));
+        let pending_library = dir.path().join("pending-library");
+        std::fs::create_dir(&pending_library).unwrap();
+        std::fs::write(pending_library.join(format!(".revision-{}.json.icloud", old.id)), b"placeholder").unwrap();
+        assert_eq!(icloud_library_dir(&pending_library), pending_library);
+        for store in [fixture.store(), Store::Icloud(library.clone())] {
+            let decoded = backup::decrypt(&store.read(&old.id).await.unwrap(), "legacy-fixture-password").unwrap();
+            assert_eq!(backup::config_hash(&decoded.config, dir.path()), old.hash);
+            let next = version(vec![old.id.clone()]);
+            let updated = store.commit(next.clone(), b"new-version".to_vec()).await.unwrap();
+            assert_eq!(updated.versions.len(), 2);
+            assert_eq!(store.read(&next.id).await.unwrap(), b"new-version");
+            assert_eq!(store.read(&old.id).await.unwrap(), bytes);
+            match &store {
+                Store::Dav(_) => {
+                    let mut files = fixture.files.lock().unwrap();
+                    assert!(files.contains_key(&format!("/library/versions/{}.velabackup", next.id)));
+                    assert!(!files.contains_key(&format!("/library/versions/{}.prbackup", next.id)));
+                    files.insert(format!("/library/versions/{}.velabackup", old.id), b"damaged".to_vec());
+                }
+                Store::Icloud(path) => {
+                    assert!(path.join(format!("{}.velabackup", next.id)).is_file());
+                    assert!(!path.join(format!("{}.prbackup", next.id)).exists());
+                    std::fs::write(path.join(format!("{}.velabackup", old.id)), b"damaged").unwrap();
+                }
+            }
+            // Only absence allows the legacy suffix fallback; a damaged new file
+            // must surface an error rather than silently restore another file.
+            assert!(backup::decrypt(&store.read(&old.id).await.unwrap(), "legacy-fixture-password").is_err());
+        }
+    }
+
     #[test]
     fn version_graph_preserves_branches_and_rejects_cycles_or_incomplete_history() {
         let root = version(vec![]);
@@ -1475,7 +1551,7 @@ mod tests {
                         "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
-                    if method == "GET" && path.ends_with(".prbackup") {
+                    if method == "GET" && path.ends_with(".velabackup") {
                         if let Some((started, resume)) = pause.lock().unwrap().take() {
                             let _ = started.send(());
                             resume.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -1542,7 +1618,7 @@ mod tests {
             let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
             let error = Dav::new(&preferences, Zeroizing::new("not-a-real-password".into())).unwrap().test_connection().await.unwrap_err();
             if delete_status.starts_with("204") { assert!(error.to_string().contains("读取测试失败：HTTP 401"), "{error:#}"); }
-            else { assert!(error.to_string().contains("清理失败") && error.to_string().contains(".pinroute-test-"), "{error:#}"); }
+            else { assert!(error.to_string().contains("清理失败") && error.to_string().contains(".vela-test-"), "{error:#}"); }
             assert_eq!(*requests.lock().unwrap(), ["MKCOL", "PUT", "GET", "DELETE"]);
         }
         let fixture = HttpFixture::new(|_| http_response("401 Unauthorized", "", b"")).await;
@@ -1572,7 +1648,7 @@ mod tests {
         app.configure_sync(input(None, None)).await.unwrap();
         app.test_webdav(input(None, None)).await.unwrap();
         app.sync_now(Provider::Webdav, None, None).await.unwrap();
-        assert!(fixture.files.lock().unwrap().keys().any(|p| p.ends_with(".prbackup")));
+        assert!(fixture.files.lock().unwrap().keys().any(|p| p.ends_with(".velabackup")));
         let mut changed = input(None, None);
         changed.preferences.webdav_username = "other-account".into();
         assert!(app.test_webdav(changed).await.unwrap_err().to_string().contains("重新输入"));
@@ -1652,7 +1728,7 @@ mod tests {
                     assert!(result.unwrap_err().to_string().contains("本机仍使用原目录"));
                     assert_eq!(serde_json::to_value(&*app.sync_settings.lock().await).unwrap(), serde_json::to_value(previous).unwrap());
                     let new_archives = match provider {
-                        Provider::Webdav => fixture.files.lock().unwrap().keys().filter(|p| p.contains("/library-") && p.ends_with(".prbackup")).count(),
+                        Provider::Webdav => fixture.files.lock().unwrap().keys().filter(|p| p.contains("/library-") && p.ends_with(".velabackup")).count(),
                         Provider::Icloud => std::fs::read_dir(cloud.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("library-")).count(),
                     };
                     assert_eq!(new_archives, 1, "completed new library must remain recoverable");
@@ -1863,7 +1939,7 @@ mod tests {
                 .join(format!("revision-{}.json", next.id))
                 .exists()
         );
-        assert!(!dir.path().join(format!("{}.prbackup", next.id)).exists());
+        assert!(!dir.path().join(format!("{}.velabackup", next.id)).exists());
     }
 
     #[tokio::test]

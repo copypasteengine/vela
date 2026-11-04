@@ -25,11 +25,11 @@ def main():
     if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
         parser.error("version must be a numeric release version")
     info = plistlib.loads((args.app / "Contents/Info.plist").read_bytes())
-    if info.get("CFBundleIdentifier") != "app.pinroute.client" or info.get("CFBundleShortVersionString") != args.version:
+    if info.get("CFBundleIdentifier") != "app.vela.client" or info.get("CFBundleShortVersionString") != args.version:
         parser.error("application identity/version does not match installer")
     run("codesign", "--verify", "--deep", "--strict", args.app)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="pinroute-pkg-") as temp:
+    with tempfile.TemporaryDirectory(prefix="vela-pkg-") as temp:
         work = pathlib.Path(temp)
         payload = work / "payload"
         run("ditto", args.app, payload / "Vela.app")
@@ -47,7 +47,7 @@ def main():
         components.write_bytes(plistlib.dumps(bundles))
         component = work / "Vela-component.pkg"
         run("pkgbuild", "--root", payload, "--component-plist", components,
-            "--install-location", "/Applications", "--identifier", "app.pinroute.client.installer",
+            "--install-location", "/Applications", "--identifier", "app.vela.client.installer",
             "--version", args.version, "--scripts", scripts, "--ownership", "recommended", component)
         requirements = work / "requirements.plist"
         requirements.write_bytes(plistlib.dumps({"arch": ["arm64"], "os": ["12.0"]}))

@@ -39,7 +39,7 @@ pub fn enrich_connections(
         .into_iter()
         .filter(|connection| {
             !connection.metadata.inbound_name.starts_with("PIN-PROBE-")
-                && connection.metadata.inbound_name != "pinroute-exit-check"
+                && connection.metadata.inbound_name != "vela-exit-check"
         })
         .map(|connection| {
             let metadata = connection.metadata;
@@ -145,7 +145,7 @@ mod tests {
                 {"id": "reject", "chains": ["REJECT"]},
                 {"id": "unknown", "chains": []},
                 {"id": "probe", "chains": ["Unverified node"], "metadata": {"inboundName":"PIN-PROBE-0"}},
-                {"id": "exit-check", "chains": ["Unverified node"], "metadata": {"inboundName":"pinroute-exit-check"}}
+                {"id": "exit-check", "chains": ["Unverified node"], "metadata": {"inboundName":"vela-exit-check"}}
             ]
         })).unwrap();
         let session = Utc::now();

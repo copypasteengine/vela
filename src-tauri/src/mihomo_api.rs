@@ -469,7 +469,7 @@ mod tests {
         use std::path::PathBuf;
         use std::time::Duration;
 
-        let binary = std::env::var_os("PINROUTE_TEST_CORE")
+        let binary = std::env::var_os("VELA_TEST_CORE")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/bin/mihomo")
@@ -478,7 +478,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let directory =
-            std::env::temp_dir().join(format!("pinroute-stream-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("vela-stream-test-{}", uuid::Uuid::new_v4()));
         let config = format!(
             "mixed-port: 0\nexternal-controller: 127.0.0.1:{port}\nsecret: test-stream-auth\nmode: rule\nlog-level: silent\ndns:\n  enable: false\nrules:\n  - MATCH,DIRECT\n"
         );

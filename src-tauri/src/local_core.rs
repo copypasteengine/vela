@@ -12,7 +12,7 @@ pub struct LocalCore {
     child: Child,
     pid: u32,
     pid_path: PathBuf,
-    log_pumps: Option<pinroute_runtime::logs::LogPumps>,
+    log_pumps: Option<vela_runtime::logs::LogPumps>,
 }
 
 impl LocalCore {
@@ -22,11 +22,11 @@ impl LocalCore {
         let config_path = runtime_dir.join(CONFIG_FILE);
         std::fs::write(&config_path, yaml)?;
         crate::storage::restrict_file(&config_path)?;
-        let log = pinroute_runtime::logs::RotatingLog::open(
+        let log = vela_runtime::logs::RotatingLog::open(
             &runtime_dir.join(LOG_FILE),
-            pinroute_runtime::logs::DEFAULT_POLICY,
+            vela_runtime::logs::DEFAULT_POLICY,
         )?;
-        let mut child = pinroute_runtime::background_command(core_path)
+        let mut child = vela_runtime::background_command(core_path)
             .arg("-d")
             .arg(runtime_dir)
             .arg("-f")
@@ -37,7 +37,7 @@ impl LocalCore {
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("无法启动内置 Mihomo：{}", core_path.display()))?;
-        let log_pumps = pinroute_runtime::logs::capture_child(&mut child, log);
+        let log_pumps = vela_runtime::logs::capture_child(&mut child, log);
         let pid = child.id();
         let pid_path = runtime_dir.join(PID_FILE);
         if let Err(error) = std::fs::write(&pid_path, pid.to_string())
@@ -96,14 +96,14 @@ pub fn cleanup_stale(runtime_dir: &Path) {
     if process_matches(pid, &runtime_dir.join(CONFIG_FILE)) {
         #[cfg(unix)]
         {
-            let _ = pinroute_runtime::background_command("kill")
+            let _ = vela_runtime::background_command("kill")
                 .arg("-TERM")
                 .arg(pid.to_string())
                 .status();
         }
         #[cfg(windows)]
         {
-            let _ = pinroute_runtime::background_command("taskkill")
+            let _ = vela_runtime::background_command("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .status();
         }
@@ -114,14 +114,14 @@ pub fn cleanup_stale(runtime_dir: &Path) {
 fn terminate(child: &mut Child, pid: u32) -> Result<()> {
     #[cfg(unix)]
     {
-        let _ = pinroute_runtime::background_command("kill")
+        let _ = vela_runtime::background_command("kill")
             .arg("-TERM")
             .arg(pid.to_string())
             .status();
     }
     #[cfg(windows)]
     {
-        let _ = pinroute_runtime::background_command("taskkill")
+        let _ = vela_runtime::background_command("taskkill")
             .args(["/PID", &pid.to_string(), "/T"])
             .status();
     }
@@ -142,7 +142,7 @@ fn terminate(child: &mut Child, pid: u32) -> Result<()> {
 fn process_matches(pid: u32, config_path: &Path) -> bool {
     #[cfg(unix)]
     {
-        pinroute_runtime::background_command("ps")
+        vela_runtime::background_command("ps")
             .args(["-p", &pid.to_string(), "-o", "command="])
             .output()
             .map(|output| {
@@ -156,7 +156,7 @@ fn process_matches(pid: u32, config_path: &Path) -> bool {
         let script = format!(
             "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); [Console]::Write($p.CommandLine) }}"
         );
-        pinroute_runtime::background_command("powershell.exe")
+        vela_runtime::background_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .output()
             .map(|out| {
@@ -192,7 +192,7 @@ pub fn ensure_port_ready(pid: u32, port: u16) -> Result<()> {
 fn process_exists(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        pinroute_runtime::background_command("kill")
+        vela_runtime::background_command("kill")
             .arg("-0")
             .arg(pid.to_string())
             .status()
@@ -201,7 +201,7 @@ fn process_exists(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        pinroute_runtime::process_exists(pid)
+        vela_runtime::process_exists(pid)
     }
     #[cfg(not(any(unix, windows)))]
     {

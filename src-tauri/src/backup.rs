@@ -21,8 +21,10 @@ use std::{
 use zeroize::Zeroizing;
 
 pub const MAX_ARCHIVE: usize = 24 * 1024 * 1024;
-// Keep the original format and authenticated data so PinRoute backups and cloud history remain readable.
-const AAD: &[u8] = b"PinRoute encrypted configuration v1";
+pub const EXTENSION: &str = "velabackup";
+pub const LEGACY_EXTENSION: &str = "prbackup";
+const AAD: &[u8] = b"Vela encrypted configuration v1";
+const LEGACY_AAD: &[u8] = b"PinRoute encrypted configuration v1";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Archive {
@@ -121,11 +123,30 @@ pub fn config_hash(data: &StoredState, file_base: &Path) -> String {
             &mut Vec::new(),
             file_base,
         );
+        normalize_hash_files(&mut node.proxy);
     }
     format!(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&config).unwrap_or_default())
     )
+}
+// Keep content hashes stable across the brand change. This marker is only used
+// while hashing; new archives contain Vela attachment references.
+fn normalize_hash_files(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::String(text) => {
+            if let Some(id) = crate::node_files::attachment_id(text) {
+                *text = format!("$pinroute-file:{id}");
+            }
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for value in map.values_mut() { normalize_hash_files(value); }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for value in items { normalize_hash_files(value); }
+        }
+        _ => {}
+    }
 }
 pub fn full_config_hash(data: &StoredState) -> String {
     format!(
@@ -192,7 +213,7 @@ fn visit_files(
         };
         let id = format!("{:x}", Sha256::digest(&bytes));
         attachments.insert(id.clone(), STANDARD.encode(bytes));
-        *text = format!("$pinroute-file:{id}");
+        *text = format!("$vela-file:{id}");
         Ok(())
     })
 }
@@ -226,7 +247,7 @@ pub fn encrypt(archive: &Archive, password: &str) -> Result<Vec<u8>> {
         )
         .map_err(|_| anyhow::anyhow!("配置加密失败"))?;
     Ok(serde_json::to_vec(&Envelope {
-        format: "PinRoute".into(),
+        format: "Vela".into(),
         version: 1,
         salt: STANDARD.encode(salt),
         nonce: STANDARD.encode(nonce),
@@ -237,10 +258,11 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
     ensure!(bytes.len() <= MAX_ARCHIVE, "配置包超过大小限制");
     let envelope: Envelope =
         serde_json::from_slice(bytes).context("不是有效的 Vela 加密备份")?;
-    ensure!(
-        envelope.format == "PinRoute" && envelope.version == 1,
-        "备份版本不兼容，请更新 Vela"
-    );
+    let aad = match (envelope.format.as_str(), envelope.version) {
+        ("Vela", 1) => AAD,
+        ("PinRoute", 1) => LEGACY_AAD,
+        _ => anyhow::bail!("备份版本不兼容，请更新 Vela"),
+    };
     let salt = STANDARD.decode(envelope.salt).context("备份格式损坏")?;
     let nonce = STANDARD.decode(envelope.nonce).context("备份格式损坏")?;
     ensure!(salt.len() == 16 && nonce.len() == 12, "备份格式损坏");
@@ -255,7 +277,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
                 Nonce::from_slice(&nonce),
                 Payload {
                     msg: &ciphertext,
-                    aad: AAD,
+                    aad,
                 },
             )
             .map_err(|_| anyhow::anyhow!("密码错误或备份已被修改"))?,
@@ -319,7 +341,7 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
         let mut copy = node.proxy.clone();
         rewrite_files(
             &mut copy,
-            Path::new("/pinroute-restore-validation"),
+            Path::new("/vela-restore-validation"),
             &archive.attachments,
         )?;
         ensure!(
@@ -383,14 +405,11 @@ fn rewrite_files(
     files: &BTreeMap<String, String>,
 ) -> Result<()> {
     match value {
-        serde_yaml::Value::String(text) if text.starts_with("$pinroute-file:") => {
-            let id = &text[15..];
-            ensure!(files.contains_key(id), "备份缺少引用附件");
-            *text = data_dir
-                .join("attachments")
-                .join(id)
-                .to_string_lossy()
-                .into();
+        serde_yaml::Value::String(text) => {
+            if let Some(id) = crate::node_files::attachment_id(text) {
+                ensure!(files.contains_key(id), "备份缺少引用附件");
+                *text = data_dir.join("attachments").join(id).to_string_lossy().into();
+            }
         }
         serde_yaml::Value::Mapping(map) => {
             for (_, v) in map {
@@ -425,10 +444,10 @@ impl AppInner {
         let file = rfd::AsyncFileDialog::new()
             .set_title("导出加密配置备份")
             .set_file_name(format!(
-                "Vela-{}.prbackup",
+                "Vela-{}.{EXTENSION}",
                 Utc::now().format("%Y%m%d-%H%M")
             ))
-            .add_filter("Vela 配置", &["prbackup"])
+            .add_filter("Vela 配置", &[EXTENSION])
             .save_file()
             .await;
         let Some(file) = file else {
@@ -440,7 +459,7 @@ impl AppInner {
     pub async fn preview_backup(&self, password: String) -> Result<Option<RestorePreview>> {
         let file = rfd::AsyncFileDialog::new()
             .set_title("导入 Vela 配置")
-            .add_filter("Vela 配置", &["prbackup"])
+            .add_filter("Vela 配置（含旧版备份）", &[EXTENSION, LEGACY_EXTENSION])
             .pick_file()
             .await;
         let Some(file) = file else {
@@ -638,10 +657,38 @@ mod tests {
     use crate::test_support::{TestDir, config};
 
     #[test]
+    fn legacy_backup_restores_attachments_and_reexports_as_vela_without_hash_changes() {
+        // Captured from the previous implementation, not generated by this reader.
+        let bytes = include_bytes!("../test-data/legacy-pinroute.prbackup");
+        let archived = decrypt(bytes, "legacy-fixture-password").unwrap();
+        let dir = TestDir::new();
+        assert_eq!(config_hash(&archived.config, dir.path()), archived.content_hash);
+        assert!(archived.config.nodes[0].proxy["certificate"].as_str().unwrap().starts_with("$pinroute-file:"));
+        let mut restored = archived.config.clone();
+        std::fs::create_dir(dir.path().join("attachments")).unwrap();
+        for (id, value) in &archived.attachments {
+            std::fs::write(dir.path().join("attachments").join(id), STANDARD.decode(value).unwrap()).unwrap();
+        }
+        rewrite_files(&mut restored.nodes[0].proxy, dir.path(), &archived.attachments).unwrap();
+        assert_eq!(config_hash(&restored, dir.path()), archived.content_hash);
+        let next = archive(&restored, false, true, vec![], dir.path()).unwrap();
+        assert_eq!(next.content_hash, archived.content_hash);
+        assert!(next.config.nodes[0].proxy["certificate"].as_str().unwrap().starts_with("$vela-file:"));
+        let encoded = encrypt(&next, "next-fixture-password").unwrap();
+        let mut envelope: Envelope = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(envelope.format, "Vela");
+        let decoded = decrypt(&encoded, "next-fixture-password").unwrap();
+        assert_eq!(decoded.attachments, archived.attachments);
+        envelope.format = "PinRoute".into();
+        assert!(decrypt(&serde_json::to_vec(&envelope).unwrap(), "next-fixture-password").is_err(), "format identity must be authenticated");
+    }
+
+    #[test]
     fn encrypted_backup_authenticates_password_and_content() {
         let config = config();
         let archive = archive(&config, false, true, vec![], Path::new(".")).unwrap();
         let bytes = encrypt(&archive, "test-password").unwrap();
+        assert_eq!(serde_json::from_slice::<Envelope>(&bytes).unwrap().format, "Vela");
         assert!(!String::from_utf8_lossy(&bytes).contains("test-secret"));
         let decoded = decrypt(&bytes, "test-password").unwrap();
         assert_eq!(decoded.config.nodes[0].proxy, archive.config.nodes[0].proxy);

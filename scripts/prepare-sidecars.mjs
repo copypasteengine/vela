@@ -98,7 +98,7 @@ if (isWindows) {
 
 const debug = process.env.TAURI_ENV_DEBUG === "true";
 const profile = debug ? "debug" : "release";
-const cargoArgs = ["build", "--locked", "-p", "pinroute-helper", "--target", target];
+const cargoArgs = ["build", "--locked", "-p", "vela-helper", "--target", target];
 if (!debug) cargoArgs.push("--release");
 const cargoEnv = { ...process.env };
 const cargoBin = process.env.HOME
@@ -109,10 +109,16 @@ const cargoBin = process.env.HOME
 if (cargoBin) cargoEnv.PATH = `${cargoBin}${delimiter}${cargoEnv.PATH || ""}`;
 console.log(`Building privileged helper for ${target} (${profile})...`);
 execFileSync("cargo", cargoArgs, { cwd: root, stdio: "inherit", env: cargoEnv });
-const helperName = isWindows ? "pinroute-helper.exe" : "pinroute-helper";
+const helperName = isWindows ? "vela-helper.exe" : "vela-helper";
 const helperPath = join(root, "target", target, profile, helperName);
 copyRuntimeBinary(helperPath, join(binDir, helperName));
 chmodSync(join(binDir, helperName), 0o755);
+// This directory is generated exclusively by this script. Do not bundle stale
+// binaries left by a previous target or application name.
+const runtimeNames = new Set([isWindows ? "mihomo.exe" : "mihomo", helperName, ...(isWindows ? ["wintun.dll"] : [])]);
+for (const file of readdirSync(binDir)) {
+  if (!runtimeNames.has(file)) rmSync(join(binDir, file), { force: true });
+}
 console.log(`Prepared ${join(binDir, isWindows ? "mihomo.exe" : "mihomo")}`);
 console.log(`Prepared ${join(binDir, helperName)}`);
 

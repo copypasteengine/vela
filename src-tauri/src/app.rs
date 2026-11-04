@@ -32,7 +32,7 @@ use crate::subscription::{
 use crate::system_proxy;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use pinroute_ipc::HelperCommand;
+use vela_ipc::HelperCommand;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -2274,14 +2274,14 @@ impl AppInner {
         let mut logs = Vec::new();
         let path = self.runtime_dir.join("network-events.log");
         let events =
-            tokio::task::spawn_blocking(move || pinroute_runtime::logs::tail(&path, 80)).await?;
+            tokio::task::spawn_blocking(move || vela_runtime::logs::tail(&path, 80)).await?;
         if !events.is_empty() {
             logs.push("— 连接与网络事件 —".into());
             logs.extend(events);
         }
         let path = self.runtime_dir.join("local-core.log");
         let local =
-            tokio::task::spawn_blocking(move || pinroute_runtime::logs::tail(&path, 160)).await?;
+            tokio::task::spawn_blocking(move || vela_runtime::logs::tail(&path, 160)).await?;
         if !local.is_empty() {
             logs.push("— 系统代理内核 —".into());
             logs.extend(local);
@@ -2575,9 +2575,9 @@ impl AppInner {
     }
 
     fn record_network_event(&self, reason: &str) {
-        if let Ok(mut log) = pinroute_runtime::logs::RotatingLog::open(
+        if let Ok(mut log) = vela_runtime::logs::RotatingLog::open(
             &self.runtime_dir.join("network-events.log"),
-            pinroute_runtime::logs::DEFAULT_POLICY,
+            vela_runtime::logs::DEFAULT_POLICY,
         ) {
             let _ = log.append(format!("[{}] {reason}\n", Utc::now().to_rfc3339()).as_bytes());
         }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-pub const HELPER_LABEL: &str = "app.pinroute.helper";
-pub const HELPER_ADDRESS: &str = "127.0.0.1:47831";
+pub const HELPER_LABEL: &str = "app.vela.helper";
+pub const HELPER_ADDRESS: &str = "127.0.0.1:47832";
 pub const HELPER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-ipc3");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

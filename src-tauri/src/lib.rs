@@ -46,7 +46,7 @@ mod tray;
 #[cfg(all(test, target_os = "windows"))]
 mod windows_manifest_tests;
 
-use pinroute_ipc::HelperCommand;
+use vela_ipc::HelperCommand;
 use state::AppState;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -71,7 +71,7 @@ pub fn run() {
     let mut context = tauri::generate_context!();
     #[cfg(feature = "tray-smoke")]
     if tray::smoke::directory().is_some() {
-        context.config_mut().identifier = "app.pinroute.tray-smoke".into();
+        context.config_mut().identifier = "app.vela.tray-smoke".into();
         for window in &mut context.config_mut().app.windows {
             window.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
         }

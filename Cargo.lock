@@ -3091,80 +3091,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
-name = "pinroute"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "argon2",
- "base64 0.22.1",
- "block2",
- "chrono",
- "embed-resource",
- "flate2",
- "futures-util",
- "gtk",
- "if-addrs",
- "ipnet",
- "keyring",
- "maxminddb",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "percent-encoding",
- "pinroute-ipc",
- "pinroute-runtime",
- "rand 0.9.5",
- "regex",
- "reqwest 0.12.28",
- "rfd",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-single-instance",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "url",
- "uuid",
- "zeroize",
- "zip",
-]
-
-[[package]]
-name = "pinroute-helper"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "maxminddb",
- "pinroute-ipc",
- "pinroute-runtime",
- "serde_json",
- "sha2",
- "windows-service",
-]
-
-[[package]]
-name = "pinroute-ipc"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "pinroute-runtime"
-version = "0.1.0"
-dependencies = [
- "libc",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "piper"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5236,6 +5162,80 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vela"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "argon2",
+ "base64 0.22.1",
+ "block2",
+ "chrono",
+ "embed-resource",
+ "flate2",
+ "futures-util",
+ "gtk",
+ "if-addrs",
+ "ipnet",
+ "keyring",
+ "maxminddb",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "percent-encoding",
+ "rand 0.9.5",
+ "regex",
+ "reqwest 0.12.28",
+ "rfd",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-single-instance",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "uuid",
+ "vela-ipc",
+ "vela-runtime",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "vela-helper"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "maxminddb",
+ "serde_json",
+ "sha2",
+ "vela-ipc",
+ "vela-runtime",
+ "windows-service",
+]
+
+[[package]]
+name = "vela-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "vela-runtime"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

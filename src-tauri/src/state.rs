@@ -88,16 +88,15 @@ impl AppState {
 
     pub fn new(app: &AppHandle) -> Result<Self> {
         let data_dir = app.path().app_data_dir().context("无法确定应用数据目录")?;
-        migrate_legacy_data(&data_dir)?;
         let resource_dir = app.path().resource_dir().context("无法确定应用资源目录")?;
         std::fs::create_dir_all(&data_dir)?;
         storage::restrict_dir(&data_dir)?;
         let runtime_dir = data_dir.join("runtime");
         std::fs::create_dir_all(&runtime_dir)?;
         storage::restrict_dir(&runtime_dir)?;
-        let _ = pinroute_runtime::logs::cleanup(
+        let _ = vela_runtime::logs::cleanup(
             &runtime_dir.join("local-core.log"),
-            pinroute_runtime::logs::DEFAULT_POLICY,
+            vela_runtime::logs::DEFAULT_POLICY,
         );
         clear_stale_probe_files(&runtime_dir);
         crate::local_core::cleanup_stale(&runtime_dir);
@@ -200,26 +199,6 @@ impl AppState {
     }
 }
 
-fn migrate_legacy_data(data_dir: &std::path::Path) -> Result<()> {
-    let Some(parent) = data_dir.parent() else {
-        return Ok(());
-    };
-    let legacy_dir = parent.join("app.pinroute.desktop");
-    if !legacy_dir.exists() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(data_dir)?;
-    for name in ["state.json", "helper-token", "system-proxy-backup.json"] {
-        let source = legacy_dir.join(name);
-        let destination = data_dir.join(name);
-        if source.is_file() && !destination.exists() {
-            std::fs::copy(&source, &destination)?;
-            storage::restrict_file(&destination)?;
-        }
-    }
-    Ok(())
-}
-
 fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(runtime_dir) else {
         return;
@@ -243,7 +222,7 @@ impl AppInner {
     pub(crate) fn invalidate_catalogue(&self) {
         let revision = self.tray_revision.fetch_add(1, Ordering::SeqCst) + 1;
         self.tray_notify.notify_one();
-        self.emit("pinroute://state", revision);
+        self.emit("vela://state", revision);
     }
 
     pub async fn snapshot_update(&self, catalogue_revision: Option<u64>) -> crate::models::SnapshotUpdate {
@@ -571,13 +550,11 @@ fn rules_revision(data: &StoredState, paused: &HashMap<String, String>) -> Strin
 }
 
 fn tracing_note(message: &str) {
-    eprintln!("[pinroute] {message}");
+    eprintln!("[vela] {message}");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::migrate_legacy_data;
-
     #[test]
     fn rule_content_version_changes_without_count_changes_but_ignores_probe_latency() {
         let mut state = crate::test_support::config();
@@ -601,30 +578,5 @@ mod tests {
             revision,
             super::rules_revision(&state, &state.rule_pause_reasons())
         );
-    }
-
-    #[test]
-    fn migrates_legacy_application_data() {
-        let root = std::env::temp_dir().join(format!(
-            "pinroute-migration-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let legacy = root.join("app.pinroute.desktop");
-        let current = root.join("app.pinroute.client");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::write(legacy.join("state.json"), br#"{"version":1}"#).unwrap();
-        std::fs::write(legacy.join("helper-token"), "token").unwrap();
-
-        migrate_legacy_data(&current).unwrap();
-
-        assert_eq!(
-            std::fs::read(current.join("state.json")).unwrap(),
-            br#"{"version":1}"#
-        );
-        assert_eq!(
-            std::fs::read_to_string(current.join("helper-token")).unwrap(),
-            "token"
-        );
-        let _ = std::fs::remove_dir_all(root);
     }
 }

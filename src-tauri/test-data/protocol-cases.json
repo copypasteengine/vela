@@ -7,10 +7,10 @@
       "server": "127.0.0.1",
       "port": 443,
       "cipher": "aes-128-gcm",
-      "password": "pinroute-fixture-password",
+      "password": "vela-fixture-password",
       "udp": true
     },
-    "link": "ss://YWVzLTEyOC1nY206cGlucm91dGUtZml4dHVyZS1wYXNzd29yZA@127.0.0.1:443#fixture-ss"
+    "link": "ss://YWVzLTEyOC1nY206dmVsYS1maXh0dXJlLXBhc3N3b3Jk@127.0.0.1:443#fixture-ss"
   },
   {
     "protocol": "ssr",
@@ -20,12 +20,12 @@
       "server": "127.0.0.1",
       "port": 443,
       "cipher": "aes-128-cfb",
-      "password": "pinroute-fixture-password",
+      "password": "vela-fixture-password",
       "udp": true,
       "protocol": "origin",
       "obfs": "plain"
     },
-    "link": "ssr://MTI3LjAuMC4xOjQ0MzpvcmlnaW46YWVzLTEyOC1jZmI6cGxhaW46Y0dsdWNtOTFkR1V0Wm1sNGRIVnlaUzF3WVhOemQyOXlaQS8_cmVtYXJrcz1abWw0ZEhWeVpTMXpjM0k"
+    "link": "ssr://MTI3LjAuMC4xOjQ0MzpvcmlnaW46YWVzLTEyOC1jZmI6cGxhaW46ZG1Wc1lTMW1hWGgwZFhKbExYQmhjM04zYjNKay8_cmVtYXJrcz1abWw0ZEhWeVpTMXpjM0k"
   },
   {
     "protocol": "vmess",
@@ -63,12 +63,12 @@
       "type": "trojan",
       "server": "127.0.0.1",
       "port": 443,
-      "password": "pinroute-fixture-password",
+      "password": "vela-fixture-password",
       "sni": "localhost",
       "skip-cert-verify": true,
       "udp": true
     },
-    "link": "trojan://pinroute-fixture-password@127.0.0.1:443?sni=localhost&allowInsecure=1#fixture-trojan"
+    "link": "trojan://vela-fixture-password@127.0.0.1:443?sni=localhost&allowInsecure=1#fixture-trojan"
   },
   {
     "protocol": "hysteria",
@@ -77,13 +77,13 @@
       "type": "hysteria",
       "server": "127.0.0.1",
       "port": 443,
-      "auth-str": "pinroute-fixture-password",
+      "auth-str": "vela-fixture-password",
       "up": "100",
       "down": "100",
       "sni": "localhost",
       "skip-cert-verify": true
     },
-    "link": "hysteria://pinroute-fixture-password@127.0.0.1:443?upmbps=100&downmbps=100&sni=localhost&insecure=1#fixture-hysteria"
+    "link": "hysteria://vela-fixture-password@127.0.0.1:443?upmbps=100&downmbps=100&sni=localhost&insecure=1#fixture-hysteria"
   },
   {
     "protocol": "hysteria2",
@@ -92,11 +92,11 @@
       "type": "hysteria2",
       "server": "127.0.0.1",
       "port": 443,
-      "password": "pinroute-fixture-password",
+      "password": "vela-fixture-password",
       "sni": "localhost",
       "skip-cert-verify": true
     },
-    "link": "hysteria2://pinroute-fixture-password@127.0.0.1:443?sni=localhost&insecure=1#fixture-hysteria2"
+    "link": "hysteria2://vela-fixture-password@127.0.0.1:443?sni=localhost&insecure=1#fixture-hysteria2"
   },
   {
     "protocol": "tuic",
@@ -105,7 +105,7 @@
       "type": "tuic",
       "server": "127.0.0.1",
       "port": 443,
-      "password": "pinroute-fixture-password",
+      "password": "vela-fixture-password",
       "sni": "localhost",
       "skip-cert-verify": true,
       "uuid": "bb584f40-c0fb-4f5f-ae37-785d8e180a6c",
@@ -114,7 +114,7 @@
         "h3"
       ]
     },
-    "link": "tuic://bb584f40-c0fb-4f5f-ae37-785d8e180a6c:pinroute-fixture-password@127.0.0.1:443?sni=localhost&allow_insecure=1&alpn=h3&congestion_control=cubic#fixture-tuic"
+    "link": "tuic://bb584f40-c0fb-4f5f-ae37-785d8e180a6c:vela-fixture-password@127.0.0.1:443?sni=localhost&allow_insecure=1&alpn=h3&congestion_control=cubic#fixture-tuic"
   },
   {
     "protocol": "anytls",
@@ -123,11 +123,11 @@
       "type": "anytls",
       "server": "127.0.0.1",
       "port": 443,
-      "password": "pinroute-fixture-password",
+      "password": "vela-fixture-password",
       "sni": "localhost",
       "skip-cert-verify": true
     },
-    "link": "anytls://pinroute-fixture-password@127.0.0.1:443?sni=localhost&insecure=1#fixture-anytls"
+    "link": "anytls://vela-fixture-password@127.0.0.1:443?sni=localhost&insecure=1#fixture-anytls"
   },
   {
     "protocol": "snell",
@@ -136,10 +136,10 @@
       "type": "snell",
       "server": "127.0.0.1",
       "port": 443,
-      "psk": "pinroute-fixture-password",
+      "psk": "vela-fixture-password",
       "version": 3
     },
-    "link": "snell://pinroute-fixture-password@127.0.0.1:443?version=3#fixture-snell"
+    "link": "snell://vela-fixture-password@127.0.0.1:443?version=3#fixture-snell"
   },
   {
     "protocol": "socks5",
@@ -149,9 +149,9 @@
       "server": "127.0.0.1",
       "port": 443,
       "username": "fixture",
-      "password": "pinroute-fixture-password"
+      "password": "vela-fixture-password"
     },
-    "link": "socks5://fixture:pinroute-fixture-password@127.0.0.1:443#fixture-socks5"
+    "link": "socks5://fixture:vela-fixture-password@127.0.0.1:443#fixture-socks5"
   },
   {
     "protocol": "http",
@@ -161,8 +161,8 @@
       "server": "127.0.0.1",
       "port": 443,
       "username": "fixture",
-      "password": "pinroute-fixture-password"
+      "password": "vela-fixture-password"
     },
-    "link": "http://fixture:pinroute-fixture-password@127.0.0.1:443#fixture-http"
+    "link": "http://fixture:vela-fixture-password@127.0.0.1:443#fixture-http"
   }
 ]

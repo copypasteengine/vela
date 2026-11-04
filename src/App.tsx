@@ -148,7 +148,7 @@ export default function App() {
       if (notice.message) showToast(notice.message, notice.error ? "error" : "success");
       await refresh();
     };
-    const stop = listen("pinroute://tray", () => { void receive().catch(() => undefined); });
+    const stop = listen("vela://tray", () => { void receive().catch(() => undefined); });
     // Drain after registering so an action during webview startup is retained.
     void stop.then(() => { if (active) return receive(); }).catch(() => undefined);
     return () => { active = false; void stop.then(unlisten => unlisten()).catch(() => undefined); };
@@ -184,7 +184,7 @@ export default function App() {
       }
     };
     const wake = () => { void tick(); };
-    const stop = listen("pinroute://state", wake);
+    const stop = listen("vela://state", wake);
     void stop.then(wake).catch(wake);
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("focus", wake);

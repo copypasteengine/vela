@@ -17,8 +17,8 @@ native = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(native)
 checks = []
 with (native.OUT / 'app.log').open('w') as log:
-    app = subprocess.Popen([str(native.ROOT / 'target/debug/pinroute')],
-        env=dict(os.environ, PINROUTE_TRAY_SMOKE_DIR=str(native.DATA)), stdout=log, stderr=log)
+    app = subprocess.Popen([str(native.ROOT / 'target/debug/vela')],
+        env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(native.DATA)), stdout=log, stderr=log)
     native.app = app
     try:
         native.wait(lambda: native.state().get('nativePresentation'), 'native fixture startup', 40)
@@ -80,7 +80,7 @@ with (native.OUT / 'app.log').open('w') as log:
                     native.wait(lambda: not native.state().get('menuTracking'), 'dismiss before cleanup', 5)
                 except Exception:
                     pass
-            subprocess.run(['swift', '-module-cache-path', '/private/tmp/pinroute-swift-cache', '-e',
+            subprocess.run(['swift', '-module-cache-path', '/private/tmp/vela-swift-cache', '-e',
                 f'import AppKit; if let app = NSRunningApplication(processIdentifier: {app.pid}) {{ _ = app.terminate() }}'],
                 check=True, timeout=30)
             app.wait(timeout=20)

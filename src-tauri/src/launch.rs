@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 const AUTOSTART_ARG: &str = "--autostart";
 #[cfg(target_os = "macos")]
-const LABEL: &str = "app.pinroute.client";
+const LABEL: &str = "app.vela.client";
 
 pub fn launched_by_autostart() -> bool {
     std::env::args_os().any(|arg| arg == AUTOSTART_ARG)
@@ -17,7 +17,7 @@ pub fn is_autostart_enabled() -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        pinroute_runtime::background_command("reg")
+        vela_runtime::background_command("reg")
             .args([
                 "query",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
@@ -94,12 +94,12 @@ mod tests {
         let original = dir.path().join("Vela app.AppImage");
         std::fs::write(&original, "#!/bin/sh\nprintf 'restarted'\n").unwrap();
         std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mount = dir.path().join(".mount_pinroute/usr/bin");
+        let mount = dir.path().join(".mount_vela/usr/bin");
         std::fs::create_dir_all(&mount).unwrap();
-        let current = mount.join("pinroute");
+        let current = mount.join("vela");
         std::fs::write(&current, "fixture").unwrap();
         let target = linux_autostart_executable(&current, Some(original.clone().into())).unwrap();
-        std::fs::remove_dir_all(dir.path().join(".mount_pinroute")).unwrap();
+        std::fs::remove_dir_all(dir.path().join(".mount_vela")).unwrap();
         let restarted = std::process::Command::new(&target)
             .arg("--autostart")
             .output()
@@ -147,7 +147,7 @@ fn macos_legacy_plist_path() -> Result<PathBuf> {
     Ok(PathBuf::from(home)
         .join("Library")
         .join("LaunchAgents")
-        .join("app.pinroute.desktop.plist"))
+        .join("app.vela.desktop.plist"))
 }
 
 #[cfg(target_os = "macos")]
@@ -212,7 +212,7 @@ fn xml_escape(value: &str) -> String {
 fn set_windows_autostart(executable: &std::path::Path, enabled: bool) -> Result<()> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let status = if enabled {
-        pinroute_runtime::background_command("reg")
+        vela_runtime::background_command("reg")
             .args([
                 "add",
                 key,
@@ -226,7 +226,7 @@ fn set_windows_autostart(executable: &std::path::Path, enabled: bool) -> Result<
             ])
             .status()?
     } else {
-        pinroute_runtime::background_command("reg")
+        vela_runtime::background_command("reg")
             .args(["delete", key, "/v", "Vela", "/f"])
             .status()?
     };
@@ -243,7 +243,7 @@ fn linux_desktop_path() -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
         .context("无法确定用户配置目录")?;
-    Ok(config.join("autostart").join("pinroute.desktop"))
+    Ok(config.join("autostart").join("vela.desktop"))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

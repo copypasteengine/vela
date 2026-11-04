@@ -1,6 +1,6 @@
 # 全局一致性、协议与多平台验收（2026-10-30）
 
-本轮沿用 [设计约束](../design-system/pinroute/proposals/2026-10-30-consistency-and-platforms.md)，保留全宽页面、原有绿色和底部浮动导航。本记录描述本地验收结果；提交及三平台自动构建状态以 Git 历史和 GitHub Actions 为准。
+本轮沿用 [设计约束](../design-system/vela/proposals/2026-10-30-consistency-and-platforms.md)，保留全宽页面、原有绿色和底部浮动导航。本记录描述本地验收结果；提交及三平台自动构建状态以 Git 历史和 GitHub Actions 为准。
 
 ## 界面与交互
 
@@ -19,7 +19,7 @@
 
 ### 地图与地区内容展开复查
 
-方案见 [内容展开修正](../design-system/pinroute/proposals/2026-10-30-dock-content-motion.md)。原生逐帧复现两条路径：缓存模块打开时，`scrollIntoView` 将裁切容器首帧滚动 106px，地图与地区从首次挂载起完全不透明；模块未准备好时，Suspense 曾在外壳展开后才整块替换成地图。此前只测外框宽高漏掉了这两个问题。
+方案见 [内容展开修正](../design-system/vela/proposals/2026-10-30-dock-content-motion.md)。原生逐帧复现两条路径：缓存模块打开时，`scrollIntoView` 将裁切容器首帧滚动 106px，地图与地区从首次挂载起完全不透明；模块未准备好时，Suspense 曾在外壳展开后才整块替换成地图。此前只测外框宽高漏掉了这两个问题。
 
 现让动画包裹层始终存在，内容按最终尺寸固定在底栏上方，随外框裁切逐步露出，并在相同时间窗内整体渐显、上移 8px。模块准备好后才开始真实展开，保留独立分包和悬停 / 聚焦预载；关闭时取消迟到加载结果的展示。取消向祖先传播的选项滚动，改为只调整列表自身 scrollTop；程序化聚焦均防止滚动祖先。外框节奏与底栏几何尺寸保持。
 

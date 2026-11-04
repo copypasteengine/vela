@@ -19,7 +19,7 @@ export default function GeoSettings({ busy, onAction, onToast }: {
   }, []);
   useEffect(() => {
     let active = true;
-    const unlisten = listen<GeoStatus>("pinroute://geo", (event) => { if (active) updateStatus(event.payload); });
+    const unlisten = listen<GeoStatus>("vela://geo", (event) => { if (active) updateStatus(event.payload); });
     void unlisten.then(() => api.geoStatus()).then((s) => { if (active) { updateStatus(s); setDraft(s.preferences); } }).catch((e) => { if (active) setError(String(e)); });
     return () => { active = false; void unlisten.then((stop) => stop()).catch(() => {}); };
   }, [updateStatus]);

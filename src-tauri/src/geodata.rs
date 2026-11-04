@@ -84,7 +84,7 @@ impl AppInner {
         snapshot
     }
     async fn publish_geo(&self) {
-        self.emit("pinroute://geo", self.geo_status().await);
+        self.emit("vela://geo", self.geo_status().await);
     }
     pub async fn refresh_geo_metadata(&self) {
         self.invalidate_catalogue();
@@ -169,7 +169,7 @@ impl AppInner {
         storage::atomic_write(&self.runtime_dir.join("Country.mmdb"), &bytes).await?;
         if tun {
             use base64::Engine;
-            use pinroute_ipc::HelperCommand;
+            use vela_ipc::HelperCommand;
             use sha2::{Digest, Sha256};
             let digest = format!("{:x}", Sha256::digest(&bytes));
             for (index, part) in bytes.chunks(512 * 1024).enumerate() {

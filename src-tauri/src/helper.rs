@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail};
-use pinroute_ipc::{
+use vela_ipc::{
     HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
 };
 use std::io::{Read, Write};
@@ -145,9 +145,9 @@ async fn wait_until_ready(token: &str) -> Result<HelperStatus> {
 
 pub fn find_helper_path(resource_dir: &Path) -> Result<PathBuf> {
     let name = if cfg!(windows) {
-        "pinroute-helper.exe"
+        "vela-helper.exe"
     } else {
-        "pinroute-helper"
+        "vela-helper"
     };
     let candidates = [
         resource_dir.join("bin").join(name),
@@ -197,7 +197,7 @@ fn applescript_string(value: &str) -> String {
 #[cfg(target_os = "macos")]
 async fn run_macos_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
     let script_path = std::env::temp_dir().join(format!(
-        "pinroute-install-{}.sh",
+        "vela-install-{}.sh",
         uuid::Uuid::new_v4().simple()
     ));
     let script = format!(
@@ -247,7 +247,7 @@ async fn run_authorized_command(script: &str) -> Result<std::process::Output> {
 async fn run_macos_uninstall(helper: &Path) -> Result<()> {
     let script = format!("exec {} --uninstall\n", sh_quote(&helper.to_string_lossy()));
     let script_path = std::env::temp_dir().join(format!(
-        "pinroute-uninstall-{}.sh",
+        "vela-uninstall-{}.sh",
         uuid::Uuid::new_v4().simple()
     ));
     let _script = TemporaryScript(script_path.clone());
@@ -277,7 +277,7 @@ fn ps_quote(value: &str) -> String {
 #[cfg(target_os = "windows")]
 async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
     let script_path = std::env::temp_dir().join(format!(
-        "pinroute-install-{}.ps1",
+        "vela-install-{}.ps1",
         uuid::Uuid::new_v4().simple()
     ));
     let script = format!(
@@ -317,7 +317,7 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
         ps_quote(&helper.to_string_lossy())
     );
     let script_path = std::env::temp_dir().join(format!(
-        "pinroute-uninstall-{}.ps1",
+        "vela-uninstall-{}.ps1",
         uuid::Uuid::new_v4().simple()
     ));
     let _script = TemporaryScript(script_path.clone());

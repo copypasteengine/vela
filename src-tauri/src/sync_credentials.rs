@@ -20,15 +20,15 @@ mod windows_tests {
 
     #[test]
     fn credentials_survive_a_new_process() {
-        const ENV: &str = "PINROUTE_TEST_CREDENTIAL_SERVICE";
+        const ENV: &str = "VELA_TEST_CREDENTIAL_SERVICE";
         if let Ok(service) = std::env::var(ENV) {
-            assert!(service.starts_with("app.pinroute.test.sync."));
+            assert!(service.starts_with("app.vela.test.sync."));
             let store = SyncCredentials::native_fixture(service);
             assert_eq!(&*store.required(WEBDAV).unwrap(), "dav-test-密码-! ");
             assert_eq!(&*store.required(ENCRYPTION).unwrap(), "archive-test-密码-2");
             return;
         }
-        let service = format!("app.pinroute.test.sync.{}", uuid::Uuid::new_v4());
+        let service = format!("app.vela.test.sync.{}", uuid::Uuid::new_v4());
         let store = SyncCredentials::native_fixture(service.clone());
         struct Cleanup(SyncCredentials);
         impl Drop for Cleanup {
@@ -67,7 +67,7 @@ pub struct SyncCredentials {
 impl Default for SyncCredentials {
     fn default() -> Self {
         Self {
-            service: "app.pinroute.client.sync".into(),
+            service: "app.vela.client.sync".into(),
             #[cfg(test)]
             memory: Some(Default::default()),
         }

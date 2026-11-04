@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 pub struct TestDir(PathBuf);
 impl TestDir {
     pub fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("pinroute-test-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("vela-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -146,7 +146,7 @@ pub fn country_database() -> Vec<u8> {
     text(&mut bytes, "description");
     bytes.push(0xe1);
     text(&mut bytes, "en");
-    text(&mut bytes, "PinRoute test");
+    text(&mut bytes, "Vela test");
     text(&mut bytes, "languages");
     bytes.extend_from_slice(&[1, 4]);
     text(&mut bytes, "en");
@@ -250,7 +250,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
 #[ignore = "started by scripts/verify-audit-fixes.mjs"]
 async fn browser_backend() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let Some(port_file) = std::env::var_os("PINROUTE_BROWSER_FIXTURE_PORT") else {
+    let Some(port_file) = std::env::var_os("VELA_BROWSER_FIXTURE_PORT") else {
         return;
     };
     let dir = TestDir::new();

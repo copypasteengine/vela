@@ -55,18 +55,18 @@ def main():
             parser.error("system installation requires the built PKG")
         target = pathlib.Path("/Applications/Vela.app")
         bundle_id = info["CFBundleIdentifier"]
-        receipt = subprocess.run(["pkgutil", "--pkg-info", "app.pinroute.client.installer"],
+        receipt = subprocess.run(["pkgutil", "--pkg-info", "app.vela.client.installer"],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if receipt.returncode == 0:
             parser.error("refusing to replace an existing installer receipt")
     else:
         suffix = uuid.uuid4().hex
         target = pathlib.Path.home() / "Applications" / f"Vela Install Check {suffix}.app"
-        bundle_id = "app.pinroute.installcheck." + suffix
+        bundle_id = "app.vela.installcheck." + suffix
         target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() or target.is_symlink():
         parser.error(f"refusing to replace an existing application: {target}")
-    cache = pathlib.Path.home() / "Library/Caches/app.pinroute.client/installations" / (
+    cache = pathlib.Path.home() / "Library/Caches/app.vela.client/installations" / (
         hashlib.sha256(str(target).encode()).hexdigest() + ".json")
     if cache.exists():
         parser.error("refusing to replace an existing installation cache")
@@ -120,7 +120,7 @@ def main():
                 run("codesign", "--force", "--sign", "-", target)
             if not use_pkg:
                 # The exact code called by normal startup, with the old cache retained.
-                registration = json.loads(run(target / "Contents/MacOS/pinroute",
+                registration = json.loads(run(target / "Contents/MacOS/vela",
                                               "--register-installation", "--if-needed", capture=True))
                 if registration["status"] != "registered":
                     raise RuntimeError(f"New installation was skipped: {registration}")
@@ -128,7 +128,7 @@ def main():
             run("codesign", "--verify", "--deep", "--strict", target)
             if not cache.is_file() or previous_cache == cache.read_bytes():
                 raise RuntimeError("Reinstallation did not update the installation identity")
-            again = json.loads(run(target / "Contents/MacOS/pinroute",
+            again = json.loads(run(target / "Contents/MacOS/vela",
                                    "--register-installation", "--if-needed", capture=True))
             if again["status"] != "already_registered":
                 raise RuntimeError(f"Unchanged app repeated registration: {again}")
@@ -150,7 +150,7 @@ def main():
         cleanup_app()
         cache.unlink(missing_ok=True)
         if installed_receipt:
-            run(*prefix, "pkgutil", "--forget", "app.pinroute.client.installer")
+            run(*prefix, "pkgutil", "--forget", "app.vela.client.installer")
 
 
 if __name__ == "__main__":

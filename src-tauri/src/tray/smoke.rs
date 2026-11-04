@@ -28,7 +28,7 @@ struct PendingPopup(std::sync::Mutex<Option<Popup>>);
 #[cfg(target_os = "macos")]
 static DISMISS_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn directory() -> Option<PathBuf> {
-    std::env::var_os("PINROUTE_TRAY_SMOKE_DIR").map(PathBuf::from)
+    std::env::var_os("VELA_TRAY_SMOKE_DIR").map(PathBuf::from)
 }
 pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -326,7 +326,7 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                         write(dir, "core.json", &json!({"pid":core.pid(), "port":proxy}))?;
                         *inner.local_core.lock().unwrap() = Some(core);
                         #[cfg(any(target_os = "windows", target_os = "linux"))]
-                        if std::env::var("PINROUTE_TRAY_SMOKE_PROXY").as_deref() == Ok("1") {
+                        if std::env::var("VELA_TRAY_SMOKE_PROXY").as_deref() == Ok("1") {
                             anyhow::ensure!(
                                 std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
                                 "native system-proxy fixture requires a disposable GitHub runner"

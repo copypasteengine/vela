@@ -24,9 +24,11 @@ macOS 推荐下载 PKG 安装器，退出旧版后按安装向导完成安装。
 
 使用 DMG / ZIP 时，请将 `Vela.app` 放入“应用程序”并打开一次。应用会自动登记安装位置并触发目录扫描；旧配置中的记录不会阻止重装后的登记。启动台收录可能有短暂延迟，可以搜索“Vela”。
 
-### 原 PinRoute 用户
+### 从 v0.1.49 及以前版本重新安装
 
-本次按新名称安装。可先在旧版中导出加密备份，卸载 PinRoute 后再安装 Vela；需要恢复配置时导入原有 `.prbackup` 文件即可。已有 WebDAV / iCloud 同步库的数据格式仍兼容。
+应用、进程、TUN 助手及系统服务现在统一使用 Vela 标识，并使用独立的配置目录和系统凭据项。安装前先导出备份，在旧版中断开连接、关闭登录自启；安装过 TUN 助手的用户先在旧版设置中卸载助手，再卸载旧应用、安装新版并导入备份。新版不自动搬移旧目录或读取旧凭据，WebDAV 登录密码和配置加密密码需重新填写。
+
+新导出文件为 `.velabackup`，仍可导入旧 `.prbackup` 文件。WebDAV 可以读取原目录的历史版本；iCloud 若要继续使用已有配置库，请直接选择包含 `revision-*.json` 文件的库目录。新建 iCloud 配置库使用 `Vela-configuration` 子目录。参与同一配置库同步的设备请统一更新，旧版无法读取新生成的 `.velabackup` 文件。
 
 ## 当前功能
 
@@ -78,7 +80,7 @@ macOS 推荐下载 PKG 安装器，退出旧版后按安装向导完成安装。
 
 自动同步默认关闭。云端存在不同配置时先预览，发生并行修改时保留双方版本。配置库最多 2000 个版本；“创建新配置库”切换到新目录并保留旧历史，其他设备需手动更新目录。
 
-备份和云同步不携带云服务密码、助手令牌、活动会话或系统代理恢复记录。恢复前保留快照并结束连接，恢复后重新核验节点。密码保存在系统凭据库；更改加密密码不会重新加密历史版本，请保留读取旧备份需要的密码。
+本地导出、云端版本和冲突保留副本统一使用 `.velabackup`。备份和云同步不携带云服务密码、助手令牌、活动会话或系统代理恢复记录。恢复前保留快照并结束连接，恢复后重新核验节点。密码保存在系统凭据库；更改加密密码不会重新加密历史版本，请保留读取旧备份需要的密码。
 
 iCloud Drive 适用于已安装并登录系统客户端的 macOS / Windows，Linux 请使用 WebDAV。本机写入后由 iCloud 客户端继续传输；跨设备 iCloud 实机验证仍未完成。
 
@@ -117,11 +119,11 @@ npm run tauri:dev
 | 发布脚本与更新说明检查 | `node scripts/verify-release.mjs` |
 | 本地打包 | `npm run tauri:build` |
 
-浏览器回归需要 Chrome，可通过 `PINROUTE_TEST_CHROME` 指定程序，通过 `PINROUTE_AUDIT_EVIDENCE_DIR` 指定截图与日志目录。原生托盘回归在 GitHub 的 Windows / Linux 桌面环境执行；测试覆盖重复切换、菜单状态更新和退出后的内核及系统代理清理。
+浏览器回归需要 Chrome，可通过 `VELA_TEST_CHROME` 指定程序，通过 `VELA_AUDIT_EVIDENCE_DIR` 指定截图与日志目录。原生托盘回归在 GitHub 的 Windows / Linux 桌面环境执行；测试覆盖重复切换、菜单状态更新和退出后的内核及系统代理清理。
 
 代码入口：`src/` 为界面，`src-tauri/src/` 为应用逻辑，`helper/` 为特权助手，`crates/` 为共享代码，`scripts/` 为构建与验证工具。
 
-品牌源文件位于 `assets/vela-*.svg`，确认的应用图标主图为 `assets/vela-icon.png`。运行 `npm run icons:generate` 重新生成各平台图标，`npm run icons:verify` 检查镜像对称与 ICO / ICNS 中的实际图像。兼容性标识和内部可执行文件名仍沿用 `pinroute`，用于已有的数据格式和内部服务接口。
+品牌源文件位于 `assets/vela-*.svg`，确认的应用图标主图为 `assets/vela-icon.png`。运行 `npm run icons:generate` 重新生成各平台图标，`npm run icons:verify` 检查镜像对称与 ICO / ICNS 中的实际图像。应用标识为 `app.vela.client`，可执行文件为 `vela`，特权助手为 `vela-helper`。旧名称仅用于历史发布记录、旧备份读取及内容哈希兼容。
 
 ## 更新记录与自动发布
 

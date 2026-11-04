@@ -11,7 +11,7 @@ pub async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         fs::create_dir_all(parent).await?;
         restrict_dir(parent)?;
     }
-    let temp = parent.join(format!(".pinroute-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = parent.join(format!(".vela-{}.tmp", uuid::Uuid::new_v4()));
     let result = async {
         let mut file = fs::OpenOptions::new()
             .write(true)

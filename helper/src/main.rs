@@ -1,6 +1,6 @@
 #[cfg(target_os = "macos")]
-use pinroute_ipc::HELPER_LABEL;
-use pinroute_ipc::{
+use vela_ipc::HELPER_LABEL;
+use vela_ipc::{
     HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
 };
 use std::fs::{self, OpenOptions};
@@ -21,7 +21,7 @@ mod windows_daemon;
 
 struct Inner {
     child: Option<Child>,
-    log_pumps: Option<pinroute_runtime::logs::LogPumps>,
+    log_pumps: Option<vela_runtime::logs::LogPumps>,
     pid: Option<u32>,
     started: Option<Instant>,
     started_at: Option<String>,
@@ -35,7 +35,7 @@ struct State {
     inner: Mutex<Inner>,
     paths: Paths,
     token: String,
-    log: Mutex<pinroute_runtime::logs::RotatingLog>,
+    log: Mutex<vela_runtime::logs::RotatingLog>,
 }
 
 #[derive(Clone)]
@@ -52,13 +52,13 @@ fn main() {
         "--uninstall" => uninstall(&args),
         "--serve" => run_service(),
         "--version" => {
-            println!("pinroute-helper {HELPER_VERSION}");
+            println!("vela-helper {HELPER_VERSION}");
             Ok(())
         }
         _ => {
-            println!("pinroute-helper {HELPER_VERSION}");
+            println!("vela-helper {HELPER_VERSION}");
             println!(
-                "usage: pinroute-helper --install --core <path> --token <token> | --serve | --uninstall"
+                "usage: vela-helper --install --core <path> --token <token> | --serve | --uninstall"
             );
             Ok(())
         }
@@ -72,9 +72,9 @@ fn main() {
 }
 
 fn record_error(error: &str) {
-    if let Ok(mut log) = pinroute_runtime::logs::RotatingLog::open(
+    if let Ok(mut log) = vela_runtime::logs::RotatingLog::open(
         &paths().data_dir.join("helper.log"),
-        pinroute_runtime::logs::DEFAULT_POLICY,
+        vela_runtime::logs::DEFAULT_POLICY,
     ) {
         let _ = log.append(format!("[{}] {error}\n", unix_timestamp()).as_bytes());
     }
@@ -95,8 +95,8 @@ fn paths() -> Paths {
     #[cfg(target_os = "macos")]
     {
         Paths {
-            install_dir: PathBuf::from("/Library/PrivilegedHelperTools/PinRoute"),
-            data_dir: PathBuf::from("/Library/Application Support/PinRoute"),
+            install_dir: PathBuf::from("/Library/PrivilegedHelperTools/Vela"),
+            data_dir: PathBuf::from("/Library/Application Support/Vela"),
         }
     }
     #[cfg(target_os = "windows")]
@@ -105,15 +105,15 @@ fn paths() -> Paths {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"));
         Paths {
-            install_dir: root.join("PinRoute"),
-            data_dir: root.join("PinRoute"),
+            install_dir: root.join("Vela"),
+            data_dir: root.join("Vela"),
         }
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
         Paths {
-            install_dir: PathBuf::from("/usr/local/lib/pinroute"),
-            data_dir: PathBuf::from("/var/lib/pinroute"),
+            install_dir: PathBuf::from("/usr/local/lib/vela"),
+            data_dir: PathBuf::from("/var/lib/vela"),
         }
     }
 }
@@ -154,7 +154,7 @@ fn install(args: &[String]) -> Result<(), String> {
     }
 
     let current = std::env::current_exe().map_err(io_error)?;
-    let helper_dest = paths.install_dir.join(exe_name("pinroute-helper"));
+    let helper_dest = paths.install_dir.join(exe_name("vela-helper"));
     if current != helper_dest {
         copy_file_retry(&current, &helper_dest)?;
     }
@@ -231,9 +231,9 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
         return Err("invalid helper token".into());
     }
     cleanup_stale_process(&paths);
-    let _ = pinroute_runtime::logs::cleanup(
+    let _ = vela_runtime::logs::cleanup(
         &paths.data_dir.join("core.log"),
-        pinroute_runtime::logs::DEFAULT_POLICY,
+        vela_runtime::logs::DEFAULT_POLICY,
     );
 
     let state = Arc::new(State {
@@ -249,9 +249,9 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
             last_error: None,
         }),
         log: Mutex::new(
-            pinroute_runtime::logs::RotatingLog::open(
+            vela_runtime::logs::RotatingLog::open(
                 &paths.data_dir.join("helper.log"),
-                pinroute_runtime::logs::DEFAULT_POLICY,
+                vela_runtime::logs::DEFAULT_POLICY,
             )
             .map_err(io_error)?,
         ),
@@ -409,7 +409,7 @@ fn status(state: &State) -> HelperStatus {
 }
 
 fn inspect_core_version(path: &Path) -> Option<String> {
-    let output = pinroute_runtime::probe::version_output(path).ok()?;
+    let output = vela_runtime::probe::version_output(path).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -440,12 +440,12 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
     if !core.is_file() {
         return Err(format!("mihomo is missing at {}", core.display()));
     }
-    let log = pinroute_runtime::logs::RotatingLog::open(
+    let log = vela_runtime::logs::RotatingLog::open(
         &state.paths.data_dir.join("core.log"),
-        pinroute_runtime::logs::DEFAULT_POLICY,
+        vela_runtime::logs::DEFAULT_POLICY,
     )
     .map_err(io_error)?;
-    let mut command = pinroute_runtime::background_command(&core);
+    let mut command = vela_runtime::background_command(&core);
     command
         .arg("-d")
         .arg(&state.paths.data_dir)
@@ -458,7 +458,7 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("cannot start mihomo: {error}"))?;
-    let log_pumps = pinroute_runtime::logs::capture_child(&mut child, log);
+    let log_pumps = vela_runtime::logs::capture_child(&mut child, log);
     let pid = child.id();
     {
         let mut inner = state.inner.lock().unwrap();
@@ -511,7 +511,7 @@ fn stop_child_locked(state: &State) {
     if let Some(mut child) = child.take() {
         #[cfg(unix)]
         {
-            let _ = pinroute_runtime::background_command("kill")
+            let _ = vela_runtime::background_command("kill")
                 .arg("-TERM")
                 .arg(child.id().to_string())
                 .status();
@@ -548,14 +548,14 @@ fn cleanup_stale_process(paths: &Paths) {
     if process_looks_like_core(pid, paths) {
         #[cfg(unix)]
         {
-            let _ = pinroute_runtime::background_command("kill")
+            let _ = vela_runtime::background_command("kill")
                 .arg("-TERM")
                 .arg(pid.to_string())
                 .status();
         }
         #[cfg(windows)]
         {
-            let _ = pinroute_runtime::background_command("taskkill")
+            let _ = vela_runtime::background_command("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .status();
         }
@@ -565,7 +565,7 @@ fn cleanup_stale_process(paths: &Paths) {
 
 #[cfg(unix)]
 fn process_looks_like_core(pid: u32, paths: &Paths) -> bool {
-    pinroute_runtime::background_command("ps")
+    vela_runtime::background_command("ps")
         .args(["-p", &pid.to_string(), "-o", "command="])
         .output()
         .map(|output| {
@@ -592,7 +592,7 @@ fn process_looks_like_core(pid: u32, paths: &Paths) -> bool {
     let script = format!(
         "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); [Console]::Write($p.CommandLine) }}"
     );
-    pinroute_runtime::background_command("powershell.exe")
+    vela_runtime::background_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map(|output| {
@@ -623,7 +623,7 @@ fn write_response(stream: &mut TcpStream, response: HelperResponse) -> Result<()
 }
 
 fn read_tail(path: &Path, count: usize) -> Vec<String> {
-    pinroute_runtime::logs::tail(path, count)
+    vela_runtime::logs::tail(path, count)
 }
 
 fn helper_log(state: &State, message: &str) {
@@ -644,7 +644,7 @@ fn unix_timestamp() -> String {
 fn require_root() -> Result<(), String> {
     #[cfg(unix)]
     {
-        let output = pinroute_runtime::background_command("id")
+        let output = vela_runtime::background_command("id")
             .arg("-u")
             .output()
             .map_err(io_error)?;
@@ -655,7 +655,7 @@ fn require_root() -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let output = pinroute_runtime::background_command("powershell.exe")
+        let output = vela_runtime::background_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", "if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 0 } else { exit 1 }"])
             .output()
             .map_err(io_error)?;
@@ -802,17 +802,17 @@ fn install_macos_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
     );
     fs::write(&plist_path, plist).map_err(io_error)?;
     set_root_owned(&plist_path)?;
-    let _ = pinroute_runtime::background_command("launchctl")
+    let _ = vela_runtime::background_command("launchctl")
         .args(["bootout", "system", plist_path.to_string_lossy().as_ref()])
         .status();
-    let bootstrap = pinroute_runtime::background_command("launchctl")
+    let bootstrap = vela_runtime::background_command("launchctl")
         .args(["bootstrap", "system", plist_path.to_string_lossy().as_ref()])
         .status()
         .map_err(io_error)?;
     if !bootstrap.success() {
         return Err("launchctl could not start the helper service".into());
     }
-    let _ = pinroute_runtime::background_command("launchctl")
+    let _ = vela_runtime::background_command("launchctl")
         .args(["kickstart", "-k", &format!("system/{HELPER_LABEL}")])
         .status();
     Ok(())
@@ -821,7 +821,7 @@ fn install_macos_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 fn uninstall_macos_service() -> Result<(), String> {
     let plist_path = format!("/Library/LaunchDaemons/{HELPER_LABEL}.plist");
-    let _ = pinroute_runtime::background_command("launchctl")
+    let _ = vela_runtime::background_command("launchctl")
         .args(["bootout", "system", &plist_path])
         .status();
     let _ = fs::remove_file(plist_path);
@@ -830,7 +830,7 @@ fn uninstall_macos_service() -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn set_root_owned(path: &Path) -> Result<(), String> {
-    let output = pinroute_runtime::background_command("chown")
+    let output = vela_runtime::background_command("chown")
         .args(["root:wheel", path.to_string_lossy().as_ref()])
         .output()
         .map_err(io_error)?;
@@ -857,7 +857,7 @@ fn stop_windows_service_for_upgrade() -> Result<(), String> {
 #[cfg(target_os = "windows")]
 fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
     if let Ok(account) = std::env::var("USERNAME") {
-        let status = pinroute_runtime::background_command("icacls")
+        let status = vela_runtime::background_command("icacls")
             .args([
                 paths.data_dir.to_string_lossy().as_ref(),
                 "/inheritance:r",
@@ -884,7 +884,7 @@ fn uninstall_windows_service() -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
-    let unit_path = PathBuf::from("/etc/systemd/system/pinroute-helper.service");
+    let unit_path = PathBuf::from("/etc/systemd/system/vela-helper.service");
     let unit = format!(
         "[Unit]\n\
          Description=Vela privileged helper\n\
@@ -902,19 +902,19 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
         helper.display()
     );
     fs::write(&unit_path, unit).map_err(io_error)?;
-    pinroute_runtime::background_command("systemctl")
+    vela_runtime::background_command("systemctl")
         .args(["daemon-reload"])
         .status()
         .map_err(io_error)?;
-    let enabled = pinroute_runtime::background_command("systemctl")
-        .args(["enable", "pinroute-helper.service"])
+    let enabled = vela_runtime::background_command("systemctl")
+        .args(["enable", "vela-helper.service"])
         .status()
         .map_err(io_error)?;
     if !enabled.success() {
         return Err("systemctl could not enable the Vela helper service".into());
     }
-    let started = pinroute_runtime::background_command("systemctl")
-        .args(["restart", "pinroute-helper.service"])
+    let started = vela_runtime::background_command("systemctl")
+        .args(["restart", "vela-helper.service"])
         .status()
         .map_err(io_error)?;
     if !started.success() {
@@ -925,21 +925,21 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn stop_linux_service_for_upgrade() {
-    let _ = pinroute_runtime::background_command("systemctl")
-        .args(["stop", "pinroute-helper.service"])
+    let _ = vela_runtime::background_command("systemctl")
+        .args(["stop", "vela-helper.service"])
         .status();
 }
 
 #[cfg(target_os = "linux")]
 fn uninstall_linux_service() -> Result<(), String> {
-    let _ = pinroute_runtime::background_command("systemctl")
-        .args(["stop", "pinroute-helper.service"])
+    let _ = vela_runtime::background_command("systemctl")
+        .args(["stop", "vela-helper.service"])
         .status();
-    let _ = pinroute_runtime::background_command("systemctl")
-        .args(["disable", "pinroute-helper.service"])
+    let _ = vela_runtime::background_command("systemctl")
+        .args(["disable", "vela-helper.service"])
         .status();
-    let _ = fs::remove_file("/etc/systemd/system/pinroute-helper.service");
-    let _ = pinroute_runtime::background_command("systemctl")
+    let _ = fs::remove_file("/etc/systemd/system/vela-helper.service");
+    let _ = vela_runtime::background_command("systemctl")
         .args(["daemon-reload"])
         .status();
     Ok(())
@@ -1023,7 +1023,7 @@ mod resource_tests {
     fn test_state() -> State {
         static NEXT_DIRECTORY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "pinroute-helper-test-{}-{}-{}",
+            "vela-helper-test-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1036,9 +1036,9 @@ mod resource_tests {
             lifecycle: Mutex::new(()),
             stopping: Arc::new(AtomicBool::new(false)),
             log: Mutex::new(
-                pinroute_runtime::logs::RotatingLog::open(
+                vela_runtime::logs::RotatingLog::open(
                     &dir.join("helper.log"),
-                    pinroute_runtime::logs::DEFAULT_POLICY,
+                    vela_runtime::logs::DEFAULT_POLICY,
                 )
                 .unwrap(),
             ),

@@ -78,7 +78,7 @@ fn notice(app: &AppHandle, page: Option<Page>, message: Option<String>, error: b
         error,
     });
     drop(pending);
-    let _ = app.emit("pinroute://tray", ());
+    let _ = app.emit("vela://tray", ());
 }
 
 pub fn setup(app: &AppHandle) -> Result<()> {

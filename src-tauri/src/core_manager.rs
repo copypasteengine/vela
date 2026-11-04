@@ -119,7 +119,7 @@ pub async fn resolve_core_async(data_dir: &Path, resource_dir: &Path) -> Result<
 }
 
 pub fn inspect_core(path: &Path) -> Option<String> {
-    let output = pinroute_runtime::probe::version_output(path).ok()?;
+    let output = vela_runtime::probe::version_output(path).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -467,13 +467,13 @@ pub(crate) fn open_path(path: &Path) -> Result<()> {
     {
         #[cfg(target_os = "macos")]
         let mut command = {
-            let mut command = pinroute_runtime::background_command("open");
+            let mut command = vela_runtime::background_command("open");
             command.arg(path);
             command
         };
         #[cfg(all(not(target_os = "macos"), not(windows)))]
         let mut command = {
-            let mut command = pinroute_runtime::background_command("xdg-open");
+            let mut command = vela_runtime::background_command("xdg-open");
             command.arg(path);
             command
         };
@@ -562,19 +562,19 @@ mod windows_shell {
 fn open_url(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut command = {
-        let mut command = pinroute_runtime::background_command("open");
+        let mut command = vela_runtime::background_command("open");
         command.arg(url);
         command
     };
     #[cfg(windows)]
     let mut command = {
-        let mut command = pinroute_runtime::background_command("cmd");
+        let mut command = vela_runtime::background_command("cmd");
         command.args(["/C", "start", "", url]);
         command
     };
     #[cfg(all(not(target_os = "macos"), not(windows)))]
     let mut command = {
-        let mut command = pinroute_runtime::background_command("xdg-open");
+        let mut command = vela_runtime::background_command("xdg-open");
         command.arg(url);
         command
     };
@@ -675,7 +675,7 @@ mod tests {
     fn unrelated_executable_is_not_accepted_as_a_mihomo_core() {
         use std::os::unix::fs::PermissionsExt;
         let path =
-            std::env::temp_dir().join(format!("pinroute-invalid-core-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("vela-invalid-core-{}", uuid::Uuid::new_v4()));
         std::fs::write(&path, "#!/bin/sh\necho 'unrelated-tool version 7.0'\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         let result = super::inspect_core(&path);

@@ -131,7 +131,7 @@ fn write_backup(data_dir: &Path, backup: &WindowsProxyBackup) -> Result<()> {
 }
 
 fn query_settings() -> Result<ProxySettings> {
-    let output = pinroute_runtime::background_command("reg")
+    let output = vela_runtime::background_command("reg")
         .args(["query", SETTINGS_KEY])
         .output()
         .context("无法读取 Windows 系统代理设置")?;
@@ -370,7 +370,7 @@ fn set_string(name: &str, value: &str) -> Result<()> {
 }
 
 fn set_raw(name: &str, kind: &str, value: &str) -> Result<()> {
-    let status = pinroute_runtime::background_command("reg")
+    let status = vela_runtime::background_command("reg")
         .args([
             "add",
             SETTINGS_KEY,
@@ -391,7 +391,7 @@ fn set_raw(name: &str, kind: &str, value: &str) -> Result<()> {
 }
 
 fn delete_value(name: &str) -> Result<()> {
-    let status = pinroute_runtime::background_command("reg")
+    let status = vela_runtime::background_command("reg")
         .args(["delete", SETTINGS_KEY, "/v", name, "/f"])
         .status()
         .context("无法删除 Windows 系统代理设置")?;
@@ -422,15 +422,15 @@ fn refresh_wininet() {
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
-public static class PinRouteWinInet {
+public static class VelaWinInet {
     [DllImport("wininet.dll", SetLastError = true)]
     public static extern bool InternetSetOption(IntPtr hInternet, int option, IntPtr buffer, int length);
 }
 '@
-[PinRouteWinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
-[PinRouteWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
+[VelaWinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
+[VelaWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
 "#;
-    let _ = pinroute_runtime::background_command("powershell.exe")
+    let _ = vela_runtime::background_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
         .status();
 }
@@ -575,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_takeover_keeps_new_endpoints_and_removes_dead_pinroute_endpoints() {
+    fn partial_takeover_keeps_new_endpoints_and_removes_dead_vela_endpoints() {
         let current = "http=127.0.0.1:7890;https=127.0.0.1:9090;socks=127.0.0.1:7890";
         assert_eq!(
             clean_taken_over_server(current, "", 7890).as_deref(),

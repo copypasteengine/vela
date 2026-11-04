@@ -343,13 +343,13 @@ fn set_value(schema: &str, key: &str, value: &str) -> Result<()> {
 
 fn gsettings(args: &[&str]) -> Result<String> {
     #[cfg(test)]
-    if std::env::var_os("PINROUTE_GSETTINGS_FIXTURE").is_some() {
+    if std::env::var_os("VELA_GSETTINGS_FIXTURE").is_some() {
         eprintln!("gsettings {}", args.join(" "));
     }
-    let mut command = pinroute_runtime::background_command("gsettings");
+    let mut command = vela_runtime::background_command("gsettings");
     command.args(args);
     let output =
-        pinroute_runtime::probe::command_output(command, std::time::Duration::from_secs(8))
+        vela_runtime::probe::command_output(command, std::time::Duration::from_secs(8))
             .with_context(|| format!("无法执行 gsettings {}", args.join(" ")))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -370,14 +370,14 @@ mod audit_additional {
     #[ignore = "requires dbus-run-session, dconf and GNOME proxy schemas"]
     fn native_gsettings_roundtrip_in_an_isolated_session() {
         let dir = crate::test_support::TestDir::new();
-        if std::env::var_os("PINROUTE_GSETTINGS_FIXTURE").is_none() {
+        if std::env::var_os("VELA_GSETTINGS_FIXTURE").is_none() {
             use std::os::unix::process::CommandExt;
             use std::process::Stdio;
             use std::time::{Duration, Instant};
             let profile = dir.path().join("dconf-profile");
             // dconf embeds this name in a D-Bus object path. Hyphens are
             // invalid there and can leave older GLib versions waiting forever.
-            std::fs::write(&profile, "user-db:pinroute_audit\n").unwrap();
+            std::fs::write(&profile, "user-db:vela_audit\n").unwrap();
             std::fs::create_dir(dir.path().join("config")).unwrap();
             let runtime = dir.path().join("runtime");
             std::fs::create_dir(&runtime).unwrap();
@@ -389,10 +389,10 @@ mod audit_additional {
             // its output handles. Files avoid waiting forever for pipe EOF.
             let log_path = dir.path().join("gsettings-session.log");
             let log = std::fs::File::create(&log_path).unwrap();
-            let mut child = pinroute_runtime::background_command("dbus-run-session")
+            let mut child = vela_runtime::background_command("dbus-run-session")
                 .arg("--").arg(std::env::current_exe().unwrap())
                 .args(["--exact", "system_proxy::linux::audit_additional::native_gsettings_roundtrip_in_an_isolated_session", "--ignored", "--nocapture"])
-                .env("PINROUTE_GSETTINGS_FIXTURE", "1")
+                .env("VELA_GSETTINGS_FIXTURE", "1")
                 .env("XDG_CONFIG_HOME", dir.path().join("config"))
                 .env("XDG_RUNTIME_DIR", runtime)
                 .env("DCONF_PROFILE", profile).env("GSETTINGS_BACKEND", "dconf")
@@ -409,7 +409,7 @@ mod audit_additional {
                 std::thread::sleep(Duration::from_millis(20));
             };
             // Also reap an activated service retaining the temporary session.
-            let _ = pinroute_runtime::background_command("kill")
+            let _ = vela_runtime::background_command("kill")
                 .args(["-KILL", "--", &format!("-{}", child.id())])
                 .status();
             let _ = child.kill();

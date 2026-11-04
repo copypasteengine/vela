@@ -22,6 +22,7 @@ export function renderReleaseNotes({ version, repository, commit, previousTag, r
   // Keep historical asset URLs valid after the first Vela release.
   const [major, minor, patch] = version.split(".").map(Number);
   const product = major > 0 || minor > 1 || (minor === 1 && patch >= 48) ? "Vela" : "PinRoute";
+  const usesVelaIdentity = major > 0 || minor > 1 || (minor === 1 && patch >= 50);
   const download = `${base}/releases/download/${tag}`;
   const current = changelogSection(changelog, "Unreleased");
   const previous = changelogSection(previousChangelog, "Unreleased");
@@ -49,7 +50,7 @@ ${changes}
 
 ## 安装与升级
 
-${product === "Vela" ? "- Vela 原名 PinRoute。可先导出加密备份，卸载旧版后安装 Vela；原有 `.prbackup` 加密备份及云同步格式仍兼容。\n" : ""}- macOS 推荐使用 PKG 安装器，退出旧版后安装到“应用程序”，完成时自动登记启动台入口。DMG / ZIP 请放入“应用程序”并打开一次，首次启动会登记；卸载后重装同一版本也会重新处理。
+${usesVelaIdentity ? "- 新版本使用独立的 Vela 配置目录及凭据。安装前导出备份，在旧版中断开连接、关闭登录自启并卸载旧 TUN 助手，再卸载旧应用；安装后导入备份并重新填写同步密码。\n- 新备份及云端版本使用 `.velabackup`，可读取旧 `.prbackup`。继续使用已有 iCloud 库时，直接选择包含版本文件的库目录；同步设备请统一更新。\n" : product === "Vela" ? "- Vela 原名 PinRoute。可先导出加密备份，卸载旧版后安装 Vela；原有 `.prbackup` 加密备份及云同步格式仍兼容。\n" : ""}- macOS 推荐使用 PKG 安装器，退出旧版后安装到“应用程序”，完成时自动登记启动台入口。DMG / ZIP 请放入“应用程序”并打开一次，首次启动会登记；卸载后重装同一版本也会重新处理。
 - macOS 使用 ad-hoc 签名，Windows 尚未配置代码签名证书；首次启动可能出现系统安全提示。
 - Linux 系统代理支持 GNOME；TUN 需要 systemd、Polkit 及授权代理。
 - 升级前可在“设置 → 数据与同步”导出加密备份。已有同步密码留空会保留，配置加密密码需在各设备保持一致。

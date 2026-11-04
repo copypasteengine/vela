@@ -102,7 +102,7 @@ pub fn refresh(force: bool) -> Result<serde_json::Value> {
         return Ok(serde_json::json!({"status": "not_installed"}));
     };
     let installation = Installation::read(&app, &executable)?;
-    let cache_dir = home.join("Library/Caches/app.pinroute.client/installations");
+    let cache_dir = home.join("Library/Caches/app.vela.client/installations");
     let key = format!("{:x}", Sha256::digest(app.as_os_str().as_bytes()));
     let cache = cache_dir.join(format!("{key}.json"));
     let previous: Option<Installation> = fs::read(&cache)
@@ -160,15 +160,15 @@ mod tests {
             "/Users/test/Applications/工具/Vela.app",
         ] {
             assert_eq!(
-                installed_bundle(&Path::new(app).join("Contents/MacOS/pinroute"), &roots),
+                installed_bundle(&Path::new(app).join("Contents/MacOS/vela"), &roots),
                 Some(app.into())
             );
         }
         for exe in [
-            "/Volumes/Vela/Vela.app/Contents/MacOS/pinroute",
-            "/tmp/Vela.app/Contents/MacOS/pinroute",
-            "/Applications/Outer.app/Contents/Helper.app/Contents/MacOS/pinroute",
-            "/Applications/pinroute",
+            "/Volumes/Vela/Vela.app/Contents/MacOS/vela",
+            "/tmp/Vela.app/Contents/MacOS/vela",
+            "/Applications/Outer.app/Contents/Helper.app/Contents/MacOS/vela",
+            "/Applications/vela",
         ] {
             assert_eq!(installed_bundle(Path::new(exe), &roots), None);
         }
@@ -178,7 +178,7 @@ mod tests {
     fn replacing_same_version_executable_invalidates_saved_installation() {
         let dir = crate::test_support::TestDir::new();
         let app = dir.path().join("Vela.app");
-        let exe = app.join("Contents/MacOS/pinroute");
+        let exe = app.join("Contents/MacOS/vela");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         fs::write(&exe, "same version").unwrap();
         let before = Installation::read(&app, &exe).unwrap();
