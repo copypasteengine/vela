@@ -23,14 +23,14 @@ def main():
     binary = ROOT / 'target/debug' / ('vela.exe' if sys.platform == 'win32' else 'vela')
     seq = 0; checks = []
     def read(name):
-        try: return json.loads((data / name).read_text())
+        try: return json.loads((data / name).read_text(encoding='utf-8'))
         except (OSError, ValueError): return None
-    with (data / 'app.log').open('w') as log:
+    with (data / 'app.log').open('w', encoding='utf-8') as log:
         app = subprocess.Popen([str(binary)], env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(data)), stdout=log, stderr=log)
         def wait(predicate):
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
-                if (data / 'fatal.txt').exists(): raise AssertionError((data / 'fatal.txt').read_text())
+                if (data / 'fatal.txt').exists(): raise AssertionError((data / 'fatal.txt').read_text(encoding='utf-8'))
                 value = predicate()
                 if value: return value
                 assert app.poll() is None, 'fixture exited unexpectedly'
@@ -39,7 +39,7 @@ def main():
         def command(name, **values):
             nonlocal seq
             seq += 1
-            temp = data / 'request.tmp'; temp.write_text(json.dumps(dict(id=seq, command=name, **values)))
+            temp = data / 'request.tmp'; temp.write_text(json.dumps(dict(id=seq, command=name, **values)), encoding='utf-8')
             os.replace(temp, data / 'request.json')
             wait(lambda: (read('ack.json') or {}).get('id') == seq)
         def save(value):
@@ -54,7 +54,7 @@ def main():
             conflict = save('Ctrl+Alt+Shift+F11'); assert 'error' in conflict, conflict
             command('shortcuts-status'); status = read('shortcuts-status.json')
             assert status['preferences']['show'] == 'Ctrl+Alt+Shift+K' and status['activeCount'] == 1
-            assert json.loads((data / 'shortcuts.json').read_text())['show'] == 'Ctrl+Alt+Shift+K'
+            assert json.loads((data / 'shortcuts.json').read_text(encoding='utf-8'))['show'] == 'Ctrl+Alt+Shift+K'
             checks.append('OS registration conflict preserves saved and active original binding')
             keyboard_tested = False
             if args.keyboard:
@@ -73,7 +73,7 @@ def main():
                 subprocess.run([sys.executable, str(ROOT / 'scripts/profile-stability.py'), '--pid', str(app.pid), '--hours', str(args.profile_seconds / 3600), '--interval', '2', '--out', str(data / 'idle-profile')], check=True)
             command('exit-for-restart'); assert app.wait(timeout=15) == 0
             report = dict(checks=checks, result='PASS', keyboardTested=keyboard_tested, scope='Isolated native app; no VPN, proxy or cloud sync changes', data=str(data))
-            (args.out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2)); print(json.dumps(report, ensure_ascii=False, indent=2))
+            (args.out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8'); print(json.dumps(report, indent=2))
         finally:
             if app.poll() is None:
                 app.terminate()

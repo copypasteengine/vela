@@ -96,7 +96,7 @@ def main():
     path = args.out / 'samples.jsonl'
     if path.exists(): raise SystemExit('Output already contains samples; choose a new directory')
     try:
-        with path.open('x') as log:
+        with path.open('x', encoding='utf-8') as log:
             while time.monotonic() - started < args.hours * 3600:
                 now = time.monotonic(); wall = time.time(); tree = process_tree(); selected = {pid for pid in args.pid if pid in tree}
                 for pid in selected.copy():
@@ -112,7 +112,7 @@ def main():
                     selected |= added
                 phase = 'unspecified'
                 if args.phase_file:
-                    try: phase = args.phase_file.read_text().strip()[:64] or phase
+                    try: phase = args.phase_file.read_text(encoding='utf-8').strip()[:64] or phase
                     except OSError: pass
                 rows = []; errors = []; next_previous = {}; total_cpu = 0; total_rss = 0
                 for pid in sorted(selected):
@@ -143,6 +143,6 @@ def main():
                       cpuMedian=statistics.median(cpu) if cpu else None, cpuP95=sorted(cpu)[min(len(cpu)-1, int(len(cpu)*.95))] if cpu else None,
                       rssPeak=max(rss) if rss else None, rssFirst=rss[0] if rss else None, rssLast=rss[-1] if rss else None)
         (args.out / 'status.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        print(json.dumps(report, indent=2))
 
 if __name__ == '__main__': main()
