@@ -601,8 +601,8 @@ pub async fn test_dns(
 }
 
 #[tauri::command]
-pub async fn preview_subscription(state: State<'_, AppState>, subscription_id: String) -> CommandResult<crate::maintenance::SubscriptionPreview> {
-    state.inner.preview_subscription(subscription_id).await.map_err(err)
+pub async fn preview_subscription(state: State<'_, AppState>, subscription_id: String, operation_id: Option<String>) -> CommandResult<crate::maintenance::SubscriptionPreview> {
+    state.inner.subscription_job.run(operation_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()), state.inner.preview_subscription(subscription_id)).await.map_err(err)
 }
 #[tauri::command]
 pub async fn apply_subscription_preview(state: State<'_, AppState>, token: String) -> CommandResult<ActionResult> {
@@ -637,4 +637,25 @@ pub async fn refresh_rule_resource(state: State<'_, AppState>, id: String) -> Co
 pub async fn delete_rule_resource(state: State<'_, AppState>, id: String) -> CommandResult<ActionResult> { state.inner.delete_rule_resource(id).await.map_err(err) }
 
 #[tauri::command]
-pub async fn preview_new_subscription(state: State<'_, AppState>, input: SubscriptionInput) -> CommandResult<crate::maintenance::SubscriptionPreview> { state.inner.preview_new_subscription(input).await.map_err(err) }
+pub async fn preview_new_subscription(state: State<'_, AppState>, input: SubscriptionInput, operation_id: Option<String>) -> CommandResult<crate::maintenance::SubscriptionPreview> { state.inner.subscription_job.run(operation_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()), state.inner.preview_new_subscription(input)).await.map_err(err) }
+
+#[tauri::command]
+pub fn get_operation(state: State<'_, AppState>, kind: String) -> CommandResult<Option<crate::operations::Progress>> {
+    match kind.as_str() { "subscription" => Ok(state.inner.subscription_job.status()), "download" => Ok(state.inner.download_job.status()), _ => Err("操作类型无效".into()) }
+}
+#[tauri::command]
+pub fn cancel_operation(state: State<'_, AppState>, kind: String, id: String) -> CommandResult<bool> {
+    match kind.as_str() { "subscription" => Ok(state.inner.subscription_job.cancel(&id)), "download" => Ok(state.inner.download_job.cancel(&id)), _ => Err("操作类型无效".into()) }
+}
+
+#[tauri::command]
+pub async fn get_rule_resource_edit(state: State<'_, AppState>, id: String) -> CommandResult<crate::rule_resources::EditView> { state.inner.rule_resource_edit(id).await.map_err(err) }
+#[tauri::command]
+pub async fn save_rule_resource(state: State<'_, AppState>, id: String, revision: String, input: crate::rule_resources::Input) -> CommandResult<ActionResult> { state.inner.save_rule_resource(Some(id), Some(revision), input).await.map_err(err) }
+#[tauri::command]
+pub async fn clean_rule_resources(state: State<'_, AppState>, ids: Vec<String>, cache: bool) -> CommandResult<ActionResult> { state.inner.clean_rule_resources(ids, cache).await.map_err(err) }
+
+#[tauri::command]
+pub async fn download_client_update(state: State<'_, AppState>, operation_id: String) -> CommandResult<Option<String>> { state.inner.download_client_update(operation_id).await.map_err(err) }
+#[tauri::command]
+pub async fn open_download_directory(state: State<'_, AppState>) -> CommandResult<()> { state.inner.open_download_directory().await.map_err(err) }

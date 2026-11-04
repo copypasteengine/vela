@@ -3,7 +3,7 @@ use crate::{
     models::{ActionResult, ManagedNode, StoredState, SubscriptionSource},
     nodes,
     state::AppInner,
-    subscription::fetch_subscription_conditional,
+    subscription::fetch_subscription_progress,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -64,6 +64,7 @@ pub struct RefreshMetadata {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionPreview {
+    pub capacity: Option<crate::capacity::Capacity>,
     pub token: String,
     pub source_name: String,
     pub added: Vec<String>,
@@ -193,6 +194,7 @@ impl AppInner {
         self.prepare_user_edit().await?;
         *self.pending_subscription.lock().await = None;
         let source = self.data.read().await.subscriptions.iter().find(|s| s.id == id).cloned().context("订阅不存在")?;
+        self.subscription_job.phase("下载订阅及依赖资源");
         self.prepare_source(&source, false, true).await?;
         Ok(self.pending_subscription.lock().await.as_ref().context("预览已失效")?.view.clone())
     }
@@ -322,7 +324,7 @@ impl AppInner {
                     .refresh
                     .fetched_at
                     .is_some_and(|at| (0..24).contains(&(Utc::now() - at).num_hours()));
-            fetch_subscription_conditional(
+            fetch_subscription_progress(
                 source.url.as_deref().context("订阅没有下载地址")?,
                 source.refresh.etag.as_deref().filter(|_| can_revalidate),
                 source
@@ -331,9 +333,11 @@ impl AppInner {
                     .as_deref()
                     .filter(|_| can_revalidate),
                 port,
+                preview_only.then_some(&self.subscription_job),
             )
             .await?
         };
+        if preview_only { self.subscription_job.phase("解析订阅并下载规则与节点资源"); }
         let hash = if fetched.not_modified {
             source.refresh.content_hash.clone()
         } else {
@@ -345,10 +349,6 @@ impl AppInner {
             None
         } else {
             let parsed = crate::rule_resources::resolve(&fetched.content, &source.id, &self.data_dir, port, source.import_rules).await?;
-            ensure!(
-                parsed.proxies.len() <= 2000,
-                "订阅包含超过 2000 个节点，已拒绝导入"
-            );
             Some(parsed)
         };
         let _config = if conditional {
@@ -434,6 +434,7 @@ impl AppInner {
                 })
                 .count();
             if old_signatures != new_signatures {
+                if preview_only { self.subscription_job.phase("校验节点与前置代理"); }
                 self.validate_complete_nodes(&next.nodes).await?;
             }
             let old_enabled = current
@@ -513,7 +514,9 @@ impl AppInner {
             let added = next.nodes.iter().filter(in_source).filter(|n| !old_signatures.contains_key(&n.id)).map(|n| n.name.clone()).collect();
             let removed = current.nodes.iter().filter(in_source).filter(|n| !new_signatures.contains_key(&n.id)).map(|n| n.name.clone()).collect();
             let changed = next.nodes.iter().filter(in_source).filter(|n| old_signatures.contains_key(&n.id) && old_signatures.get(&n.id) != new_signatures.get(&n.id)).map(|n| n.name.clone()).collect();
-            let view = SubscriptionPreview {
+            self.subscription_job.phase("检查完整配置容量");
+            let capacity = Some(self.check_capacity(&next).await?);
+            let view = SubscriptionPreview { capacity,
                 token: uuid::Uuid::new_v4().to_string(), source_name: source.name.clone(), added, removed, changed,
                 rules_before: current.rules.iter().filter(|r| r.subscription_id.as_deref() == Some(source.id.as_str())).count(),
                 rules_after: next.rules.iter().filter(|r| r.subscription_id.as_deref() == Some(source.id.as_str())).count(),

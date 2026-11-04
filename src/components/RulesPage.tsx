@@ -83,6 +83,7 @@ const RULE_PAGE_SIZE = 50;
 type EnabledFilter = "all" | "enabled" | "disabled";
 
 export default function RulesPage({
+  resourceFilter, onResourceFilterUsed,
   snapshot,
   busy,
   onSetFallback,
@@ -90,6 +91,8 @@ export default function RulesPage({
   onDeleteRule,
   onReorderRule,
 }: {
+  resourceFilter: string | null;
+  onResourceFilterUsed: () => void;
   snapshot: Snapshot;
   busy: string | null;
   onSetFallback: (fallback: DefaultFallback) => void;
@@ -110,6 +113,11 @@ export default function RulesPage({
   const [enabledFilter, setEnabledFilter] = usePageState<EnabledFilter>("rules.enabled", "all");
   const [matchTypeFilter, setMatchTypeFilter] = usePageState<"all" | MatchType>("rules.match", "all");
   const [offset, setOffset] = usePageState("rules.offset", 0);
+  useEffect(() => {
+    if (!resourceFilter) return;
+    setQuery(resourceFilter.replace(/^geosite-/, "")); setSourceFilter("all"); setEnabledFilter("all"); setMatchTypeFilter(resourceFilter.startsWith("geosite-") ? "geoSite" : "ruleSet"); setOffset(0);
+    onResourceFilterUsed();
+  }, [resourceFilter, onResourceFilterUsed, setQuery, setSourceFilter, setEnabledFilter, setMatchTypeFilter, setOffset]);
   const [loadingRules, setLoadingRules] = useState(false);
   const [rulesError, setRulesError] = useState<string | null>(null);
   const [strategyExits, setStrategyExits] =

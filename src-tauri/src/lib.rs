@@ -1,3 +1,6 @@
+mod mrs;
+mod capacity;
+mod operations;
 mod app;
 mod backup;
 mod commands;
@@ -35,6 +38,8 @@ mod protocol_tests;
 mod network_preferences_tests;
 #[cfg(test)]
 mod reliability_tests;
+#[cfg(test)]
+mod round2_tests;
 mod rule_resources;
 mod shortcuts;
 mod state;
@@ -156,6 +161,9 @@ pub fn run() {
             commands::save_node_config,
             commands::get_geo_status,
             commands::get_rule_resources,
+            commands::get_rule_resource_edit,
+            commands::save_rule_resource,
+            commands::clean_rule_resources,
             commands::add_rule_resource,
             commands::refresh_rule_resource,
             commands::delete_rule_resource,
@@ -195,6 +203,8 @@ pub fn run() {
             commands::quit_app,
             commands::add_subscription,
             commands::preview_new_subscription,
+            commands::get_operation,
+            commands::cancel_operation,
             commands::refresh_subscription,
             commands::preview_subscription,
             commands::apply_subscription_preview,
@@ -225,6 +235,8 @@ pub fn run() {
             commands::get_client_update_status,
             commands::set_client_update_token,
             commands::check_client_update,
+            commands::download_client_update,
+            commands::open_download_directory,
             commands::open_client_release,
             commands::install_core_update,
             commands::recheck_core,

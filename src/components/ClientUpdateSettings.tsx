@@ -1,3 +1,4 @@
+import OperationProgress from "./OperationProgress";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ClientUpdateStatus } from "../types";
@@ -5,12 +6,14 @@ import { Spinner } from "./ui";
 
 export default function ClientUpdateSettings({ currentVersion }: { currentVersion: string }) {
   const [status, setStatus] = useState<ClientUpdateStatus | null>(null);
+  const [downloadId, setDownloadId] = useState<string | null>(null);
+  const [downloaded, setDownloaded] = useState<string | null>(null);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const errorRef = useRef<HTMLDivElement>(null);
-  useEffect(() => { let active = true; void api.clientUpdateStatus().then(value => { if (active) setStatus(value); }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, []);
+  useEffect(() => { let active = true; void api.clientUpdateStatus().then(value => { if (active) { setStatus(value); setDownloaded(value.downloadedPath ?? null); } }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, []);
   const run = async (label: string, action: () => Promise<void>) => {
     if (busy) return;
     setBusy(label); setError(null); setMessage(null);
@@ -30,9 +33,15 @@ export default function ClientUpdateSettings({ currentVersion }: { currentVersio
     </details>
     <div className="settings-actions"><button className="button primary" disabled={!!busy || !status?.tokenSaved} onClick={() => void run("check", async () => { const next = await api.checkClientUpdate(); setStatus(next); setMessage(next.release?.updateAvailable ? `发现新版本 ${next.release.version}` : "当前已是最新正式版本"); })}>{busy === "check" && <Spinner />}检查客户端更新</button>
       <button className="button subtle" disabled={!!busy} onClick={() => void run("page", () => api.openClientRelease(false))}>浏览器查看版本</button>
-      {status?.release?.downloadUrl && <button className="button subtle" disabled={!!busy} onClick={() => void run("download", () => api.openClientRelease(true))}>下载适合本机的安装包</button>}
+      {status?.release?.downloadUrl && <button className="button subtle" disabled={!!busy} onClick={() => void run("download", async () => {
+        const id = crypto.randomUUID(); setDownloadId(id);
+        try { const path = await api.downloadClientUpdate(id); if (path) { setDownloaded(path); setMessage("安装包已下载，SHA-256 校验通过。退出 Vela 后再运行安装包。"); } }
+        finally { setDownloadId(null); }
+      })}>下载适合本机的安装包</button>}
     </div>
-    <p className="settings-explanation">下载在浏览器中进行，需要登录有仓库权限的 GitHub 账号。安装前退出 Vela；这里不会自动安装或中断当前连接。</p>
+    {downloadId && <OperationProgress kind="download" id={downloadId} />}
+    {downloaded && <div><p className="settings-explanation">已保存：{downloaded}</p><button className="button subtle" disabled={!!busy} onClick={() => void run("folder", () => api.openDownloadDirectory())}>打开安装包所在目录</button></div>}
+    <p className="settings-explanation">使用已保存的只读令牌下载并验证 SHA-256，取消或校验失败会清除临时文件。安装前退出 Vela；不会自动安装或中断当前连接。</p>
     {status?.release && <details className="client-release-notes"><summary>{status.release.version} 更新说明</summary>
       {!status.release.assetName && <p className="form-note">此版本未提供适合本机系统和架构的安装包，请在版本页核对。</p>}
       <pre>{status.release.notes}</pre></details>}

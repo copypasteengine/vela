@@ -1,5 +1,6 @@
+import OperationProgress from "./OperationProgress";
 import { api } from "../api";
-import type { SubscriptionPreview } from "../types";
+import type { ConfigurationCapacity, SubscriptionPreview } from "../types";
 import { interactionState, maintenanceMessage } from "../experience";
 import PageHeader from "./PageHeader";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
@@ -64,15 +65,17 @@ export default function SubscriptionsPage({
   ) => Promise<boolean>;
   onDeleteManualNode: (id: string, onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
+  const [operationId, setOperationId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState<string | null>(null);
   const [refreshPreview, setRefreshPreview] = useState<SubscriptionPreview | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const previewRefresh = async (id: string) => {
     if (refreshing) return;
+    const job = crypto.randomUUID(); setOperationId(job);
     setRefreshing(id); setRefreshError(null);
-    try { setRefreshPreview(await api.previewSubscription(id)); }
+    try { setRefreshPreview(await api.previewSubscription(id, job)); }
     catch (error) { setRefreshError(String(error)); }
-    finally { setRefreshing(null); }
+    finally { setRefreshing(null); setOperationId(null); }
   };
   const closeRefresh = () => {
     if (refreshPreview) void api.discardSubscriptionPreview(refreshPreview.token).catch(error => setRefreshError(String(error)));
@@ -116,6 +119,7 @@ export default function SubscriptionsPage({
         </button>
       </PageHeader>
 
+      {operationId && <OperationProgress kind="subscription" id={operationId} />}
       {refreshError && !refreshPreview && <p className="form-error" role="alert">{refreshError}</p>}
       {maintenanceMessage(snapshot) && <div className="maintenance-note" role="status"><RefreshCw size={14} aria-hidden="true" /><span>{maintenanceMessage(snapshot)}</span></div>}
 
@@ -128,6 +132,7 @@ export default function SubscriptionsPage({
 
       {refreshPreview && <Modal title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={closeRefresh} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) setRefreshPreview(null); }}>确认更新</button></>}>
         <table className="restore-comparison"><thead><tr><th>变更</th><th>数量</th></tr></thead><tbody>{[["新增节点", refreshPreview.added.length], ["参数变化", refreshPreview.changed.length], ["移除节点", refreshPreview.removed.length]].map(([name, count]) => <tr key={name}><td>{name}</td><td>{count}</td></tr>)}<tr><td>订阅规则</td><td>{refreshPreview.rulesBefore} → {refreshPreview.rulesAfter}</td></tr></tbody></table>
+        {refreshPreview.capacity && <CapacitySummary capacity={refreshPreview.capacity} />}
         {([["新增", refreshPreview.added], ["参数变化", refreshPreview.changed], ["移除", refreshPreview.removed]] as const).filter(([, names]) => names.length).map(([label, names]) => <details key={label}><summary>{label}节点（{names.length}）</summary><p className="settings-explanation">{names.slice(0, 100).join("、")}{names.length > 100 ? "…仅展示前 100 个" : ""}</p></details>)}
         <p className="settings-explanation">后台自动刷新仍按计划应用更新。预览期间若配置发生变化，需重新刷新。</p>
         {refreshPreview.ruleNote && <details><summary>规则导入详情</summary><pre className="log-view">{refreshPreview.ruleNote}</pre></details>}
@@ -459,6 +464,7 @@ function SubscriptionModal({
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
 }) {
+  const [operationId, setOperationId] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState<SubscriptionPreview | null>(null);
   const busy = externalBusy || working;
@@ -483,6 +489,7 @@ function SubscriptionModal({
       return;
     }
     if (busy) return;
+    const job = crypto.randomUUID(); setOperationId(job);
     setWorking(true);
     try { setPreview(await api.previewNewSubscription(
       {
@@ -490,8 +497,8 @@ function SubscriptionModal({
         url: mode === "url" ? url.trim() : null,
         content: mode === "content" ? content : null,
         importRules,
-      },
-    )); } catch (cause) { setError(String(cause)); } finally { setWorking(false); }
+      }, job,
+    )); } catch (cause) { setError(String(cause)); } finally { setWorking(false); setOperationId(null); }
   };
 
   return (
@@ -517,8 +524,10 @@ function SubscriptionModal({
         </>
       }
     >
+      {operationId && <OperationProgress kind="subscription" id={operationId} />}
       {preview ? <div className="subscription-import-preview">
         <p>{preview.note}</p>
+        {preview.capacity && <CapacitySummary capacity={preview.capacity} />}
         <details><summary>节点列表（{preview.added.length}）</summary><p className="settings-explanation">{preview.added.slice(0, 100).join("、")}{preview.added.length > 100 ? "…仅展示前 100 个" : ""}</p></details>
         {preview.ruleNote && <details open><summary>规则与资源导入详情</summary><pre className="log-view">{preview.ruleNote}</pre></details>}
         <p className="settings-explanation">预览有效期为 5 分钟。配置变化后需返回重新预览。</p>
@@ -630,4 +639,8 @@ function SubscriptionModal({
       </fieldset>}
     </Modal>
   );
+}
+
+function CapacitySummary({ capacity }: { capacity: ConfigurationCapacity }) {
+  return <div className="settings-explanation"><p>完整备份 {formatBytes(capacity.backupBytes)} / {formatBytes(capacity.backupLimit)}；当前 TUN 请求 {capacity.tunBytes == null ? "待连接校验" : formatBytes(capacity.tunBytes)} / {formatBytes(capacity.tunLimit)}</p>{capacity.warnings.map(warning => <p key={warning}>{warning}</p>)}</div>;
 }

@@ -361,16 +361,20 @@ export type SnapshotUpdate =
 
 export interface DnsTestResult { recordType: "A" | "AAAA"; matchedRule: string | null; kind: string; server: string; domain: string; elapsedMs: number; addresses: string[]; error: string | null; }
 
-export interface SubscriptionPreview { token: string; sourceName: string; added: string[]; removed: string[]; changed: string[]; rulesBefore: number; rulesAfter: number; ruleNote: string | null; note: string; }
+export interface SubscriptionPreview { capacity?: ConfigurationCapacity | null; token: string; sourceName: string; added: string[]; removed: string[]; changed: string[]; rulesBefore: number; rulesAfter: number; ruleNote: string | null; note: string; }
 
 export type CloseScope = { kind: "selected"; value: string[] } | { kind: "processPath" | "processName" | "node"; value: string };
 export interface ClosePreview { token: string; count: number; session: string; examples: string[]; }
 export interface CloseResult { closed: number; failed: number; interrupted: boolean; }
 
-export interface ClientUpdateStatus { tokenSaved: boolean; currentVersion: string; release: null | { version: string; updateAvailable: boolean; notes: string; pageUrl: string; assetName: string | null; downloadUrl: string | null; checkedAt: string }; }
+export interface ClientUpdateStatus { downloadedPath?: string | null; tokenSaved: boolean; currentVersion: string; release: null | { version: string; updateAvailable: boolean; notes: string; pageUrl: string; assetName: string | null; downloadUrl: string | null; checkedAt: string }; }
 
 export interface ShortcutPreferences { show: string; connection: string; policy: string }
-export interface ShortcutStatus { preferences: ShortcutPreferences; available: boolean; activeCount: number; error: string | null }
+export interface ShortcutStatus { preferences: ShortcutPreferences; available: boolean; activeCount: number; error: string | null; backend?: string; assigned?: string[] }
 
-export interface RuleResource { id: string; name: string; behavior: "domain" | "ipcidr" | "classical"; entries: number; updatedAt: string; refreshable: boolean; references: number }
-export interface RuleResourceInput { name: string; behavior: RuleResource["behavior"]; format: "yaml" | "text"; url?: string | null; content?: string | null }
+export interface RuleResource { id: string; name: string; behavior: "domain" | "ipcidr" | "classical"; entries: number; updatedAt: string; refreshable: boolean; references: number; rules: { id: string; value: string; enabled: boolean; source: string }[] }
+export interface RuleResourceInput { name: string; behavior: RuleResource["behavior"]; format: "yaml" | "text" | "mrs" | "auto"; url?: string | null; content?: string | null }
+
+export interface OperationStatus { id: string; phase: string; received: number; total: number | null; running: boolean }
+
+export interface ConfigurationCapacity { backupBytes: number; backupLimit: number; tunBytes: number | null; tunLimit: number; warnings: string[] }

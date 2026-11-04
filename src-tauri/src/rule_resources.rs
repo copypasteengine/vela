@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+static CACHE_OPERATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const MAX_RESOURCE: usize = 12 * 1024 * 1024;
 const MAX_ENTRIES: usize = 200_000;
 pub const GEOSITE_URL: &str =
@@ -29,10 +30,18 @@ pub struct Resource {
     pub behavior: Behavior,
     pub payload: Vec<String>,
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 impl Resource {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.format
+                .as_deref()
+                .is_none_or(|f| matches!(f, "yaml" | "text" | "mrs" | "auto")),
+            "规则资源格式无效"
+        );
         ensure!(
             !self.name.is_empty() && self.name.len() <= 160,
             "规则集名称需为 1–160 字节"
@@ -56,9 +65,10 @@ impl Resource {
                         && line.len() <= 253
                         && domain.split('.').all(|label| {
                             !label.is_empty()
-                                && label
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                                && (label == "*"
+                                    || label.bytes().all(|b| {
+                                        b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+                                    }))
                         })
                 }
                 Behavior::Ipcidr => line.parse::<ipnet::IpNet>().is_ok(),
@@ -210,6 +220,7 @@ async fn fetch_checked(
     limit: usize,
     validate: impl Fn(&[u8]) -> Result<()>,
 ) -> Result<Vec<u8>> {
+    let _cache = CACHE_OPERATION.lock().await;
     let parsed = url::Url::parse(url).context("资源网址无效")?;
     ensure!(
         matches!(parsed.scheme(), "http" | "https"),
@@ -292,6 +303,7 @@ async fn fetch_checked(
         })?,
     )
     .await?;
+    prune_cache(&root, false).await?;
     Ok(bytes)
 }
 fn payload(bytes: &[u8], format: &str) -> Result<Vec<String>> {
@@ -316,7 +328,16 @@ fn payload(bytes: &[u8], format: &str) -> Result<Vec<String>> {
             .filter(|v| !v.is_empty() && !v.starts_with('#') && !v.starts_with("//"))
             .map(str::to_owned)
             .collect()),
-        _ => bail!("规则资源格式暂支持 yaml / text；请将 MRS 转为这两种格式"),
+        _ => bail!("规则资源格式需为 yaml / text / mrs"),
+    }
+}
+fn resource_payload(bytes: &[u8], format: &str, behavior: &Behavior) -> Result<Vec<String>> {
+    if format == "mrs" || (format == "auto" && bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])) {
+        crate::mrs::decode(bytes, behavior)
+    } else if format == "auto" {
+        payload(bytes, "yaml").or_else(|_| payload(bytes, "text"))
+    } else {
+        payload(bytes, format)
     }
 }
 fn field<'a>(value: &'a Value, name: &str, default: &'a str) -> Result<&'a str> {
@@ -342,6 +363,7 @@ async fn load_provider(
         behavior,
         payload: Vec::new(),
         url: None,
+        format: None,
         updated_at: chrono::Utc::now(),
     };
     match field(declaration, "type", "http")? {
@@ -363,11 +385,12 @@ async fn load_provider(
             let format = field(declaration, "format", "yaml")?;
             let bytes = fetch_checked(url, dir, port, MAX_RESOURCE, |bytes| {
                 let mut candidate = resource.clone();
-                candidate.payload = payload(bytes, format)?;
+                candidate.payload = resource_payload(bytes, format, &resource.behavior)?;
                 candidate.validate()
             })
             .await?;
-            resource.payload = payload(&bytes, format)?;
+            resource.payload = resource_payload(&bytes, format, &resource.behavior)?;
+            resource.format = Some(format.into());
             resource.url = Some(url.into());
         }
         _ => bail!("规则集“{name}”仅支持 http / inline；不会读取订阅中的本地文件路径"),
@@ -397,6 +420,10 @@ async fn resolve_inner(
     port: Option<u16>,
     import_rules: bool,
 ) -> Result<crate::subscription::ParsedSubscription> {
+    ensure!(
+        input.len() <= MAX_RESOURCE,
+        "订阅内容超过 12 MiB，请拆分订阅"
+    );
     // Reuse the subscription decoder, including base64-wrapped YAML.
     let normalized = crate::subscription::decoded_clash(input);
     let mut value: Value = match serde_yaml::from_str(&normalized) {
@@ -414,6 +441,15 @@ async fn resolve_inner(
             .and_then(Value::as_sequence)
             .cloned()
             .unwrap_or_default();
+        let mut proxy_bytes = proxies
+            .iter()
+            .try_fold(0usize, |total, node| -> Result<usize> {
+                Ok(total + serde_json::to_vec(node)?.len())
+            })?;
+        ensure!(
+            proxy_bytes <= MAX_RESOURCE,
+            "节点配置展开后超过 12 MiB，请拆分订阅"
+        );
         for (name, definition) in providers {
             let name = name.as_str().context("节点资源名称无效")?;
             let entries = match field(definition, "type", "http")? {
@@ -488,8 +524,12 @@ async fn resolve_inner(
                 }
                 crate::manual::parsed_from_config(entry.clone())
                     .with_context(|| format!("节点资源“{name}”包含无效节点"))?;
+                proxy_bytes += serde_json::to_vec(&entry)?.len();
+                ensure!(
+                    proxy_bytes <= MAX_RESOURCE,
+                    "节点资源展开后合计超过 12 MiB，请减少资源或拆分订阅"
+                );
                 proxies.push(entry);
-                ensure!(proxies.len() <= 2000, "节点资源合计超过 2000 个节点");
             }
             notes.push(format!(
                 "节点资源“{name}”：导入 {} 个节点；使用 Vela 的地区及默认出口策略",
@@ -575,6 +615,16 @@ async fn resolve_inner(
             .unwrap()
             .remove(Value::String("rules".into()));
     }
+    // Definitions have been expanded into local snapshots. Avoid serializing
+    // inline provider payloads twice during the final parsing pass.
+    value
+        .as_mapping_mut()
+        .unwrap()
+        .remove(Value::String("proxy-providers".into()));
+    value
+        .as_mapping_mut()
+        .unwrap()
+        .remove(Value::String("rule-providers".into()));
     let mut parsed =
         crate::subscription::parse_subscription_bundle(&serde_yaml::to_string(&value)?)?;
     parsed.resources = resources;
@@ -593,10 +643,7 @@ fn provider_nodes(bytes: &[u8]) -> Result<Vec<Value>> {
         .get("proxies")
         .and_then(Value::as_sequence)
         .context("节点资源缺少 proxies 列表")?;
-    ensure!(
-        !nodes.is_empty() && nodes.len() <= 2000,
-        "节点资源为空或超过 2000 个节点"
-    );
+    ensure!(!nodes.is_empty(), "节点资源为空");
     for node in nodes {
         crate::manual::parsed_from_config(node.clone()).context("节点资源包含无效配置")?;
     }
@@ -759,6 +806,7 @@ fn geosite_resources(
                 behavior: Behavior::Classical,
                 payload,
                 url: Some(GEOSITE_URL.into()),
+                format: None,
                 updated_at: chrono::Utc::now(),
             };
             resource.validate()?;
@@ -815,6 +863,7 @@ pub fn merge(data: &mut crate::models::StoredState, resources: BTreeMap<String, 
             if old.payload == resource.payload
                 && old.name == resource.name
                 && old.url == resource.url
+                && old.format == resource.format
                 && std::mem::discriminant(&old.behavior)
                     == std::mem::discriminant(&resource.behavior)
             {
@@ -834,8 +883,22 @@ pub struct View {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub refreshable: bool,
     pub references: usize,
+    pub rules: Vec<Reference>,
 }
-#[derive(Deserialize)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reference {
+    pub id: String,
+    pub value: String,
+    pub enabled: bool,
+    pub source: String,
+}
+#[derive(Serialize)]
+pub struct EditView {
+    pub input: Input,
+    pub revision: String,
+}
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Input {
     pub name: String,
@@ -856,6 +919,22 @@ impl crate::state::AppInner {
                 entries: resource.payload.len(),
                 updated_at: resource.updated_at,
                 refreshable: resource.url.is_some(),
+                rules: data
+                    .rules
+                    .iter()
+                    .filter(|r| key(r.match_type, &r.value).as_ref() == Some(id))
+                    .map(|r| Reference {
+                        id: r.id.clone(),
+                        value: r.value.clone(),
+                        enabled: r.enabled,
+                        source: r
+                            .subscription_id
+                            .as_deref()
+                            .and_then(|sid| data.subscriptions.iter().find(|s| s.id == sid))
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| "本地规则".into()),
+                    })
+                    .collect(),
                 references: data
                     .rules
                     .iter()
@@ -868,13 +947,44 @@ impl crate::state::AppInner {
         self: &std::sync::Arc<Self>,
         input: Input,
     ) -> Result<crate::models::ActionResult> {
+        self.save_rule_resource(None, None, input).await
+    }
+    pub async fn rule_resource_edit(&self, id: String) -> Result<EditView> {
+        let data = self.data.read().await;
+        let resource = data.rule_resources.get(&id).context("资源已删除")?;
+        ensure!(
+            !id.starts_with("geosite-"),
+            "GEOSITE 是数据库分类，请通过刷新更新"
+        );
+        Ok(EditView {
+            revision: format!("{:x}", Sha256::digest(serde_json::to_vec(resource)?)),
+            input: Input {
+                name: resource.name.clone(),
+                behavior: resource.behavior.clone(),
+                format: if resource.url.is_some() {
+                    resource.format.clone().unwrap_or_else(|| "auto".into())
+                } else {
+                    "text".into()
+                },
+                url: resource.url.clone(),
+                content: resource.url.is_none().then(|| resource.payload.join("\n")),
+            },
+        })
+    }
+    pub async fn save_rule_resource(
+        self: &std::sync::Arc<Self>,
+        id: Option<String>,
+        revision: Option<String>,
+        input: Input,
+    ) -> Result<crate::models::ActionResult> {
         let resource = if let Some(content) = input.content.filter(|s| !s.trim().is_empty()) {
             ensure!(content.len() <= MAX_RESOURCE, "规则资源超过 12 MB");
             Resource {
                 name: input.name,
-                behavior: input.behavior,
-                payload: payload(content.as_bytes(), &input.format)?,
+                behavior: input.behavior.clone(),
+                payload: resource_payload(content.as_bytes(), &input.format, &input.behavior)?,
                 url: None,
+                format: None,
                 updated_at: chrono::Utc::now(),
             }
         } else {
@@ -890,8 +1000,21 @@ impl crate::state::AppInner {
             .await?
         };
         resource.validate()?;
-        let id = format!("local-{}", uuid::Uuid::new_v4().simple());
+        let editing = id.is_some();
+        let id = id.unwrap_or_else(|| format!("local-{}", uuid::Uuid::new_v4().simple()));
+        ensure!(!id.starts_with("geosite-"), "GEOSITE 分类不可手动编辑");
         self.transact_routing_data(|data| {
+            if editing {
+                let old = data
+                    .rule_resources
+                    .get(&id)
+                    .context("资源已删除，请重新打开编辑")?;
+                ensure!(
+                    revision.as_deref()
+                        == Some(format!("{:x}", Sha256::digest(serde_json::to_vec(old)?)).as_str()),
+                    "资源已被订阅或同步更新，请重新打开编辑；当前草稿已保留"
+                );
+            }
             data.rule_resources.insert(id, resource);
             Ok(())
         })
@@ -980,9 +1103,12 @@ impl crate::state::AppInner {
     }
 }
 fn refreshed_payload(bytes: &[u8], previous: &Resource) -> Result<Vec<String>> {
-    let payload = match payload(bytes, "yaml") {
-        Ok(v) => v,
-        Err(_) => payload(bytes, "text")?,
+    let payload = if let Some(format) = &previous.format {
+        resource_payload(bytes, format, &previous.behavior)?
+    } else if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        crate::mrs::decode(bytes, &previous.behavior)?
+    } else {
+        payload(bytes, "yaml").or_else(|_| payload(bytes, "text"))?
     };
     let mut candidate = previous.clone();
     candidate.payload = payload;
@@ -1253,5 +1379,94 @@ mod tests {
                 .contains("配置在预览后已变化")
         );
         assert!(app.data.read().await.subscriptions.is_empty());
+    }
+}
+
+// Cache files are re-downloadable; validated snapshots live in StoredState.
+// Serialize deletion with readers/writers so an active download is never torn.
+async fn prune_cache(root: &Path, all: bool) -> Result<(usize, u64)> {
+    let mut entries = match tokio::fs::read_dir(root).await {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e.into()),
+    };
+    let mut files = Vec::new();
+    let mut total = 0u64;
+    while let Some(entry) = entries.next_entry().await? {
+        if !entry.file_type().await?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some((key, extension)) = name.rsplit_once('.') else {
+            continue;
+        };
+        if key.len() != 64
+            || !key.bytes().all(|b| b.is_ascii_hexdigit())
+            || !matches!(extension, "body" | "json")
+        {
+            continue;
+        }
+        let meta = entry.metadata().await?;
+        total += meta.len();
+        files.push((meta.modified()?, entry.path(), meta.len()));
+    }
+    files.sort_by_key(|v| v.0);
+    let mut removed = 0;
+    let mut bytes = 0;
+    for (at, path, size) in files {
+        if all
+            || total > 256 * 1024 * 1024
+            || at
+                .elapsed()
+                .is_ok_and(|age| age > Duration::from_secs(30 * 86400))
+        {
+            tokio::fs::remove_file(path).await?;
+            total = total.saturating_sub(size);
+            removed += 1;
+            bytes += size;
+        }
+    }
+    Ok((removed, bytes))
+}
+impl crate::state::AppInner {
+    pub async fn clean_rule_resources(
+        self: &std::sync::Arc<Self>,
+        ids: Vec<String>,
+        cache: bool,
+    ) -> Result<crate::models::ActionResult> {
+        ensure!(ids.len() <= 128, "待清理资源列表过大");
+        // Only delete the exact entries shown to the user. Newly imported entries
+        // are not swept up; a new reference blocks the whole transaction.
+        self.transact_routing_data(|data| {
+            let used: HashSet<_> = data
+                .rules
+                .iter()
+                .filter_map(|r| key(r.match_type, &r.value))
+                .collect();
+            ensure!(
+                ids.iter().all(|id| !used.contains(id)),
+                "待清理资源已有新引用，请刷新列表后重试"
+            );
+            for id in &ids {
+                data.rule_resources.remove(id);
+            }
+            Ok(())
+        })
+        .await?;
+        let mut message = format!("已清理 {} 个无引用资源", ids.len());
+        if cache {
+            let _guard = CACHE_OPERATION.lock().await;
+            match prune_cache(&self.data_dir.join("resources/cache"), true).await {
+                Ok((_, bytes)) => message.push_str(&format!(
+                    "；释放 {:.2} MiB 下载缓存",
+                    bytes as f64 / 1048576.0
+                )),
+                Err(e) => message.push_str(&format!("；配置已保存，但缓存清理失败：{e}")),
+            }
+        }
+        Ok(crate::models::ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(message),
+        })
     }
 }

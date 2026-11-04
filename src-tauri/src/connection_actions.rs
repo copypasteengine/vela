@@ -358,6 +358,7 @@ mod tests {
                 Resource {
                     name: "Fixture".into(),
                     behavior: Behavior::Domain,
+                    format: None,
                     payload: vec!["+.old.example".into()],
                     url: None,
                     updated_at: Utc::now(),

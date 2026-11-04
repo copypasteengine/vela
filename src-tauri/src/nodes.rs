@@ -18,10 +18,12 @@ pub fn validate_dependencies<'a>(
         );
     }
     let nodes = by_name;
+    let mut complete = HashSet::new();
     for name in nodes.keys() {
         let mut visited = HashSet::new();
         let mut current = *name;
         while let Some(node) = nodes.get(current) {
+            if complete.contains(current) { break; }
             anyhow::ensure!(visited.insert(current), "前置代理存在循环：{name}");
             let Some(target) = node.proxy["dialer-proxy"]
                 .as_str()
@@ -39,6 +41,7 @@ pub fn validate_dependencies<'a>(
             );
             current = target;
         }
+        complete.extend(visited);
     }
     Ok(())
 }
@@ -121,12 +124,13 @@ pub fn build_subscription_nodes(
         .chain(previous)
         .map(|n| n.name.clone())
         .collect();
+    let mut suffixes = HashMap::new();
     let names = parsed
         .iter()
         .zip(&ids)
         .map(|(node, id)| {
             previous_by_id.get(id.as_str()).map_or_else(
-                || unique_name(&clean_name(&node.name, &node.server), &mut used),
+                || unique_name_from(&clean_name(&node.name, &node.server), &mut used, &mut suffixes),
                 |prior| prior.name.clone(),
             )
         })
@@ -167,6 +171,7 @@ fn assign_import_names(
     name_override: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
     let mut used = existing.iter().map(|node| node.name.clone()).collect();
+    let mut suffixes = HashMap::new();
     let names = parsed
         .iter()
         .map(|node| {
@@ -174,7 +179,7 @@ fn assign_import_names(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&node.name);
-            unique_name(&clean_name(desired, &node.server), &mut used)
+            unique_name_from(&clean_name(desired, &node.server), &mut used, &mut suffixes)
         })
         .collect::<Vec<_>>();
     rewrite_import_dialers(parsed, &names)?;
@@ -298,18 +303,15 @@ fn clean_name(name: &str, fallback: &str) -> String {
 }
 
 fn unique_name(base: &str, used: &mut HashSet<String>) -> String {
-    if used.insert(base.to_string()) {
-        return base.to_string();
+    unique_name_from(base, used, &mut HashMap::new())
+}
+fn unique_name_from(base: &str, used: &mut HashSet<String>, suffixes: &mut HashMap<String, usize>) -> String {
+    if used.insert(base.to_string()) { return base.to_string(); }
+    let index = suffixes.entry(base.to_string()).or_insert(2);
+    loop {
+        let candidate = format!("{base} ({index})"); *index += 1;
+        if used.insert(candidate.clone()) { return candidate; }
     }
-    for index in 2..=9999 {
-        let candidate = format!("{base} ({index})");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-    }
-    let fallback = format!("{base} ({})", Uuid::new_v4());
-    used.insert(fallback.clone());
-    fallback
 }
 
 fn rename_proxy(mut proxy: Value, name: &str) -> Value {

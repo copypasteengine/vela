@@ -186,6 +186,9 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         network_events: Default::default(),
         app_handle: None,
         client_release: Mutex::new(None),
+        subscription_job: Default::default(),
+        downloaded_file: Default::default(),
+        download_job: Default::default(),
         client_update_operation: Mutex::new(()),
         sync_credentials: Arc::new({
             #[cfg(test)] { crate::sync_credentials::SyncCredentials::fixture() }
@@ -311,6 +314,25 @@ async fn browser_backend() {
         assert!(count < 16384);
         let mut bytes = vec![0; count];
         socket.read_exact(&mut bytes).await.unwrap();
+        if !header.starts_with("options ") {
+            let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let command = request["command"].as_str().unwrap();
+            if matches!(command, "preview_new_subscription" | "preview_subscription") {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    let id=request["args"]["operationId"].as_str().map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                    let result=if request["command"] == "preview_new_subscription" {
+                        app.subscription_job.run(id, app.preview_new_subscription(serde_json::from_value(request["args"]["input"].clone()).unwrap())).await
+                    } else {
+                        app.subscription_job.run(id, app.preview_subscription(request["args"]["subscriptionId"].as_str().unwrap().into())).await
+                    };
+                    let value=match result {Ok(v)=>serde_json::to_value(v).unwrap(),Err(e)=>serde_json::json!({"fixtureError":e.to_string()})};
+                    let body=serde_json::to_string(&value).unwrap();
+                    let _=socket.write_all(format!("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await;
+                });
+                continue;
+            }
+        }
         let mut shutdown = false;
         let body = if header.starts_with("options ") {
             "null".into()
@@ -320,6 +342,11 @@ async fn browser_backend() {
                 "get_shortcuts" => serde_json::json!({"preferences":{"show":"","connection":"","policy":""},"available":false,"activeCount":0,"error":null}),
                 "get_client_update_status" => serde_json::to_value(app.client_update_status().await.unwrap()).unwrap(),
                 "set_client_update_token" => match app.set_client_update_token(request["args"]["token"].as_str().map(str::to_owned)).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
+                "get_operation" => serde_json::to_value(if request["args"]["kind"] == "download" { app.download_job.status() } else { app.subscription_job.status() }).unwrap(),
+                "cancel_operation" => serde_json::json!(if request["args"]["kind"] == "download" {app.download_job.cancel(request["args"]["id"].as_str().unwrap())} else {app.subscription_job.cancel(request["args"]["id"].as_str().unwrap())}),
+                "get_rule_resource_edit" => match app.rule_resource_edit(request["args"]["id"].as_str().unwrap().into()).await {Ok(v)=>serde_json::to_value(v).unwrap(),Err(e)=>serde_json::json!({"fixtureError":e.to_string()})},
+                "save_rule_resource" => match app.save_rule_resource(Some(request["args"]["id"].as_str().unwrap().into()),Some(request["args"]["revision"].as_str().unwrap().into()),serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {Ok(v)=>serde_json::to_value(v).unwrap(),Err(e)=>serde_json::json!({"fixtureError":e.to_string()})},
+                "clean_rule_resources" => match app.clean_rule_resources(serde_json::from_value(request["args"]["ids"].clone()).unwrap(),request["args"]["cache"].as_bool().unwrap()).await {Ok(v)=>serde_json::to_value(v).unwrap(),Err(e)=>serde_json::json!({"fixtureError":e.to_string()})},
                 "get_rule_resources" => serde_json::to_value(app.rule_resources().await).unwrap(),
                 "delete_rule_resource" => match app.delete_rule_resource(request["args"]["id"].as_str().unwrap().into()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
                 "fixture_telemetry" => serde_json::json!(app.telemetry_demand.load(std::sync::atomic::Ordering::SeqCst)),

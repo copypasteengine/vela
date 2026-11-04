@@ -27,7 +27,7 @@ use crate::nodes::{
 };
 use crate::state::AppInner;
 use crate::subscription::{
-    ParsedSubscription, ParsedSubscriptionRule, fetch_subscription, parse_share_links,
+    ParsedSubscription, ParsedSubscriptionRule, parse_share_links,
     read_subscription_bundle,
 };
 use crate::system_proxy;
@@ -94,18 +94,14 @@ impl AppInner {
     }
 
     pub(crate) async fn validate_imported_nodes(&self, nodes: &[ManagedNode]) -> Result<()> {
+        let ids: HashSet<_> = nodes.iter().map(|n| n.id.as_str()).collect();
+        let names: HashSet<_> = nodes.iter().map(|n| n.name.as_str()).collect();
+        let sources: HashSet<_> = nodes.iter().filter_map(|n| n.subscription_id.as_deref()).collect();
         let current = self.data.read().await;
-        let mut combined = current
-            .nodes
-            .iter()
-            .filter(|node| {
-                !nodes.iter().any(|n| {
-                    n.id == node.id
-                        || n.name == node.name
-                        || (n.subscription_id.is_some()
-                            && n.subscription_id == node.subscription_id)
-                })
-            })
+        let mut combined = current.nodes.iter().filter(|node| {
+            !ids.contains(node.id.as_str()) && !names.contains(node.name.as_str())
+                && !node.subscription_id.as_deref().is_some_and(|id| sources.contains(id))
+        })
             .cloned()
             .collect::<Vec<_>>();
         combined.extend_from_slice(nodes);
@@ -837,11 +833,12 @@ impl AppInner {
             bail!("请填写订阅链接或粘贴订阅内容");
         }
         let mut suggested_name = input.name.filter(|value| !value.trim().is_empty());
+        if preview_only { self.subscription_job.phase("下载订阅"); }
         let (content, usage) = if let Some(content) = inline.clone() {
             (content, None)
         } else {
             let url = url.as_deref().expect("url exists");
-            let fetched = fetch_subscription(url, self.subscription_proxy_port().await)
+            let fetched = crate::subscription::fetch_subscription_progress(url, None, None, self.subscription_proxy_port().await, preview_only.then_some(&self.subscription_job))
                 .await
                 .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
             if suggested_name.is_none() {
@@ -850,10 +847,8 @@ impl AppInner {
             (fetched.content, fetched.usage)
         };
         let source_id = format!("sub-{}", Uuid::new_v4().simple());
+        if preview_only { self.subscription_job.phase("解析订阅并下载规则与节点资源"); }
         let parsed = crate::rule_resources::resolve(&content, &source_id, &self.data_dir, self.subscription_proxy_port().await, import_rules).await?;
-        if parsed.proxies.len() > 2000 {
-            bail!("订阅包含超过 2000 个节点，已拒绝导入");
-        }
         let (imported_rules, invalid_rules) = if import_rules {
             build_imported_rules(&source_id, &parsed.rules, &HashMap::new())
         } else {
@@ -895,20 +890,24 @@ impl AppInner {
             }
             build_subscription_nodes(&source_id, &[], &data.nodes, parsed.proxies)?
         };
+        if preview_only { self.subscription_job.phase("校验节点与前置代理"); }
         self.validate_imported_nodes(&nodes).await?;
         if preview_only {
             let current = self.data.read().await.clone();
             let baseline = serde_json::to_vec(&current)?;
-            let view = crate::maintenance::SubscriptionPreview {
+            self.subscription_job.phase("检查完整配置容量");
+            let mut view = crate::maintenance::SubscriptionPreview {
                 token: Uuid::new_v4().to_string(), source_name: source.name.clone(),
                 added: nodes.iter().map(|n| n.name.clone()).collect(), removed: Vec::new(), changed: Vec::new(),
                 rules_before: 0, rules_after: imported_rules.len(), rule_note: source.rule_import_note.clone(),
+                capacity: None,
                 note: format!("即将导入 {} 个节点、{} 条规则；确认后才保存并检测出口", nodes.len(), imported_rules.len()),
             };
             let next = routing::prepare_routing_change(&current, false, |data| {
                 crate::rule_resources::merge(data, parsed.resources);
                 data.subscriptions.push(source.clone()); data.nodes.extend(nodes); data.rules.extend(imported_rules); Ok(())
             })?;
+            view.capacity = Some(self.check_capacity(&next).await?);
             *self.pending_subscription.lock().await = Some(crate::maintenance::PendingSubscription { view, baseline, next, source, created: std::time::Instant::now() });
             return Ok(None);
         }
@@ -1414,6 +1413,9 @@ impl AppInner {
                 message: None,
             });
         }
+        let mut candidate = self.data.read().await.clone();
+        candidate.connection_mode = mode;
+        self.check_capacity(&candidate).await?;
         if connected {
             if let Err(error) = self.disconnect_locked().await {
                 self.data.write().await.connection_mode = previous;

@@ -25,7 +25,14 @@ import type {
 } from "./types";
 
 export const api = {
-  previewNewSubscription: (input: SubscriptionInput) => invoke<import("./types").SubscriptionPreview>("preview_new_subscription", { input }),
+  downloadClientUpdate: (operationId: string) => invoke<string | null>("download_client_update", { operationId }),
+  openDownloadDirectory: () => invoke<void>("open_download_directory"),
+  operation: (kind: string) => invoke<import("./types").OperationStatus | null>("get_operation", { kind }),
+  cancelOperation: (kind: string, id: string) => invoke<boolean>("cancel_operation", { kind, id }),
+  previewNewSubscription: (input: SubscriptionInput, operationId?: string) => invoke<import("./types").SubscriptionPreview>("preview_new_subscription", { input, operationId }),
+  ruleResourceEdit: (id: string) => invoke<{input: import("./types").RuleResourceInput; revision: string}>("get_rule_resource_edit", { id }),
+  saveRuleResource: (id: string, revision: string, input: import("./types").RuleResourceInput) => invoke<ActionResult>("save_rule_resource", { id, revision, input }),
+  cleanRuleResources: (ids: string[], cache: boolean) => invoke<ActionResult>("clean_rule_resources", { ids, cache }),
   ruleResources: () => invoke<import("./types").RuleResource[]>("get_rule_resources"),
   addRuleResource: (input: import("./types").RuleResourceInput) => invoke<ActionResult>("add_rule_resource", { input }),
   refreshRuleResource: (id: string) => invoke<ActionResult>("refresh_rule_resource", { id }),
@@ -79,7 +86,7 @@ export const api = {
   quitApp: () => invoke<void>("quit_app"),
   addSubscription: (input: SubscriptionInput) =>
     invoke<ActionResult>("add_subscription", { input }),
-  previewSubscription: (subscriptionId: string) => invoke<import("./types").SubscriptionPreview>("preview_subscription", { subscriptionId }),
+  previewSubscription: (subscriptionId: string, operationId?: string) => invoke<import("./types").SubscriptionPreview>("preview_subscription", { subscriptionId, operationId }),
   applySubscriptionPreview: (token: string) => invoke<ActionResult>("apply_subscription_preview", { token }),
   discardSubscriptionPreview: (token: string) => invoke<void>("discard_subscription_preview", { token }),
   refreshSubscription: (subscriptionId: string) =>

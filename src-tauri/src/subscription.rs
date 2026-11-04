@@ -76,9 +76,6 @@ pub async fn read_subscription_bundle(
         bail!("订阅没有可用的下载地址");
     };
     let parsed = crate::rule_resources::resolve(&content, &source.id, data_dir, proxy_port, true).await?;
-    if parsed.proxies.len() > 2000 {
-        bail!("订阅包含超过 2000 个节点，已拒绝导入");
-    }
     Ok((parsed, usage))
 }
 
@@ -91,6 +88,12 @@ pub async fn fetch_subscription_conditional(
     etag: Option<&str>,
     last_modified: Option<&str>,
     proxy_port: Option<u16>,
+) -> Result<FetchedSubscription> {
+    fetch_subscription_progress(url, etag, last_modified, proxy_port, None).await
+}
+pub async fn fetch_subscription_progress(
+    url: &str, etag: Option<&str>, last_modified: Option<&str>, proxy_port: Option<u16>,
+    job: Option<&crate::operations::Operation>,
 ) -> Result<FetchedSubscription> {
     let parsed = Url::parse(url).context("订阅链接格式不正确")?;
     if !matches!(parsed.scheme(), "http" | "https") {
@@ -155,12 +158,15 @@ pub async fn fetch_subscription_conditional(
     {
         bail!("订阅内容超过 12 MB，已拒绝导入");
     }
+    let total=response.content_length();
+    if let Some(job)=job { job.progress("下载订阅",0,total); }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.context("读取订阅内容失败")? {
         if chunk.len() > MAX_BYTES - bytes.len() {
             bail!("订阅内容超过 12 MB，已拒绝导入");
         }
         bytes.extend_from_slice(&chunk);
+        if let Some(job)=job { job.progress("下载订阅",bytes.len() as u64,total); }
     }
     let text = String::from_utf8(bytes).context("订阅不是有效的 UTF-8 文本")?;
     if text.trim_start().starts_with("<") && text.to_ascii_lowercase().contains("<html") {

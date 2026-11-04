@@ -499,7 +499,22 @@ impl AppInner {
             return Ok(None);
         }
         let token = uuid::Uuid::new_v4().to_string();
+        let mut candidate = archive.config.clone();
+        if !archive.device_preferences { candidate.connection_mode = data.connection_mode; }
+        for node in &mut candidate.nodes {
+            crate::node_files::visit(&mut node.proxy, &mut |text| {
+                if let Some(id) = crate::node_files::attachment_id(text) {
+                    *text = String::from_utf8(STANDARD.decode(archive.attachments.get(id).context("备份附件缺失")?)?).context("备份附件不是有效文本")?;
+                }
+                Ok(())
+            })?;
+        }
+        let mut capacity = crate::capacity::measure(&candidate, &self.runtime_dir)?;
+        capacity.backup_bytes = serde_json::to_vec(&archive)?.len();
+        capacity.validate(candidate.connection_mode)?;
         let mut warnings = archive.warnings.clone();
+        warnings.extend(capacity.warnings);
+        warnings.push(format!("完整备份 {:.2} / 12 MiB；当前 TUN 请求 {} / 8 MiB", capacity.backup_bytes as f64 / 1048576.0, capacity.tun_bytes.map(|n| format!("{:.2}",n as f64/1048576.0)).unwrap_or_else(|| "待连接校验".into())));
         warnings.push("恢复后不会自动连接；节点将在本机重新核验。".into());
         let preview = RestorePreview {
             token: token.clone(),
@@ -582,6 +597,7 @@ impl AppInner {
             self.validate_complete_nodes(&next.nodes).await?;
         }
         next.normalize();
+        self.check_capacity(&next).await?;
         if self.connection.lock().await.connected {
             self.disconnect_locked().await?;
         }

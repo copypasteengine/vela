@@ -54,7 +54,9 @@ export default function SettingsPage({
   onSetCoreUpdatePreferences,
   onToast,
   onAction,
+  onResourceRules,
 }: {
+  onResourceRules: (id: string) => void;
   snapshot: Snapshot;
   busy: string | null;
   onInstallHelper: () => Promise<boolean>;
@@ -272,7 +274,7 @@ export default function SettingsPage({
 
       <div className="settings-board">
         {section === "network" && <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />}
-        {section === "network" && <RuleResourceSettings busy={resourceBusy} onAction={onAction} />}
+        {section === "network" && <RuleResourceSettings onResourceRules={onResourceRules} revision={snapshot.catalogueRevision} busy={resourceBusy} onAction={onAction} />}
         {section === "network" && <GeoSettings busy={resourceBusy} onAction={onAction} onToast={onToast} />}
         {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} />}
         <section className="setting-section" hidden={section !== "network"}>

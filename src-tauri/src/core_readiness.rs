@@ -116,6 +116,18 @@ impl CoreReadiness {
         Ok((readiness, yaml))
     }
 
+    /// Include the same private health tunnel in capacity calculations without
+    /// touching the network. Five-digit port widths conservatively cover runtime.
+    pub(crate) fn capacity_config(yaml: &str) -> Result<String> {
+        let config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+        Self {
+            port: 65535,
+            controller: config["external-controller"].as_str().context("缺少控制器")?.parse()?,
+            secret: config["secret"].as_str().context("缺少控制器密钥")?.to_string(),
+            listener_ports: Vec::new(),
+        }.preserve(yaml)
+    }
+
     /// Keep the private local health path alive across configuration reloads.
     pub fn preserve(&self, yaml: &str) -> Result<String> {
         let mut config: serde_yaml::Value = serde_yaml::from_str(yaml)?;

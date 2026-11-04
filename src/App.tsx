@@ -51,6 +51,7 @@ export default function App() {
     if (!latestSnapshot.current || next.revision >= latestSnapshot.current.revision) latestSnapshot.current = next;
     setSnapshot((current) => current && current.revision > next.revision ? current : next);
   }, []);
+  const [resourceRules, setResourceRules] = useState<string | null>(null);
   const [page, setPage] = useState<Page>("overview");
   const [regionsOpen, setRegionsOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -613,6 +614,8 @@ export default function App() {
             )}
             {page === "rules" && (
               <RulesPage
+                resourceFilter={resourceRules}
+                onResourceFilterUsed={() => setResourceRules(null)}
                 snapshot={snapshot}
                 busy={busy}
                 onSetFallback={setFallback}
@@ -636,6 +639,7 @@ export default function App() {
             )}
             {page === "settings" && (
               <SettingsPage
+                onResourceRules={id => { setResourceRules(id); setPage("rules"); }}
                 snapshot={snapshot}
                 busy={busy}
                 onAction={runAction}

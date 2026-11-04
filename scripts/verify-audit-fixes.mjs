@@ -16,6 +16,7 @@ const chromePath = process.env.VELA_TEST_CHROME || (process.platform === "darwin
   ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
 let backend, chrome, socket, server, davServer, backendPort;
 let backendLog = "", chromeLog = "";
+let slowDownloadClosed = false;
 try {
   const build = spawnSync("cargo", ["test", "-p", "vela", "--lib", "--locked", "--offline", "--no-run", "--message-format=json"], { cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   assert.equal(build.status, 0, build.stderr);
@@ -37,6 +38,10 @@ try {
   })).json();
   server = createServer(async (req, res) => {
     const pathname = new URL(req.url, "http://localhost").pathname;
+    if (pathname === "/slow-subscription") {
+      res.writeHead(200, {"Content-Type":"text/plain", "Content-Length":"9999"}); res.write("proxies:\n");
+      res.once("close", () => { slowDownloadClosed = true; }); return;
+    }
     try {
       const file = join(root, "dist", pathname === "/" ? "index.html" : pathname);
       res.setHeader("Content-Type", { ".html": "text/html", ".js": "application/javascript", ".css": "text/css" }[extname(file)] || "application/octet-stream");
@@ -305,6 +310,17 @@ try {
   await evaluate(`document.querySelector('[aria-label="清除搜索"]').click()`);
   await until(`document.querySelectorAll('.node-row').length === 100 && document.body.textContent.includes('Node 000')`);
 
+  const largeStarted = performance.now();
+  await invoke("fixture_nodes", { count: 5001 });
+  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('5001')`);
+  assert.equal(await evaluate(`document.querySelectorAll('.node-row').length`),100,'5001-node catalogue keeps DOM bounded');
+  await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索节点"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Node 5000'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await until(`document.querySelectorAll('.node-row').length === 1 && document.querySelector('.node-row').textContent.includes('Node 5000')`);
+  await writeFile(join(evidenceDir,'nodes-5001.json'),JSON.stringify({nodes:5001,renderedPageSize:100,lastNodeSearch:true,loadAndSearchMs:performance.now()-largeStarted},null,2));
+  await evaluate(`document.querySelector('[aria-label="清除搜索"]').click()`);
+  await invoke("fixture_nodes", { count: 215 });
+  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('215')`);
+
   // The DNS option is editable and persisted by the production Rust method.
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
   await until(`document.querySelector('.rules-page .page-heading button')`);
@@ -570,6 +586,21 @@ try {
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '确认更新').click()`);
   await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('暂不支持此规则类型')`);
   assert((await invoke('get_snapshot')).nodes.some(n => n.name === 'Preview node'));
+  const beforeCancel = (await invoke('get_snapshot')).nodes.length;
+  const slowUrl = `http://127.0.0.1:${server.address().port}/slow-subscription`;
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.trim() === '添加订阅').click()`);
+  await until(`document.querySelector('[role="dialog"] .subscription-input')`);
+  await evaluate(`(() => { const input = document.querySelector('[role="dialog"] input[placeholder^="https://"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(slowUrl)}); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('下载并预览')).click()`);
+  await until(`document.querySelector('.operation-progress')?.textContent.includes('下载订阅')`);
+  await writeFile(join(evidenceDir, 'subscription-cancel-progress.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data,'base64'));
+  await evaluate(`document.querySelector('.operation-progress button').click()`);
+  await until(`!document.querySelector('.operation-progress') && document.querySelector('[role="dialog"]')?.textContent.includes('草稿已保留')`);
+  assert.equal(await evaluate(`document.querySelector('[role="dialog"] input[placeholder^="https://"]').value`),slowUrl);
+  assert.equal((await invoke('get_snapshot')).nodes.length,beforeCancel);
+  assert(slowDownloadClosed,'cancel closes actual subscription transfer');
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '取消').click()`);
+  console.log('PASS: cancelling a real stalled subscription download closes HTTP and preserves the draft');
   const importedContent = `proxy-providers:
   local:
     type: inline
@@ -606,11 +637,11 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '网络与资源').click()`);
   await until(`document.querySelector('.rule-resource-list')?.textContent.includes('sites')`);
   assert(await evaluate(`document.querySelector('[aria-label="删除 sites"]').disabled`), 'referenced resource cannot be deleted');
-  await evaluate(`document.querySelector('.rule-resource-settings').scrollIntoView(); document.querySelector('.rule-resource-settings details summary').click(); (() => {
-    const name = document.querySelector('.rule-resource-settings details input');
+  await evaluate(`document.querySelector('.rule-resource-settings').scrollIntoView(); document.querySelector('.rule-resource-settings > details > summary').click(); (() => {
+    const name = document.querySelector('.rule-resource-settings > details input');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'Temporary resource'); name.dispatchEvent(new Event('input', {bubbles:true}));
   })()`);
-  await until(`document.querySelector('.rule-resource-settings details input').value === 'Temporary resource'`);
+  await until(`document.querySelector('.rule-resource-settings > details input').value === 'Temporary resource'`);
   await evaluate(`(() => {
     const content = document.querySelector('.rule-resource-settings textarea');
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(content, "payload: ['+.manual.example']"); content.dispatchEvent(new Event('input', {bubbles:true}));
@@ -618,13 +649,30 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await until(`[...document.querySelectorAll('.rule-resource-settings button')].some(el => el.textContent === '验证并导入' && !el.disabled)`);
   await evaluate(`[...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '验证并导入').click()`);
   await until(`document.querySelector('[aria-label="删除 Temporary resource"]')`);
+  await evaluate(`document.querySelector('[aria-label="编辑 Temporary resource"]').click()`);
+  await until(`document.querySelector('.rule-resource-settings > details')?.textContent.includes('验证并保存')`);
+  await evaluate(`(() => { const input = document.querySelector('.rule-resource-settings > details input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Temporary edited'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await evaluate(`[...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '验证并保存').click()`);
+  await until(`document.querySelector('[aria-label="删除 Temporary edited"]')`);
+  await evaluate(`document.querySelector('.rule-resource-settings').scrollIntoView({block:'start'})`);
   await writeFile(join(evidenceDir, 'rule-resource-settings.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
-  await evaluate(`document.querySelector('[aria-label="删除 Temporary resource"]').click()`);
+  await evaluate(`document.querySelector('[aria-label="删除 Temporary edited"]').click()`);
   await until(`document.querySelector('[role="dialog"]')?.textContent.includes('删除规则资源')`);
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '删除').click()`);
-  await until(`!document.querySelector('[role="dialog"]') && !document.querySelector('[aria-label="删除 Temporary resource"]')`);
+  await until(`!document.querySelector('[role="dialog"]') && !document.querySelector('[aria-label="删除 Temporary edited"]')`);
   assert.equal((await invoke('get_rule_resources')).length, resourceCount + 1);
-  console.log('PASS: initial provider import preview preserves draft and defers all state changes; resource import, references and confirmed deletion');
+  await invoke('add_rule_resource', {input:{name:'Background resource',behavior:'domain',format:'text',content:'+.background.example'}});
+  await until(`document.querySelector('[aria-label="编辑 Background resource"]')`);
+  await evaluate(`[...document.querySelectorAll('.rule-resource-list button')].find(el => el.textContent === '在规则页查看').click()`);
+  await until(`document.querySelector('.rules-page') && document.querySelector('.rule-row')`);
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await until(`document.querySelector('[aria-label="删除 Background resource"]')`);
+  await evaluate(`[...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '清理未使用资源与下载缓存').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('Background resource')`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '确认清理').click()`);
+  await until(`!document.querySelector('[role="dialog"]') && !document.querySelector('[aria-label="删除 Background resource"]')`);
+  assert(await evaluate(`Boolean(document.querySelector('[aria-label="删除 sites"]')?.disabled)`),'cleanup preserves referenced snapshots');
+  console.log('PASS: initial provider import preview preserves draft and defers all state changes; resource edit, background refresh, reference navigation and confirmed cleanup');
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '诊断').click()`);
@@ -638,7 +686,7 @@ rules: ['RULE-SET,sites,DIRECT']`;
   assert(!JSON.stringify(diagnosticsReport).includes('browser-test-password') && !JSON.stringify(diagnosticsReport).includes('Preview node'));
   console.log("PASS: WebDAV draft test, conditional writes, cleanup, missing encryption password recovery, saved credentials reused for sync, repeated sync without GET ETag makes no uploads; DNS test leaves settings untouched; subscription preview/apply and rule reasons; diagnostic filtering and private report.");
   assert.equal(errors.length, 0, JSON.stringify(errors));
-  console.log("PASS: delta polling, 215-node pagination and search reset, DNS option saved, cancel connection, 405-connection pagination/details/search");
+  console.log("PASS: delta polling, 215/5001-node pagination and search reset, DNS option saved, cancel connection, 405-connection pagination/details/search");
   assert.equal(await evaluate('window.nativeThemeCalls'), 0, 'web UI must not overwrite native theme');
   for (const preference of ['dark', 'light', 'system']) {
     await invoke('set_theme', { theme: preference });

@@ -84,6 +84,7 @@ impl AppInner {
         if connected {
             validate_for_connect(&next).context("无法应用更改，请先调整默认地区或断开连接")?;
         }
+        self.check_capacity(&next).await?;
         self.require_geo_ready(&next).await?;
         // Metadata and fresh verification timestamps do not require a core reload.
         if crate::backup::full_config_hash(&previous) == crate::backup::full_config_hash(&next)

@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+mod wayland;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -30,6 +32,8 @@ pub struct Status {
     pub available: bool,
     pub active_count: usize,
     pub error: Option<String>,
+    pub backend: String,
+    pub assigned: Vec<String>,
 }
 #[derive(Clone, Copy)]
 struct Binding {
@@ -41,6 +45,9 @@ struct Current {
     bindings: Vec<Binding>,
 }
 pub struct Shortcuts {
+    #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    portal: Mutex<Option<wayland::Active>>,
     operation: tokio::sync::Mutex<()>,
     current: Mutex<Current>,
     pressed: Mutex<HashSet<u32>>,
@@ -145,7 +152,7 @@ fn replace(
 pub fn platform_available() -> bool {
     #[cfg(target_os = "linux")]
     {
-        std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
+        !wayland::is_session() && std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -213,7 +220,11 @@ pub fn setup(app: &AppHandle) {
     let available = app
         .try_state::<tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>>()
         .is_some();
+    #[cfg(target_os = "linux")]
+    let available = available || wayland::is_session();
     app.manage(Shortcuts {
+        #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
+        portal: Default::default(),
         operation: Default::default(),
         pressed: Default::default(),
         applying: AtomicBool::new(false),
@@ -222,6 +233,8 @@ pub fn setup(app: &AppHandle) {
                 preferences: preferences.clone(),
                 available,
                 active_count: 0,
+                backend: if cfg!(target_os = "linux") && !platform_available() { "desktop-portal".into() } else { "native".into() },
+                assigned: Vec::new(),
                 error,
             },
             bindings: Vec::new(),
@@ -252,6 +265,8 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
     let service = app.state::<Shortcuts>();
     let _operation = service.operation.lock().await;
     let desired = parse(&preferences)?;
+    #[cfg(target_os = "linux")]
+    if wayland::is_session() { return wayland::apply(&app, preferences, desired, save).await; }
     if !service.current.lock().unwrap().status.available {
         if !save {
             return Ok(service.current.lock().unwrap().status.clone());

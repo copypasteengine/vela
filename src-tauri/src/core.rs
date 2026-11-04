@@ -913,6 +913,21 @@ impl ProbeRoute {
         Ok(serde_yaml::to_string(&document)?)
     }
 
+    /// Serialize all four probe lanes without reserving sockets or running a core.
+    pub(crate) fn capacity_config(yaml: &str) -> Result<String> {
+        let api = crate::mihomo_api::client()?;
+        let routes = (0..4).map(|i| Self {
+            proxy_port: 65530 + i,
+            controller_port: 47802,
+            secret: String::new(),
+            api: api.clone(),
+            group: format!("PIN-PROBE-{i:032x}"),
+            selected: Default::default(),
+            selection_gate: Default::default(),
+        }).collect::<Vec<_>>();
+        Self::attach(yaml, &routes)
+    }
+
     pub fn proxy_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.proxy_port)
     }
