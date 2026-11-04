@@ -131,7 +131,7 @@ fn analyze(
         report.issues.push(NetworkIssue {
             level: "error".into(),
             message: format!(
-                "代理端口 {} 被 {name}（PID {pid}）占用，请退出占用程序或更换 PinRoute 的代理端口",
+                "代理端口 {} 被 {name}（PID {pid}）占用，请退出占用程序或更换 Vela 的代理端口",
                 facts.proxy_port
             ),
         });
@@ -150,7 +150,7 @@ fn analyze(
         });
     }
     for adapter in &facts.adapters {
-        let own = own_tun_running && adapter.name.eq_ignore_ascii_case("PinRoute");
+        let own = own_tun_running && adapter.name.eq_ignore_ascii_case("Vela");
         let identity = format!("{} {}", adapter.name, adapter.description).to_ascii_lowercase();
         let virtual_proxy = !adapter.physical
             && [
@@ -166,6 +166,7 @@ fn analyze(
                 "hiddify",
                 "warp",
                 "pinroute",
+                "vela",
             ]
             .iter()
             .any(|token| identity.contains(token));
@@ -193,7 +194,7 @@ fn analyze(
         });
     }
     if facts.pac_enabled || facts.auto_detect {
-        report.issues.push(NetworkIssue { level: "warning".into(), message: "Windows 启用了 PAC 或自动发现代理，可能来自其他客户端；PinRoute 连接时会暂时关闭并在断开时恢复".into() });
+        report.issues.push(NetworkIssue { level: "warning".into(), message: "Windows 启用了 PAC 或自动发现代理，可能来自其他客户端；Vela 连接时会暂时关闭并在断开时恢复".into() });
     }
 }
 
@@ -236,7 +237,7 @@ mod tests {
         let facts = serde_json::from_value(serde_json::json!({
             "processes": [{"name":"mihomo","pid":100}],
             "adapters": [
-                {"name":"PinRoute","description":"Wintun","physical":false,"routed":true,"metric":0},
+                {"name":"Vela","description":"Wintun","physical":false,"routed":true,"metric":0},
                 {"name":"Clash","description":"Wintun","physical":false,"routed":false,"metric":0},
                 {"name":"Wi-Fi","description":"WiFi","physical":true,"routed":true,"metric":10}
             ]

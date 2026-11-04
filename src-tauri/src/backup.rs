@@ -21,6 +21,7 @@ use std::{
 use zeroize::Zeroizing;
 
 pub const MAX_ARCHIVE: usize = 24 * 1024 * 1024;
+// Keep the original format and authenticated data so PinRoute backups and cloud history remain readable.
 const AAD: &[u8] = b"PinRoute encrypted configuration v1";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,10 +236,10 @@ pub fn encrypt(archive: &Archive, password: &str) -> Result<Vec<u8>> {
 pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
     ensure!(bytes.len() <= MAX_ARCHIVE, "配置包超过大小限制");
     let envelope: Envelope =
-        serde_json::from_slice(bytes).context("不是有效的 PinRoute 加密备份")?;
+        serde_json::from_slice(bytes).context("不是有效的 Vela 加密备份")?;
     ensure!(
         envelope.format == "PinRoute" && envelope.version == 1,
-        "备份版本不兼容，请更新 PinRoute"
+        "备份版本不兼容，请更新 Vela"
     );
     let salt = STANDARD.decode(envelope.salt).context("备份格式损坏")?;
     let nonce = STANDARD.decode(envelope.nonce).context("备份格式损坏")?;
@@ -424,10 +425,10 @@ impl AppInner {
         let file = rfd::AsyncFileDialog::new()
             .set_title("导出加密配置备份")
             .set_file_name(format!(
-                "PinRoute-{}.prbackup",
+                "Vela-{}.prbackup",
                 Utc::now().format("%Y%m%d-%H%M")
             ))
-            .add_filter("PinRoute 配置", &["prbackup"])
+            .add_filter("Vela 配置", &["prbackup"])
             .save_file()
             .await;
         let Some(file) = file else {
@@ -438,8 +439,8 @@ impl AppInner {
     }
     pub async fn preview_backup(&self, password: String) -> Result<Option<RestorePreview>> {
         let file = rfd::AsyncFileDialog::new()
-            .set_title("导入 PinRoute 配置")
-            .add_filter("PinRoute 配置", &["prbackup"])
+            .set_title("导入 Vela 配置")
+            .add_filter("Vela 配置", &["prbackup"])
             .pick_file()
             .await;
         let Some(file) = file else {
@@ -621,7 +622,7 @@ impl AppInner {
         )?;
         ensure!(
             config.version <= DATA_VERSION,
-            "快照由更新版本创建，请更新 PinRoute"
+            "快照由更新版本创建，请更新 Vela"
         );
         self.stage_restore(
             archive(&config, true, false, Vec::new(), &self.runtime_dir)?,

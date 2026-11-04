@@ -1,5 +1,5 @@
 {
-  "name": "pinroute",
+  "name": "vela",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -14,7 +14,9 @@
     "prepare:sidecars": "node scripts/prepare-sidecars.mjs",
     "test": "cargo test --workspace --locked",
     "test:full": "cargo test --workspace --locked -- --include-ignored",
-    "test:ui": "node scripts/verify-audit-fixes.mjs"
+    "test:ui": "node scripts/verify-audit-fixes.mjs",
+    "icons:generate": "node scripts/generate-icons.mjs",
+    "icons:verify": "node scripts/verify-icons.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",

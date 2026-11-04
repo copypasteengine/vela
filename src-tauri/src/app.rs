@@ -2522,7 +2522,7 @@ impl AppInner {
                             if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
                                 inner
                                     .handle_connection_lost(&format!(
-                                        "{change}；PinRoute 已停止接管，保留当前系统代理设置"
+                                        "{change}；Vela 已停止接管，保留当前系统代理设置"
                                     ))
                                     .await;
                             }

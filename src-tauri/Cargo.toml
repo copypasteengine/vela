@@ -1,8 +1,8 @@
 [package]
 name = "pinroute"
 version = "0.1.0"
-description = "PinRoute - personal exit routing proxy client"
-authors = ["PinRoute"]
+description = "Vela - personal exit routing proxy client"
+authors = ["Vela"]
 edition = "2024"
 rust-version = "1.90"
 

@@ -35,7 +35,7 @@ pub fn uninstall() -> Result<(), String> {
         Err(windows_service::Error::Winapi(error)) if error.raw_os_error() == Some(1060) => {
             return Ok(());
         }
-        Err(error) => return Err(format!("无法访问 PinRoute 服务：{error}")),
+        Err(error) => return Err(format!("无法访问 Vela 服务：{error}")),
     };
     if service
         .query_status()
@@ -45,7 +45,7 @@ pub fn uninstall() -> Result<(), String> {
     {
         service
             .stop()
-            .map_err(|e| format!("无法停止 PinRoute 服务：{e}"))?;
+            .map_err(|e| format!("无法停止 Vela 服务：{e}"))?;
         let deadline = Instant::now() + Duration::from_secs(15);
         while service
             .query_status()
@@ -54,14 +54,14 @@ pub fn uninstall() -> Result<(), String> {
             != ServiceState::Stopped
         {
             if Instant::now() >= deadline {
-                return Err("PinRoute 服务停止超时，请稍后重试".into());
+                return Err("Vela 服务停止超时，请稍后重试".into());
             }
             thread::sleep(Duration::from_millis(100));
         }
     }
     service
         .delete()
-        .map_err(|e| format!("无法删除旧 PinRoute 服务：{e}"))?;
+        .map_err(|e| format!("无法删除旧 Vela 服务：{e}"))?;
     drop(service);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -86,7 +86,7 @@ pub fn install(helper: &Path) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     let info = ServiceInfo {
         name: NAME.into(),
-        display_name: "PinRoute Helper".into(),
+        display_name: "Vela Helper".into(),
         service_type: ServiceType::OWN_PROCESS,
         start_type: ServiceStartType::AutoStart,
         error_control: ServiceErrorControl::Normal,
@@ -98,10 +98,10 @@ pub fn install(helper: &Path) -> Result<(), String> {
     };
     let service = manager
         .create_service(&info, ServiceAccess::START | ServiceAccess::QUERY_STATUS)
-        .map_err(|e| format!("无法创建 PinRoute 服务：{e}"))?;
+        .map_err(|e| format!("无法创建 Vela 服务：{e}"))?;
     service
         .start::<&str>(&[])
-        .map_err(|e| format!("无法启动 PinRoute 服务：{e}"))?;
+        .map_err(|e| format!("无法启动 Vela 服务：{e}"))?;
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let status = service.query_status().map_err(|e| e.to_string())?;
@@ -109,10 +109,10 @@ pub fn install(helper: &Path) -> Result<(), String> {
             return Ok(());
         }
         if status.current_state == ServiceState::Stopped {
-            return Err(format!("PinRoute 服务启动后退出：{:?}", status.exit_code));
+            return Err(format!("Vela 服务启动后退出：{:?}", status.exit_code));
         }
         if Instant::now() >= deadline {
-            return Err("PinRoute 服务启动超时".into());
+            return Err("Vela 服务启动超时".into());
         }
         thread::sleep(Duration::from_millis(100));
     }

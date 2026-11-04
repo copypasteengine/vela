@@ -53,7 +53,7 @@ def main():
     if args.system_install:
         if not args.pkg:
             parser.error("system installation requires the built PKG")
-        target = pathlib.Path("/Applications/PinRoute.app")
+        target = pathlib.Path("/Applications/Vela.app")
         bundle_id = info["CFBundleIdentifier"]
         receipt = subprocess.run(["pkgutil", "--pkg-info", "app.pinroute.client.installer"],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -61,7 +61,7 @@ def main():
             parser.error("refusing to replace an existing installer receipt")
     else:
         suffix = uuid.uuid4().hex
-        target = pathlib.Path.home() / "Applications" / f"PinRoute Install Check {suffix}.app"
+        target = pathlib.Path.home() / "Applications" / f"Vela Install Check {suffix}.app"
         bundle_id = "app.pinroute.installcheck." + suffix
         target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() or target.is_symlink():
@@ -114,8 +114,8 @@ def main():
             owned_identity = (stat.st_dev, stat.st_ino)
             if not args.system_install:
                 metadata = dict(info)
-                metadata.update(CFBundleIdentifier=bundle_id, CFBundleName="PinRoute Install Check",
-                                CFBundleDisplayName="PinRoute Install Check")
+                metadata.update(CFBundleIdentifier=bundle_id, CFBundleName="Vela Install Check",
+                                CFBundleDisplayName="Vela Install Check")
                 (target / "Contents/Info.plist").write_bytes(plistlib.dumps(metadata))
                 run("codesign", "--force", "--sign", "-", target)
             if not use_pkg:

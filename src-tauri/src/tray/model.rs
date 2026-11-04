@@ -171,7 +171,7 @@ fn live_entries(
     let mut entries = vec![
         Entry::show(
             "status",
-            &format!("PinRoute · {}", if attention { "需要关注" } else { state }),
+            &format!("Vela · {}", if attention { "需要关注" } else { state }),
             Page::Overview,
         ),
         Entry::item(
@@ -387,7 +387,7 @@ pub fn menu(
         Entry::show("show", "打开主窗口", Page::Overview),
         Entry::show("page-subscriptions", "订阅管理…", Page::Subscriptions),
         Entry::show("page-settings", "设置…", Page::Settings),
-        Entry::item("quit", "退出 PinRoute", true, Some(Action::Quit)),
+        Entry::item("quit", "退出 Vela", true, Some(Action::Quit)),
     ]);
     bound_labels(&mut entries);
     entries
@@ -477,7 +477,7 @@ pub fn tooltip(s: &AppSnapshot, route: Option<&StrategyExitView>) -> String {
             .map(|name| format!("当前线路 {}", label(name, 24)))
             .unwrap_or_default()
     };
-    format!("PinRoute · {state}\n{exit}\n{active}")
+    format!("Vela · {state}\n{exit}\n{active}")
         .trim_end()
         .replace("&&", "&")
 }

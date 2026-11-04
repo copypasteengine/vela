@@ -1,8 +1,10 @@
-# PinRoute
+# Vela
+
+<img src="assets/vela-icon.png" width="96" height="96" alt="Vela 黑金 V 形图标" />
 
 **按真实出口选择线路的跨平台代理客户端。**
 
-PinRoute 基于 Tauri 2、React 和 Mihomo，支持 macOS、Windows 与 Linux。它将订阅、手动节点、真实出口核验、地区选路、规则分流和加密同步放在同一个桌面应用中，提供系统代理与 TUN 两种接管方式。
+Vela（原名 PinRoute）基于 Tauri 2、React 和 Mihomo，支持 macOS、Windows 与 Linux。它将订阅、手动节点、真实出口核验、地区选路、规则分流和加密同步放在同一个桌面应用中，提供系统代理与 TUN 两种接管方式。
 
 [下载最新版](https://github.com/copypasteengine/pinroute/releases/latest) · [更新记录](CHANGELOG.md) · [构建状态](https://github.com/copypasteengine/pinroute/actions/workflows/release.yml) · [反馈问题](https://github.com/copypasteengine/pinroute/issues)
 
@@ -18,9 +20,13 @@ PinRoute 基于 Tauri 2、React 和 Mihomo，支持 macOS、Windows 与 Linux。
 
 当前自动发布提供以上三种架构。macOS 使用 ad-hoc 签名，Windows 安装包尚未配置代码签名证书；首次打开可能出现系统安全提示。
 
-macOS 推荐下载 PKG 安装器，退出旧版后按安装向导完成安装。它会将 PinRoute 放入“应用程序”，并在安装结束时登记应用、触发启动台扫描；更新和卸载后重装同一版本都会执行。PKG 尚未配置 Developer ID Installer 签名。
+macOS 推荐下载 PKG 安装器，退出旧版后按安装向导完成安装。它会将 Vela 放入“应用程序”，并在安装结束时登记应用、触发启动台扫描；更新和卸载后重装同一版本都会执行。PKG 尚未配置 Developer ID Installer 签名。
 
-使用 DMG / ZIP 时，请将 `PinRoute.app` 放入“应用程序”并打开一次。应用会自动登记安装位置并触发目录扫描；旧配置中的记录不会阻止重装后的登记。启动台收录可能有短暂延迟，可以搜索“PinRoute”。
+使用 DMG / ZIP 时，请将 `Vela.app` 放入“应用程序”并打开一次。应用会自动登记安装位置并触发目录扫描；旧配置中的记录不会阻止重装后的登记。启动台收录可能有短暂延迟，可以搜索“Vela”。
+
+### 原 PinRoute 用户
+
+本次按新名称安装。可先在旧版中导出加密备份，卸载 PinRoute 后再安装 Vela；需要恢复配置时导入原有 `.prbackup` 文件即可。已有 WebDAV / iCloud 同步库的数据格式仍兼容。
 
 ## 当前功能
 
@@ -40,12 +46,12 @@ macOS 推荐下载 PKG 安装器，退出旧版后按安装向导完成安装。
 
 ## 开始使用
 
-1. 安装并启动 PinRoute，在订阅页添加订阅链接、粘贴配置，或添加手动节点。
+1. 安装并启动 Vela，在订阅页添加订阅链接、粘贴配置，或添加手动节点。
 2. 完成节点核验，按真实出口选择“全部节点自动”或指定地区；需要稳定线路时固定某个节点。
 3. 选择“分流”“全局”或“全部直连”，配置系统代理或 TUN 接管方式，然后连接。首次使用 TUN 时按提示安装并授权助手。
 4. 在概览页查看当前出口，在连接页查看进程、目标、规则与实际线路。
 
-“全部直连”可在没有订阅和节点时使用。PinRoute 未连接或全部直连时，显示的是当前系统网络出口；其他 VPN / TUN 仍可能影响该出口。Windows 检测到其他客户端正在接管默认路由时，会提示先处理冲突。
+“全部直连”可在没有订阅和节点时使用。Vela 未连接或全部直连时，显示的是当前系统网络出口；其他 VPN / TUN 仍可能影响该出口。Windows 检测到其他客户端正在接管默认路由时，会提示先处理冲突。
 
 ### 订阅更新与规则
 
@@ -64,7 +70,7 @@ macOS 推荐下载 PKG 安装器，退出旧版后按安装向导完成安装。
 | 密码 | 用途 |
 | --- | --- |
 | WebDAV 登录密码 | 登录服务商、NAS 或自建 WebDAV；部分服务商要求应用密码 |
-| 配置加密密码 | 加密 PinRoute 配置；首次至少 8 位，同步设备需使用同一密码 |
+| 配置加密密码 | 加密 Vela 配置；首次至少 8 位，同步设备需使用同一密码 |
 
 先点“测试连接”，验证当前输入的登录信息和文件写入、读取、删除权限。测试会创建专用目录及唯一临时文件，完成后清理文件；测试不保存密码、不上传配置，也不要求先填写配置加密密码。
 
@@ -114,6 +120,8 @@ npm run tauri:dev
 浏览器回归需要 Chrome，可通过 `PINROUTE_TEST_CHROME` 指定程序，通过 `PINROUTE_AUDIT_EVIDENCE_DIR` 指定截图与日志目录。原生托盘回归在 GitHub 的 Windows / Linux 桌面环境执行；测试覆盖重复切换、菜单状态更新和退出后的内核及系统代理清理。
 
 代码入口：`src/` 为界面，`src-tauri/src/` 为应用逻辑，`helper/` 为特权助手，`crates/` 为共享代码，`scripts/` 为构建与验证工具。
+
+品牌源文件位于 `assets/vela-*.svg`，确认的应用图标主图为 `assets/vela-icon.png`。运行 `npm run icons:generate` 重新生成各平台图标，`npm run icons:verify` 检查镜像对称与 ICO / ICNS 中的实际图像。兼容性标识和内部可执行文件名仍沿用 `pinroute`，用于已有的数据格式和内部服务接口。
 
 ## 更新记录与自动发布
 

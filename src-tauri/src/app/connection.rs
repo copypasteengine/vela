@@ -107,7 +107,7 @@ impl AppInner {
             .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
         if !core_path.is_file() {
-            bail!("Mihomo 内核文件不存在，请重新安装 PinRoute");
+            bail!("Mihomo 内核文件不存在，请重新安装 Vela");
         }
         let enable_tun = state.connection_mode == ConnectionMode::Tun;
         let network = self

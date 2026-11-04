@@ -1,4 +1,5 @@
 import DiagnosticsLogs from "./DiagnosticsLogs";
+import BrandMark from "./BrandMark";
 import { interactionState } from "../experience";
 import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
@@ -232,7 +233,7 @@ export default function SettingsPage({
           <div className="launch-option">
             <div>
               <span>登录时自动启动</span>
-              <small>登录系统后自动在后台运行 PinRoute。</small>
+              <small>登录系统后自动在后台运行 Vela。</small>
             </div>
             <Switch
               checked={launchSettings?.autostartEnabled ?? false}
@@ -668,8 +669,8 @@ export default function SettingsPage({
 
       <div className="about-line">
         <span className="brand-mini">
-          <span />
-          PinRoute
+          <BrandMark className="title-brand" />
+          Vela
         </span>
         <span>v{snapshot.version}</span>
         <span className="dot-separator" />
@@ -696,7 +697,7 @@ export default function SettingsPage({
 
       {confirmQuit && (
         <ConfirmDialog
-          title="退出 PinRoute？"
+          title="退出 Vela？"
           description="应用会停止代理、恢复系统网络设置，并退出系统托盘。"
           confirmLabel="退出应用"
           danger

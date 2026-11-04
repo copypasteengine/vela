@@ -105,6 +105,9 @@ jobs:
       - name: Prepare runtime binaries
         run: npm run prepare:sidecars
 
+      - name: Verify application icons
+        run: npm run icons:verify
+
       - name: Verify release notes and publication script
         if: runner.os == 'Linux'
         run: node scripts/verify-release.mjs
@@ -128,41 +131,41 @@ jobs:
         run: |
           set -euo pipefail
 
-          APP="target/release/bundle/macos/PinRoute.app"
-          DMG="$(find target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
+          APP="target/release/bundle/macos/Vela.app"
+          DMG="$(find target/release/bundle/dmg -maxdepth 1 -iname 'vela_*.dmg' -print -quit)"
           test -d "$APP"
           test -n "$DMG"
 
           mkdir -p artifacts
-          cp "$DMG" "artifacts/PinRoute-${VERSION}-aarch64-macos.dmg"
+          cp "$DMG" "artifacts/Vela-${VERSION}-aarch64-macos.dmg"
           ditto -c -k --sequesterRsrc --keepParent "$APP" \
-            "artifacts/PinRoute-${VERSION}-aarch64-macos.zip"
+            "artifacts/Vela-${VERSION}-aarch64-macos.zip"
           python3 scripts/package-macos-installer.py "$APP" "$VERSION" \
-            "artifacts/PinRoute-${VERSION}-aarch64-macos.pkg"
+            "artifacts/Vela-${VERSION}-aarch64-macos.pkg"
 
           cd artifacts
-          shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.dmg" \
-            > "PinRoute-${VERSION}-aarch64-macos.dmg.sha256"
-          shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.zip" \
-            > "PinRoute-${VERSION}-aarch64-macos.zip.sha256"
-          shasum -a 256 "PinRoute-${VERSION}-aarch64-macos.pkg" \
-            > "PinRoute-${VERSION}-aarch64-macos.pkg.sha256"
+          shasum -a 256 "Vela-${VERSION}-aarch64-macos.dmg" \
+            > "Vela-${VERSION}-aarch64-macos.dmg.sha256"
+          shasum -a 256 "Vela-${VERSION}-aarch64-macos.zip" \
+            > "Vela-${VERSION}-aarch64-macos.zip.sha256"
+          shasum -a 256 "Vela-${VERSION}-aarch64-macos.pkg" \
+            > "Vela-${VERSION}-aarch64-macos.pkg.sha256"
 
       - name: Verify macOS packaged icons
         if: runner.os == 'macOS'
         run: |
           python3 scripts/verify-macos-package.py \
-            target/release/bundle/macos/PinRoute.app \
-            "artifacts/PinRoute-${VERSION}-aarch64-macos.dmg" \
-            "artifacts/PinRoute-${VERSION}-aarch64-macos.zip" \
+            target/release/bundle/macos/Vela.app \
+            "artifacts/Vela-${VERSION}-aarch64-macos.dmg" \
+            "artifacts/Vela-${VERSION}-aarch64-macos.zip" \
             --evidence-dir "$RUNNER_TEMP/pinroute-macos-icons"
 
       - name: Verify macOS clean install and reinstall
         if: runner.os == 'macOS'
         run: |
           python3 scripts/verify-macos-install.py \
-            target/release/bundle/macos/PinRoute.app \
-            "artifacts/PinRoute-${VERSION}-aarch64-macos.pkg" \
+            target/release/bundle/macos/Vela.app \
+            "artifacts/Vela-${VERSION}-aarch64-macos.pkg" \
             --system-install --evidence-dir "$RUNNER_TEMP/pinroute-macos-install"
 
       - name: Upload macOS installation evidence
@@ -185,14 +188,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $setup = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" |
+          $setup = Get-ChildItem "target/release/bundle/nsis" -Filter "Vela_*.exe" |
             Select-Object -First 1
           if (-not $setup) {
             throw "NSIS installer was not produced"
           }
 
           New-Item -ItemType Directory -Force "artifacts" | Out-Null
-          $name = "PinRoute-$env:VERSION-x64-windows-setup.exe"
+          $name = "Vela-$env:VERSION-x64-windows-setup.exe"
           Copy-Item $setup.FullName "artifacts/$name"
           $hash = (Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Set-Content "artifacts/$name.sha256" -NoNewline
@@ -206,20 +209,20 @@ jobs:
         run: |
           set -euo pipefail
 
-          APPIMAGE="$(find target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' -print -quit)"
-          DEB="$(find target/release/bundle/deb -maxdepth 1 -name '*.deb' -print -quit)"
+          APPIMAGE="$(find target/release/bundle/appimage -maxdepth 1 -iname 'vela_*.AppImage' -print -quit)"
+          DEB="$(find target/release/bundle/deb -maxdepth 1 -iname 'vela_*.deb' -print -quit)"
           test -n "$APPIMAGE"
           test -n "$DEB"
 
           mkdir -p artifacts
-          cp "$APPIMAGE" "artifacts/PinRoute-${VERSION}-x64-linux.AppImage"
-          cp "$DEB" "artifacts/PinRoute-${VERSION}-x64-linux.deb"
+          cp "$APPIMAGE" "artifacts/Vela-${VERSION}-x64-linux.AppImage"
+          cp "$DEB" "artifacts/Vela-${VERSION}-x64-linux.deb"
 
           cd artifacts
-          shasum -a 256 "PinRoute-${VERSION}-x64-linux.AppImage" \
-            > "PinRoute-${VERSION}-x64-linux.AppImage.sha256"
-          shasum -a 256 "PinRoute-${VERSION}-x64-linux.deb" \
-            > "PinRoute-${VERSION}-x64-linux.deb.sha256"
+          shasum -a 256 "Vela-${VERSION}-x64-linux.AppImage" \
+            > "Vela-${VERSION}-x64-linux.AppImage.sha256"
+          shasum -a 256 "Vela-${VERSION}-x64-linux.deb" \
+            > "Vela-${VERSION}-x64-linux.deb.sha256"
 
       - name: Verify packaged files
         if: runner.os != 'Windows'
@@ -304,10 +307,10 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/* --clobber
-            gh release edit "$TAG" --title "PinRoute $VERSION" --notes-file "$notes_file"
+            gh release edit "$TAG" --title "Vela $VERSION" --notes-file "$notes_file"
           else
             gh release create "$TAG" artifacts/* \
               --target "$GITHUB_SHA" \
-              --title "PinRoute $VERSION" \
+              --title "Vela $VERSION" \
               --notes-file "$notes_file"
           fi

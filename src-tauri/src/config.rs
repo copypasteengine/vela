@@ -615,7 +615,7 @@ fn root_base(
     let mut tun = Mapping::new();
     insert_bool(&mut tun, "enable", enable_tun);
     #[cfg(target_os = "windows")]
-    insert_str(&mut tun, "device", "PinRoute");
+    insert_str(&mut tun, "device", "Vela");
     insert_str(&mut tun, "stack", "mixed");
     insert_bool(&mut tun, "auto-route", true);
     insert_bool(&mut tun, "auto-detect-interface", true);

@@ -110,7 +110,7 @@ export default function Overview({
             : "尚未检测";
   const networkHelp = connected
     ? snapshot.directOnly
-      ? "通过 PinRoute 核验的直连出口；其他系统 VPN 仍可能影响此地址"
+      ? "通过 Vela 核验的直连出口；其他系统 VPN 仍可能影响此地址"
       : snapshot.defaultExitMode === "auto"
         ? "全部节点自动选择的实测出口，地区可能变化；指定地区的规则仍按其目标转发"
         : "所选默认地区的实测代理出口；分流规则仍决定各网站的出口"
@@ -239,7 +239,7 @@ export default function Overview({
             <h2>{starting ? "连接中" : network ? countryName(network.countryCode) : "等待核验"}</h2>
             <span className="overview-takeover">
               <i className={cx(connected && "online")} />
-              {connected ? `${modeLabel}已接管` : starting ? `正在启动${modeLabel}` : "PinRoute 未接管"}
+              {connected ? `${modeLabel}已接管` : starting ? `正在启动${modeLabel}` : "Vela 未接管"}
             </span>
           </div>
         </div>
@@ -387,7 +387,7 @@ function FirstFlight({
   return (
     <div className="page welcome-page">
       <PageHeader
-        title="欢迎使用 PinRoute"
+        title="欢迎使用 Vela"
         description="从一条线路开始，按地区管理网络出口。"
       />
       <section className="welcome-content">

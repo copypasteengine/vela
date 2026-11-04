@@ -24,7 +24,10 @@ assert(explicit.includes("PinRoute-0.1.38-x64-windows-setup.exe"));
 const draftChangelog = "## [Unreleased]\n\n### 修复\n\n- 当前测试版本的新功能。\n";
 const fresh = renderReleaseNotes({ ...identity, changelog: draftChangelog });
 assert(fresh.includes("当前测试版本的新功能"));
-assert(fresh.includes("PinRoute-0.1.999-aarch64-macos.pkg"));
+assert(fresh.includes("Vela-0.1.999-aarch64-macos.pkg"));
+assert(fresh.startsWith("# Vela "));
+assert(renderReleaseNotes({ ...identity, version: "0.1.47", changelog }).includes("PinRoute-0.1.47-aarch64-macos.pkg"));
+assert(renderReleaseNotes({ ...identity, version: "0.1.48", changelog }).includes("Vela-0.1.48-x64-windows-setup.exe"));
 assert(fresh.includes("/actions/runs/123") && fresh.includes("/compare/v0.1.37...v0.1.999"));
 const stale = renderReleaseNotes({ ...identity, changelog: draftChangelog, previousChangelog: draftChangelog,
   commits: [{ sha: "b".repeat(40), title: "Fix current issue [details]" }] });

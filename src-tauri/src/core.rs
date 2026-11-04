@@ -923,7 +923,7 @@ impl ProbeRoute {
             .no_proxy()
             .proxy(proxy)
             .timeout(Duration::from_secs(18))
-            .user_agent("PinRoute/0.1")
+            .user_agent("Vela/0.1")
             .build()?)
     }
 

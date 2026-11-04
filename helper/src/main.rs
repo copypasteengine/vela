@@ -201,7 +201,7 @@ fn install(args: &[String]) -> Result<(), String> {
         return Err("this helper does not support this operating system".into());
     }
 
-    println!("PinRoute helper installed");
+    println!("Vela helper installed");
     Ok(())
 }
 
@@ -217,7 +217,7 @@ fn uninstall(_args: &[String]) -> Result<(), String> {
     cleanup_stale_process(&paths);
     let _ = fs::remove_dir_all(&paths.install_dir);
     let _ = fs::remove_dir_all(&paths.data_dir);
-    println!("PinRoute helper removed");
+    println!("Vela helper removed");
     Ok(())
 }
 
@@ -887,7 +887,7 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
     let unit_path = PathBuf::from("/etc/systemd/system/pinroute-helper.service");
     let unit = format!(
         "[Unit]\n\
-         Description=PinRoute privileged helper\n\
+         Description=Vela privileged helper\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
          \n\
@@ -911,14 +911,14 @@ fn install_linux_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
         .status()
         .map_err(io_error)?;
     if !enabled.success() {
-        return Err("systemctl could not enable the PinRoute helper service".into());
+        return Err("systemctl could not enable the Vela helper service".into());
     }
     let started = pinroute_runtime::background_command("systemctl")
         .args(["restart", "pinroute-helper.service"])
         .status()
         .map_err(io_error)?;
     if !started.success() {
-        return Err("systemctl could not start the PinRoute helper service".into());
+        return Err("systemctl could not start the Vela helper service".into());
     }
     Ok(())
 }

@@ -22,7 +22,7 @@ pub fn is_autostart_enabled() -> bool {
                 "query",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
                 "/v",
-                "PinRoute",
+                "Vela",
             ])
             .status()
             .is_ok_and(|status| status.success())
@@ -34,7 +34,7 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<()> {
-    let executable = std::env::current_exe().context("无法确定 PinRoute 可执行文件路径")?;
+    let executable = std::env::current_exe().context("无法确定 Vela 可执行文件路径")?;
     #[cfg(target_os = "macos")]
     {
         set_macos_autostart(&executable, enabled)
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn appimage_autostart_survives_unmount_and_rejects_missing_originals() {
         let dir = crate::test_support::TestDir::new();
-        let original = dir.path().join("PinRoute app.AppImage");
+        let original = dir.path().join("Vela app.AppImage");
         std::fs::write(&original, "#!/bin/sh\nprintf 'restarted'\n").unwrap();
         std::fs::set_permissions(&original, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mount = dir.path().join(".mount_pinroute/usr/bin");
@@ -217,7 +217,7 @@ fn set_windows_autostart(executable: &std::path::Path, enabled: bool) -> Result<
                 "add",
                 key,
                 "/v",
-                "PinRoute",
+                "Vela",
                 "/t",
                 "REG_SZ",
                 "/d",
@@ -227,7 +227,7 @@ fn set_windows_autostart(executable: &std::path::Path, enabled: bool) -> Result<
             .status()?
     } else {
         pinroute_runtime::background_command("reg")
-            .args(["delete", key, "/v", "PinRoute", "/f"])
+            .args(["delete", key, "/v", "Vela", "/f"])
             .status()?
     };
     if !status.success() && enabled {
@@ -267,7 +267,7 @@ fn set_linux_autostart(executable: &std::path::Path, enabled: bool) -> Result<()
         .replace('$', "\\$")
         .replace('%', "%%");
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=PinRoute\nExec=\"{executable}\" {AUTOSTART_ARG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Vela\nExec=\"{executable}\" {AUTOSTART_ARG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
     );
     std::fs::write(&path, entry)?;
     Ok(())

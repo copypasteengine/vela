@@ -35,11 +35,11 @@ export default function GeoSettings({ busy, onAction, onToast }: {
   const blocked = busy || localBusy || Boolean(status?.busy);
   return <section className="setting-section geo-settings">
     <div className="settings-card-head"><span className="settings-icon"><Globe2 size={19} /></span><div><h2>GeoIP 数据库</h2><p>为“IP 归属国”规则提供目标地址归属信息。</p></div></div>
-    <p className="settings-explanation">缺少数据库时，订阅和节点仍可正常导入，IP 归属国规则会保留并暂停。先连接代理，再选择“当前 PinRoute 连接”下载；节点出口地区核验不依赖此文件。</p>
+    <p className="settings-explanation">缺少数据库时，订阅和节点仍可正常导入，IP 归属国规则会保留并暂停。先连接代理，再选择“当前 Vela 连接”下载；节点出口地区核验不依赖此文件。</p>
     {!draft ? <p role="status">{error || "正在读取数据库状态…"}</p> : <>
       <div className="form-grid">
         <div className="field"><span>使用方式</span><Select ariaLabel="GeoIP 使用方式" value={draft.enabled ? "onDemand" : "off"} onChange={(v) => setDraft({ ...draft, enabled: v === "onDemand" })} options={[{ value: "onDemand", label: "按需使用 · 推荐" }, { value: "off", label: "关闭 · 暂停相关规则" }]} disabled={blocked} /></div>
-        <div className="field"><span>下载通道</span><Select ariaLabel="GeoIP 下载通道" value={draft.viaProxy ? "proxy" : "direct"} onChange={(v) => setDraft({ ...draft, viaProxy: v === "proxy" })} options={[{ value: "direct", label: "直连" }, { value: "proxy", label: "当前 PinRoute 连接" }]} disabled={blocked} /></div>
+        <div className="field"><span>下载通道</span><Select ariaLabel="GeoIP 下载通道" value={draft.viaProxy ? "proxy" : "direct"} onChange={(v) => setDraft({ ...draft, viaProxy: v === "proxy" })} options={[{ value: "direct", label: "直连" }, { value: "proxy", label: "当前 Vela 连接" }]} disabled={blocked} /></div>
         <label className="field full"><span>下载源</span><input value={draft.url} onChange={(e) => setDraft({ ...draft, url: e.target.value })} disabled={blocked} spellCheck={false} /></label>
       </div>
       <div className="inline-field compact-inline"><div><span>自动更新</span><small>启用后检查文件，每 7 天更新一次；失败保留有效旧库。</small></div><Switch checked={draft.autoUpdate} onChange={(v) => setDraft({ ...draft, autoUpdate: v })} disabled={blocked} label="自动更新 GeoIP" /></div>

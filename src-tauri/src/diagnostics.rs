@@ -80,7 +80,7 @@ impl AppInner {
         let report = self.diagnostic_report().await;
         let Some(file) = rfd::AsyncFileDialog::new()
             .set_title("导出脱敏诊断报告")
-            .set_file_name("PinRoute-diagnostics.json")
+            .set_file_name("Vela-diagnostics.json")
             .add_filter("JSON", &["json"])
             .save_file()
             .await

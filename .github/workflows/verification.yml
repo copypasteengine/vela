@@ -30,6 +30,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: npm ci --no-audit --no-fund
+      - run: npm run icons:verify
       - run: npm run build
       - run: npm run prepare:sidecars
       - run: npm run test:full

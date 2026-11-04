@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <path id="half" d="M240 240L484 784V496Z"/>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="212" fill="#171717"/>
+  <rect x="65" y="65" width="894" height="894" rx="211" fill="none" stroke="#262626" stroke-width="2"/>
+  <g fill="#DDBB7C">
+    <use href="#half"/>
+    <use href="#half" transform="translate(1024 0) scale(-1 1)"/>
+  </g>
+</svg>

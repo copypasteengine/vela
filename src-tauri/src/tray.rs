@@ -101,7 +101,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu.menu)
         .show_menu_on_left_click(true)
-        .tooltip("PinRoute");
+        .tooltip("Vela");
     #[cfg(target_os = "macos")]
     {
         builder = builder

@@ -334,7 +334,7 @@ impl Dav {
         ensure!(response.status().is_success() || response.status() == 405,
             "WebDAV 目录不可用：HTTP {}，请检查登录密码及目录权限", response.status());
         let name = format!(".pinroute-test-{}.txt", uuid::Uuid::new_v4());
-        let content = format!("PinRoute connection test {}", uuid::Uuid::new_v4());
+        let content = format!("Vela connection test {}", uuid::Uuid::new_v4());
         let response = self.request(reqwest::Method::PUT, &name)?.header("If-None-Match", "*")
             .body(content.clone()).send().await;
         // A timed-out PUT may have succeeded remotely; attempt cleanup in that case too.

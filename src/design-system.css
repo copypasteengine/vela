@@ -340,7 +340,7 @@ button:active:not(:disabled) {
   animation: none;
 }
 
-/* Keep PinRoute's floating bottom command bar and full-width pages. */
+/* Keep Vela's floating bottom command bar and full-width pages. */
 .command-bar {
   border-color: var(--line-strong);
   background: var(--surface-glass);

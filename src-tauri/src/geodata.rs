@@ -224,7 +224,7 @@ impl AppInner {
         if prefs.via_proxy {
             let connection = self.connection.lock().await;
             if !connection.connected {
-                bail!("请先连接 PinRoute，或将下载通道改为直连");
+                bail!("请先连接 Vela，或将下载通道改为直连");
             }
             let port = connection.proxy_port.context("当前代理端口不可用")?;
             builder = builder.proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?);

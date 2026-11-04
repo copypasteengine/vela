@@ -34,16 +34,16 @@ def main():
 
         extracted = work / "zip"
         run("ditto", "-x", "-k", args.zip, extracted)
-        verify(extracted / "PinRoute.app", checker, args.evidence_dir / "zip")
+        verify(extracted / "Vela.app", checker, args.evidence_dir / "zip")
 
         mount = work / "dmg"
         mount.mkdir()
         run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, args.dmg)
         try:
-            verify(mount / "PinRoute.app", checker, args.evidence_dir / "dmg")
+            verify(mount / "Vela.app", checker, args.evidence_dir / "dmg")
         finally:
             run("hdiutil", "detach", mount)
-    print("PASS: app, ZIP and DMG have valid signatures and resolvable PinRoute icons")
+    print("PASS: app, ZIP and DMG have valid signatures and resolvable Vela icons")
 
 
 if __name__ == "__main__":

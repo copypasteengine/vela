@@ -428,7 +428,7 @@ fn verify_no_pinroute_proxy(backup: &ProxyBackup) -> Result<()> {
                 && current.server == PROXY_HOST
                 && current.port == backup.applied_port
             {
-                bail!("{} 的 {} 代理仍指向 PinRoute", service.name, label);
+                bail!("{} 的 {} 代理仍指向 Vela", service.name, label);
             }
         }
     }

@@ -105,7 +105,7 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
         "tray-test-host",
         tauri::WebviewUrl::External("about:blank".parse()?),
     )
-    .title("PinRoute native menu fixture")
+    .title("Vela native menu fixture")
     .inner_size(320., 100.)
     .position(30., 30.)
     .build()?;

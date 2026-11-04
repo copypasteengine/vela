@@ -170,7 +170,7 @@ pub fn client() -> Result<reqwest::Client> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(4))
-        .user_agent("PinRoute/0.1")
+        .user_agent("Vela/0.1")
         .build()?;
     let _ = CONTROLLER_CLIENT.set(client.clone());
     Ok(CONTROLLER_CLIENT.get().cloned().unwrap_or(client))
@@ -278,7 +278,7 @@ async fn stream_stats<T: DeserializeOwned>(
     let client = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
-        .user_agent("PinRoute/0.1")
+        .user_agent("Vela/0.1")
         .build()?;
     let response = tokio::time::timeout(
         Duration::from_secs(3),

@@ -32,7 +32,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pinroute-pkg-") as temp:
         work = pathlib.Path(temp)
         payload = work / "payload"
-        run("ditto", args.app, payload / "PinRoute.app")
+        run("ditto", args.app, payload / "Vela.app")
         scripts = work / "scripts"
         scripts.mkdir()
         shutil.copyfile(ROOT / "scripts/macos-installer/postinstall", scripts / "postinstall")
@@ -40,12 +40,12 @@ def main():
         components = work / "components.plist"
         run("pkgbuild", "--analyze", "--root", payload, components)
         bundles = plistlib.loads(components.read_bytes())
-        if len(bundles) != 1 or bundles[0]["RootRelativeBundlePath"] != "PinRoute.app":
+        if len(bundles) != 1 or bundles[0]["RootRelativeBundlePath"] != "Vela.app":
             raise RuntimeError("Unexpected bundles in installer payload")
         bundles[0].update(BundleIsRelocatable=False, BundleIsVersionChecked=False,
                           BundleOverwriteAction="upgrade")
         components.write_bytes(plistlib.dumps(bundles))
-        component = work / "PinRoute-component.pkg"
+        component = work / "Vela-component.pkg"
         run("pkgbuild", "--root", payload, "--component-plist", components,
             "--install-location", "/Applications", "--identifier", "app.pinroute.client.installer",
             "--version", args.version, "--scripts", scripts, "--ownership", "recommended", component)
@@ -55,7 +55,7 @@ def main():
         run("productbuild", "--synthesize", "--product", requirements, "--package", component, distribution)
         tree = ET.parse(distribution)
         root = tree.getroot()
-        ET.SubElement(root, "title").text = "PinRoute"
+        ET.SubElement(root, "title").text = "Vela"
         ET.SubElement(root, "domains", enable_localSystem="true",
                       enable_currentUserHome="false", enable_anywhere="false")
         root.find("options").set("rootVolumeOnly", "true")

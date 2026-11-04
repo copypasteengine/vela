@@ -19,6 +19,9 @@ export function renderReleaseNotes({ version, repository, commit, previousTag, r
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Invalid source commit");
   const base = `https://github.com/${repository}`;
   const tag = `v${version}`;
+  // Keep historical asset URLs valid after the first Vela release.
+  const [major, minor, patch] = version.split(".").map(Number);
+  const product = major > 0 || minor > 1 || (minor === 1 && patch >= 48) ? "Vela" : "PinRoute";
   const download = `${base}/releases/download/${tag}`;
   const current = changelogSection(changelog, "Unreleased");
   const previous = changelogSection(previousChangelog, "Unreleased");
@@ -30,7 +33,7 @@ export function renderReleaseNotes({ version, repository, commit, previousTag, r
       : "本次为同一份应用代码的重新构建。");
     if (commits.length > 200) changes += "\n\n完整提交列表见下方版本比较链接。";
   }
-  return `# PinRoute ${tag}
+  return `# ${product} ${tag}
 
 ${changes}
 
@@ -38,15 +41,15 @@ ${changes}
 
 | 系统 | 安装包 |
 | --- | --- |
-| Windows 10 / 11 · x64 | [NSIS 安装程序](${download}/PinRoute-${version}-x64-windows-setup.exe) |
-| macOS 12+ · Apple Silicon | [PKG 安装器（推荐）](${download}/PinRoute-${version}-aarch64-macos.pkg) · [DMG](${download}/PinRoute-${version}-aarch64-macos.dmg) · [ZIP](${download}/PinRoute-${version}-aarch64-macos.zip) |
-| Linux · x64 | [AppImage](${download}/PinRoute-${version}-x64-linux.AppImage) · [DEB](${download}/PinRoute-${version}-x64-linux.deb) |
+| Windows 10 / 11 · x64 | [NSIS 安装程序](${download}/${product}-${version}-x64-windows-setup.exe) |
+| macOS 12+ · Apple Silicon | [PKG 安装器（推荐）](${download}/${product}-${version}-aarch64-macos.pkg) · [DMG](${download}/${product}-${version}-aarch64-macos.dmg) · [ZIP](${download}/${product}-${version}-aarch64-macos.zip) |
+| Linux · x64 | [AppImage](${download}/${product}-${version}-x64-linux.AppImage) · [DEB](${download}/${product}-${version}-x64-linux.deb) |
 
 各安装包附带独立 SHA-256 文件，完整清单见 [SHA256SUMS.txt](${download}/SHA256SUMS.txt)。
 
 ## 安装与升级
 
-- macOS 推荐使用 PKG 安装器，退出旧版后安装到“应用程序”，完成时自动登记启动台入口。DMG / ZIP 请放入“应用程序”并打开一次，首次启动会登记；卸载后重装同一版本也会重新处理。
+${product === "Vela" ? "- Vela 原名 PinRoute。可先导出加密备份，卸载旧版后安装 Vela；原有 `.prbackup` 加密备份及云同步格式仍兼容。\n" : ""}- macOS 推荐使用 PKG 安装器，退出旧版后安装到“应用程序”，完成时自动登记启动台入口。DMG / ZIP 请放入“应用程序”并打开一次，首次启动会登记；卸载后重装同一版本也会重新处理。
 - macOS 使用 ad-hoc 签名，Windows 尚未配置代码签名证书；首次启动可能出现系统安全提示。
 - Linux 系统代理支持 GNOME；TUN 需要 systemd、Polkit 及授权代理。
 - 升级前可在“设置 → 数据与同步”导出加密备份。已有同步密码留空会保留，配置加密密码需在各设备保持一致。

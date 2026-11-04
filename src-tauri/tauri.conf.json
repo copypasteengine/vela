@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "PinRoute",
+  "productName": "Vela",
   "version": "0.1.0",
   "identifier": "app.pinroute.client",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "PinRoute",
+        "title": "Vela",
         "width": 1200,
         "height": 780,
         "minWidth": 1000,
@@ -32,7 +32,13 @@
   "bundle": {
     "active": true,
     "category": "Utility",
-    "targets": ["dmg", "app", "nsis", "deb", "appimage"],
+    "targets": [
+      "dmg",
+      "app",
+      "nsis",
+      "deb",
+      "appimage"
+    ],
     "resources": {
       "resources/bin/*": "bin/",
       "../docs/licenses/*": "licenses/"
@@ -54,6 +60,9 @@
       "nsis": {
         "installMode": "currentUser"
       }
-    }
+    },
+    "shortDescription": "按真实出口选择线路的跨平台代理客户端",
+    "longDescription": "Vela 支持真实出口核验、地区选路、规则分流、系统代理、TUN 和加密配置同步。",
+    "publisher": "Vela"
   }
 }

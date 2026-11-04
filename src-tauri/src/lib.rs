@@ -221,7 +221,7 @@ pub fn run() {
             commands::export_diagnostics,
         ])
         .build(context)
-        .expect("error while building PinRoute")
+        .expect("error while building Vela")
         .run(|app_handle, event| match event {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => crate::tray::show_main_window(app_handle),

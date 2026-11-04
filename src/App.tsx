@@ -30,6 +30,7 @@ import NodesPage from "./components/NodesPage";
 import RulesPage from "./components/RulesPage";
 import SubscriptionsPage from "./components/SubscriptionsPage";
 import SettingsPage from "./components/SettingsPage";
+import BrandMark from "./components/BrandMark";
 import { Modal, Toast } from "./components/ui";
 import { cx } from "./utils";
 import { useKernelLive } from "./useKernelLive";
@@ -492,11 +493,8 @@ export default function App() {
   if (!snapshot) {
     return (
       <div className="splash">
-        <div className="splash-orbit" aria-hidden="true">
-          <span />
-        </div>
-        <span className="splash-code">PR / 01</span>
-        <h1>PinRoute</h1>
+        <BrandMark className="splash-brand" />
+        <h1>Vela</h1>
         <p>正在读取本地路由配置</p>
         <span className="splash-loader" />
         {startupError && <div className="splash-error">{startupError}</div>}
@@ -518,7 +516,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-topbar" onMouseDown={beginWindowDrag}>
-        <div className="app-title">PinRoute</div>
+        <div className="app-title"><BrandMark className="title-brand" />Vela</div>
         <div className="topbar-readouts">
           <span
             className={cx("topbar-chip", snapshot.coreAvailable && "ready")}
@@ -690,7 +688,7 @@ export default function App() {
       {permissionPrompt && (
         <Modal
           title="需要安装 TUN 助手"
-          description="只有 TUN 模式需要管理员权限创建虚拟网卡。PinRoute 会安装一个只用于启动和停止 Mihomo 的本地助手。"
+          description="只有 TUN 模式需要管理员权限创建虚拟网卡。Vela 会安装一个只用于启动和停止 Mihomo 的本地助手。"
           onClose={() => setPermissionPrompt(false)}
           footer={
             <>

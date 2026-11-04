@@ -156,8 +156,8 @@ mod tests {
             PathBuf::from("/Users/test/Applications"),
         ];
         for app in [
-            "/Applications/PinRoute.app",
-            "/Users/test/Applications/工具/PinRoute.app",
+            "/Applications/Vela.app",
+            "/Users/test/Applications/工具/Vela.app",
         ] {
             assert_eq!(
                 installed_bundle(&Path::new(app).join("Contents/MacOS/pinroute"), &roots),
@@ -165,8 +165,8 @@ mod tests {
             );
         }
         for exe in [
-            "/Volumes/PinRoute/PinRoute.app/Contents/MacOS/pinroute",
-            "/tmp/PinRoute.app/Contents/MacOS/pinroute",
+            "/Volumes/Vela/Vela.app/Contents/MacOS/pinroute",
+            "/tmp/Vela.app/Contents/MacOS/pinroute",
             "/Applications/Outer.app/Contents/Helper.app/Contents/MacOS/pinroute",
             "/Applications/pinroute",
         ] {
@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn replacing_same_version_executable_invalidates_saved_installation() {
         let dir = crate::test_support::TestDir::new();
-        let app = dir.path().join("PinRoute.app");
+        let app = dir.path().join("Vela.app");
         let exe = app.join("Contents/MacOS/pinroute");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         fs::write(&exe, "same version").unwrap();

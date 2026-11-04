@@ -141,7 +141,7 @@ pub async fn fetch_latest_release() -> Result<CoreRelease> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(18))
-        .user_agent("PinRoute/0.1")
+        .user_agent("Vela/0.1")
         .build()?;
     let response = client
         .get(RELEASE_API)
@@ -208,7 +208,7 @@ async fn download_archive(release: &CoreRelease) -> Result<Vec<u8>> {
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(timeout_seconds))
-            .user_agent("PinRoute/0.1")
+            .user_agent("Vela/0.1")
             .build()?;
         let result = async {
             let response = client.get(&url).send().await?;
@@ -409,7 +409,7 @@ fn replace_file(temporary: &Path, destination: &Path) -> Result<()> {
 fn write_readme(directory: &Path) -> Result<()> {
     let path = directory.join("README.txt");
     let content = format!(
-        "PinRoute 自定义 Mihomo 内核\n\
+        "Vela 自定义 Mihomo 内核\n\
          ============================\n\n\
          应用会优先使用本目录中的内核；文件无效或不存在时才回退到应用内置内核。\n\n\
          首次使用时本目录只有 README.txt，没有内核文件是正常的。\n\
@@ -422,7 +422,7 @@ fn write_readme(directory: &Path) -> Result<()> {
          2. 下载适配 {platform} 的 {archive_hint}\n\
          3. macOS / Linux 解压得到 mihomo 可执行文件；Windows 解压得到 mihomo.exe\n\
          4. 删除文件名后的版本号，只保留 {binary}\n\
-         5. 把它放进本目录，回到 PinRoute 设置页点“重新检测”\n\n\
+         5. 把它放进本目录，回到 Vela 设置页点“重新检测”\n\n\
          注意：这里只放内核可执行文件，不要放 Clash/Mihomo YAML 配置。\n\
          应用会校验内核能否运行；替换失败时保留 .backup 文件。\n",
         binary = binary_name(),

@@ -36,7 +36,7 @@ fn decode(bytes: &[u8]) -> Result<StoredState> {
     let mut state: StoredState = serde_json::from_slice(bytes).context("配置格式损坏")?;
     anyhow::ensure!(
         state.version <= crate::models::DATA_VERSION,
-        "配置由更新版本创建，请先更新 PinRoute"
+        "配置由更新版本创建，请先更新 Vela"
     );
     state.normalize();
     state.dns.validate()?;
@@ -166,7 +166,7 @@ pub async fn save_state(data_dir: &Path, state: &StoredState) -> Result<()> {
     // state.json is the commit point. A failed secondary copy must not report
     // a failed commit after the new state has already become durable.
     if let Err(error) = atomic_write(&data_dir.join("state.last-good.json"), &bytes).await {
-        eprintln!("PinRoute: 无法更新恢复副本：{error}");
+        eprintln!("Vela: 无法更新恢复副本：{error}");
     }
     Ok(())
 }

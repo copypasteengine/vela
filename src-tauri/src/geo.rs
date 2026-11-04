@@ -424,7 +424,7 @@ pub async fn check_exit_via_proxy(
         .no_proxy()
         .proxy(proxy)
         .timeout(Duration::from_secs(14))
-        .user_agent("PinRoute/0.1")
+        .user_agent("Vela/0.1")
         .build()?;
     let mut errors = Vec::new();
     let mut providers = providers();
@@ -442,7 +442,7 @@ pub async fn check_direct_exit() -> Result<GeoInfo> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(12))
-        .user_agent("PinRoute/0.1")
+        .user_agent("Vela/0.1")
         .build()?;
     let mut errors = Vec::new();
     for provider in providers() {
