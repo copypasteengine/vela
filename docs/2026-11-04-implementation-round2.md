@@ -1,6 +1,6 @@
 # 后续完善与验收
 
-基线 v0.1.57。本轮按用户确认实现下列事项，并移除订阅节点 2000 数量上限。当前为待发布实现，未生成新的安装包。
+基线 v0.1.57。本轮按用户确认实现下列事项，并移除订阅节点 2000 数量上限。已发布 [v0.1.58](https://github.com/copypasteengine/vela/releases/tag/v0.1.58)，构建源码提交为 `e1417adbd8f9de99851b6e6da7381d51a24a5c0d`。
 
 ## 实现清单
 
@@ -33,11 +33,19 @@
 
 本机证据：`/private/tmp/vela-round2-tests-final.log`、`vela-round2-mrs.log`、`vela-round2-native/report.json`、`vela-round2-ui-final/`。目录属于本次开发环境，不包含个人订阅或访问令牌。
 
+## 发布验证
+
+- [GitHub 构建 #58](https://github.com/copypasteengine/vela/actions/runs/41844209736) 第二次运行全部通过：Windows / macOS / Linux 构建、Windows / Linux 原生交互及 Release 发布。第一次运行因私有仓库 Actions 预算限制未启动任务；用户明确授权后临时公开并重跑。
+- 三平台 Rust 测试、Linux 浏览器交互通过。Windows / Linux 原生报告均为 `PASS`，快捷键报告均为 `keyboardTested: true`；Windows 同时覆盖标题栏主题恢复、打开内核目录和托盘实际点击。Linux 桌面验证使用 X11，不代表真实 Wayland 验收。
+- macOS 实际安装检查为 `PASS`：首次安装、保留缓存后的同版本重装、卸载后重新复制应用，均验证启动台条目及现有 ad-hoc 签名；APP / DMG / ZIP 的实际图标检查通过。
+- Release 共 16 个附件：六种安装包、六份独立校验文件、三份构建身份文件和总校验清单。六种安装包的独立 SHA-256、总清单及 GitHub 附件摘要一致；下载的元数据已校验摘要，构建身份及标签均指向上述源码提交。发布说明逐字核对本轮更新内容与升级指引。
+- 发布验证证据保存在 `/private/tmp/vela-release-58-verification/`。完成发布后已恢复仓库为 **PRIVATE**，并通过 GitHub API 复核。
+
 ## 支持边界与待验收
 
 - 没有新的节点数量上限。单次下载、输入及提供者节点合计展开内容保留 12 MiB 字节保护；完整备份/同步 12 MiB、TUN 请求 8 MiB。系统代理可保存 TUN 超限但备份未超限的配置。配置依赖文件缺失时无法完整计算 TUN，明确提示并在连接前再次校验。
 - 规则资源原有 128 个、合计 50 万条 / 6 MiB、单个 20 万条限制保留。MRS 解压最多 32 MiB、zstd 窗口有界、域名深度有界，不支持 classical MRS。本地路径提供者和嵌套提供者仍不属于本轮范围。
 - 下载缓存按下载时间 30 天和总计 256 MiB 清理，可手动清空；它与配置内的规则快照独立。旧格式资源的空 format 字段不写入序列化，避免仅升级程序就改变已有同步摘要。
-- 本轮 Windows / Linux 整包编译及原生桌面测试仍需新的 GitHub 构建。macOS 测试构建已编译并检查 Wayland 门户实现的 API 类型及按键格式；未将它等同于真实 Wayland 授权或按键测试。
+- 本轮 Windows / Linux 整包编译及原生桌面测试已通过上述 GitHub 构建。macOS 测试构建已编译并检查 Wayland 门户实现的 API 类型及按键格式；未将它等同于真实 Wayland 授权或按键测试。
 - 睡眠换网、VPN 共存、iCloud 双设备及正式应用 24 小时采样由用户按 [实机验收步骤](device-acceptance.md) 执行并反馈。目前不宣称完成。
-- 当前仓库保持私有。上轮临时公开构建授权只用于 v0.1.57；本轮若再次采用免费公开构建，需要新的明确授权，发布完成后恢复私有。
+- 当前仓库保持私有。本轮临时公开构建已按用户授权完成，并在发布验证后恢复私有。
