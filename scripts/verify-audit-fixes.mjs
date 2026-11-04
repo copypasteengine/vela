@@ -99,6 +99,8 @@ try {
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `
     window.ruleCalls = 0; window.fullUpdates = 0; window.liveUpdates = 0;
     window.nativeThemeCalls = 0;
+    // Adapt the OS clipboard only; exercise the real command generation and click handler.
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: async text => { window.lastCopiedText = text; } });
     window.directoryOpenRequests = [];
     window.callbacks = {}; window.callbackId = 0;
     window.eventHandlers = {};
@@ -444,10 +446,35 @@ try {
   await setDnsField("引导 DNS", "1.1.1.1\n9.9.9.9");
   await setDnsField("加密 DNS 上游", "https://cloudflare-dns.com/dns-query");
   await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
-  await until(`document.querySelector('.dns-settings button[type="submit"]').disabled && document.querySelector('.toast')?.textContent.includes('DNS 上游已保存')`);
+  await until(`document.querySelector('.dns-settings button[type="submit"]').disabled && document.querySelector('.toast')?.textContent.includes('DNS 设置已保存')`);
   const dns = (await invoke("get_snapshot")).dns;
   assert.deepEqual(dns.bootstrap, ['1.1.1.1', '9.9.9.9']);
   assert.deepEqual(dns.upstreams, ['https://cloudflare-dns.com/dns-query']);
+  await evaluate(`document.querySelector('.dns-advanced summary').click()`);
+  await setDnsField("域名专用 DNS", "+.corp.example = bad resolver");
+  await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
+  await until(`document.querySelector('[aria-label="域名专用 DNS"]').getAttribute('aria-invalid') === 'true'`);
+  assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), '域名专用 DNS');
+  assert.deepEqual((await invoke("get_snapshot")).dns, dns);
+  await setDnsField("域名专用 DNS", "+.corp.example = 127.0.0.1:1");
+  await setDnsField("Fake-IP 例外", "+.device.example");
+  await setDnsField("静态 hosts", "nas.corp.example = 192.0.2.10, fd00::10");
+  const setDnsDomain = value => evaluate(`(() => { const input = document.querySelector('[aria-label="DNS 测试域名"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await setDnsDomain("nas.corp.example");
+  await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '测试 DNS 解析').click()`);
+  await until(`document.querySelectorAll('.dns-test-result').length === 1 && document.querySelector('.dns-test-results').textContent.includes('192.0.2.10')`);
+  assert(await evaluate(`document.querySelector('.dns-test-results').textContent.includes('命中：nas.corp.example')`));
+  assert.deepEqual((await invoke("get_snapshot")).dns, dns, 'testing private draft must not save');
+  await setDnsDomain("offline.corp.example");
+  await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '测试 DNS 解析').click()`);
+  await until(`document.querySelectorAll('.dns-test-result').length === 1 && document.querySelector('.dns-test-results').textContent.includes('失败')`);
+  assert(await evaluate(`document.querySelector('.dns-test-results').textContent.includes('命中：+.corp.example')`));
+  await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
+  await until(`document.querySelector('.dns-settings button[type="submit"]').disabled && document.querySelector('.toast')?.textContent.includes('DNS 设置已保存')`);
+  const privateDns = (await invoke("get_snapshot")).dns;
+  assert.deepEqual(privateDns.policies, { '+.corp.example': ['127.0.0.1:1'] });
+  assert.deepEqual(privateDns.hosts, { 'nas.corp.example': ['192.0.2.10', 'fd00::10'] });
+  assert.deepEqual(privateDns.fakeIpFilter, ['+.device.example']);
   for (const theme of ["dark", "light"]) {
     await invoke("set_theme", { theme });
     await until(`document.documentElement.dataset.theme === '${theme}'`);
@@ -456,8 +483,8 @@ try {
     assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, 'DNS settings overflow');
     await writeFile(join(evidenceDir, `custom-dns-${theme}.png`), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   }
-  await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '恢复默认地址').click()`);
-  assert.deepEqual((await invoke("get_snapshot")).dns, dns, 'reset must wait for save');
+  await evaluate(`[...document.querySelectorAll('.dns-settings button')].find(el => el.textContent === '恢复默认 DNS 设置').click()`);
+  assert.deepEqual((await invoke("get_snapshot")).dns, privateDns, 'reset must wait for save');
   await evaluate(`document.querySelector('.dns-settings button[type="submit"]').click()`);
   await until(`document.querySelector('.dns-settings button[type="submit"]').disabled`);
   for (let i = 0; i < 50; i++) {
@@ -465,6 +492,30 @@ try {
     await pause(100);
   }
   assert.deepEqual((await invoke("get_snapshot")).dns, originalDns);
+  await evaluate(`document.querySelector('.terminal-proxy summary').click()`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.terminal-proxy button')].find(el => el.textContent === '复制启用命令').disabled`), true);
+  await evaluate(`[...document.querySelectorAll('.terminal-proxy button')].find(el => el.textContent === '复制清除命令').click()`);
+  await until(`window.lastCopiedText?.startsWith('unset http_proxy')`);
+  await invoke("fixture_connection", { connected: true, proxyPort: 18901 });
+  await until(`document.querySelector('[aria-label="启用终端代理命令"]')?.textContent.includes('18901')`);
+  await evaluate(`[...document.querySelectorAll('.terminal-proxy button')].find(el => el.textContent === '复制启用命令').click()`);
+  await until(`window.lastCopiedText?.includes('socks5h://127.0.0.1:18901')`);
+  assert(!(await evaluate(`window.lastCopiedText`)).includes(':7890'), 'must use current port, not saved next-connection port');
+  await evaluate(`(() => { const select = document.querySelector('[aria-label="终端类型"]'); select.value = 'powershell'; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+  await evaluate(`[...document.querySelectorAll('.terminal-proxy button')].find(el => el.textContent === '复制启用命令').click()`);
+  await until(`window.lastCopiedText?.includes("$env:HTTP_PROXY = 'http://127.0.0.1:18901'")`);
+  await invoke("fixture_connection", { connected: false });
+  await until(`!document.querySelector('[aria-label="启用终端代理命令"]')`);
+  await evaluate(`[...document.querySelectorAll('.terminal-proxy button')].find(el => el.textContent === '复制清除命令').click()`);
+  await until(`window.lastCopiedText?.startsWith('Remove-Item Env:http_proxy')`);
+  await invoke("fixture_nodes", { failed: true });
+  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('节点')).click()`);
+  await until(`document.querySelector('.region-group-toggle')`);
+  await evaluate(`if (document.querySelector('.region-group-toggle').getAttribute('aria-expanded') !== 'true') document.querySelector('.region-group-toggle').click()`);
+  await until(`document.querySelector('.node-row')?.textContent.includes('上次成功：')`);
+  assert(await evaluate(`document.querySelector('.node-delay').textContent.includes('核验失败') && document.querySelector('.node-delay').textContent.includes('最近尝试：') && !document.querySelector('.node-delay').textContent.includes('40')`));
+  await writeFile(join(evidenceDir, "failed-node-history.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
+  console.log("PASS: private DNS validation, draft tests and save/reset; terminal proxy commands follow current port and shell; failed nodes show history without stale latency");
   console.log("PASS: process name/path rules preserve exact values; custom DNS rejects invalid input, saves through Rust, resets explicitly, fits both themes");
   await invoke("fixture_subscription");
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('订阅')).click()`);

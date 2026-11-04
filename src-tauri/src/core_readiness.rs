@@ -8,6 +8,7 @@ use std::{net::SocketAddr, time::Duration};
 #[derive(Clone)]
 pub struct CoreReadiness {
     port: u16,
+    controller: SocketAddr,
     secret: String,
     listener_ports: Vec<u16>,
 }
@@ -78,7 +79,7 @@ mod tests {
 
 impl CoreReadiness {
     pub fn attach(yaml: &str) -> Result<(Self, String)> {
-        let mut config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+        let config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
         let controller: SocketAddr = config["external-controller"]
             .as_str()
             .context("内核缺少本地控制器地址")?
@@ -105,20 +106,33 @@ impl CoreReadiness {
                 break candidate;
             }
         };
+        let readiness = Self {
+            port,
+            controller,
+            secret,
+            listener_ports,
+        };
+        let yaml = readiness.preserve(yaml)?;
+        Ok((readiness, yaml))
+    }
+
+    /// Keep the private local health path alive across configuration reloads.
+    pub fn preserve(&self, yaml: &str) -> Result<String> {
+        let mut config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+        ensure!(
+            config["external-controller"].as_str() == Some(self.controller.to_string().as_str())
+                && config["secret"].as_str() == Some(self.secret.as_str()),
+            "内核健康检查会话已变化"
+        );
         let mut tunnels = config["tunnels"].as_sequence().cloned().unwrap_or_default();
+        let address = format!("127.0.0.1:{}", self.port);
+        tunnels.retain(|tunnel| tunnel["address"].as_str() != Some(address.as_str()));
         tunnels.push(serde_yaml::to_value(json!({
-            "network": ["tcp"], "address": format!("127.0.0.1:{port}"),
-            "target": controller.to_string(), "proxy": "DIRECT",
+            "network": ["tcp"], "address": address,
+            "target": self.controller.to_string(), "proxy": "DIRECT",
         }))?);
         config["tunnels"] = serde_yaml::Value::Sequence(tunnels);
-        Ok((
-            Self {
-                port,
-                secret,
-                listener_ports,
-            },
-            serde_yaml::to_string(&config)?,
-        ))
+        Ok(serde_yaml::to_string(&config)?)
     }
 
     pub async fn wait(&self) -> Result<()> {

@@ -131,6 +131,10 @@ impl AppInner {
             let routes = self.runtime_probe_routes.lock().unwrap().clone();
             candidate.yaml = crate::core::ProbeRoute::attach(&candidate.yaml, &routes)?;
             old.yaml = crate::core::ProbeRoute::attach(&old.yaml, &routes)?;
+            if let Some(readiness) = self.runtime_readiness.lock().unwrap().as_ref() {
+                candidate.yaml = readiness.preserve(&candidate.yaml)?;
+                old.yaml = readiness.preserve(&old.yaml)?;
+            }
             let core = self.core_path().ok_or_else(|| anyhow!("内核未就绪"))?;
             crate::core::validate_config(&core, &self.runtime_dir, &candidate.yaml).await?;
             let client = mihomo_api::client()?;

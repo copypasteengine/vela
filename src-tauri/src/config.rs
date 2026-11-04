@@ -172,7 +172,7 @@ fn build_runtime_config_inner(
         state.dns_enhanced,
         state.ipv6_enabled,
         &state.dns,
-    );
+    )?;
     let (controller_port, controller_secret, exit_probe_port) = match controller {
         Some((port, secret, exit_port)) => (port, secret.to_string(), exit_port),
         None => {
@@ -438,6 +438,7 @@ pub fn build_probe_config_with_interface(
     let resolvers = serde_yaml::to_value(&state.dns.upstreams)?;
     dns.insert(Value::String("nameserver".into()), resolvers.clone());
     dns.insert(Value::String("proxy-server-nameserver".into()), resolvers);
+    state.dns.apply_to(&mut root, &mut dns)?;
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
     let proxies = state
         .nodes
@@ -535,7 +536,7 @@ fn root_base(
     dns_enhanced: bool,
     ipv6_enabled: bool,
     preferences: &crate::dns::DnsPreferences,
-) -> Mapping {
+) -> Result<Mapping> {
     let mut root = Mapping::new();
     insert_num(&mut root, "mixed-port", proxy_port);
     insert_str(
@@ -595,6 +596,9 @@ fn root_base(
             ]),
         );
     }
+    if dns_enhanced {
+        preferences.apply_to(&mut root, &mut dns)?;
+    }
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
 
     let mut sniffer = Mapping::new();
@@ -628,7 +632,7 @@ fn root_base(
         );
     }
     root.insert(Value::String("tun".into()), Value::Mapping(tun));
-    root
+    Ok(root)
 }
 
 fn selector_group(name: &str, proxies: &[String]) -> Value {

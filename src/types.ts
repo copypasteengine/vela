@@ -256,7 +256,7 @@ export interface CoreStatus {
   autoUpdate: boolean;
 }
 
-export interface DnsPreferences { bootstrap: string[]; upstreams: string[]; }
+export interface DnsPreferences { bootstrap: string[]; upstreams: string[]; policies?: Record<string, string[]>; fakeIpFilter?: string[]; hosts?: Record<string, string[]>; }
 
 export interface Snapshot {
   catalogueRevision: number;
@@ -355,6 +355,6 @@ export type SnapshotUpdate =
   | { kind: "full"; value: Snapshot }
   | { kind: "live"; value: Pick<Snapshot, "revision" | "scan" | "connection" | "directExit" | "pendingVerifications" | "core" | "coreAvailable" | "coreVersion" | "lanEndpoint"> };
 
-export interface DnsTestResult { kind: string; server: string; domain: string; elapsedMs: number; addresses: string[]; error: string | null; }
+export interface DnsTestResult { matchedRule: string | null; kind: string; server: string; domain: string; elapsedMs: number; addresses: string[]; error: string | null; }
 
 export interface SubscriptionPreview { token: string; sourceName: string; added: string[]; removed: string[]; changed: string[]; rulesBefore: number; rulesAfter: number; ruleNote: string | null; note: string; }

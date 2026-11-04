@@ -168,6 +168,7 @@ impl AppInner {
             self.connect_stage(revision, self.wait_for_core(proxy_port))
                 .await?;
             self.connect_stage(revision, readiness.wait()).await?;
+            *self.runtime_readiness.lock().unwrap() = Some(readiness);
         } else {
             let core = LocalCore::start(&core_path, &self.runtime_dir, &config.yaml)?;
             let readiness = core.readiness.clone();
@@ -181,6 +182,7 @@ impl AppInner {
             })
             .await?;
             self.connect_stage(revision, readiness.wait()).await?;
+            *self.runtime_readiness.lock().unwrap() = Some(readiness);
         }
         self.ensure_connect_current(revision)?;
         self.runtime_proxy_port.store(proxy_port, Ordering::SeqCst);
@@ -360,6 +362,7 @@ impl AppInner {
         self.invalidate_exit_check().await;
         self.heartbeat_revision.fetch_add(1, Ordering::SeqCst);
         self.runtime_controller.lock().unwrap().take();
+        self.runtime_readiness.lock().unwrap().take();
         self.runtime_probe_routes.lock().unwrap().clear();
         if let Some(monitor) = self.controller_monitor.lock().unwrap().take() {
             monitor.abort();

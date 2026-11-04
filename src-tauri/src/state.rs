@@ -49,6 +49,7 @@ pub struct AppInner {
     pub sync_notify: tokio::sync::Notify,
     pub local_core: std::sync::Mutex<Option<LocalCore>>,
     pub runtime_controller: std::sync::Mutex<Option<ControllerInfo>>,
+    pub runtime_readiness: std::sync::Mutex<Option<crate::core_readiness::CoreReadiness>>,
     pub runtime_probe_routes: std::sync::Mutex<Vec<crate::core::ProbeRoute>>,
     pub controller_monitor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub kernel_status: std::sync::Mutex<KernelStatus>,
@@ -170,6 +171,7 @@ impl AppState {
                 sync_notify: tokio::sync::Notify::new(),
                 local_core: std::sync::Mutex::new(None),
                 runtime_controller: std::sync::Mutex::new(None),
+                runtime_readiness: std::sync::Mutex::new(None),
                 runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
                 controller_monitor: std::sync::Mutex::new(None),
                 kernel_status: std::sync::Mutex::new(KernelStatus::default()),
@@ -360,7 +362,8 @@ impl AppInner {
                         .and_then(|id| subscription_names.get(id))
                         .map(|value| (*value).to_string()),
                     geo: node.geo.clone(),
-                    latency_ms: node.latency_ms,
+                    // Also hide stale latencies persisted by earlier versions.
+                    latency_ms: node.probe_error.is_none().then_some(node.latency_ms).flatten(),
                     checked_at: node.checked_at,
                     probe_error: node.probe_error.clone(),
                     selected: data.default_exit_mode == crate::models::DefaultExitMode::Region

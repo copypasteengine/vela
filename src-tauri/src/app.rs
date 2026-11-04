@@ -1,4 +1,5 @@
 mod connection;
+mod network;
 mod routing;
 #[cfg(test)]
 use routing::prepare_routing_change;
@@ -517,7 +518,9 @@ impl AppInner {
                 if connection
                     .warning
                     .as_deref()
-                    .is_some_and(|warning| warning.starts_with("出口信息暂未更新"))
+                    .is_some_and(|warning| {
+                        warning.starts_with("出口信息暂未更新") || warning.starts_with("网络变化后")
+                    })
                 {
                     connection.warning = None;
                 }
@@ -2042,9 +2045,11 @@ impl AppInner {
                 current.probe_error = None;
             } else {
                 current.probe_error = result.error;
+                // A failed attempt has no current latency. Keep only the
+                // historical location, with its own successful timestamp.
+                current.latency_ms = None;
                 if !background {
                     current.geo = None;
-                    current.latency_ms = None;
                 }
                 current.checked_at = Some(Utc::now());
             }
@@ -2074,6 +2079,7 @@ impl AppInner {
                 .filter(|n| ids.contains(&n.id) && n.probe_error.is_none())
                 .map(|node| {
                     node.probe_error = Some(reason.into());
+                    node.latency_ms = None;
                     node.name.clone()
                 })
                 .collect::<Vec<_>>();
@@ -2340,6 +2346,9 @@ impl AppInner {
             &self.runtime_dir,
         )?;
         config.yaml = crate::core::ProbeRoute::attach(&config.yaml, &routes)?;
+        if let Some(readiness) = self.runtime_readiness.lock().unwrap().as_ref() {
+            config.yaml = readiness.preserve(&config.yaml)?;
+        }
         self.prepare_geo_runtime(&state, enable_tun).await?;
         let client = mihomo_api::client()?;
         self.invalidate_exit_check().await;
@@ -2407,6 +2416,7 @@ impl AppInner {
     fn start_heartbeat(self: &Arc<Self>) {
         // An old sleeping task must never become active again after a reconnect.
         let revision = self.heartbeat_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        let connection_revision = self.connect_revision.load(Ordering::SeqCst);
         let inner = Arc::clone(self);
         tokio::spawn(async move {
             let mut tick = 1u32;
@@ -2415,6 +2425,11 @@ impl AppInner {
             let mut sampled = false;
             let mut pending_exit_check = false;
             let mut last_exit_check = Instant::now();
+            let mut network = network::NetworkWatch::new(
+                std::time::SystemTime::now(),
+                network::fingerprint().ok(),
+            );
+            let mut pending_network = None;
             while inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
                 let _ = helper::request_async(
                     inner.helper_token.clone(),
@@ -2504,6 +2519,36 @@ impl AppInner {
                 }
                 if !inner.connection.lock().await.connected {
                     break;
+                }
+                pending_network = network
+                    .observe(std::time::SystemTime::now(), network::fingerprint().ok())
+                    .or(pending_network);
+                if let Some(reason) = pending_network {
+                    match inner
+                        .recover_network_change(connection_revision, revision, reason)
+                        .await
+                    {
+                        Ok(network::Recovery::Refreshed) => {
+                            pending_network = None;
+                            closed_checks = 0;
+                        }
+                        Ok(network::Recovery::Deferred) => continue,
+                        Ok(network::Recovery::Restarted | network::Recovery::Cancelled) => break,
+                        Err(error) => {
+                            let _config = inner.config_apply.lock().await;
+                            if inner.ensure_connect_current(connection_revision).is_ok()
+                                && inner.heartbeat_revision.load(Ordering::SeqCst) == revision
+                            {
+                                inner.handle_connection_lost(&format!(
+                                    "网络恢复未完成：{error}；请检查网络后手动连接"
+                                )).await;
+                            }
+                            break;
+                        }
+                    }
+                }
+                if network.settling() {
+                    continue;
                 }
                 let proxy_port = inner.runtime_proxy_port.load(Ordering::SeqCst);
                 let system_mode =

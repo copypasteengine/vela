@@ -10,6 +10,13 @@ fn custom_dns() -> DnsPreferences {
     DnsPreferences {
         bootstrap: vec!["1.1.1.1".into(), "2606:4700:4700::1111".into()],
         upstreams: vec!["https://cloudflare-dns.com/dns-query".into()],
+        policies: [("+.corp.example".into(), vec!["192.0.2.53:5353".into()])].into(),
+        fake_ip_filter: vec!["+.device.example".into()],
+        hosts: [(
+            "nas.corp.example".into(),
+            vec!["192.0.2.10".into(), "fd00::10".into()],
+        )]
+        .into(),
     }
 }
 
@@ -28,8 +35,22 @@ async fn custom_dns_is_validated_and_shared_by_runtime_and_independent_probes() 
         "default-nameserver",
         "nameserver",
         "proxy-server-nameserver",
+        "nameserver-policy",
+        "proxy-server-nameserver-policy",
     ] {
         assert_eq!(runtime_value["dns"][key], probe_value["dns"][key]);
+    }
+    assert_eq!(runtime_value["hosts"], probe_value["hosts"]);
+    let filter = runtime_value["dns"]["fake-ip-filter"]
+        .as_sequence()
+        .unwrap();
+    for domain in [
+        "*.lan",
+        "+.corp.example",
+        "+.device.example",
+        "nas.corp.example",
+    ] {
+        assert!(filter.contains(&serde_yaml::Value::String(domain.into())));
     }
     assert_eq!(
         runtime_value["dns"]["default-nameserver"][0].as_str(),
@@ -60,6 +81,8 @@ async fn custom_dns_is_validated_and_shared_by_runtime_and_independent_probes() 
     )
     .unwrap();
     assert_eq!(runtime["dns"]["enable"].as_bool(), Some(false));
+    assert!(runtime["hosts"].is_null());
+    assert!(runtime["dns"]["nameserver-policy"].is_null());
     let probe: serde_yaml::Value = serde_yaml::from_str(
         &config::build_probe_config(&data, 17900, 17901, "synthetic", dir.path()).unwrap(),
     )

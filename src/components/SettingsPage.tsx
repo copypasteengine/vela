@@ -5,6 +5,7 @@ import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
 import GeoSettings from "./GeoSettings";
 import DnsSettings from "./DnsSettings";
+import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import PageHeader from "./PageHeader";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
@@ -463,6 +464,7 @@ export default function SettingsPage({
           <p className="settings-explanation" id="proxy-port-note">三种协议共用此端口，默认 7890；被占用时会提示，不自动改用其他端口。{connected ? `当前监听 ${snapshot.connection.proxyPort}，修改后重新连接生效。` : "下次连接使用已保存端口。"}</p>
           {connected && snapshot.connection.proxyPort !== snapshot.proxyPort && <p className="form-note">已保存端口 {snapshot.proxyPort}，重新连接后生效。</p>}
           {portError && <p className="form-error" role="alert">{portError}</p>}
+          <TerminalProxySettings connection={snapshot.connection} onToast={onToast} />
           {snapshot.allowLan && (
             <div className="lan-warning">
               <TriangleAlert size={14} />

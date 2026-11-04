@@ -378,14 +378,15 @@ function NodeRow({
         {(!node.geo || node.probeError) && <span title={node.probeError || undefined}>
           {node.probeError || "尚未核验真实归属地"}
         </span>}
+        {node.geo && node.probeError && <span>上次成功：{formatRelative(node.geo.checkedAt)}</span>}
       </div>
       <div className="node-network">
         <span>{node.geo?.asn ? `AS${node.geo.asn}` : "—"}</span>
         <small>{node.geo?.organization || `${node.server}:${node.port}`}</small>
       </div>
-      <div className={cx("node-delay", latencyTone(node.latencyMs))}>
-        <strong>{latencyLabel(node.latencyMs)}</strong>
-        <span>{formatRelative(node.checkedAt)}</span>
+      <div className={cx("node-delay", latencyTone(node.probeError ? null : node.latencyMs))}>
+        <strong>{node.probeError ? "核验失败" : latencyLabel(node.latencyMs)}</strong>
+        <span>{node.probeError ? "最近尝试：" : ""}{formatRelative(node.checkedAt)}</span>
       </div>
       <div className="node-mode">
         {node.manual && <button type="button" className="node-icon-action" disabled={disabled} onClick={onEdit} title="编辑完整参数" aria-label={`编辑 ${node.name}`}>

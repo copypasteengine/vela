@@ -297,3 +297,31 @@ async fn cancel_prevents_a_queued_connect_from_starting() {
     assert!(inner.local_core.lock().unwrap().is_none());
     assert!(!inner.connection.lock().await.starting);
 }
+
+#[tokio::test]
+async fn failed_background_verification_keeps_history_without_refreshing_latency() {
+    use crate::{geo::ProbeResult, nodes::apply_geo};
+    let dir = test_support::TestDir::new();
+    let mut data = test_support::config();
+    let yesterday = chrono::Utc::now() - chrono::Duration::days(1);
+    let geo = serde_json::from_value(serde_json::json!({"ip":"203.0.113.1", "countryCode":"US", "country":"US", "source":"fixture", "checkedAt":yesterday})).unwrap();
+    apply_geo(&mut data.nodes[0], Some(geo), Some(40), yesterday);
+    let node = data.nodes[0].clone();
+    let app = test_support::app(dir.path(), data);
+    app.apply_probe_result(&node, ProbeResult { geo: None, latency_ms: Some(999), error: Some("fixture failure".into()) }, true).await;
+    let snapshot = app.snapshot().await;
+    let failed = &snapshot.nodes[0];
+    assert_eq!(failed.latency_ms, None);
+    assert_eq!(failed.geo.as_ref().unwrap().checked_at, yesterday);
+    assert!(failed.checked_at.unwrap() > yesterday);
+    assert!(failed.probe_error.is_some());
+    // Mask latency persisted by releases that retained it after failed probes.
+    app.data.write().await.nodes[0].latency_ms = Some(40);
+    assert_eq!(app.snapshot().await.nodes[0].latency_ms, None);
+    let mut recovered = node.geo.clone().unwrap(); recovered.checked_at = chrono::Utc::now();
+    app.apply_probe_result(&node, ProbeResult { geo: Some(recovered), latency_ms: Some(21), error: None }, true).await;
+    let snapshot = app.snapshot().await;
+    assert_eq!(snapshot.nodes[0].latency_ms, Some(21));
+    assert!(snapshot.nodes[0].probe_error.is_none());
+    assert!(snapshot.nodes[0].geo.as_ref().unwrap().checked_at > yesterday);
+}

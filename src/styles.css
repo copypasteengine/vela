@@ -5674,3 +5674,11 @@ button.node-book-empty {
 .diagnostic-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
 .diagnostic-filters .field { flex: 1 1 200px; }
 .source-rule-note p { overflow-wrap: anywhere; }
+
+.dns-advanced { margin-top: 18px; }
+.dns-advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.dns-advanced-fields { display: grid; gap: 16px; margin-top: 14px; }
+.dns-test-domain { margin-top: 18px; }
+.terminal-proxy { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.terminal-proxy > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.terminal-proxy pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; }

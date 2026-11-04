@@ -15,6 +15,7 @@ pub struct DnsTestResult {
     pub elapsed_ms: u64,
     pub addresses: Vec<String>,
     pub error: Option<String>,
+    pub matched_rule: Option<String>,
 }
 
 fn query(name: &str, kind: u16) -> Result<Vec<u8>> {
@@ -179,8 +180,8 @@ async fn udp(server: SocketAddr, domain: &str, kind: u16) -> Result<Vec<IpAddr>>
     .await
     .context("引导 DNS 查询超时（3 秒）")?
 }
-async fn doh(client: &reqwest::Client, url: &url::Url) -> Result<Vec<IpAddr>> {
-    let request = query(DOMAIN, 1)?;
+async fn doh(client: &reqwest::Client, url: &url::Url, domain: &str) -> Result<Vec<IpAddr>> {
+    let request = query(domain, 1)?;
     let mut response = client
         .post(url.clone())
         .header("Content-Type", "application/dns-message")
@@ -224,7 +225,7 @@ async fn doh(client: &reqwest::Client, url: &url::Url) -> Result<Vec<IpAddr>> {
     }
     answers(&bytes, &request)
 }
-async fn upstream(server: &str, bootstrap: &[String]) -> Result<Vec<IpAddr>> {
+async fn upstream(server: &str, bootstrap: &[String], domain: &str) -> Result<Vec<IpAddr>> {
     let url = url::Url::parse(server)?;
     let host = url.host_str().context("DNS 服务缺少域名")?;
     let mut client = reqwest::Client::builder()
@@ -258,30 +259,87 @@ async fn upstream(server: &str, bootstrap: &[String]) -> Result<Vec<IpAddr>> {
             .collect::<Vec<_>>();
         client = client.resolve_to_addrs(host, &sockets);
     }
-    doh(&client.build()?, &url).await
+    doh(&client.build()?, &url, domain).await
 }
-pub async fn test(mut preferences: crate::dns::DnsPreferences) -> Result<Vec<DnsTestResult>> {
+pub async fn test(
+    mut preferences: crate::dns::DnsPreferences,
+    domain: Option<String>,
+) -> Result<Vec<DnsTestResult>> {
     preferences.normalize();
     preferences.validate()?;
+    let domain = crate::dns::domain_pattern(domain.as_deref().unwrap_or(DOMAIN), false)?;
+    if let Some(addresses) = preferences.host_for(&domain) {
+        let addresses: Vec<String> = addresses
+            .iter()
+            .filter(|ip| ip.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv4()))
+            .cloned()
+            .collect();
+        let error = addresses
+            .is_empty()
+            .then(|| "静态 hosts 中没有 A（IPv4）记录".into());
+        return Ok(vec![DnsTestResult {
+            kind: "hosts".into(),
+            server: "本机静态 hosts".into(),
+            domain: domain.clone(),
+            elapsed_ms: 0,
+            addresses,
+            error,
+            matched_rule: Some(domain),
+        }]);
+    }
+    let policy = preferences.policy_for(&domain);
+    let matched_rule = policy.map(|(rule, _)| rule.to_owned());
+    let servers: Vec<(String, String)> = if let Some((_, servers)) = policy {
+        servers
+            .iter()
+            .map(|server| {
+                (
+                    if server == "system" {
+                        "system"
+                    } else if server.starts_with("https://") {
+                        "https"
+                    } else {
+                        "udp"
+                    }
+                    .into(),
+                    server.clone(),
+                )
+            })
+            .collect()
+    } else {
+        preferences
+            .bootstrap
+            .iter()
+            .map(|s| ("bootstrap".into(), s.clone()))
+            .chain(
+                preferences
+                    .upstreams
+                    .iter()
+                    .map(|s| ("https".into(), s.clone())),
+            )
+            .collect()
+    };
     let mut tasks = tokio::task::JoinSet::new();
-    for (index, (kind, server)) in preferences
-        .bootstrap
-        .iter()
-        .map(|s| ("bootstrap", s))
-        .chain(preferences.upstreams.iter().map(|s| ("https", s)))
-        .enumerate()
-    {
-        let kind = kind.to_owned();
-        let server = server.clone();
+    for (index, (kind, server)) in servers.into_iter().enumerate() {
         let bootstrap = preferences.bootstrap.clone();
+        let domain = domain.clone();
+        let matched_rule = matched_rule.clone();
         tasks.spawn(async move {
             let start = Instant::now();
             let result = tokio::time::timeout(Duration::from_secs(12), async {
-                let result = if kind == "bootstrap" {
-                    udp(SocketAddr::new(server.parse()?, 53), DOMAIN, 1).await?
-                } else {
-                    upstream(&server, &bootstrap).await?
+                let mut result = match kind.as_str() {
+                    "bootstrap" | "udp" => {
+                        udp(crate::dns::resolver_address(&server)?, &domain, 1).await?
+                    }
+                    "system" => tokio::net::lookup_host((domain.as_str(), 0))
+                        .await?
+                        .filter(|address| address.is_ipv4())
+                        .map(|address| address.ip())
+                        .collect(),
+                    _ => upstream(&server, &bootstrap, &domain).await?,
                 };
+                result.sort();
+                result.dedup();
                 ensure!(
                     !result.is_empty(),
                     "DNS 响应成功但没有返回测试域名的 A 记录"
@@ -299,10 +357,11 @@ pub async fn test(mut preferences: crate::dns::DnsPreferences) -> Result<Vec<Dns
                 DnsTestResult {
                     kind,
                     server,
-                    domain: DOMAIN.into(),
+                    domain,
                     elapsed_ms: start.elapsed().as_millis() as u64,
                     addresses,
                     error,
+                    matched_rule,
                 },
             )
         });
@@ -326,6 +385,269 @@ mod tests {
         bytes.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 9]);
         bytes
     }
+    struct DnsFixture {
+        address: SocketAddr,
+        task: tokio::task::JoinHandle<()>,
+    }
+    impl Drop for DnsFixture {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+    impl DnsFixture {
+        async fn new(last_octet: u8) -> Self {
+            Self::with_ip([192, 0, 2, last_octet]).await
+        }
+        async fn with_ip(ip: [u8; 4]) -> Self {
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let address = socket.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let mut bytes = [0; 4096];
+                loop {
+                    let (n, peer) = socket.recv_from(&mut bytes).await.unwrap();
+                    let mut answer = response(&bytes[..n]);
+                    let offset = answer.len() - 4;
+                    answer[offset..].copy_from_slice(&ip);
+                    socket.send_to(&answer, peer).await.unwrap();
+                }
+            });
+            Self { address, task }
+        }
+    }
+
+    #[tokio::test]
+    async fn domain_tests_use_hosts_or_private_policy_without_public_fallback() {
+        let fixture = DnsFixture::new(9).await;
+        let mut prefs = crate::dns::DnsPreferences::default();
+        // These default services are deliberately unreachable; matching must not use them.
+        prefs.bootstrap = vec!["127.0.0.1".into()];
+        prefs.upstreams = vec!["https://127.0.0.1:1/dns-query".into()];
+        prefs
+            .policies
+            .insert("+.corp.example".into(), vec![fixture.address.to_string()]);
+        let results = test(prefs.clone(), Some("NAS.CORP.EXAMPLE.".into()))
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].addresses, ["192.0.2.9"]);
+        assert_eq!(results[0].matched_rule.as_deref(), Some("+.corp.example"));
+        prefs.hosts.insert(
+            "nas.corp.example".into(),
+            vec!["192.0.2.10".into(), "fd00::10".into()],
+        );
+        let results = test(prefs.clone(), Some("nas.corp.example".into()))
+            .await
+            .unwrap();
+        assert_eq!(results[0].kind, "hosts");
+        assert_eq!(results[0].addresses, ["192.0.2.10"]);
+        drop(fixture);
+        let results = test(prefs.clone(), Some("offline.corp.example".into()))
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].error.is_some());
+        assert_eq!(results[0].matched_rule.as_deref(), Some("+.corp.example"));
+        assert!(
+            test(prefs, Some("https://invalid.example".into()))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Mihomo"]
+    async fn real_core_applies_private_dns_hosts_and_fake_ip_exclusions() {
+        use crate::{
+            core::{ProbeCore, ProbePorts},
+            test_support::{self, TestDir},
+        };
+        let private = DnsFixture::new(9).await;
+        let default = DnsFixture::new(20).await;
+        let exact = DnsFixture::new(30).await;
+        for probe in [false, true] {
+            let dir = TestDir::new();
+            let mut data = test_support::config();
+            data.direct_only = true;
+            data.dns.policies = [
+                ("+.corp.example".into(), vec![private.address.to_string()]),
+                ("*.corp.example".into(), vec![exact.address.to_string()]),
+                (
+                    "exact.corp.example".into(),
+                    vec![default.address.to_string()],
+                ),
+            ]
+            .into();
+            data.dns
+                .hosts
+                .insert("nas.corp.example".into(), vec!["192.0.2.10".into()]);
+            data.dns.fake_ip_filter = vec!["+.device.example".into()];
+            let app = test_support::app(dir.path(), data.clone());
+            let ports = ProbePorts::allocate().unwrap();
+            let yaml = if probe {
+                crate::config::build_probe_config(
+                    &data,
+                    ports.proxy_port,
+                    ports.controller_port,
+                    &ports.secret,
+                    dir.path(),
+                )
+                .unwrap()
+            } else {
+                let exit = loop {
+                    let candidate = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+                    if candidate != ports.controller_port {
+                        break candidate;
+                    }
+                };
+                crate::config::build_runtime_config_with_controller(
+                    &data,
+                    ports.proxy_port,
+                    false,
+                    ports.controller_port,
+                    &ports.secret,
+                    exit,
+                    dir.path(),
+                )
+                .unwrap()
+                .yaml
+            };
+            let reserve = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let listen = reserve.local_addr().unwrap();
+            let mut config: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+            config["dns"]["listen"] = listen.to_string().into();
+            // Only default upstreams are replaced by a local fixture. Policies,
+            // hosts, and filter entries are the production-generated config.
+            config["dns"]["nameserver"] =
+                serde_yaml::to_value(vec![default.address.to_string()]).unwrap();
+            config["dns"]["proxy-server-nameserver"] = config["dns"]["nameserver"].clone();
+            drop(reserve);
+            let process = ProbeCore::start(
+                &app.core_path().unwrap(),
+                dir.path(),
+                &serde_yaml::to_string(&config).unwrap(),
+                ports,
+            )
+            .await
+            .unwrap();
+            let result = async {
+                for (name, expected) in [
+                    ("corp.example", "192.0.2.9"),
+                    ("a.b.corp.example", "192.0.2.9"),
+                    ("a.corp.example", "192.0.2.30"),
+                    ("exact.corp.example", "192.0.2.20"),
+                    ("nas.corp.example", "192.0.2.10"),
+                    ("a.device.example", "192.0.2.20"),
+                ] {
+                    let actual = udp(listen, name, 1).await?;
+                    ensure!(
+                        actual == [expected.parse::<IpAddr>()?],
+                        "{name} probe={probe}: {actual:?}"
+                    );
+                }
+                let ordinary = udp(listen, "public.example", 1).await?;
+                ensure!(
+                    ordinary.len() == 1
+                        && if probe {
+                            ordinary[0] == "192.0.2.20".parse::<IpAddr>()?
+                        } else {
+                            ordinary[0].to_string().starts_with("198.18.")
+                        },
+                    "ordinary domain must retain its DNS mode"
+                );
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            process.stop().await;
+            result.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Mihomo"]
+    async fn private_node_hostnames_resolve_in_runtime_and_probe_cores() {
+        use crate::{
+            core::{ProbeCore, ProbePorts},
+            test_support::{self, HttpFixture, TestDir, http_response},
+        };
+        let dns = DnsFixture::with_ip([127, 0, 0, 1]).await;
+        let proxy = HttpFixture::new(|_| http_response("200 OK", "", b"private-node")).await;
+        for probe in [true, false] {
+            let dir = TestDir::new();
+            let config: serde_yaml::Value = serde_yaml::from_str(&format!(
+                "name: Private Node\ntype: http\nserver: proxy.corp.example\nport: {}\n",
+                proxy.port
+            ))
+            .unwrap();
+            let mut node = crate::nodes::build_manual_node(
+                crate::manual::parsed_from_config(config).unwrap(),
+                &[],
+                None,
+            );
+            let now = chrono::Utc::now();
+            let geo = serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":now})).unwrap();
+            crate::nodes::apply_geo(&mut node, Some(geo), Some(1), now);
+            let mut data = test_support::config();
+            data.nodes = vec![node];
+            data.global_proxy = true;
+            data.dns.bootstrap = vec!["127.0.0.1".into()];
+            data.dns.upstreams = vec!["https://127.0.0.1:1/dns-query".into()];
+            data.dns
+                .policies
+                .insert("+.corp.example".into(), vec![dns.address.to_string()]);
+            let app = test_support::app(dir.path(), data.clone());
+            let ports = ProbePorts::allocate().unwrap();
+            let yaml = if probe {
+                crate::config::build_probe_config(
+                    &data,
+                    ports.proxy_port,
+                    ports.controller_port,
+                    &ports.secret,
+                    dir.path(),
+                )
+                .unwrap()
+            } else {
+                let exit = loop {
+                    let candidate = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+                    if candidate != ports.controller_port {
+                        break candidate;
+                    }
+                };
+                crate::config::build_runtime_config_with_controller(
+                    &data,
+                    ports.proxy_port,
+                    false,
+                    ports.controller_port,
+                    &ports.secret,
+                    exit,
+                    dir.path(),
+                )
+                .unwrap()
+                .yaml
+            };
+            let process = ProbeCore::start(&app.core_path().unwrap(), dir.path(), &yaml, ports)
+                .await
+                .unwrap();
+            let result = async {
+                if probe {
+                    process.select_global("Private Node").await?;
+                }
+                let response = process
+                    .proxied_client()?
+                    .get("http://192.0.2.77/fixture")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .text()
+                    .await?;
+                ensure!(response == "private-node", "unexpected forwarding response");
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            process.stop().await;
+            result.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn doh_requires_matching_dns_answers_instead_of_http_success() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -379,18 +701,18 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(
-            doh(&client, &url).await.unwrap(),
+            doh(&client, &url, DOMAIN).await.unwrap(),
             ["192.0.2.9".parse::<IpAddr>().unwrap()]
         );
         assert!(
-            doh(&client, &url)
+            doh(&client, &url, DOMAIN)
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("编号不匹配")
         );
         assert!(
-            doh(&client, &url)
+            doh(&client, &url, DOMAIN)
                 .await
                 .unwrap_err()
                 .to_string()

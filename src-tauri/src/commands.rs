@@ -574,8 +574,11 @@ pub async fn discard_restore(state: State<'_, AppState>, token: String) -> Comma
 }
 
 #[tauri::command]
-pub async fn test_dns(preferences: crate::dns::DnsPreferences) -> CommandResult<Vec<crate::dns_probe::DnsTestResult>> {
-    crate::dns_probe::test(preferences).await.map_err(err)
+pub async fn test_dns(
+    preferences: crate::dns::DnsPreferences,
+    domain: Option<String>,
+) -> CommandResult<Vec<crate::dns_probe::DnsTestResult>> {
+    crate::dns_probe::test(preferences, domain).await.map_err(err)
 }
 
 #[tauri::command]

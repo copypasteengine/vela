@@ -26,7 +26,7 @@ import type {
 
 export const api = {
   exportDiagnostics: () => invoke<string | null>("export_diagnostics"),
-  testDns: (preferences: import("./types").DnsPreferences) => invoke<import("./types").DnsTestResult[]>("test_dns", { preferences }),
+  testDns: (preferences: import("./types").DnsPreferences, domain?: string) => invoke<import("./types").DnsTestResult[]>("test_dns", { preferences, domain }),
   setDnsPreferences: (preferences: import("./types").DnsPreferences) => invoke<ActionResult>("set_dns_preferences", { preferences }),
   setMaintenancePreferences: (preferences: MaintenancePreferences) => invoke<ActionResult>("set_maintenance_preferences", { preferences }),
   setSubscriptionEnabled: (subscriptionId: string, enabled: boolean, pauseProxy = false) => invoke<ActionResult>("set_subscription_enabled", { subscriptionId, enabled, pauseProxy }),

@@ -217,6 +217,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         sync_notify: tokio::sync::Notify::new(),
         local_core: std::sync::Mutex::new(None),
         runtime_controller: std::sync::Mutex::new(None),
+        runtime_readiness: std::sync::Mutex::new(None),
         runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
         controller_monitor: std::sync::Mutex::new(None),
         kernel_status: std::sync::Mutex::new(KernelStatus::default()),
@@ -317,7 +318,7 @@ async fn browser_backend() {
                     Ok(result) => serde_json::to_value(result).unwrap(),
                     Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
-                "test_dns" => match crate::dns_probe::test(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
+                "test_dns" => match crate::dns_probe::test(serde_json::from_value(request["args"]["preferences"].clone()).unwrap(), request["args"]["domain"].as_str().map(str::to_owned)).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
                 "configure_sync" => match app.configure_sync(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
@@ -369,6 +370,12 @@ async fn browser_backend() {
                     let mut data = app.data.write().await;
                     data.nodes = config().nodes;
                     data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.1","countryCode":"US","country":"US","source":"fixture","checkedAt":chrono::Utc::now()})).unwrap());
+                    if request["args"]["failed"].as_bool() == Some(true) {
+                        data.nodes[0].geo.as_mut().unwrap().checked_at = chrono::Utc::now() - chrono::Duration::days(1);
+                        data.nodes[0].latency_ms = Some(40); // legacy persisted latency
+                        data.nodes[0].probe_error = Some("fixture background failure".into());
+                        data.nodes[0].checked_at = Some(chrono::Utc::now());
+                    }
                     let node = data.nodes[0].clone();
                     data.nodes = (0..request["args"]["count"].as_u64().unwrap_or(1)).map(|i| {
                         let mut node = node.clone(); node.id = format!("fixture-node-{i}"); node.name = format!("Node {i:03}"); node.proxy["name"] = serde_yaml::Value::String(node.name.clone()); node
@@ -399,6 +406,7 @@ async fn browser_backend() {
                     connection.starting = request["args"]["starting"].as_bool().unwrap_or(false);
                     connection_count = request["args"]["count"].as_u64().unwrap_or(0);
                     connection.started_at = connection.connected.then(chrono::Utc::now);
+                    connection.proxy_port = connection.connected.then(|| request["args"]["proxyPort"].as_u64().unwrap_or(7890) as u16);
                     connection.routing_warning =
                         request["args"]["warning"].as_str().map(str::to_owned);
                     serde_json::Value::Null
