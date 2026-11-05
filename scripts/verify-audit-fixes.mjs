@@ -115,9 +115,24 @@ try {
   };
   const fill = (label, value) => evaluate(`(() => { const input = [...document.querySelectorAll('input')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
   const choose = async (label, option) => {
-    await evaluate(`[...document.querySelectorAll('[aria-label]')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)}).click()`);
-    await until(`document.querySelector('[role="option"]')`);
-    await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === ${JSON.stringify(option)}).click()`);
+    const trigger = `[...document.querySelectorAll('[role="combobox"]')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)})`;
+    await until(`(() => { const el = ${trigger}; return el && !el.disabled && el.getClientRects().length > 0; })()`);
+    // Category changes and focus restoration can scroll and close a popup.
+    // Finish that layout work before opening the intended combobox.
+    await evaluate(`(async () => {
+      const el = ${trigger}; el.scrollIntoView({block:'nearest', behavior:'instant'}); el.focus({preventScroll:true});
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      el.click();
+    })()`);
+    // Locate and click in one task, scoped to this trigger's own listbox.
+    await until(`(() => {
+      const el = ${trigger}; if (el?.getAttribute('aria-expanded') !== 'true') return false;
+      const menu = document.getElementById(el.getAttribute('aria-controls'));
+      const choice = [...(menu?.querySelectorAll('[role="option"]') || [])].find(item => item.textContent.trim() === ${JSON.stringify(option)});
+      if (!choice || choice.disabled) return false;
+      choice.click(); return true;
+    })()`);
+    await until(`(() => { const el = ${trigger}; return el?.getAttribute('aria-expanded') === 'false' && el.textContent.trim() === ${JSON.stringify(option)}; })()`);
   };
   const click = (container, text) => evaluate(`[...document.querySelectorAll(${JSON.stringify(container)} + ' button')].find(el => el.textContent.trim() === ${JSON.stringify(text)}).click()`);
   await cdp("Runtime.enable"); await cdp("Page.enable");
