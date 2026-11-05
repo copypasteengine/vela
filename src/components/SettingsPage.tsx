@@ -1,5 +1,4 @@
 import ShortcutSettings from "./ShortcutSettings";
-import ClientUpdateSettings from "./ClientUpdateSettings";
 import DiagnosticsLogs from "./DiagnosticsLogs";
 import BrandMark from "./BrandMark";
 import { interactionState } from "../experience";
@@ -226,7 +225,7 @@ export default function SettingsPage({
       )}
 
       <div className="settings-tabs segmented" role="group" aria-label="设置分类">{[{ id: "general", name: "通用" }, { id: "network", name: "网络与资源" }, { id: "data", name: "数据与同步" }, { id: "diagnostics", name: "诊断" }].map((item) => <button type="button" key={item.id} aria-pressed={section === item.id} className={cx(section === item.id && "active")} onClick={() => setSection(item.id)}>{item.name}</button>)}</div>
-      {section === "general" && <><ShortcutSettings platform={snapshot.platform} /><ClientUpdateSettings currentVersion={snapshot.version} /></>}
+      {section === "general" && <ShortcutSettings platform={snapshot.platform} />}
       <section className="launch-strip" hidden={section !== "general"}>
         <div className="launch-strip-copy">
           <span className="settings-icon ready">
@@ -274,9 +273,7 @@ export default function SettingsPage({
       </section>
 
       <div className="settings-board">
-        {section === "network" && <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />}
-        {section === "network" && <RuleResourceSettings onResourceRules={onResourceRules} revision={snapshot.catalogueRevision} busy={resourceBusy} onAction={onAction} />}
-        {section === "network" && <GeoSettings busy={resourceBusy} onAction={onAction} onToast={onToast} />}
+        {section === "network" && <div className="settings-group-heading"><h2>连接与访问</h2><p>连接支持、基础网络和 TUN 兼容性。</p></div>}
         {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} />}
         <section className="setting-section" hidden={section !== "network"}>
           <div className="settings-card-head">
@@ -410,13 +407,13 @@ export default function SettingsPage({
               />
             </div>
           </div>
-          <TunSettings preferences={snapshot.tun} busy={controlsDisabled} connected={snapshot.connection.connected && snapshot.connectionMode === "tun"} onAction={onAction} />
-          <DnsSettings preferences={snapshot.dns} enhanced={snapshot.dnsEnhanced} busy={controlsDisabled} onAction={onAction} />
           <div className="network-note">
             <RefreshCw size={13} />
             DNS、IPv6 和局域网共享都会直接热更新当前连接，无需手动断开。
           </div>
         </section>
+
+        <TunSettings hidden={section !== "network"} preferences={snapshot.tun} busy={controlsDisabled} connected={connected && snapshot.connectionMode === "tun"} onAction={onAction} />
 
         <section className="setting-section lan-card" hidden={section !== "network"}>
           <div className="settings-card-head">
@@ -474,7 +471,6 @@ export default function SettingsPage({
           {connected && snapshot.connection.proxyPort !== snapshot.proxyPort && <p className="form-note">已保存端口 {snapshot.proxyPort}，重新连接后生效。</p>}
           {portError && <p className="form-error" role="alert">{portError}</p>}
           <div className="field full inline-field route-switch-setting"><div><span>切换线路时结束受影响连接</span><small>切换默认地区或固定节点时生效。下载和通话可能中断；关闭则保留已有会话。</small></div><Switch checked={snapshot.closeConnectionsOnSwitch} disabled={controlsDisabled} label="切换线路时结束受影响连接" onChange={enabled => void onAction("close-on-switch", () => api.setCloseOnSwitch(enabled))} /></div>
-          <TerminalProxySettings platform={snapshot.platform} connection={snapshot.connection} onToast={onToast} />
           {snapshot.allowLan && (
             <div className="lan-warning">
               <TriangleAlert size={14} />
@@ -483,6 +479,17 @@ export default function SettingsPage({
           )}
         </section>
 
+        {section === "network" && <div className="settings-group-heading"><h2>网站与设备</h2><p>每项单独保存，只需配置用得到的部分。</p></div>}
+        {(["service", "policies", "hosts", "exceptions"] as const).map(kind => <DnsSettings key={kind} section={kind} hidden={section !== "network"} preferences={snapshot.dns} enhanced={snapshot.dnsEnhanced} busy={controlsDisabled} onAction={onAction} />)}
+        <section className="setting-section terminal-settings" hidden={section !== "network"}>
+          <TerminalProxySettings port={snapshot.proxyPort} onToast={onToast} />
+        </section>
+        {section === "network" && <>
+          <div className="settings-group-heading"><h2>更新与资源</h2><p>订阅更新、规则资料与连接组件。</p></div>
+          <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />
+          <RuleResourceSettings onResourceRules={onResourceRules} revision={snapshot.catalogueRevision} busy={resourceBusy} onAction={onAction} />
+          <GeoSettings busy={resourceBusy} onAction={onAction} onToast={onToast} />
+        </>}
         <section className="setting-section" hidden={section !== "network"}>
           <div className="settings-card-head">
             <span className="settings-icon ready">
@@ -639,6 +646,8 @@ export default function SettingsPage({
               </button>
             </div>
         </section>
+
+
 
         <section className="setting-section" hidden={section !== "data"}>
           <div className="settings-card-head">

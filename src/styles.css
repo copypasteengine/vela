@@ -5664,10 +5664,6 @@ button.node-book-empty {
 }
 .list-pagination > span { margin-right: auto; }
 
-.dns-settings, .tun-settings { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
-.dns-settings > summary, .tun-settings > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.dns-settings .form-grid { margin-top: 14px; }
-.dns-settings textarea, .tun-settings textarea { min-height: 92px; resize: vertical; overflow-wrap: anywhere; }
 
 .dns-test-results { display: grid; gap: 10px; margin-top: 16px; }
 .dns-test-result { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; font-size: 12px; }
@@ -5691,9 +5687,6 @@ button.node-book-empty {
 .connection-select { display: flex; align-items: center; justify-content: center; }
 .route-switch-setting { margin-top: 20px; }
 
-.client-update-settings details > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.client-update-settings details .field { margin-top: 12px; }
-.client-release-notes pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; max-height: 360px; overflow-y: auto; font: inherit; font-size: 12px; }
 
 .shortcut-settings .field, .rule-resource-settings .field { margin: 12px 0; }
 .rule-resource-list { padding: 0; list-style: none; }
@@ -5710,4 +5703,29 @@ button.node-book-empty {
 .rule-resource-list details { margin-top: 10px; font-size: 12px; }
 .rule-resource-list details ul { padding-left: 18px; margin: 10px 0; max-height: 200px; overflow-y: auto; }
 .rule-resource-list details li { margin: 5px 0; }
-.client-update-settings > div > .settings-explanation { overflow-wrap: anywhere; }
+
+.settings-form-group { margin: 16px 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.settings-form-group > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.settings-form-row { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.settings-form-row .field, .settings-entry-list .field { margin: 8px 0; }
+.settings-input-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.settings-input-row input { flex: 1; min-width: 0; }
+.settings-input-row .settings-remove { flex: 0 0 38px; width: 38px; height: 38px; }
+.settings-group-heading { grid-column: 1 / -1; margin: 8px 0 0; }
+.settings-group-heading h2 { margin: 0; font-size: 15px; }
+.settings-group-heading p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.dns-settings > form, .tun-settings > form { margin-top: 16px; }
+.dns-settings > form > .field { margin: 12px 0; }
+.shortcut-recorder { position: relative; }
+.shortcut-recorder input { padding-right: 44px; cursor: pointer; }
+.shortcut-recorder .shortcut-clear { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); }
+.shortcut-recorder input::placeholder { color: var(--muted); opacity: 1; }
+.domain-entry { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr) minmax(180px, .7fr); gap: 12px; }
+.terminal-command-set { margin-top: 20px; }
+.terminal-settings { grid-column: 1 / -1; }
+.terminal-settings .terminal-proxy { margin-top: 0; padding-top: 0; border-top: 0; }
+.terminal-command-set h3 { font-size: 14px; }
+.terminal-command-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.terminal-command-grid .settings-actions { justify-content: space-between; }
+.terminal-command-grid strong { font-size: 13px; }
+@media (max-width: 1100px) { .terminal-command-grid, .domain-entry { grid-template-columns: minmax(0, 1fr); } }

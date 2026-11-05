@@ -30,6 +30,9 @@ static DISMISS_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 pub fn directory() -> Option<PathBuf> {
     std::env::var_os("VELA_TRAY_SMOKE_DIR").map(PathBuf::from)
 }
+pub fn full_ui() -> bool {
+    std::env::var("VELA_NATIVE_UI").as_deref() == Ok("1")
+}
 pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     #[cfg(target_os = "linux")]
@@ -78,6 +81,9 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     }))?;
     let mut inner = crate::test_support::app(dir, data);
     Arc::get_mut(&mut inner).unwrap().app_handle = Some(app.clone());
+    Arc::get_mut(&mut inner).unwrap().sync_credentials = Arc::new(
+        crate::sync_credentials::SyncCredentials::isolated_native_test(format!("app.vela.native-test.{}", dir.file_name().unwrap_or_default().to_string_lossy()))
+    );
     *inner.direct_exit.lock().unwrap() = Some(geo);
     tauri::async_runtime::block_on(inner.persist())?;
     app.manage(AppState {
@@ -109,6 +115,7 @@ pub fn setup(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
     .inner_size(320., 100.)
     .position(30., 30.)
     .build()?;
+    if full_ui() { _host.hide()?; }
     #[cfg(windows)]
     app.manage(ThemeObservation {
         hwnd: main.hwnd()?.0 as usize,
@@ -337,6 +344,19 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                         core.readiness.wait().await?;
                         write(dir, "core.json", &json!({"pid":core.pid(), "port":proxy}))?;
                         *inner.local_core.lock().unwrap() = Some(core);
+                        if full_ui() {
+                            // Exercise real traffic streams in the full native application,
+                            // using only an explicitly addressed loopback proxy. No OS proxy.
+                            let session = chrono::Utc::now();
+                            let info = crate::mihomo_api::ControllerInfo { port: controller, secret: "native-smoke-fixture".into() };
+                            *inner.runtime_controller.lock().unwrap() = Some(info.clone());
+                            let mut connection = inner.connection.lock().await;
+                            connection.connected = true;
+                            connection.started_at = Some(session);
+                            connection.proxy_port = Some(proxy);
+                            drop(connection);
+                            inner.start_controller_monitor(info, session);
+                        }
                         #[cfg(any(target_os = "windows", target_os = "linux"))]
                         if std::env::var("VELA_TRAY_SMOKE_PROXY").as_deref() == Ok("1") {
                             anyhow::ensure!(

@@ -7,6 +7,7 @@ type LiveState = KernelStatus & { history: KernelTraffic[] };
 type Update =
   | { type: "reset" }
   | { type: "traffic"; value: KernelTraffic }
+  | { type: "history"; value: KernelTraffic[] }
   | { type: "connections"; value: ConnectionsSnapshot };
 // Preserve command ordering across effect cleanup/re-entry during fast navigation.
 let demandQueue: Promise<unknown> = Promise.resolve();
@@ -18,24 +19,17 @@ const empty: LiveState = { traffic: null, connections: null, history: [] };
 
 function reduce(state: LiveState, update: Update): LiveState {
   if (update.type === "reset") return empty;
-  const previous = state[update.type];
-  // The initial cache response can arrive after a newer event.
-  if (
-    previous &&
-    Date.parse(previous.updatedAt) >= Date.parse(update.value.updatedAt)
-  )
-    return state;
-  if (update.type === "connections")
+  if (update.type === "connections") {
+    if (state.connections && Date.parse(state.connections.updatedAt) >= Date.parse(update.value.updatedAt)) return state;
     return { ...state, connections: update.value };
-  const last = state.history.at(-1);
-  const gap =
-    last &&
-    Date.parse(update.value.updatedAt) - Date.parse(last.updatedAt) > 4000;
-  return {
-    ...state,
-    traffic: update.value,
-    history: [...(gap ? [] : state.history), update.value].slice(-60),
-  };
+  }
+  const incoming = update.type === "history" ? update.value : [update.value];
+  if (!incoming.length) return state;
+  const points = new Map([...state.history, ...incoming].map(point => [Date.parse(point.updatedAt), point]));
+  const sorted = [...points.values()].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
+  const latest = sorted[sorted.length - 1];
+  const history = sorted.filter(point => Date.parse(latest.updatedAt) - Date.parse(point.updatedAt) < 60000).slice(-60);
+  return { ...state, traffic: latest, history };
 }
 
 export function useKernelLive(connected: boolean, sessionId?: string | null, page = "overview") {
@@ -54,9 +48,7 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
   useEffect(() => {
     dispatch({ type: "reset" });
     setError(null);
-    const mode = connected && sessionId ? demand : 0;
-    void setDemand(mode).catch(cause => setError(String(cause)));
-    if (!mode || !sessionId) return;
+    if (!connected || !sessionId) return;
     let active = true;
     const stops: UnlistenFn[] = [];
     const matches = (id: string | null) =>
@@ -95,6 +87,7 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
           stops.push(stop);
         }
         const initial = await api.kernelStatus();
+        if (active && initial.history) dispatch({ type: "history", value: initial.history.filter(point => matches(point.sessionId)) });
         if (initial.traffic) traffic(initial.traffic);
         if (initial.connections) connections(initial.connections);
       } catch (cause) {
@@ -106,10 +99,26 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => {
       active = false;
-      void setDemand(0).catch(() => undefined);
       window.clearInterval(timer);
       stops.forEach((stop) => stop());
     };
+  }, [connected, sessionId]);
+
+  useEffect(() => {
+    let active = true;
+    const mode = connected && sessionId ? demand : 0;
+    void setDemand(mode).then(async () => {
+      if (!mode || !active) return;
+      const initial = await api.kernelStatus();
+      if (!active) return;
+      const matches = (id: string | null) => id != null && Date.parse(id) === Date.parse(sessionId!);
+      const history = (initial.history || []).filter(point => matches(point.sessionId));
+      if (history.length) dispatch({ type: "history", value: history });
+      if (initial.traffic && matches(initial.traffic.sessionId)) dispatch({ type: "traffic", value: initial.traffic });
+      if (initial.connections && matches(initial.connections.sessionId)) dispatch({ type: "connections", value: initial.connections });
+      setNow(Date.now());
+    }).catch(cause => { if (active) setError(String(cause)); });
+    return () => { active = false; void setDemand(0).catch(() => undefined); };
   }, [connected, sessionId, demand]);
 
   const sameSession = (id?: string | null) =>

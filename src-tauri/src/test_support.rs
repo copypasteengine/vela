@@ -185,11 +185,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         #[cfg(test)] network_fixture: Some(crate::network_diagnostics::NetworkDiagnostics { checked_at: chrono::Utc::now(), platform: "fixture".into(), issues: vec![], outbound_interface: None, external_tun: false, port_conflict: false }),
         network_events: Default::default(),
         app_handle: None,
-        client_release: Mutex::new(None),
         subscription_job: Default::default(),
-        downloaded_file: Default::default(),
-        download_job: Default::default(),
-        client_update_operation: Mutex::new(()),
         sync_credentials: Arc::new({
             #[cfg(test)] { crate::sync_credentials::SyncCredentials::fixture() }
             #[cfg(not(test))] { crate::sync_credentials::SyncCredentials::default() }
@@ -340,10 +336,8 @@ async fn browser_backend() {
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let value = match request["command"].as_str().unwrap() {
                 "get_shortcuts" => serde_json::json!({"preferences":{"show":"","connection":"","policy":""},"available":false,"activeCount":0,"error":null}),
-                "get_client_update_status" => serde_json::to_value(app.client_update_status().await.unwrap()).unwrap(),
-                "set_client_update_token" => match app.set_client_update_token(request["args"]["token"].as_str().map(str::to_owned)).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
-                "get_operation" => serde_json::to_value(if request["args"]["kind"] == "download" { app.download_job.status() } else { app.subscription_job.status() }).unwrap(),
-                "cancel_operation" => serde_json::json!(if request["args"]["kind"] == "download" {app.download_job.cancel(request["args"]["id"].as_str().unwrap())} else {app.subscription_job.cancel(request["args"]["id"].as_str().unwrap())}),
+                "get_operation" => serde_json::to_value(app.subscription_job.status()).unwrap(),
+                "cancel_operation" => serde_json::json!(app.subscription_job.cancel(request["args"]["id"].as_str().unwrap())),
                 "get_rule_resource_edit" => match app.rule_resource_edit(request["args"]["id"].as_str().unwrap().into()).await {Ok(v)=>serde_json::to_value(v).unwrap(),Err(e)=>serde_json::json!({"fixtureError":e.to_string()})},
                 "save_rule_resource" => match app.save_rule_resource(Some(request["args"]["id"].as_str().unwrap().into()),Some(request["args"]["revision"].as_str().unwrap().into()),serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {Ok(v)=>serde_json::to_value(v).unwrap(),Err(e)=>serde_json::json!({"fixtureError":e.to_string()})},
                 "clean_rule_resources" => match app.clean_rule_resources(serde_json::from_value(request["args"]["ids"].clone()).unwrap(),request["args"]["cache"].as_bool().unwrap()).await {Ok(v)=>serde_json::to_value(v).unwrap(),Err(e)=>serde_json::json!({"fixtureError":e.to_string()})},
@@ -369,7 +363,8 @@ async fn browser_backend() {
                         "exitKind":"direct", "exitNode":null, "countryCode":null, "lastVerifiedIp":null, "lastVerifiedAt":null,
                         "startedAt":now - chrono::Duration::seconds(i as i64), "upload":10, "download":20,
                     })).collect::<Vec<_>>();
-                    serde_json::json!({"traffic":null, "connections": {"sessionId":session, "connected":session.is_some(),
+                    let traffic_status = app.kernel_status.lock().unwrap().clone();
+                    serde_json::json!({"traffic":traffic_status.traffic, "history":traffic_status.history, "connections": {"sessionId":session, "connected":session.is_some(),
                         "updatedAt":now, "connections":connections, "uploadTotal":0, "downloadTotal":0, "memoryBytes":null}})
                 }
                 "set_tun_preferences" => match app.set_tun_preferences(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
@@ -468,7 +463,17 @@ async fn browser_backend() {
                     .unwrap(),
                 )
                 .unwrap(),
+                "fixture_traffic" => {
+                    let session = app.connection.lock().await.started_at.unwrap();
+                    let count = request["args"]["count"].as_u64().unwrap_or(10).min(60);
+                    let now = chrono::Utc::now();
+                    let history = (0..count).map(|i| crate::models::KernelTraffic { session_id: session, updated_at: now - chrono::Duration::seconds((count - i) as i64), upload_bps: (i + 1) * 1024, download_bps: (i + 1) * 4096 }).collect::<Vec<_>>();
+                    let mut status = app.kernel_status.lock().unwrap();
+                    status.traffic = history.last().cloned(); status.history = history;
+                    serde_json::Value::Null
+                }
                 "fixture_connection" => {
+                    *app.kernel_status.lock().unwrap() = Default::default();
                     let mut connection = app.connection.lock().await;
                     connection.connected = request["args"]["connected"].as_bool().unwrap_or(false);
                     connection.starting = request["args"]["starting"].as_bool().unwrap_or(false);

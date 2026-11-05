@@ -55,7 +55,6 @@ zeroize = "1"
 maxminddb = "0.26"
 keyring = "3"
 tauri-plugin-global-shortcut = "2"
-semver = "1"
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]

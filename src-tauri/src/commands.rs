@@ -623,14 +623,6 @@ pub async fn export_diagnostics(state: State<'_, AppState>) -> CommandResult<Opt
     state.inner.export_diagnostics().await.map_err(err)
 }
 
-#[tauri::command]
-pub async fn get_client_update_status(state: State<'_, AppState>) -> CommandResult<crate::client_update::UpdateStatus> { state.inner.client_update_status().await.map_err(err) }
-#[tauri::command]
-pub async fn set_client_update_token(state: State<'_, AppState>, token: Option<String>) -> CommandResult<crate::client_update::UpdateStatus> { state.inner.set_client_update_token(token).await.map_err(err) }
-#[tauri::command]
-pub async fn check_client_update(state: State<'_, AppState>) -> CommandResult<crate::client_update::UpdateStatus> { state.inner.check_client_update().await.map_err(err) }
-#[tauri::command]
-pub async fn open_client_release(state: State<'_, AppState>, download: bool) -> CommandResult<()> { state.inner.open_client_release(download).await.map_err(err) }
 
 #[tauri::command]
 pub async fn get_rule_resources(state: State<'_, AppState>) -> CommandResult<Vec<crate::rule_resources::View>> { Ok(state.inner.rule_resources().await) }
@@ -646,11 +638,11 @@ pub async fn preview_new_subscription(state: State<'_, AppState>, input: Subscri
 
 #[tauri::command]
 pub fn get_operation(state: State<'_, AppState>, kind: String) -> CommandResult<Option<crate::operations::Progress>> {
-    match kind.as_str() { "subscription" => Ok(state.inner.subscription_job.status()), "download" => Ok(state.inner.download_job.status()), _ => Err("操作类型无效".into()) }
+    match kind.as_str() { "subscription" => Ok(state.inner.subscription_job.status()), _ => Err("操作类型无效".into()) }
 }
 #[tauri::command]
 pub fn cancel_operation(state: State<'_, AppState>, kind: String, id: String) -> CommandResult<bool> {
-    match kind.as_str() { "subscription" => Ok(state.inner.subscription_job.cancel(&id)), "download" => Ok(state.inner.download_job.cancel(&id)), _ => Err("操作类型无效".into()) }
+    match kind.as_str() { "subscription" => Ok(state.inner.subscription_job.cancel(&id)), _ => Err("操作类型无效".into()) }
 }
 
 #[tauri::command]
@@ -660,10 +652,6 @@ pub async fn save_rule_resource(state: State<'_, AppState>, id: String, revision
 #[tauri::command]
 pub async fn clean_rule_resources(state: State<'_, AppState>, ids: Vec<String>, cache: bool) -> CommandResult<ActionResult> { state.inner.clean_rule_resources(ids, cache).await.map_err(err) }
 
-#[tauri::command]
-pub async fn download_client_update(state: State<'_, AppState>, operation_id: String) -> CommandResult<Option<String>> { state.inner.download_client_update(operation_id).await.map_err(err) }
-#[tauri::command]
-pub async fn open_download_directory(state: State<'_, AppState>) -> CommandResult<()> { state.inner.open_download_directory().await.map_err(err) }
 
 #[tauri::command]
 pub async fn cloud_history(state: State<'_, AppState>, provider: crate::sync::Provider) -> CommandResult<Vec<crate::sync::history::HistoryItem>> {

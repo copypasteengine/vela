@@ -2,7 +2,6 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-pub const CLIENT_UPDATE: &str = "github-update-token";
 pub const WEBDAV: &str = "webdav-password";
 pub const ENCRYPTION: &str = "encryption-password";
 pub type Rollback = Vec<(&'static str, Option<Zeroizing<String>>)>;
@@ -77,7 +76,6 @@ impl Default for SyncCredentials {
 
 fn label(key: &str) -> &str {
     match key {
-        CLIENT_UPDATE => "GitHub 更新令牌",
         WEBDAV => "WebDAV 登录密码",
         ENCRYPTION => "配置加密密码",
         _ => "同步密码",
@@ -85,6 +83,10 @@ fn label(key: &str) -> &str {
 }
 
 impl SyncCredentials {
+    #[cfg(feature = "tray-smoke")]
+    pub fn isolated_native_test(service: String) -> Self {
+        Self { service, ..Self::default() }
+    }
     fn entry(&self, key: &str) -> Result<keyring::Entry> {
         keyring::Entry::new(&self.service, key).context("系统凭据库不可用")
     }
@@ -107,8 +109,6 @@ impl SyncCredentials {
         self.get(key)?
             .with_context(|| format!("尚未保存{}，请在数据与同步中填写并保存", label(key)))
     }
-
-    pub fn clear(&self, key: &str) -> Result<()> { self.put(key, None) }
 
     fn put(&self, key: &str, password: Option<&str>) -> Result<()> {
         #[cfg(test)]

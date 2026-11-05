@@ -3,7 +3,7 @@ import { api } from "../api";
 import type { OperationStatus } from "../types";
 import { formatBytes } from "../utils";
 
-export default function OperationProgress({ kind, id }: { kind: "subscription" | "download"; id: string }) {
+export default function OperationProgress({ kind, id }: { kind: "subscription"; id: string }) {
   const [status, setStatus] = useState<OperationStatus | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +26,7 @@ export default function OperationProgress({ kind, id }: { kind: "subscription" |
   return <div className="operation-progress">
     <p role="status">{cancelling ? "正在取消…" : status?.phase ?? "准备中…"}{status?.total ? ` · ${formatBytes(status.received)} / ${formatBytes(status.total)}` : ""}</p>
     <progress aria-label={status?.phase ?? "操作进度"} max={status?.total ?? 1} value={status?.total ? status.received : undefined} />
-    <button type="button" className="button ghost small" disabled={cancelling} onClick={() => setCancelling(true)}>取消{kind === "download" ? "下载" : "处理"}</button>
+    <button type="button" className="button ghost small" disabled={cancelling} onClick={() => setCancelling(true)}>取消处理</button>
     {error && <p role="alert" className="form-error">{error}</p>}
   </div>;
 }

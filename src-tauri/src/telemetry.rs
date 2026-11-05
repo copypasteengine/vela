@@ -246,7 +246,16 @@ impl AppInner {
                                 upload_bps: sample.up,
                                 download_bps: sample.down,
                             };
-                            inner.kernel_status.lock().unwrap().traffic = Some(traffic.clone());
+                            {
+                                // Traffic sampling belongs to the connection, independent of
+                                // which page requests the more expensive connection list.
+                                let mut status = inner.kernel_status.lock().unwrap();
+                                status.history.retain(|point| point.session_id == session_id && updated_at.signed_duration_since(point.updated_at).num_milliseconds() < 60_000);
+                                status.history.push(traffic.clone());
+                                let excess = status.history.len().saturating_sub(60);
+                                status.history.drain(..excess);
+                                status.traffic = Some(traffic.clone());
+                            }
                             if inner.telemetry_demand.load(Ordering::SeqCst) != 0 { inner.emit("kernel-traffic", &traffic); }
                         }
                         ControllerEvent::Connections(mut raw) => {
@@ -342,9 +351,15 @@ mod demand_tests {
         tokio::time::timeout(Duration::from_secs(3), async { while active.load(Ordering::SeqCst) != 0 { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
         assert!(app.kernel_status.lock().unwrap().connections.is_none());
         assert!(app.kernel_status.lock().unwrap().traffic.is_some());
+        let recorded = app.kernel_status.lock().unwrap().history.last().unwrap().updated_at;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while app.kernel_status.lock().unwrap().history.last().is_none_or(|point| point.updated_at <= recorded) { sleep(Duration::from_millis(10)).await; }
+        }).await.unwrap();
+        assert!(app.kernel_status.lock().unwrap().history.iter().any(|point| point.updated_at == recorded), "hiding or switching pages must keep traffic history while sampling continues");
         app.set_telemetry_demand(2).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async { while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.len() == 1) { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
         assert_eq!(intervals.lock().unwrap().iter().filter(|p| p.contains("interval=1000")).count(), 2);
+        assert!(app.kernel_status.lock().unwrap().history.len() <= 60);
         app.controller_monitor.lock().unwrap().take().unwrap().abort(); server.abort();
     }
 }

@@ -851,6 +851,7 @@ pub struct KernelTraffic {
 pub struct KernelStatus {
     pub traffic: Option<KernelTraffic>,
     pub connections: Option<ConnectionsSnapshot>,
+    pub history: Vec<KernelTraffic>,
 }
 
 #[derive(Debug, Clone, Serialize)]

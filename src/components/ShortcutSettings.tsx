@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { api } from "../api";
-import { Select } from "./ui";
+import { X } from "lucide-react";
 import type { ShortcutPreferences, ShortcutStatus } from "../types";
 
 const labels: [keyof ShortcutPreferences, string][] = [["show", "显示主窗口"], ["connection", "连接 / 断开（连接中则取消）"], ["policy", "轮换路由模式（分流 → 全局 → 直连）"]];
 export default function ShortcutSettings({ platform }: { platform: string }) {
   const [status, setStatus] = useState<ShortcutStatus | null>(null);
   const [draft, setDraft] = useState<ShortcutPreferences>({ show: "", connection: "", policy: "" });
+  const [recording, setRecording] = useState<keyof ShortcutPreferences | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -25,14 +26,33 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
   };
   return <section className="setting-section shortcut-settings">
     <div className="settings-card-head"><div><h2>全局快捷键</h2><p>窗口隐藏时也可使用，仅保存在本机。</p></div></div>
-    <p className="settings-explanation">默认关闭，按需选择建议组合。保存时检查是否被其他软件占用；更改前不会影响原快捷键。</p>
+    <p className="settings-explanation">点击配置框，再按下组合键。按 Esc 取消录入，点击框内清除按钮可恢复未设置；保存后生效。</p>
     {status?.backend === "desktop-portal" && <p className="settings-explanation">当前桌面会在保存时请求系统授权，系统可能调整实际按键，以下方生效列表为准。</p>}
     {status?.backend === "desktop-portal" && <ul>{status.assigned?.map(value => <li key={value}>{value}</li>)}</ul>}
     {status && !status.available && <p className="form-note">当前桌面会话不支持全局快捷键。请安装匹配桌面的 GlobalShortcuts 门户，或使用 X11；仍可通过托盘操作。</p>}
     {error && <div role="alert" className="form-error">{error}</div>}
     {message && <p role="status" className="settings-explanation">{message}</p>}
-    {labels.map(([key, label], index) => { const suggested = `CmdOrCtrl+Shift+${["V", "C", "R"][index]}`; return <div className="field" key={key}><span>{label}</span><Select ariaLabel={label} value={draft[key]} disabled={busy || !status?.available} onChange={value => setDraft({ ...draft, [key]: value })} options={[{ value: "", label: "不启用" }, { value: suggested, label: `${platform.startsWith("macos") ? "⌘" : "Ctrl"} + Shift + ${["V", "C", "R"][index]}` }, ...(draft[key] && draft[key] !== suggested ? [{ value: draft[key], label: draft[key] }] : [])]} /></div>; })}
-    <details><summary>自定义组合键</summary><p className="settings-explanation">例如 Ctrl+Shift+V；macOS 可用 Command，跨平台可用 CmdOrCtrl。留空表示禁用。</p>{labels.map(([key, label]) => <label className="field" key={key}><span>{label}</span><input aria-label={`自定义${label}`} value={draft[key]} maxLength={99} autoComplete="off" placeholder="未设置" disabled={busy || !status?.available} onChange={event => setDraft({ ...draft, [key]: event.target.value })} /></label>)}</details>
-    <div className="settings-actions"><button className="button primary" disabled={busy || !status?.available} onClick={() => void save()}>{busy ? "正在保存…" : "保存快捷键"}</button><button className="button subtle" disabled={busy || !status?.available} onClick={() => { setDraft({ show: "", connection: "", policy: "" }); setMessage("已清空草稿，保存后禁用快捷键"); }}>清空全部</button></div>
+    {labels.map(([key, label]) => {
+      const record = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.key === "Tab" || recording !== key) return;
+        event.preventDefault(); event.stopPropagation();
+        if (event.key === "Escape") { setRecording(null); event.currentTarget.blur(); return; }
+        if (["Control", "Alt", "Shift", "Meta"].includes(event.key) || event.repeat || event.nativeEvent.isComposing) return;
+        if (!event.ctrlKey && !event.altKey && !event.metaKey) { setError("请同时按住 Ctrl、Alt 或 Command，再按一个键。"); return; }
+        const code = event.code;
+        if (!/^(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-9]|2[0-4])|Arrow(Up|Down|Left|Right)|Space|Enter|Escape|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Backquote)$/.test(code)) { setError("这个按键暂不支持，请换一个组合。"); return; }
+        const value = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift", event.metaKey && "Super", code].filter(Boolean).join("+");
+        setDraft(current => ({ ...current, [key]: value })); setError(null); setMessage(null); setRecording(null); event.currentTarget.blur();
+      };
+      const display = draft[key].replaceAll("CmdOrCtrl", platform.startsWith("macos") ? "⌘" : "Ctrl").replaceAll("Super", platform.startsWith("macos") ? "⌘" : "Win").replace(/Key([A-Z])/g, "$1").replace(/Digit([0-9])/g, "$1").replaceAll("+", " + ");
+      return <div className="field shortcut-field" key={key}>
+        <label className="field-label" htmlFor={`shortcut-${key}`}>{label}</label>
+        <div className="shortcut-recorder">
+          <input id={`shortcut-${key}`} aria-label={`设置${label}快捷键`} readOnly value={recording === key ? "" : display} placeholder={recording === key ? "请按下组合键…" : "未设置"} disabled={busy || !status?.available} onFocus={() => { setRecording(key); setError(null); }} onClick={() => setRecording(key)} onBlur={() => setRecording(null)} onKeyDown={record} />
+          {draft[key] && recording !== key && <button type="button" className="shortcut-clear icon-button small" aria-label={`清除${label}快捷键`} title="清除快捷键" disabled={busy || !status?.available} onMouseDown={event => event.preventDefault()} onClick={() => { setDraft(current => ({ ...current, [key]: "" })); setError(null); setMessage(null); }}><X size={14} aria-hidden="true" /></button>}
+        </div>
+      </div>;
+    })}
+    <div className="settings-actions"><button className="button primary" disabled={busy || !status?.available} onClick={() => void save()}>{busy ? "正在保存…" : "保存快捷键"}</button><button className="button subtle" disabled={busy || !status?.available} onClick={() => { setDraft({ show: "", connection: "", policy: "" }); setRecording(null); setMessage("已清空草稿，保存后禁用快捷键"); }}>清空全部</button></div>
   </section>;
 }

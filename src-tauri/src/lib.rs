@@ -4,7 +4,6 @@ mod operations;
 mod app;
 mod backup;
 mod commands;
-mod client_update;
 mod connection_actions;
 mod config;
 mod core;
@@ -83,8 +82,10 @@ pub fn run() {
     #[cfg(feature = "tray-smoke")]
     if tray::smoke::directory().is_some() {
         context.config_mut().identifier = "app.vela.tray-smoke".into();
-        for window in &mut context.config_mut().app.windows {
-            window.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+        if !tray::smoke::full_ui() {
+            for window in &mut context.config_mut().app.windows {
+                window.url = tauri::WebviewUrl::External("about:blank".parse().unwrap());
+            }
         }
     }
     let mut builder = tauri::Builder::default()
@@ -243,12 +244,6 @@ pub fn run() {
             commands::set_ipv6_enabled,
             commands::set_theme,
             commands::check_core_update,
-            commands::get_client_update_status,
-            commands::set_client_update_token,
-            commands::check_client_update,
-            commands::download_client_update,
-            commands::open_download_directory,
-            commands::open_client_release,
             commands::install_core_update,
             commands::recheck_core,
             commands::set_core_update_preferences,

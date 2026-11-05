@@ -25,8 +25,6 @@ import type {
 } from "./types";
 
 export const api = {
-  downloadClientUpdate: (operationId: string) => invoke<string | null>("download_client_update", { operationId }),
-  openDownloadDirectory: () => invoke<void>("open_download_directory"),
   operation: (kind: string) => invoke<import("./types").OperationStatus | null>("get_operation", { kind }),
   cancelOperation: (kind: string, id: string) => invoke<boolean>("cancel_operation", { kind, id }),
   previewNewSubscription: (input: SubscriptionInput, operationId?: string) => invoke<import("./types").SubscriptionPreview>("preview_new_subscription", { input, operationId }),
@@ -134,10 +132,6 @@ export const api = {
     invoke<ActionResult>("set_ipv6_enabled", { enabled }),
   setTheme: (theme: ThemePreference) =>
     invoke<ActionResult>("set_theme", { theme }),
-  clientUpdateStatus: () => invoke<import("./types").ClientUpdateStatus>("get_client_update_status"),
-  setClientUpdateToken: (token: string | null) => invoke<import("./types").ClientUpdateStatus>("set_client_update_token", { token }),
-  checkClientUpdate: () => invoke<import("./types").ClientUpdateStatus>("check_client_update"),
-  openClientRelease: (download: boolean) => invoke<void>("open_client_release", { download }),
   checkCoreUpdate: () => invoke<ActionResult>("check_core_update"),
   installCoreUpdate: () => invoke<ActionResult>("install_core_update"),
   recheckCore: () => invoke<ActionResult>("recheck_core"),

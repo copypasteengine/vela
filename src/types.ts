@@ -147,6 +147,7 @@ export interface KernelTraffic {
 }
 
 export interface KernelStatus {
+  history?: KernelTraffic[];
   traffic: KernelTraffic | null;
   connections: ConnectionsSnapshot | null;
 }
@@ -371,7 +372,6 @@ export type CloseScope = { kind: "selected"; value: string[] } | { kind: "proces
 export interface ClosePreview { token: string; count: number; session: string; examples: string[]; }
 export interface CloseResult { closed: number; failed: number; interrupted: boolean; }
 
-export interface ClientUpdateStatus { downloadedPath?: string | null; tokenSaved: boolean; currentVersion: string; release: null | { version: string; updateAvailable: boolean; notes: string; pageUrl: string; assetName: string | null; downloadUrl: string | null; checkedAt: string }; }
 
 export interface ShortcutPreferences { show: string; connection: string; policy: string }
 export interface ShortcutStatus { preferences: ShortcutPreferences; available: boolean; activeCount: number; error: string | null; backend?: string; assigned?: string[] }

@@ -228,7 +228,7 @@ export default function Overview({
       {showModeHelp && <Modal title="选择连接方式" description="两种方式都使用你选择的地区和规则。" onClose={() => setShowModeHelp(false)}>
         <p><strong>系统代理：</strong>适合浏览器等遵循系统代理设置的软件，通常无需额外授权，可以先从它开始。</p>
         <p><strong>TUN：</strong>用于系统代理不起作用的软件或 UDP 流量。首次使用需要系统管理员授权；Vela 会自动准备连接支持。</p>
-        <p className="settings-explanation">使用公司 VPN 时可先选系统代理。确需 TUN 时，可在设置 → 网络与资源 → 连接兼容性中调整。</p>
+        <p className="settings-explanation">使用其他 VPN 时可先选系统代理。确需 TUN 时，可在设置 → 网络与资源 → 连接兼容性中调整。</p>
         <button className="button primary" onClick={() => setShowModeHelp(false)}>知道了</button>
       </Modal>}
       <section
@@ -461,7 +461,8 @@ const TrafficChart = memo(function TrafficChart({
           ((Date.parse(point.updatedAt) - end + 59000) / 59000) * width,
         );
         const y = height - 6 - (point[key] / peak) * (height - 16);
-        return `${index ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+        const gap = index > 0 && Date.parse(point.updatedAt) - Date.parse(history[index - 1].updatedAt) > 4000;
+        return `${index && !gap ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
   return (
@@ -470,7 +471,7 @@ const TrafficChart = memo(function TrafficChart({
         viewBox={`0 0 ${width} ${height}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label="最近 60 秒上传与下载速率曲线"
+        aria-label={`最近 60 秒上传与下载速率曲线，${history.length} 个采样点`}
       >
         <defs>
           <linearGradient id={`traffic-${id}`} x1="0" y1="0" x2="0" y2="1">
@@ -490,10 +491,10 @@ const TrafficChart = memo(function TrafficChart({
         ))}
         {history.length > 1 && (
           <>
-            <path
+            {!history.some((point, index) => index > 0 && Date.parse(point.updatedAt) - Date.parse(history[index - 1].updatedAt) > 4000) && <path
               d={`${line("downloadBps")} L${width},${height} L${Math.max(0, ((Date.parse(history[0].updatedAt) - end + 59000) / 59000) * width).toFixed(1)},${height} Z`}
               fill={`url(#traffic-${id})`}
-            />
+            />}
             <path d={line("downloadBps")} className="chart-download" />
             <path d={line("uploadBps")} className="chart-upload" />
           </>
