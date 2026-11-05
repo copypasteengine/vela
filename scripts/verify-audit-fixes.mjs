@@ -2,6 +2,7 @@
 // Only the IPC transport and system window/event APIs are adapted for the browser.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join, extname, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -36,6 +37,17 @@ try {
   const invoke = async (command, args = {}) => (await fetch(`http://127.0.0.1:${backendPort}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ command, args }), signal: AbortSignal.timeout(20000),
   })).json();
+  // Cancelled connections (including preconnects with no request) must not kill IPC.
+  for (const partial of ['', 'POST / HTTP/1.1\r\n', 'POST / HTTP/1.1\r\nContent-Length: 100\r\n\r\n{']) {
+    await new Promise((resolve, reject) => {
+      const connection = createConnection({host: '127.0.0.1', port: backendPort});
+      connection.setTimeout(5000, () => connection.destroy(new Error('Cancelled request did not close')));
+      connection.once('error', reject);
+      connection.once('connect', () => connection.end(partial));
+      connection.once('close', resolve);
+    });
+    assert((await invoke('get_snapshot')).connection, 'backend survives an incomplete request');
+  }
   server = createServer(async (req, res) => {
     const pathname = new URL(req.url, "http://localhost").pathname;
     if (pathname === "/slow-subscription") {
@@ -813,6 +825,9 @@ rules: ['RULE-SET,sites,DIRECT']`;
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);
   assert.equal(backend.exitCode, 0, backendLog);
   console.log("PASS: Chrome + Rust backend; retained tray startup navigation, tray event navigation and error feedback, same-count rule updates, page retention, stale-response rejection, stable polling, all six pages usable during background maintenance, quiet background completion, foreground feedback, disconnect supersedes slow work, recovered routing warning clears, two desktop sizes and themes, maintenance settings persisted, GEO bootstrap guidance, no JS exceptions.");
+} catch (error) {
+  console.error(`Backend output at failure:\n${backendLog}`);
+  throw error;
 } finally {
   socket?.close();
   chrome?.kill(); backend?.kill(); server?.close(); davServer?.close();

@@ -123,6 +123,14 @@ jobs:
           npm run build
           npm run test:ui
 
+      - name: Upload Linux interaction evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-interaction-evidence
+          path: ${{ runner.temp }}/vela-browser-evidence
+          if-no-files-found: ignore
+
       - name: Build application
         run: npm run tauri:build -- --bundles "${{ matrix.bundles }}"
 

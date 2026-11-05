@@ -292,11 +292,14 @@ async fn browser_backend() {
         } else if let Some(path) = line.strip_prefix("DELETE /connections/") { closed.lock().unwrap().insert(path.split(' ').next().unwrap().into()); http_response("204 No Content", "", b"") }
         else { http_response("200 OK", "", b"{}") }
     }}).await;
-    loop {
+    'requests: loop {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut header = Vec::new();
         while !header.ends_with(b"\r\n\r\n") {
-            header.push(socket.read_u8().await.unwrap());
+            // Browsers may close speculative or cancelled requests during navigation.
+            // Losing one transport must not stop the test backend for every page.
+            let Ok(byte) = socket.read_u8().await else { continue 'requests; };
+            header.push(byte);
             assert!(header.len() < 16384);
         }
         let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
@@ -309,7 +312,7 @@ async fn browser_backend() {
             .unwrap_or(0);
         assert!(count < 16384);
         let mut bytes = vec![0; count];
-        socket.read_exact(&mut bytes).await.unwrap();
+        if socket.read_exact(&mut bytes).await.is_err() { continue; }
         if !header.starts_with("options ") {
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let command = request["command"].as_str().unwrap();
@@ -535,7 +538,7 @@ async fn browser_backend() {
             };
             serde_json::to_string(&value).unwrap()
         };
-        socket.write_all(format!("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let _ = socket.write_all(format!("HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: content-type\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
         if shutdown {
             break;
         }
