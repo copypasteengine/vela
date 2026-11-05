@@ -779,8 +779,11 @@ mod tests {
             b"encrypted-fixture"
         );
     }
+    // This exercises the public iCloud APIs, which are available only where an
+    // iCloud Drive client exists. Shared history and WebDAV tests run everywhere.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[tokio::test]
-    async fn cleanup_waits_locally_protection_survives_retirement_and_offline_edits_conflict() {
+    async fn icloud_cleanup_waits_locally_protection_survives_retirement_and_offline_edits_conflict() {
         let dir = TestDir::new();
         let library = dir
             .path()
