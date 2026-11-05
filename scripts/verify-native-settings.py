@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -235,6 +236,30 @@ def main():
                 assert all(n in copied for n in ['http_proxy', 'https_proxy', 'all_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'])
                 assert ('127.0.0.1:7890' in copied) == ('启用' in button['title'])
             record('All six terminal groups copy while disconnected')
+            # Sharing must change every enable command's host, even before connecting.
+            press('局域网共享')
+            wait(lambda: (read('state.json') or {}).get('allowLan'))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+                route.connect(('1.1.1.1', 80))
+                lan_ip = route.getsockname()[0]
+            fill('混合代理端口', '17891')
+            press('保存端口')
+            wait(lambda: (read('state.json') or {}).get('proxyPort') == 17891)
+            wait(lambda: any(f'http://{lan_ip}:17891' in str(r) for r in rows()))
+            for button in buttons:
+                press(button['title'])
+                copied = subprocess.run(['pbpaste'], capture_output=True, text=True, check=True).stdout
+                if '启用' in button['title']:
+                    assert f'http://{lan_ip}:17891' in copied and f'socks5h://{lan_ip}:17891' in copied
+                    assert '127.0.0.1' not in copied
+                else:
+                    assert lan_ip not in copied and '127.0.0.1' not in copied
+            record('All terminal groups use the actual LAN IP and saved custom port before connecting')
+            press('局域网共享')
+            wait(lambda: not (read('state.json') or {}).get('allowLan'))
+            fill('混合代理端口', '7890')
+            press('保存端口')
+            wait(lambda: (read('state.json') or {}).get('proxyPort') == 7890)
             ax('scroll', 'macOS / Linux · zsh、bash')
             screenshot('terminal-dark')
             command('theme', theme='light')

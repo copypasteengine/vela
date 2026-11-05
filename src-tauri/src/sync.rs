@@ -356,21 +356,7 @@ impl Dav {
         }
         let result = async {
             response.map_err(|_| anyhow::anyhow!("WebDAV 写入测试超时或连接中断"))?;
-            let response = self.request(reqwest::Method::GET, &name)?.send().await
-                .map_err(|_| anyhow::anyhow!("WebDAV 读取测试失败"))?;
-            ensure!(response.status().is_success(), "WebDAV 读取测试失败：HTTP {}", response.status());
-            ensure!(Self::body(response).await? == content.as_bytes(), "WebDAV 测试文件内容不一致");
-            for (header, value) in [
-                (reqwest::header::IF_NONE_MATCH, "*".to_owned()),
-                (reqwest::header::IF_MATCH, format!("\"vela-nonexistent-{}\"", uuid::Uuid::new_v4())),
-            ] {
-                let response = self.request(reqwest::Method::PUT, &name)?
-                    .header(header, value).body(content.clone()).send().await
-                    .context("WebDAV 条件写入测试失败")?;
-                ensure!(response.status() == reqwest::StatusCode::PRECONDITION_FAILED,
-                    "WebDAV 未正确执行条件写入，无法防止多设备互相覆盖；请检查自建服务的 If-Match / If-None-Match 实现");
-            }
-            Ok::<_, anyhow::Error>(())
+            self.test_write_conditions(&name, &content).await
         }.await;
         let cleanup = self.request(reqwest::Method::DELETE, &name)?.send().await;
         ensure!(cleanup.is_ok_and(|r| r.status().is_success() || r.status() == 404),
@@ -383,6 +369,9 @@ impl Dav {
         Ok(self
             .client
             .request(method, self.base.join(relative)?)
+            // Some reverse proxies weaken/remove validators when compressing
+            // responses. Use the stored representation for conditional writes.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .basic_auth(&self.username, Some(&*self.password)))
     }
     async fn body(response: reqwest::Response) -> Result<Vec<u8>> {
@@ -1445,6 +1434,7 @@ mod tests {
         Missing,
         HeadOnly,
         PropfindOnly,
+        IdentityOnly,
     }
 
     pub(super) struct Fixture {
@@ -1471,7 +1461,7 @@ mod tests {
             Self::with_options(conflict, etags, None)
         }
 
-        fn with_options(conflict: Option<CloudVersion>, etags: Etags, ignored_condition: Option<&'static str>) -> Self {
+        fn with_options(conflict: Option<CloudVersion>, etags: Etags, fault: Option<&'static str>) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!("http://{}/library/", listener.local_addr().unwrap());
@@ -1578,7 +1568,7 @@ mod tests {
                                 .unwrap_or("")
                                 .to_string();
                             c.lock().unwrap().push(supplied.clone());
-                            if ignored_condition.is_some_and(|name| supplied.starts_with(name)) {
+                            if fault.is_some_and(|name| supplied.starts_with(name)) {
                                 files.insert(path.into(), request[end..end + content_len].to_vec());
                                 status = 201;
                             } else if path.ends_with("index.json") || path.ends_with("index-v2.json") {
@@ -1602,19 +1592,29 @@ mod tests {
                                     revision += 1;
                                     status = 201;
                                 }
-                            } else if supplied != "if-none-match: *" || files.contains_key(path) {
+                            } else if fault == Some("reject-updates") && supplied.starts_with("if-match:") {
+                                status = 412;
+                            } else if matches!(fault, Some("accept-stale" | "write-on-412"))
+                                && revision > 1 && supplied == "if-match: \"1\"" {
+                                files.insert(path.into(), request[end..end + content_len].to_vec());
+                                status = if fault == Some("write-on-412") { 412 } else { 201 };
+                            } else if (files.contains_key(path) && supplied != format!("if-match: \"{revision}\""))
+                                || (!files.contains_key(path) && supplied != "if-none-match: *") {
                                 status = 412;
                             } else {
                                 files.insert(path.into(), request[end..end + content_len].to_vec());
+                                revision += 1;
                                 status = 201;
                             }
                         }
                         _ => status = 405,
                     }
+                    let revision = if fault == Some("fixed-etag") { 1 } else { revision };
                     let etag = match etags {
                         Etags::Strong => format!("ETag: \"{revision}\"\r\n"),
                         Etags::Weak => format!("ETag: W/\"{revision}\"\r\n"),
                         Etags::HeadOnly if method == "HEAD" => format!("ETag: \"{revision}\"\r\n"),
+                        Etags::IdentityOnly if lower.lines().any(|line| line == "accept-encoding: identity") => format!("ETag: \"{revision}\"\r\n"),
                         _ => String::new(),
                     };
                     let response = format!(
@@ -1731,6 +1731,61 @@ mod tests {
             let error = dav.test_connection().await.unwrap_err();
             assert!(error.to_string().contains("未正确执行条件写入"), "{error:#}");
             assert!(fixture.files.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_test_rejects_missing_write_validators_and_cleans_up() {
+        for etags in [Etags::Missing, Etags::Weak] {
+            let fixture = Fixture::with_etags(None, etags);
+            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            let error = dav.test_connection().await.unwrap_err();
+            assert!(error.to_string().contains("版本标记"), "{error:#}");
+            assert!(fixture.files.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_test_verifies_updates_with_get_head_and_propfind_validators() {
+        for etags in [Etags::Strong, Etags::HeadOnly, Etags::PropfindOnly, Etags::IdentityOnly] {
+            let fixture = Fixture::with_etags(None, etags);
+            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            dav.test_connection().await.unwrap();
+            assert!(fixture.files.lock().unwrap().is_empty());
+            let conditions = fixture.conditions.lock().unwrap();
+            assert_eq!(conditions.len(), 5);
+            assert_eq!(conditions[3], "if-match: \"1\"");
+            assert_eq!(conditions[4], conditions[3], "retrying the old validator must be rejected");
+        }
+    }
+
+    #[tokio::test]
+    async fn webdav_requests_original_representation_when_proxy_encoding_hides_etags() {
+        let fixture = Fixture::with_etags(None, Etags::IdentityOnly);
+        let store = fixture.store();
+        let root = version(vec![]);
+        store.commit(root.clone(), b"encrypted-root".to_vec()).await.unwrap();
+        let next = version(vec![root.id.clone()]);
+        let index = store.commit(next.clone(), b"encrypted-next".to_vec()).await.unwrap();
+        assert_eq!(index.versions.len(), 2);
+        assert_eq!(index.heads()[0], next);
+        assert_eq!(store.read(&root.id).await.unwrap(), b"encrypted-root");
+        assert_eq!(store.read(&next.id).await.unwrap(), b"encrypted-next");
+    }
+
+    #[tokio::test]
+    async fn connection_test_rejects_broken_updates_and_stale_version_overwrites() {
+        for (behavior, expected) in [
+            ("reject-updates", "无法安全更新已有文件"),
+            ("fixed-etag", "版本标记未更新"),
+            ("accept-stale", "旧版本覆盖新文件"),
+            ("write-on-412", "测试文件内容不一致"),
+        ] {
+            let fixture = Fixture::with_options(None, Etags::Strong, Some(behavior));
+            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            let error = dav.test_connection().await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{behavior}: {error:#}");
+            assert!(fixture.files.lock().unwrap().is_empty(), "{behavior}: temporary file was not cleaned up");
         }
     }
 

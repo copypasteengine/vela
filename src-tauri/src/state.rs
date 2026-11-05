@@ -19,6 +19,16 @@ pub struct AppState {
     pub inner: Arc<AppInner>,
 }
 
+fn lan_endpoint(data: &StoredState, connection: &ConnectionState) -> Option<String> {
+    if !data.allow_lan { return None; }
+    let port = if connection.connected {
+        connection.proxy_port.unwrap_or(data.proxy_port)
+    } else {
+        data.proxy_port
+    };
+    crate::core::lan_ipv4().map(|address| format!("{address}:{port}"))
+}
+
 pub struct AppInner {
     #[cfg(test)]
     pub network_fixture: Option<crate::network_diagnostics::NetworkDiagnostics>,
@@ -256,7 +266,7 @@ impl AppInner {
             direct_exit: self.direct_exit.lock().unwrap().clone(),
             pending_verifications,
             core_available: core.available, core_version: core.version.clone(), core,
-            lan_endpoint: data.allow_lan.then(|| connection.proxy_port.and_then(|port| crate::core::lan_ipv4().map(|ip| format!("{ip}:{port}")))).flatten(),
+            lan_endpoint: lan_endpoint(&data, &connection),
         };
         SnapshotUpdate::Live(live)
     }
@@ -338,13 +348,7 @@ impl AppInner {
         connection: ConnectionState,
         direct_exit: Option<GeoInfo>,
     ) -> AppSnapshot {
-        let lan_endpoint = if data.allow_lan {
-            connection
-                .proxy_port
-                .and_then(|port| crate::core::lan_ipv4().map(|address| format!("{address}:{port}")))
-        } else {
-            None
-        };
+        let lan_endpoint = lan_endpoint(data, &connection);
         let subscription_names: HashMap<&str, &str> = data
             .subscriptions
             .iter()
@@ -573,6 +577,35 @@ fn tracing_note(message: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn lan_address_snapshots_use_saved_port_offline_and_active_port_when_connected() {
+        let dir = crate::test_support::TestDir::new();
+        let mut config = crate::test_support::config();
+        config.allow_lan = true;
+        config.proxy_port = 17891;
+        let app = crate::test_support::app(dir.path(), config);
+        for (connected, listening, expected_port) in [
+            (false, None, 17891),
+            (true, Some(18901), 18901),
+            (false, Some(18901), 17891),
+        ] {
+            {
+                let mut connection = app.connection.lock().await;
+                connection.connected = connected;
+                connection.proxy_port = listening;
+            }
+            let expected = crate::core::lan_ipv4().map(|ip| format!("{ip}:{expected_port}"));
+            let snapshot = app.snapshot().await;
+            assert_eq!(snapshot.lan_endpoint, expected);
+            let crate::models::SnapshotUpdate::Live(live) = app.snapshot_update(Some(snapshot.catalogue_revision)).await else {
+                panic!("unchanged settings should produce a live update");
+            };
+            assert_eq!(live.lan_endpoint, expected, "live refresh must not clear the disconnected LAN address");
+        }
+        app.data.write().await.allow_lan = false;
+        assert!(app.snapshot().await.lan_endpoint.is_none());
+    }
+
     #[test]
     fn rule_content_version_changes_without_count_changes_but_ignores_probe_latency() {
         let mut state = crate::test_support::config();

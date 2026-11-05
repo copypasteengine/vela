@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::app::{join_host_port, process_name};
 use crate::mihomo_api::{self, ConnectionsResponse, ControllerEvent, ControllerInfo};
 use crate::models::{
@@ -196,6 +196,9 @@ impl AppInner {
         let inner = Arc::clone(self);
         let monitor = tokio::spawn(async move {
             let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+            // Current cores include cumulative counters in /traffic. Only older
+            // cores without those fields need a connection snapshot for overview.
+            let overview_needs_connections = AtomicBool::new(false);
             // Streams live inside this task: aborting it drops the sockets and retries.
             let traffic = async {
                 loop {
@@ -207,7 +210,10 @@ impl AppInner {
                 loop {
                     let changed = inner.telemetry_notify.notified();
                     let mode = inner.telemetry_demand.load(Ordering::SeqCst);
-                    if mode == 0 { changed.await; continue; }
+                    if mode == 0 || (mode == 1 && !overview_needs_connections.load(Ordering::SeqCst)) {
+                        changed.await;
+                        continue;
+                    }
                     tokio::select! {
                         _ = changed => continue,
                         _ = mihomo_api::stream_connections_interval(controller.clone(), sender.clone(), if mode == 1 { 3000 } else { 1000 }) => {},
@@ -231,6 +237,12 @@ impl AppInner {
                                 (sample.inuse > 0).then(|| (sample.inuse, Instant::now()));
                         }
                         ControllerEvent::Traffic(sample) => {
+                            let totals = sample.upload_total.zip(sample.download_total);
+                            if overview_needs_connections.swap(totals.is_none(), Ordering::SeqCst) != totals.is_none()
+                                && inner.telemetry_demand.load(Ordering::SeqCst) == 1
+                            {
+                                inner.telemetry_notify.notify_one();
+                            }
                             let mut connection = inner.connection.lock().await;
                             let current = inner.runtime_controller.lock().unwrap();
                             if current.as_ref() != Some(&controller) || !connection.connected {
@@ -257,10 +269,28 @@ impl AppInner {
                                 status.traffic = Some(traffic.clone());
                             }
                             if inner.telemetry_demand.load(Ordering::SeqCst) != 0 { inner.emit("kernel-traffic", &traffic); }
+                            if inner.telemetry_demand.load(Ordering::SeqCst) == 1 {
+                                if let Some((upload_total, download_total)) = totals {
+                                    let snapshot = ConnectionsSnapshot {
+                                        connected: true,
+                                        session_id: Some(session_id),
+                                        updated_at,
+                                        upload_total,
+                                        download_total,
+                                        memory_bytes: memory_sample
+                                            .filter(|(_, at)| at.elapsed() < Duration::from_millis(4500))
+                                            .map(|(bytes, _)| bytes),
+                                        connections: Vec::new(),
+                                    };
+                                    inner.kernel_status.lock().unwrap().connections = Some(snapshot.clone());
+                                    inner.emit("kernel-connections", &snapshot);
+                                }
+                            }
                         }
                         ControllerEvent::Connections(mut raw) => {
                             match inner.telemetry_demand.load(Ordering::SeqCst) {
                                 0 => continue,
+                                1 if !overview_needs_connections.load(Ordering::SeqCst) => continue,
                                 1 => raw.connections.clear(),
                                 _ => {},
                             }
@@ -304,6 +334,15 @@ mod demand_tests {
 
     #[tokio::test]
     async fn detailed_stream_stops_when_hidden_and_resumes_without_stale_rows() {
+        check_demand(false).await;
+    }
+
+    #[tokio::test]
+    async fn overview_uses_lightweight_totals_without_requesting_connection_details() {
+        check_demand(true).await;
+    }
+
+    async fn check_demand(traffic_totals: bool) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let controller = ControllerInfo { port: listener.local_addr().unwrap().port(), secret: "fixture".into() };
         let active = Arc::new(AtomicUsize::new(0)); let intervals = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -317,7 +356,10 @@ mod demand_tests {
                     let size = socket.peek(&mut header).await.unwrap();
                     let request = String::from_utf8_lossy(&header[..size]);
                     if request.starts_with("GET /traffic") || request.starts_with("GET /memory") {
-                        let body = if request.starts_with("GET /traffic") { b"{\"up\":1,\"down\":2}\n".as_slice() } else { b"{\"inuse\":1024}\n".as_slice() };
+                        let body = if request.starts_with("GET /traffic") {
+                            if traffic_totals { b"{\"up\":1,\"down\":2,\"upTotal\":0,\"downTotal\":0}\n".as_slice() }
+                            else { b"{\"up\":1,\"down\":2}\n".as_slice() }
+                        } else { b"{\"inuse\":1024}\n".as_slice() };
                         let _ = socket.read(&mut header).await;
                         if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n").await.is_err() { return; }
                         loop { if socket.write_all(body).await.is_err() { return; } sleep(Duration::from_millis(50)).await; }
@@ -343,10 +385,31 @@ mod demand_tests {
         let session = Utc::now(); app.connection.lock().await.connected = true;
         *app.runtime_controller.lock().unwrap() = Some(controller.clone());
         app.start_controller_monitor(controller, session);
+        if traffic_totals {
+            app.set_telemetry_demand(1).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.memory_bytes == Some(1024)) {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            let summary = app.kernel_status.lock().unwrap().connections.clone().unwrap();
+            assert_eq!((summary.upload_total, summary.download_total), (0, 0), "zero counters are valid totals");
+            assert!(summary.connections.is_empty());
+            assert!(intervals.lock().unwrap().is_empty(), "overview must never start a detailed stream on a core with totals");
+        }
         app.set_telemetry_demand(2).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async { while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.len() == 1) { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
         app.set_telemetry_demand(1).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async { while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.is_empty()) || !intervals.lock().unwrap().iter().any(|p| p.contains("interval=3000")) { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let empty = app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.is_empty());
+                let expected_stream = if traffic_totals { active.load(Ordering::SeqCst) == 0 }
+                    else { intervals.lock().unwrap().iter().any(|p| p.contains("interval=3000")) };
+                if empty && expected_stream { break; }
+                sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        if traffic_totals { assert!(intervals.lock().unwrap().iter().all(|p| p.contains("interval=1000"))); }
         app.set_telemetry_demand(0).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async { while active.load(Ordering::SeqCst) != 0 { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
         assert!(app.kernel_status.lock().unwrap().connections.is_none());

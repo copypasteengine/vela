@@ -1478,7 +1478,7 @@ impl AppInner {
                 if connected {
                     "局域网共享已开启，并已应用到当前连接".into()
                 } else {
-                    "局域网共享已开启，连接后显示代理地址".into()
+                    "局域网共享已开启，可先复制代理地址，连接后生效".into()
                 }
             } else {
                 if connected {

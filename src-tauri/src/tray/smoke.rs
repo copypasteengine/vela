@@ -329,8 +329,9 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                     "start-core" => {
                         let controller = crate::core::allocate_local_port(0)?;
                         let proxy = crate::core::allocate_local_port(controller)?;
+                        let allow_lan = inner.data.read().await.allow_lan;
                         let yaml = format!(
-                            "mixed-port: {proxy}\nexternal-controller: 127.0.0.1:{controller}\nsecret: native-smoke-fixture\nmode: direct\nrules: ['MATCH,DIRECT']\n"
+                            "mixed-port: {proxy}\nallow-lan: {allow_lan}\nexternal-controller: 127.0.0.1:{controller}\nsecret: native-smoke-fixture\nmode: direct\nrules: ['MATCH,DIRECT']\n"
                         );
                         let path = inner
                             .core

@@ -442,9 +442,7 @@ export default function SettingsPage({
               <span>代理地址</span>
               <strong className="lan-address">
                 {snapshot.allowLan
-                  ? connected
-                    ? snapshot.lanEndpoint || "未获取局域网地址"
-                    : "连接后显示"
+                  ? snapshot.lanEndpoint || "未获取局域网地址"
                   : "127.0.0.1（本机）"}
                 {snapshot.allowLan && snapshot.lanEndpoint && (
                   <button
@@ -482,7 +480,11 @@ export default function SettingsPage({
         {section === "network" && <div className="settings-group-heading"><h2>网站与设备</h2><p>每项单独保存，只需配置用得到的部分。</p></div>}
         {(["service", "policies", "hosts", "exceptions"] as const).map(kind => <DnsSettings key={kind} section={kind} hidden={section !== "network"} preferences={snapshot.dns} enhanced={snapshot.dnsEnhanced} busy={controlsDisabled} onAction={onAction} />)}
         <section className="setting-section terminal-settings" hidden={section !== "network"}>
-          <TerminalProxySettings port={snapshot.proxyPort} onToast={onToast} />
+          <TerminalProxySettings
+            endpoint={snapshot.allowLan ? snapshot.lanEndpoint ?? null : `127.0.0.1:${connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}`}
+            shared={snapshot.allowLan}
+            onToast={onToast}
+          />
         </section>
         {section === "network" && <>
           <div className="settings-group-heading"><h2>更新与资源</h2><p>订阅更新、规则资料与连接组件。</p></div>

@@ -10,7 +10,7 @@ pub(super) enum IndexGuard {
     Unavailable,
 }
 
-const NO_WRITE_VALIDATOR: &str = "云端配置可读取，但服务未提供用于安全上传的强 ETag；本次未更新云端。请检查自建 WebDAV 是否返回 ETag / getetag 并支持 If-Match 条件写入";
+const NO_WRITE_VALIDATOR: &str = "云端配置可读取，但服务没有提供有效的文件版本标记，暂时无法安全上传修改。云端原有配置未被覆盖；请更新或修复 WebDAV 服务后重试（需支持强 ETag 和条件写入）";
 
 impl IndexGuard {
     pub(super) fn apply(self, request: RequestBuilder) -> Result<RequestBuilder> {
@@ -54,7 +54,7 @@ impl Dav {
     async fn fetch_index(&self, expected: Option<&str>) -> Result<Option<(Index, IndexGuard)>> {
         let mut request = self
             .request(Method::GET, self.index_name())?
-            .header(header::CACHE_CONTROL, "no-cache");
+            .header(header::CACHE_CONTROL, "no-cache, no-transform");
         if let Some(etag) = expected {
             request = request.header(header::IF_MATCH, etag);
         }
@@ -88,7 +88,7 @@ impl Dav {
             if !matches!(guard, IndexGuard::Unavailable) {
                 return Ok((index, guard));
             }
-            let etag = self.metadata_etag().await?.context(NO_WRITE_VALIDATOR)?;
+            let etag = self.metadata_etag(self.index_name()).await?.context(NO_WRITE_VALIDATOR)?;
             // HEAD / PROPFIND may describe a newer revision than the first GET.
             // Re-read against that validator; never attach it to the stale body.
             let Some((current, guard)) = self.fetch_index(Some(&etag)).await? else {
@@ -102,10 +102,10 @@ impl Dav {
         bail!("云端索引持续变化，本次未更新索引，请稍后重新同步")
     }
 
-    async fn metadata_etag(&self) -> Result<Option<String>> {
+    async fn metadata_etag(&self, name: &str) -> Result<Option<String>> {
         let response = self
-            .request(Method::HEAD, self.index_name())?
-            .header(header::CACHE_CONTROL, "no-cache")
+            .request(Method::HEAD, name)?
+            .header(header::CACHE_CONTROL, "no-cache, no-transform")
             .send()
             .await
             .context("读取 WebDAV 文件属性失败")?;
@@ -119,9 +119,9 @@ impl Dav {
         ) {
             bail!("读取 WebDAV 文件属性返回 HTTP {}", response.status());
         }
-        let response = self.request(Method::from_bytes(b"PROPFIND")?, self.index_name())?
+        let response = self.request(Method::from_bytes(b"PROPFIND")?, name)?
             .header("Depth", "0")
-            .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::CACHE_CONTROL, "no-cache, no-transform")
             .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
             .body(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#)
             .send().await.context("读取 WebDAV 版本属性失败")?;
@@ -138,7 +138,55 @@ impl Dav {
         );
         let body = Self::body(response).await?;
         ensure!(body.len() <= 256 * 1024, "WebDAV 文件属性响应过大");
-        property_etag(&body, &self.base.join(self.index_name())?)
+        property_etag(&body, &self.base.join(name)?)
+    }
+
+    async fn test_file(&self, name: &str, expected: &[u8]) -> Result<Option<String>> {
+        let response = self.request(Method::GET, name)?
+            .header(header::CACHE_CONTROL, "no-cache, no-transform")
+            .send().await.context("WebDAV 读取测试失败")?;
+        ensure!(response.status().is_success(), "WebDAV 读取测试失败：HTTP {}", response.status());
+        let etag = response_etag(&response);
+        ensure!(Self::body(response).await? == expected, "WebDAV 测试文件内容不一致");
+        match etag {
+            Some(etag) => Ok(Some(etag)),
+            None => self.metadata_etag(name).await,
+        }
+    }
+
+    pub(super) async fn test_write_conditions(&self, name: &str, content: &str) -> Result<()> {
+        let original_etag = self.test_file(name, content.as_bytes()).await?;
+        for (header, value) in [
+            (header::IF_NONE_MATCH, "*".to_owned()),
+            (header::IF_MATCH, format!("\"vela-nonexistent-{}\"", uuid::Uuid::new_v4())),
+        ] {
+            let response = self.request(Method::PUT, name)?
+                .header(header, value).body(content.to_owned()).send().await
+                .context("WebDAV 条件写入测试失败")?;
+            ensure!(response.status() == StatusCode::PRECONDITION_FAILED,
+                "WebDAV 未正确执行条件写入，无法防止多设备互相覆盖；请更新或修复 WebDAV 服务后重试");
+        }
+        let etag = original_etag.context(
+            "WebDAV 可以登录和读写文件，但没有提供有效的文件版本标记，无法安全更新已同步的配置。请更新或修复 WebDAV 服务后重试（需支持强 ETag 和条件写入）"
+        )?;
+        // Rejection of random validators alone does not prove that the server
+        // can update an existing file, or reject a formerly valid revision.
+        let updated = format!("Vela updated connection test {}", uuid::Uuid::new_v4());
+        let response = self.request(Method::PUT, name)?
+            .header(header::IF_MATCH, &etag).body(updated.clone()).send().await
+            .context("WebDAV 更新测试失败")?;
+        ensure!(response.status().is_success(),
+            "WebDAV 可以创建文件，但无法安全更新已有文件：HTTP {}；请更新或修复 WebDAV 服务后重试", response.status());
+        let next_etag = self.test_file(name, updated.as_bytes()).await?
+            .context("WebDAV 更新文件后未提供有效的文件版本标记，请更新或修复 WebDAV 服务后重试")?;
+        ensure!(etag != next_etag, "WebDAV 文件内容改变后版本标记未更新，无法防止设备间互相覆盖，请修复 WebDAV 服务后重试");
+        let response = self.request(Method::PUT, name)?
+            .header(header::IF_MATCH, etag).body(content.to_owned()).send().await
+            .context("WebDAV 防覆盖测试失败")?;
+        ensure!(response.status() == StatusCode::PRECONDITION_FAILED,
+            "WebDAV 允许旧版本覆盖新文件，无法防止设备间互相覆盖，请修复 WebDAV 服务后重试");
+        self.test_file(name, updated.as_bytes()).await?;
+        Ok(())
     }
 }
 

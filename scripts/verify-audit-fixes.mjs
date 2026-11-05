@@ -632,11 +632,24 @@ try {
   }
   await invoke('fixture_connection', { connected: true, proxyPort: 18901 });
   await until(`document.querySelector('.connect-control').textContent.includes('断开')`);
+  await until(`document.querySelector('[aria-label="posix-enable"]').textContent.includes('127.0.0.1:18901')`);
   assert.equal(await evaluate(`document.querySelectorAll('.terminal-proxy button:disabled').length`), 0);
   await invoke('fixture_connection', { connected: false });
   await until(`document.querySelector('.connect-control').textContent.includes('连接')`);
   assert.equal(await evaluate(`document.querySelectorAll('.terminal-proxy button:disabled').length`), 0);
   assert(await evaluate(`document.querySelector('[aria-label="posix-enable"]').textContent.includes(':${commandPort}')`));
+  await invoke('set_allow_lan', { allow: true });
+  const lanEndpoint = (await invoke('get_snapshot')).lanEndpoint;
+  assert(lanEndpoint && !lanEndpoint.startsWith('127.'), 'disconnected sharing exposes the real LAN address');
+  await until(`document.querySelector('[aria-label="posix-enable"]').textContent.includes(${JSON.stringify(lanEndpoint)})`);
+  for (const shell of ['posix', 'powershell', 'cmd']) {
+    await click(`.terminal-command-set[data-shell="${shell}"]`, '复制启用代理全集');
+    const copied = await evaluate('window.lastCopiedText');
+    assert(copied.includes(`http://${lanEndpoint}`) && copied.includes(`socks5h://${lanEndpoint}`));
+    assert(!copied.includes('127.0.0.1'));
+  }
+  await invoke('set_allow_lan', { allow: false });
+  await until(`document.querySelector('[aria-label="posix-enable"]').textContent.includes('127.0.0.1:${commandPort}')`);
   await evaluate(`document.querySelector('.terminal-proxy').scrollIntoView({block:'start'})`);
   await writeFile(join(evidenceDir, 'terminal-commands.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await invoke("fixture_nodes", { failed: true });

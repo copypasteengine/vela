@@ -18,6 +18,10 @@ pub struct ControllerInfo {
 pub struct TrafficSample {
     pub up: u64,
     pub down: u64,
+    #[serde(default, rename = "upTotal")]
+    pub upload_total: Option<u64>,
+    #[serde(default, rename = "downTotal")]
+    pub download_total: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -512,7 +516,11 @@ mod tests {
                     result = &mut memory => panic!("memory stream ended early: {result:?}"),
                     result = &mut connections => panic!("connections stream ended early: {result:?}"),
                     event = receiver.recv() => match event.unwrap() {
-                        ControllerEvent::Traffic(_) => traffic_count += 1,
+                        ControllerEvent::Traffic(sample) => {
+                            assert!(sample.upload_total.is_some() && sample.download_total.is_some(),
+                                "bundled core should provide totals without the detailed connection stream");
+                            traffic_count += 1;
+                        }
                         ControllerEvent::Memory(sample) => {
                             if sample.inuse > 0 { memory_count += 1; }
                         }
