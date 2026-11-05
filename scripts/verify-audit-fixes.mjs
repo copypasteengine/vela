@@ -641,6 +641,7 @@ try {
   // Real backend cache + production hook: navigation must not restart the graph.
   const navigate = async name => { await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('${name}')).click()`); await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('${name}')`); };
   await invoke('fixture_connection', { connected: true });
+  assert.equal((await invoke('get_strategy_exits', {ruleIds: []})).connected, true, 'connected rule pages can query the production strategy state');
   await invoke('fixture_traffic', { count: 8 }); await navigate('概览');
   await until(`document.querySelector('.chart-download')?.getAttribute('d').match(/[ML]/g)?.length === 8`);
   const originalCurve = await evaluate(`document.querySelector('.chart-download').getAttribute('d')`);

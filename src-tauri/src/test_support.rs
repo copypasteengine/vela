@@ -353,6 +353,9 @@ async fn browser_backend() {
                 "preview_close_connections" => match app.preview_close_connections(serde_json::from_value(request["args"]["scope"].clone()).unwrap(), serde_json::from_value(request["args"]["session"].clone()).unwrap()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
                 "apply_close_connections" => match app.apply_close_connections(request["args"]["token"].as_str().unwrap().into()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()}) },
                 "get_snapshot" => serde_json::to_value(app.snapshot().await).unwrap(),
+                "get_strategy_exits" => match app.strategy_exits(serde_json::from_value(request["args"]["ruleIds"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
                 "get_snapshot_update" => serde_json::to_value(app.snapshot_update(request["args"]["catalogueRevision"].as_u64()).await).unwrap(),
                 "check_helper" => serde_json::json!({"snapshot":app.snapshot().await}),
                 "set_telemetry_demand" => { app.set_telemetry_demand(request["args"]["mode"].as_u64().unwrap() as u16).unwrap(); serde_json::Value::Null },
