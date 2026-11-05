@@ -115,7 +115,8 @@ try {
   };
   const fill = (label, value) => evaluate(`(() => { const input = [...document.querySelectorAll('input')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
   const choose = async (label, option) => {
-    const trigger = `[...document.querySelectorAll('[role="combobox"]')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)})`;
+    // Dialog fields can share labels with the page's filters behind the dialog.
+    const trigger = `[...(document.querySelector('[role="dialog"]') || document).querySelectorAll('[role="combobox"]')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)} && el.getClientRects().length > 0)`;
     await until(`(() => { const el = ${trigger}; return el && !el.disabled && el.getClientRects().length > 0; })()`);
     // Category changes and focus restoration can scroll and close a popup.
     // Finish that layout work before opening the intended combobox.
