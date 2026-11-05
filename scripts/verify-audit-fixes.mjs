@@ -240,9 +240,7 @@ try {
   assert.equal((await invoke("get_snapshot")).maintenance.subscriptionsEnabled, false);
   await evaluate(`document.querySelector('[aria-label="自动刷新订阅"]').click()`);
   await until(`document.querySelector('[aria-label="自动刷新订阅"]').getAttribute('aria-checked') === 'true'`);
-  await evaluate(`document.querySelector('[aria-label="出口复核间隔"]').click()`);
-  await until(`document.querySelector('[role="option"]')`);
-  await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.includes('每 30 分钟')).click()`);
+  await choose('出口复核间隔', '每 30 分钟');
   await until(`document.querySelector('[aria-label="出口复核间隔"]').textContent.includes('30 分钟')`);
   assert.equal((await invoke("get_snapshot")).maintenance.verificationMinutes, 30);
   assert.deepEqual(errors, []);
@@ -367,9 +365,7 @@ try {
   await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   await until(`document.querySelector('[role="dialog"] input').value === 'www.example.com'`);
-  await evaluate(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]').click()`);
-  await until(`document.querySelector('[role="option"]')`);
-  await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === 'IP 地址或网段').click()`);
+  await choose('匹配方式', 'IP 地址或网段');
   await until(`document.querySelector('[aria-label="仅匹配已有 IP"]')`);
   await evaluate(`document.querySelector('[role="dialog"] input').focus(); document.querySelector('[role="dialog"] input').select()`);
   await cdp('Input.insertText', { text: '203.0.113.7' });
@@ -388,9 +384,7 @@ try {
     await evaluate(`document.querySelector('.rules-page .page-heading button').click()`);
     await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
     if (matchType === "processPath") await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('更多匹配方式')).click()`);
-    await evaluate(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]').click()`);
-    await until(`document.querySelector('[role="option"]')`);
-    await evaluate(`[...document.querySelectorAll('[role="option"]')].find(el => el.textContent.trim() === ${JSON.stringify(label)}).click()`);
+    await choose('匹配方式', label);
     await until(`document.querySelector('[role="dialog"]')?.textContent.includes('仅匹配本机可识别的进程')`);
     await evaluate(`(() => { const input = document.querySelector('[role="dialog"] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })(); [...document.querySelectorAll('.target-tabs button')].find(el => el.textContent === '拒绝').click()`);
     await pause(200);
@@ -685,7 +679,8 @@ try {
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '通用').click()`);
-  await until(`document.querySelector('.shortcut-settings')`);
+  // The card mounts before the asynchronous desktop capability query finishes.
+  await until(`document.querySelector('.shortcut-settings')?.textContent.includes('当前桌面会话不支持')`);
   assert.equal(await evaluate(`document.querySelector('.client-update-settings') !== null || document.body.textContent.includes('GitHub 更新令牌')`), false);
   assert(await evaluate(`document.querySelector('.shortcut-settings').textContent.includes('当前桌面会话不支持')`));
   // Only native shortcut availability is adapted; this exercises the real recorder controls.
