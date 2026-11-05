@@ -4,7 +4,7 @@ import type { ActionResult, RuleResource, RuleResourceInput } from "../types";
 import { dateTime } from "../utils";
 import { ConfirmDialog, Select } from "./ui";
 
-const empty = (): RuleResourceInput => ({ name: "", behavior: "domain", format: "yaml", url: "", content: "" });
+const empty = (): RuleResourceInput => ({ name: "", behavior: "domain", format: "auto", url: "", content: "" });
 export default function RuleResourceSettings({ busy, onAction, revision, onResourceRules }: {
   revision: number; busy: boolean; onAction: (key: string, action: () => Promise<ActionResult>) => Promise<boolean>; onResourceRules: (id: string) => void;
 }) {
@@ -41,11 +41,11 @@ export default function RuleResourceSettings({ busy, onAction, revision, onResou
   };
   const disabled = working || busy;
   return <section className="setting-section rule-resource-settings">
-    <div className="settings-card-head"><div><h2>规则资源</h2><p>管理 RULE-SET 与 GEOSITE 的本地快照，支持配置备份和云同步。</p></div></div>
+    <div className="settings-card-head"><div><h2>规则资源</h2><p>订阅带来的网站和地址清单会在这里自动管理，通常无需手动配置。</p></div></div>
     {error && <div role="alert" className="form-error">{error}</div>}
     <p className="settings-explanation">支持 YAML、Text 和 MRS（domain / ipcidr）。订阅刷新会按来源定义更新资源；编辑失败保留草稿与原配置。下载缓存自动按 30 天及 256 MiB 清理，不影响已保存的快照。</p>
     {resources.length === 0 ? <p className="settings-explanation">尚未导入规则资源。</p> : <ul className="rule-resource-list">{resources.map(resource => <li key={resource.id}>
-      <div><strong>{resource.name}</strong><small>{resource.behavior} · {resource.entries.toLocaleString()} 条 · {resource.references} 处引用 · {dateTime(resource.updatedAt)}</small>
+      <div><strong>{resource.name}</strong><small>{{ domain: "网站清单", ipcidr: "地址清单", classical: "混合规则" }[resource.behavior] || resource.behavior} · {resource.entries.toLocaleString()} 条 · {resource.references} 处引用 · {dateTime(resource.updatedAt)}</small>
         {resource.references > 0 && <details><summary>引用详情（{resource.references}）</summary><ul>{resource.rules.slice(0, 50).map(rule => <li key={rule.id}>{rule.source} · {rule.enabled ? "启用" : "停用"} · {rule.value}</li>)}</ul>{resource.references > 50 && <p>仅显示前 50 条</p>}<button className="button subtle small" onClick={() => onResourceRules(resource.id)}>在规则页查看</button></details>}
       </div>
       <div className="settings-actions">
@@ -58,7 +58,7 @@ export default function RuleResourceSettings({ busy, onAction, revision, onResou
     <details ref={editorRef} open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}><summary>{editing ? "编辑规则资源" : "导入规则资源"}</summary>
       {editing && <p className="settings-explanation">保留资源标识与现有引用；保存前会重新验证并检查配置容量。网址资源将重新下载；粘贴内容则改为本地快照。</p>}
       <label className="field"><span>名称</span><input value={draft.name} disabled={disabled} maxLength={160} onChange={event => { const value = event.currentTarget.value; setDraft(current => ({ ...current, name: value })); }} /></label>
-      <label className="field"><span>规则类型</span><Select value={draft.behavior} onChange={behavior => setDraft(current => ({ ...current, behavior }))} disabled={disabled} options={[{ value: "domain", label: "domain · 域名" }, { value: "ipcidr", label: "ipcidr · IP 网段" }, { value: "classical", label: "classical · 混合规则" }]} /></label>
+      <label className="field"><span>规则类型</span><Select value={draft.behavior} onChange={behavior => setDraft(current => ({ ...current, behavior }))} disabled={disabled} options={[{ value: "domain", label: "网站清单" }, { value: "ipcidr", label: "地址清单" }, { value: "classical", label: "混合规则" }]} /></label>
       <label className="field"><span>资源格式</span><Select value={draft.format} onChange={format => setDraft(current => ({ ...current, format }))} disabled={disabled} options={[{ value: "yaml", label: "YAML · payload 列表" }, { value: "text", label: "Text · 每行一条" }, { value: "mrs", label: "MRS · 压缩规则集" }, { value: "auto", label: "自动识别" }]} /></label>
       <label className="field"><span>下载网址</span><input value={draft.url ?? ""} type="url" disabled={disabled} placeholder="https://…" onChange={event => { const value = event.currentTarget.value; setDraft(current => ({ ...current, url: value })); }} /></label>
       {draft.format !== "mrs" && <label className="field"><span>或粘贴内容（优先使用粘贴内容）</span><textarea rows={5} value={draft.content ?? ""} disabled={disabled} placeholder={draft.format === "yaml" ? "payload:\n  - '+.example.com'" : "+.example.com"} onChange={event => { const value = event.currentTarget.value; setDraft(current => ({ ...current, content: value })); }} /></label>}

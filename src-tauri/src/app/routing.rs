@@ -79,6 +79,7 @@ impl AppInner {
         let mut previous = self.effective_routing_state(&*self.data.read().await);
         previous.block_unavailable_regions = connected;
         let next = prepare_routing_change(&previous, false, change)?;
+        anyhow::ensure!(!(connected && previous.connection_mode == ConnectionMode::Tun && previous.tun != next.tun), "请先断开 TUN 连接，再保存 MTU 或排除网段；重新连接后生效");
         let mut next = self.effective_routing_state(&next);
         next.block_unavailable_regions = connected;
         if connected {

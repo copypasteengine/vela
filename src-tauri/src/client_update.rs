@@ -357,15 +357,42 @@ async fn asset_response_with_policy(
     token: &str,
     allowed: impl Fn(&url::Url) -> bool,
 ) -> Result<reqwest::Response> {
-    let mut response = client
-        .get(endpoint)
-        .bearer_auth(token)
-        .header("Accept", "application/octet-stream")
+    asset_range_response(client, endpoint, token, 0, allowed).await
+}
+async fn asset_range_response(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    offset: u64,
+    allowed: impl Fn(&url::Url) -> bool,
+) -> Result<reqwest::Response> {
+    let request = |url: &str, authenticated: bool| {
+        let mut request = client
+            .get(url)
+            .header("Accept", "application/octet-stream")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if authenticated {
+            request = request.bearer_auth(token);
+        }
+        if offset > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        request
+    };
+    // Resolve the fixed API again on retries: signed CDN URLs may expire.
+    let mut response = request(endpoint, true)
         .send()
         .await
         .context("无法连接 GitHub 下载服务")?;
-    for _ in 0..3 {
+    for _ in 0..4 {
         if !response.status().is_redirection() {
+            let status = response.status();
+            if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+                return Err(RetryableDownload.into());
+            }
+            if status == reqwest::StatusCode::FORBIDDEN && response.url().as_str() != endpoint {
+                return Err(RetryableDownload.into());
+            }
             check_response(&response)?;
             return Ok(response);
         }
@@ -376,16 +403,29 @@ async fn asset_response_with_policy(
             .context("GitHub 下载缺少跳转地址")?;
         let next = url::Url::parse(location).context("GitHub 下载跳转地址无效")?;
         ensure!(allowed(&next), "已拒绝不可信的安装包下载跳转");
-        // No default Authorization or cookies: the bearer token is used only
-        // for the fixed GitHub API endpoint, never forwarded to a CDN.
-        response = client
-            .get(next)
+        // Credentials never go to CDN hosts; Range is safe to forward.
+        response = request(next.as_str(), false)
             .send()
             .await
-            .map_err(|_| anyhow::anyhow!("连接安装包下载服务器失败，请重试"))?;
+            .context("连接安装包下载服务器失败")?;
     }
     anyhow::bail!("安装包下载跳转次数过多")
 }
+#[derive(Debug)]
+struct RetryableDownload;
+impl std::fmt::Display for RetryableDownload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("下载服务暂时不可用")
+    }
+}
+impl std::error::Error for RetryableDownload {}
+fn retryable_download(error: &anyhow::Error) -> bool {
+    error.is::<RetryableDownload>()
+        || error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+            e.is_timeout() || e.is_connect() || e.is_body() || e.is_decode() || e.is_request()
+        })
+}
+
 fn checksum_digest(value: &str) -> Result<String> {
     let digest = value.strip_prefix("sha256:").unwrap_or(value);
     ensure!(
@@ -407,51 +447,146 @@ fn manifest_digest(bytes: &[u8], name: &str) -> Result<String> {
     }
     found.context("校验清单缺少此安装包，已停止下载")
 }
+#[derive(Debug)]
 struct PartialFile(std::path::PathBuf);
 impl Drop for PartialFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 }
-async fn stage_download(
-    response: reqwest::Response,
-    destination: &std::path::Path,
+fn validate_download_response(
+    response: &reqwest::Response,
+    offset: u64,
+    size: u64,
+) -> Result<bool> {
+    ensure!(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .is_none_or(|v| v == "identity"),
+        "安装包不应经过内容压缩"
+    );
+    if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        let expected = format!("bytes {offset}-{}/{size}", size - 1);
+        ensure!(
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                == Some(expected.as_str()),
+            "安装包续传范围与 Release 不一致，文件已丢弃"
+        );
+        ensure!(
+            response.content_length().is_none_or(|n| n == size - offset),
+            "安装包续传长度不一致"
+        );
+        Ok(false)
+    } else {
+        ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "安装包下载返回异常状态"
+        );
+        ensure!(
+            response.content_length().is_none_or(|n| n == size),
+            "安装包大小与 Release 不一致，已停止下载"
+        );
+        Ok(offset != 0)
+    }
+}
+async fn resume_download<F, Fut>(
+    mut request: F,
+    path: std::path::PathBuf,
     size: u64,
     digest: &str,
     job: &crate::operations::Operation,
-) -> Result<PartialFile> {
+    retry_delay: Duration,
+) -> Result<PartialFile>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Response>>,
+{
     use sha2::{Digest, Sha256};
-    use tokio::io::AsyncWriteExt;
-    let path = destination.with_file_name(format!(".vela-download-{}.part", uuid::Uuid::new_v4()));
-    // Create synchronously so cancellation cannot race a detached fs::open and
-    // leave a file created after the cleanup guard has already run.
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .context("无法创建安装包下载文件")?;
-    let part = PartialFile(path);
-    let mut file = tokio::fs::File::from_std(file);
-    let mut response = response;
-    let mut received = 0u64;
-    let mut hash = Sha256::new();
-    ensure!(
-        response.content_length().is_none_or(|n| n == size),
-        "安装包大小与 Release 不一致，已停止下载"
-    );
-    job.progress("下载安装包", 0, Some(size));
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| anyhow::anyhow!("安装包下载中断，请重试"))?
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+    ensure!(size > 0 && size <= 1024 * 1024 * 1024, "安装包大小无效");
+    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        ensure!(
+            metadata.is_file() && !metadata.file_type().is_symlink(),
+            "续传文件不是普通文件，请更换保存目录"
+        );
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
     {
-        received += chunk.len() as u64;
-        ensure!(received <= size, "安装包超过声明大小");
-        hash.update(&chunk);
-        file.write_all(&chunk)
-            .await
-            .context("安装包写入失败，请检查可用空间")?;
-        job.progress("下载安装包", received, Some(size));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(&path).context("无法创建安装包下载文件")?;
+    let mut part = PartialFile(path);
+    let mut file = tokio::fs::File::from_std(file);
+    let mut received = file.metadata().await?.len();
+    if received > size {
+        file.set_len(0).await?;
+        received = 0;
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    job.phase("检查已有下载片段");
+    loop {
+        let n = file.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    for attempt in 0..4 {
+        if received == size {
+            break;
+        }
+        if attempt > 0 {
+            job.progress(
+                &format!("连接中断，正在第 {attempt}/3 次续传…"),
+                received,
+                Some(size),
+            );
+            tokio::time::sleep(retry_delay * (1 << (attempt - 1))).await;
+        }
+        let transfer = async {
+            let mut response = request(received).await?;
+            if validate_download_response(&response, received, size)? {
+                file.set_len(0).await?;
+                file.seek(std::io::SeekFrom::Start(0)).await?;
+                received = 0;
+                hash = Sha256::new();
+            }
+            job.progress("下载安装包", received, Some(size));
+            while let Some(chunk) = response.chunk().await.context("安装包下载中断")? {
+                ensure!(received + chunk.len() as u64 <= size, "安装包超过声明大小");
+                file.write_all(&chunk)
+                    .await
+                    .context("安装包写入失败，请检查可用空间")?;
+                received += chunk.len() as u64;
+                hash.update(&chunk);
+                job.progress("下载安装包", received, Some(size));
+            }
+            ensure!(received == size, RetryableDownload);
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        if let Err(error) = transfer {
+            if retryable_download(&error) {
+                if attempt < 3 {
+                    continue;
+                }
+                file.sync_all().await?;
+                // Retain only on transient failure. Cancellation drops this guard.
+                part.0 = std::path::PathBuf::new();
+                anyhow::bail!("网络重试后仍未完成，已保留下载进度；再次选择相同保存目录可继续下载");
+            }
+            return Err(error);
+        }
     }
     job.phase("验证 SHA-256");
     ensure!(
@@ -462,6 +597,26 @@ async fn stage_download(
     drop(file);
     Ok(part)
 }
+#[cfg(test)]
+async fn stage_download(
+    response: reqwest::Response,
+    destination: &std::path::Path,
+    size: u64,
+    digest: &str,
+    job: &crate::operations::Operation,
+) -> Result<PartialFile> {
+    let mut response = Some(response);
+    resume_download(
+        |_| std::future::ready(response.take().context("测试响应已用完")),
+        destination.with_file_name(format!(".vela-download-{}.part", uuid::Uuid::new_v4())),
+        size,
+        digest,
+        job,
+        Duration::ZERO,
+    )
+    .await
+}
+
 impl AppInner {
     pub async fn download_client_update(
         self: &Arc<Self>,
@@ -529,21 +684,21 @@ impl AppInner {
                     &asset.name,
                 )?
             };
-            let response = asset_response(
-                &client,
-                &format!(
-                    "https://api.github.com/repos/copypasteengine/vela/releases/assets/{}",
-                    asset.id
-                ),
-                &token,
-            )
-            .await?;
-            stage_download(
-                response,
-                &destination,
+            let endpoint = format!(
+                "https://api.github.com/repos/copypasteengine/vela/releases/assets/{}",
+                asset.id
+            );
+            let path =
+                destination.with_file_name(format!(".vela-download-{}-{digest}.part", asset.id));
+            resume_download(
+                |offset| {
+                    asset_range_response(&client, &endpoint, &token, offset, allowed_asset_redirect)
+                },
+                path,
                 asset.size,
                 &digest,
                 &self.download_job,
+                Duration::from_secs(1),
             )
             .await
         };
@@ -724,5 +879,193 @@ mod download_tests {
         assert!(
             manifest_digest(format!("{hash}  Vela.exe.other\n").as_bytes(), "Vela.exe").is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+    use crate::test_support::{HttpFixture, TestDir, http_response};
+    use sha2::{Digest, Sha256};
+    #[tokio::test]
+    async fn resumes_after_process_restart_and_restarts_when_server_ignores_range() {
+        for ignores_range in [false, true] {
+            let dir = TestDir::new();
+            let path = dir.path().join("resume.part");
+            std::fs::write(&path, b"inst").unwrap();
+            let server = HttpFixture::new(move |request| {
+                assert!(request.to_ascii_lowercase().contains("range: bytes=4-"));
+                if ignores_range {
+                    http_response("200 OK", "", b"installer")
+                } else {
+                    http_response(
+                        "206 Partial Content",
+                        "Content-Range: bytes 4-8/9\r\n",
+                        b"aller",
+                    )
+                }
+            })
+            .await;
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let url = server.url();
+            let job = crate::operations::Operation::default();
+            let part = resume_download(
+                |offset| asset_range_response(&client, &url, "fixture", offset, |_| false),
+                path,
+                9,
+                &format!("{:x}", Sha256::digest(b"installer")),
+                &job,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap();
+            assert_eq!(std::fs::read(&part.0).unwrap(), b"installer");
+        }
+    }
+    #[tokio::test]
+    async fn truncated_response_retries_from_exact_written_offset() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let server = HttpFixture::new(move |request| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                assert!(!request.to_ascii_lowercase().contains("range:"));
+                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ninst".to_vec()
+            } else {
+                assert!(request.to_ascii_lowercase().contains("range: bytes=4-"));
+                http_response(
+                    "206 Partial Content",
+                    "Content-Range: bytes 4-8/9\r\n",
+                    b"aller",
+                )
+            }
+        })
+        .await;
+        let dir = TestDir::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = server.url();
+        let part = resume_download(
+            |offset| asset_range_response(&client, &url, "fixture", offset, |_| false),
+            dir.path().join("resume.part"),
+            9,
+            &format!("{:x}", Sha256::digest(b"installer")),
+            &crate::operations::Operation::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(&part.0).unwrap(), b"installer");
+    }
+    #[tokio::test]
+    async fn invalid_range_and_changed_content_are_discarded_without_touching_installer() {
+        for (range, bytes) in [
+            ("bytes 3-8/9", b"aller".as_slice()),
+            ("bytes 4-8/10", b"aller".as_slice()),
+            ("bytes 4-8/9", b"other".as_slice()),
+        ] {
+            let dir = TestDir::new();
+            let path = dir.path().join("resume.part");
+            let destination = dir.path().join("installer.exe");
+            std::fs::write(&destination, b"previous").unwrap();
+            std::fs::write(&path, b"inst").unwrap();
+            let server = HttpFixture::new(move |_| {
+                http_response(
+                    "206 Partial Content",
+                    &format!("Content-Range: {range}\r\n"),
+                    bytes,
+                )
+            })
+            .await;
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let url = server.url();
+            assert!(
+                resume_download(
+                    |offset| asset_range_response(&client, &url, "fixture", offset, |_| false),
+                    path.clone(),
+                    9,
+                    &format!("{:x}", Sha256::digest(b"installer")),
+                    &crate::operations::Operation::default(),
+                    Duration::ZERO
+                )
+                .await
+                .is_err()
+            );
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(destination).unwrap(), b"previous");
+        }
+    }
+    #[tokio::test]
+    async fn exhausted_transient_failure_preserves_progress_and_redirects_only_forward_range() {
+        let dir = TestDir::new();
+        let path = dir.path().join("resume.part");
+        std::fs::write(&path, b"inst").unwrap();
+        let mut attempts = 0;
+        assert!(
+            resume_download(
+                |_| {
+                    attempts += 1;
+                    std::future::ready(Err(RetryableDownload.into()))
+                },
+                path.clone(),
+                9,
+                &"0".repeat(64),
+                &crate::operations::Operation::default(),
+                Duration::ZERO
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("已保留下载进度")
+        );
+        assert_eq!(attempts, 4);
+        assert_eq!(std::fs::read(&path).unwrap(), b"inst");
+        let destination = HttpFixture::new(|req| {
+            assert!(!req.to_ascii_lowercase().contains("authorization"));
+            assert!(req.to_ascii_lowercase().contains("range: bytes=4-"));
+            http_response(
+                "206 Partial Content",
+                "Content-Range: bytes 4-8/9\r\n",
+                b"aller",
+            )
+        })
+        .await;
+        let target = destination.url();
+        let origin = HttpFixture::new(move |req| {
+            assert!(
+                req.to_ascii_lowercase()
+                    .contains("authorization: bearer test-token")
+            );
+            http_response("302 Found", &format!("Location: {target}\r\n"), b"")
+        })
+        .await;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let url = origin.url();
+        let part = resume_download(
+            |offset| {
+                asset_range_response(&client, &url, "test-token", offset, |u| {
+                    u.host_str() == Some("127.0.0.1")
+                })
+            },
+            path,
+            9,
+            &format!("{:x}", Sha256::digest(b"installer")),
+            &crate::operations::Operation::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&part.0).unwrap(), b"installer");
     }
 }

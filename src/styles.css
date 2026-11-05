@@ -5664,10 +5664,10 @@ button.node-book-empty {
 }
 .list-pagination > span { margin-right: auto; }
 
-.dns-settings { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
-.dns-settings > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.dns-settings, .tun-settings { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.dns-settings > summary, .tun-settings > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .dns-settings .form-grid { margin-top: 14px; }
-.dns-settings textarea { min-height: 92px; resize: vertical; overflow-wrap: anywhere; }
+.dns-settings textarea, .tun-settings textarea { min-height: 92px; resize: vertical; overflow-wrap: anywhere; }
 
 .dns-test-results { display: grid; gap: 10px; margin-top: 16px; }
 .dns-test-result { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; font-size: 12px; }

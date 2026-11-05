@@ -8,6 +8,7 @@ import DataSettings from "./DataSettings";
 import RuleResourceSettings from "./RuleResourceSettings";
 import GeoSettings from "./GeoSettings";
 import DnsSettings from "./DnsSettings";
+import TunSettings from "./TunSettings";
 import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import PageHeader from "./PageHeader";
@@ -225,7 +226,7 @@ export default function SettingsPage({
       )}
 
       <div className="settings-tabs segmented" role="group" aria-label="设置分类">{[{ id: "general", name: "通用" }, { id: "network", name: "网络与资源" }, { id: "data", name: "数据与同步" }, { id: "diagnostics", name: "诊断" }].map((item) => <button type="button" key={item.id} aria-pressed={section === item.id} className={cx(section === item.id && "active")} onClick={() => setSection(item.id)}>{item.name}</button>)}</div>
-      {section === "general" && <><ShortcutSettings /><ClientUpdateSettings currentVersion={snapshot.version} /></>}
+      {section === "general" && <><ShortcutSettings platform={snapshot.platform} /><ClientUpdateSettings currentVersion={snapshot.version} /></>}
       <section className="launch-strip" hidden={section !== "general"}>
         <div className="launch-strip-copy">
           <span className="settings-icon ready">
@@ -292,8 +293,8 @@ export default function SettingsPage({
               )}
             </span>
             <div>
-              <h2>TUN 特权助手</h2>
-              <p>仅 TUN 模式需要，负责管理该模式使用的 Mihomo 内核。</p>
+              <h2>TUN 连接支持</h2>
+              <p>让不遵循系统代理的软件也能连接。首次使用 TUN 时会自动请求系统授权，通常无需手动安装。</p>
             </div>
             <span
               className={cx(
@@ -373,8 +374,8 @@ export default function SettingsPage({
               <Globe2 size={19} />
             </span>
             <div>
-              <h2>DNS 与 IPv6</h2>
-              <p>选择域名解析方式，也可按当前网络调整加密 DNS 上游。</p>
+              <h2>网络连接</h2>
+              <p>默认即可使用。遇到网站打不开、内网访问或 VPN 共存问题时，再调整下方选项。</p>
             </div>
           </div>
           <div className="network-switches">
@@ -409,6 +410,7 @@ export default function SettingsPage({
               />
             </div>
           </div>
+          <TunSettings preferences={snapshot.tun} busy={controlsDisabled} connected={snapshot.connection.connected && snapshot.connectionMode === "tun"} onAction={onAction} />
           <DnsSettings preferences={snapshot.dns} enhanced={snapshot.dnsEnhanced} busy={controlsDisabled} onAction={onAction} />
           <div className="network-note">
             <RefreshCw size={13} />
@@ -472,7 +474,7 @@ export default function SettingsPage({
           {connected && snapshot.connection.proxyPort !== snapshot.proxyPort && <p className="form-note">已保存端口 {snapshot.proxyPort}，重新连接后生效。</p>}
           {portError && <p className="form-error" role="alert">{portError}</p>}
           <div className="field full inline-field route-switch-setting"><div><span>切换线路时结束受影响连接</span><small>切换默认地区或固定节点时生效。下载和通话可能中断；关闭则保留已有会话。</small></div><Switch checked={snapshot.closeConnectionsOnSwitch} disabled={controlsDisabled} label="切换线路时结束受影响连接" onChange={enabled => void onAction("close-on-switch", () => api.setCloseOnSwitch(enabled))} /></div>
-          <TerminalProxySettings connection={snapshot.connection} onToast={onToast} />
+          <TerminalProxySettings platform={snapshot.platform} connection={snapshot.connection} onToast={onToast} />
           {snapshot.allowLan && (
             <div className="lan-warning">
               <TriangleAlert size={14} />
@@ -487,7 +489,7 @@ export default function SettingsPage({
               <Cpu size={19} />
             </span>
             <div>
-              <h2>Mihomo 内核</h2>
+              <h2>连接组件</h2>
               <p>优先使用你的自定义内核；更新和替换都不需要重新安装应用。</p>
             </div>
             <span

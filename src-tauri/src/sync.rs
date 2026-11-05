@@ -15,6 +15,8 @@ use std::{
 use zeroize::Zeroizing;
 
 mod webdav;
+pub(crate) mod history;
+mod keys;
 use webdav::IndexGuard;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,6 +37,7 @@ fn ensure_provider_supported(provider: Provider) -> Result<()> {
 pub struct CloudRestore {
     pub provider: Provider,
     pub revision: String,
+    pub restore_history: bool,
     // Resolve only branches the user actually reviewed; a later remote edit stays a conflict.
     pub parents: Vec<String>,
 }
@@ -87,6 +90,8 @@ pub struct CloudVersion {
 #[serde(rename_all = "camelCase")]
 struct Index {
     versions: Vec<CloudVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history: Option<history::History>,
 }
 impl Index {
     fn add_version(&mut self, version: CloudVersion) -> Result<()> {
@@ -99,49 +104,32 @@ impl Index {
     }
 
     fn validate(&self) -> Result<()> {
-        ensure!(self.versions.len() <= 2000, "云端版本过多，请归档旧配置库");
+        // Resource limits are based on encoded bytes, not the lifetime number of saves.
+        ensure!(serde_json::to_vec(self)?.len() <= backup::MAX_ARCHIVE, "云端版本目录超过安全读取大小，请创建新配置库");
         let mut ids = HashSet::new();
+        let mut children = BTreeMap::<&str, Vec<&str>>::new();
+        let mut indegree = BTreeMap::new();
         for v in &self.versions {
-            ensure!(
-                uuid::Uuid::parse_str(&v.id).is_ok() && ids.insert(&v.id),
-                "云端版本索引损坏"
-            );
-            ensure!(
-                v.parents.len() <= 2000
-                    && v.parents
-                        .iter()
-                        .all(|p| uuid::Uuid::parse_str(p).is_ok() && p != &v.id),
-                "云端父版本无效"
-            );
+            ensure!(uuid::Uuid::parse_str(&v.id).is_ok() && ids.insert(v.id.as_str()), "云端版本索引损坏");
+            ensure!(v.parents.len() <= 2000, "同时存在的未合并版本过多，请先解决冲突");
+            let parents = v.parents.iter().collect::<HashSet<_>>();
+            ensure!(parents.len() == v.parents.len(), "云端父版本重复");
+            indegree.insert(v.id.as_str(), parents.len());
+            for parent in parents { children.entry(parent).or_default().push(&v.id); }
         }
-        let mut remaining = self
-            .versions
-            .iter()
-            .map(|v| {
-                (
-                    v.id.as_str(),
-                    v.parents.iter().map(String::as_str).collect::<HashSet<_>>(),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        ensure!(
-            self.versions
-                .iter()
-                .all(|v| v.parents.iter().all(|p| ids.contains(p))),
-            "云端父版本尚未就绪，请等待同步完成；不会创建覆盖版本"
-        );
-        while !remaining.is_empty() {
-            let roots = remaining
-                .iter()
-                .filter(|(_, parents)| parents.is_empty())
-                .map(|(id, _)| *id)
-                .collect::<HashSet<_>>();
-            ensure!(!roots.is_empty(), "云端版本关系包含循环，已停止同步");
-            remaining.retain(|id, _| !roots.contains(id));
-            for parents in remaining.values_mut() {
-                parents.retain(|id| !roots.contains(id));
+        ensure!(children.keys().all(|id| ids.contains(id)), "云端父版本尚未就绪，请等待同步完成；不会创建覆盖版本");
+        let mut queue = indegree.iter().filter_map(|(id, n)| (*n == 0).then_some(*id)).collect::<Vec<_>>();
+        let mut visited = 0;
+        while let Some(id) = queue.pop() {
+            visited += 1;
+            for child in children.get(id).into_iter().flatten() {
+                let count = indegree.get_mut(child).unwrap();
+                *count -= 1;
+                if *count == 0 { queue.push(child); }
             }
         }
+        ensure!(visited == self.versions.len(), "云端版本关系包含循环，已停止同步");
+        if let Some(history) = &self.history { history.validate(&ids)?; }
         Ok(())
     }
     fn heads(&self) -> Vec<CloudVersion> {
@@ -165,6 +153,7 @@ impl Index {
 pub struct SyncStatus {
     pub credentials: crate::sync_credentials::CredentialStatus,
     pub version_count: usize,
+    pub history: Option<history::HistorySummary>,
     pub revision: u64,
     pub preferences: Preferences,
     pub busy: bool,
@@ -182,6 +171,8 @@ pub struct SyncInput {
     pub preferences: Preferences,
     pub webdav_password: Option<String>,
     pub encryption_password: Option<String>,
+    #[serde(default)]
+    pub generate_key: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -297,28 +288,47 @@ struct Dav {
 }
 
 fn read_local_index(dir: &Path) -> Result<Index> {
-    let mut index = Index::default();
+    let v2 = history::is_v2_dir(dir);
+    let mut index = Index { history: v2.then(history::History::default), ..Default::default() };
+    let mut total_bytes = 0u64;
+    let mut events = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.ends_with(".icloud") {
+        if name.ends_with(".icloud") && !(v2 && name.ends_with(".velabackup.icloud")) {
             bail!("iCloud 版本仍在等待下载，请待系统同步完成后重试");
         }
-        if !name.starts_with("revision-") || !name.ends_with(".json") {
+        if name.ends_with(".json") {
+            total_bytes += entry.metadata()?.len();
+            ensure!(total_bytes <= backup::MAX_ARCHIVE as u64, "云端版本目录超过安全读取大小，请创建新配置库");
+        }
+        if v2 && name.starts_with("history-") && name.ends_with(".json") {
+            ensure!(entry.metadata()?.len() <= 1024 * 1024, "历史记录过大");
+            events.push(serde_json::from_slice::<history::Event>(&std::fs::read(entry.path())?)?);
             continue;
         }
-        ensure!(index.versions.len() < 2000, "云端版本过多，请归档旧配置库");
+        if !name.starts_with(if v2 { "entry-" } else { "revision-" }) || !name.ends_with(".json") {
+            continue;
+        }
+
         ensure!(entry.metadata()?.len() < 1024 * 1024, "iCloud 版本清单过大");
         index.versions.push(
             serde_json::from_slice(&std::fs::read(entry.path())?)
                 .context("iCloud 版本清单损坏或尚未下载完成")?,
         );
     }
+    if let Some(history) = &mut index.history { for event in events { history.apply(event)?; } }
     index.validate()?;
     Ok(index)
 }
 
 impl Dav {
+    fn index_name(&self) -> &'static str {
+        if history::is_v2_name(self.base.path().trim_end_matches('/').rsplit('/').next().unwrap_or("")) { "index-v2.json" } else { "index.json" }
+    }
+    fn empty_index(&self) -> Index {
+        Index { history: (self.index_name() != "index.json").then(history::History::default), ..Default::default() }
+    }
     fn new(preferences: &Preferences, password: Zeroizing<String>) -> Result<Self> {
         ensure!(!preferences.webdav_username.trim().is_empty(), "请填写 WebDAV 用户名");
         Ok(Self {
@@ -520,7 +530,7 @@ impl Store {
                     let (mut index, guard) = dav.writable_index().await?;
                     index.add_version(version.clone())?;
                     let request = dav
-                        .request(reqwest::Method::PUT, "index.json")?
+                        .request(reqwest::Method::PUT, dav.index_name())?
                         .header(reqwest::header::CONTENT_TYPE, "application/json");
                     let response = guard.apply(request)?
                         .body(serde_json::to_vec(&index)?)
@@ -548,13 +558,13 @@ impl Store {
                         ensure!(
                             !dir.join(format!("{}.velabackup", version.id)).exists()
                                 && !dir.join(format!("{}.{}", version.id, backup::LEGACY_EXTENSION)).exists()
-                                && !dir.join(format!("revision-{}.json", version.id)).exists(),
+                                && !dir.join(format!("{}{}.json", if history::is_v2_dir(dir) { "entry-" } else { "revision-" }, version.id)).exists(),
                             "此配置版本已存在，未覆盖原文件"
                         );
                         atomic_sync(&dir.join(format!("{}.velabackup", version.id)), &bytes)?;
                         // Immutable manifests preserve branches across devices; local coordination is not a cloud lock.
                         atomic_sync(
-                            &dir.join(format!("revision-{}.json", version.id)),
+                            &dir.join(format!("{}{}.json", if history::is_v2_dir(dir) { "entry-" } else { "revision-" }, version.id)),
                             &serde_json::to_vec(&version)?,
                         )
                     })
@@ -591,10 +601,9 @@ impl AppInner {
         Ok(self.sync_status().await)
     }
 
-    async fn rotate_sync_library_inner(&self, provider: Provider) -> Result<()> {
-        let previous = self.sync_settings.lock().await.clone();
+    async fn create_sync_library(&self, provider: Provider, password: Zeroizing<String>) -> Result<(String, CloudVersion, Index)> {
         let store = self.sync_store(provider).await?;
-        let name = format!("library-{}", uuid::Uuid::new_v4());
+        let name = format!("library-v2-{}", uuid::Uuid::new_v4());
         let (store, location) = match store {
             Store::Dav(mut dav) => {
                 dav.prepare().await?;
@@ -608,7 +617,15 @@ impl AppInner {
                 (Store::Icloud(parent.join("Vela-configuration")), location)
             }
         };
-        let (uploaded, index) = self.upload_revision(&store, Vec::new()).await?;
+        store.initialize_v2().await?;
+        let (uploaded, index) = self.upload_revision_with_key(&store, Vec::new(), password.clone()).await?;
+        self.cloud_archive_with_key(&store, &uploaded, password).await?;
+        Ok((location, uploaded, index))
+    }
+    async fn rotate_sync_library_inner(&self, provider: Provider) -> Result<()> {
+        let previous = self.sync_settings.lock().await.clone();
+        let password = self.sync_secret(crate::sync_credentials::ENCRYPTION).await?;
+        let (location, uploaded, index) = self.create_sync_library(provider, password).await?;
         {
             let mut settings = self.sync_settings.lock().await;
             match provider {
@@ -630,6 +647,7 @@ impl AppInner {
             let mut status = self.sync_status.lock().await;
             status.provider = Some(provider);
             status.version_count = index.versions.len();
+            status.history = index.history_summary();
             status.heads = index.heads();
             if invalidate_preview { status.pending_preview = None; }
             status.error = None;
@@ -655,6 +673,11 @@ impl AppInner {
         .await
     }
     pub async fn sync_status(&self) -> SyncStatus {
+        if let Ok(_guard) = self.sync_operation.try_lock() {
+            if let Err(error) = self.recover_key_change().await {
+                self.sync_status.lock().await.error = Some(error.to_string());
+            }
+        }
         let credentials = self.sync_credentials.clone();
         let credentials = tokio::task::spawn_blocking(move || credentials.status()).await
             .unwrap_or_else(|_| crate::sync_credentials::CredentialStatus {
@@ -674,6 +697,7 @@ impl AppInner {
     }
 
     async fn sync_secret(&self, key: &'static str) -> Result<Zeroizing<String>> {
+        ensure!(!self.data_dir.join("sync-key-change.json").exists(), "上次密钥更换尚未完成，请重新打开同步设置以恢复；本次未上传配置");
         let credentials = self.sync_credentials.clone();
         tokio::task::spawn_blocking(move || credentials.required(key)).await?
     }
@@ -692,12 +716,13 @@ impl AppInner {
             .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(10)).build()?;
         dav.test_connection().await
     }
-    pub async fn configure_sync(&self, input: SyncInput) -> Result<SyncStatus> {
+    pub async fn configure_sync(&self, mut input: SyncInput) -> Result<SyncStatus> {
         let _guard = self
             .sync_operation
             .try_lock()
             .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
-        let mut prefs = input.preferences;
+        self.recover_key_change().await?;
+        let mut prefs = input.preferences.clone();
         prefs.webdav_url = prefs.webdav_url.trim().to_string();
         prefs.webdav_username = prefs.webdav_username.trim().to_string();
         if let Some(provider) = prefs.active {
@@ -717,6 +742,8 @@ impl AppInner {
         }
         if prefs.active == Some(Provider::Webdav) { ensure!(!prefs.webdav_url.is_empty(), "请填写 WebDAV 目录地址"); }
         if prefs.active == Some(Provider::Icloud) { ensure!(prefs.icloud_dir.as_ref().is_some_and(|d| !d.is_empty()), "请选择 iCloud Drive 目录"); }
+        input.preferences = prefs.clone();
+        self.validate_new_sync_key(&mut input).await?;
         if (!prefs.webdav_url.is_empty() || prefs.icloud_dir.is_some())
             && input.encryption_password.as_ref().is_none_or(|p| p.is_empty()) {
             self.sync_secret(crate::sync_credentials::ENCRYPTION).await?;
@@ -845,6 +872,7 @@ impl AppInner {
         status.provider = Some(provider);
         status.heads = index.heads();
         status.version_count = index.versions.len();
+            status.history = index.history_summary();
         status.error = None;
         status.message = Some(
             if status.heads.is_empty() {
@@ -859,8 +887,12 @@ impl AppInner {
         Ok(self.sync_status().await)
     }
     async fn cloud_archive(&self, store: &Store, version: &CloudVersion) -> Result<Archive> {
-        let bytes = store.read(&version.id).await?;
-        let password = self.sync_secret("encryption-password").await?;
+        self.cloud_archive_with_key(store, version, self.sync_secret(crate::sync_credentials::ENCRYPTION).await?).await
+    }
+    async fn cloud_archive_with_key(&self, store: &Store, version: &CloudVersion, password: Zeroizing<String>) -> Result<Archive> {
+        let (index, _) = store.index().await?;
+        let id = index.history.as_ref().and_then(|h| h.protected.get(&version.id)).unwrap_or(&version.id);
+        let bytes = store.read(id).await?;
         let archive =
             tokio::task::spawn_blocking(move || backup::decrypt(&bytes, &password)).await??;
         ensure!(
@@ -877,8 +909,10 @@ impl AppInner {
         store: &Store,
         parents: Vec<String>,
     ) -> Result<(CloudVersion, Index)> {
+        self.upload_revision_with_key(store, parents, self.sync_secret(crate::sync_credentials::ENCRYPTION).await?).await
+    }
+    async fn upload_revision_with_key(&self, store: &Store, parents: Vec<String>, password: Zeroizing<String>) -> Result<(CloudVersion, Index)> {
         let data = self.data.read().await.clone();
-        let password = self.sync_secret("encryption-password").await?;
         let file_base = self.runtime_dir.clone();
         let (version, bytes) = tokio::task::spawn_blocking(move || {
             let archive = backup::archive(&data, false, true, parents, &file_base)?;
@@ -942,8 +976,13 @@ impl AppInner {
         );
         let store = self.sync_store(provider).await?;
         let (index, _) = store.index().await?;
+        if index.versions.is_empty() && index.history.is_none() {
+            self.rotate_sync_library_inner(provider).await?;
+            self.sync_status.lock().await.message = Some("已创建加密同步配置，自动保留最近 50 份历史；其他设备请使用保存后的同步目录".into());
+            return Ok(());
+        }
         let heads = index.heads();
-        self.sync_status.lock().await.version_count = index.versions.len();
+        self.update_history_status(&index).await;
         self.sync_status.lock().await.heads = heads.clone();
         let current_hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
         let base = self
@@ -973,10 +1012,13 @@ impl AppInner {
                     .as_ref()
                     .is_some_and(|b| b.revision == heads[0].id && b.local_hash != current_hash))
         {
+            // A local resolution must not silently switch the encryption key
+            // of an existing library or merge unreadable remote branches.
+            for head in &heads { self.cloud_archive(&store, head).await?; }
             let parents = heads.iter().map(|v| v.id.clone()).collect();
             let (uploaded, merged) = self.upload_revision(&store, parents).await?;
             let merged_heads = merged.heads();
-            self.sync_status.lock().await.version_count = merged.versions.len();
+            self.update_history_status(&merged).await;
             self.sync_status.lock().await.heads = merged_heads.clone();
             self.record_base(provider, uploaded.id, uploaded.hash)
                 .await?;
@@ -1094,6 +1136,7 @@ impl AppInner {
                 Some(CloudRestore {
                     provider,
                     revision: version.id.clone(),
+                    restore_history: false,
                     parents,
                 }),
                 Some(expected_local_hash),
@@ -1137,7 +1180,7 @@ impl AppInner {
         self.sync_status.lock().await.pending_preview = None;
         if let Some(cloud) = cloud {
             let provider = cloud.provider;
-            let (revision, heads) = if cloud.parents.len() > 1 {
+            let (revision, heads) = if cloud.parents.len() > 1 || cloud.restore_history {
                 let store = self.sync_store(provider).await?;
                 let (uploaded, merged) = self.upload_revision(&store, cloud.parents).await?;
                 (uploaded.id, merged.heads())
@@ -1189,6 +1232,17 @@ impl AppInner {
             let mut last_local = String::new();
             loop {
                 let remote_check = tokio::select! { _ = inner.sync_notify.notified() => false, _ = tokio::time::sleep(Duration::from_secs(180)) => true };
+                if remote_check {
+                    if let Ok(_guard) = inner.sync_operation.try_lock() {
+                        let provider = inner.sync_status.lock().await.provider;
+                        if let Some(provider) = provider {
+                            // Cleanup is independent of the user's sync result and
+                            // has a short budget; interrupted deletes are idempotent.
+                            let _ = tokio::time::timeout(Duration::from_secs(8), inner.maintain_history(provider)).await;
+                            inner.publish_sync().await;
+                        }
+                    }
+                }
                 let prefs = inner.sync_settings.lock().await.preferences.clone();
                 if !prefs.auto_sync || inner.pending_restore.lock().await.is_some() {
                     continue;
@@ -1239,7 +1293,7 @@ mod tests {
         let bytes = include_bytes!("../test-data/legacy-pinroute.prbackup").to_vec();
         let archived = backup::decrypt(&bytes, "legacy-fixture-password").unwrap();
         let old = CloudVersion { id: archived.revision.clone(), parents: vec![], created_at: archived.created_at, hash: archived.content_hash.clone() };
-        let index = Index { versions: vec![old.clone()] };
+        let index = Index { versions: vec![old.clone()], ..Default::default() };
         let fixture = Fixture::new(None, false);
         {
             let mut files = fixture.files.lock().unwrap();
@@ -1291,7 +1345,7 @@ mod tests {
         let right = version(vec![root.id.clone()]);
         let mut index = Index {
             versions: vec![root.clone(), left.clone(), right.clone()],
-        };
+         ..Default::default() };
         index.validate().unwrap();
         assert_eq!(index.heads().len(), 2);
         index
@@ -1301,14 +1355,14 @@ mod tests {
         assert_eq!(index.heads().len(), 1);
         let mut cycle = Index {
             versions: vec![left.clone(), right.clone()],
-        };
+         ..Default::default() };
         cycle.versions[0].parents = vec![right.id];
         cycle.versions[1].parents = vec![left.id];
         assert!(cycle.validate().is_err());
         assert!(
             Index {
                 versions: vec![version(vec![uuid::Uuid::new_v4().to_string()])]
-            }
+           , ..Default::default() }
             .validate()
             .is_err()
         );
@@ -1393,11 +1447,11 @@ mod tests {
         PropfindOnly,
     }
 
-    struct Fixture {
-        url: String,
+    pub(super) struct Fixture {
+        pub(super) url: String,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
-        files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        pub(super) files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         conditions: Arc<Mutex<Vec<String>>>,
         paused_read: Arc<
             Mutex<
@@ -1409,7 +1463,7 @@ mod tests {
         >,
     }
     impl Fixture {
-        fn new(conflict: Option<CloudVersion>, weak: bool) -> Self {
+        pub(super) fn new(conflict: Option<CloudVersion>, weak: bool) -> Self {
             Self::with_etags(conflict, if weak { Etags::Weak } else { Etags::Strong })
         }
 
@@ -1527,11 +1581,11 @@ mod tests {
                             if ignored_condition.is_some_and(|name| supplied.starts_with(name)) {
                                 files.insert(path.into(), request[end..end + content_len].to_vec());
                                 status = 201;
-                            } else if path.ends_with("index.json") {
+                            } else if path.ends_with("index.json") || path.ends_with("index-v2.json") {
                                 if let Some(remote) = conflict.take() {
                                     let index = Index {
                                         versions: vec![remote],
-                                    };
+                                     ..Default::default() };
                                     files.insert(path.into(), serde_json::to_vec(&index).unwrap());
                                     revision += 1;
                                     status = 412;
@@ -1598,7 +1652,7 @@ mod tests {
             *self.paused_read.lock().unwrap() = Some((started_tx, resume_rx));
             (started_rx, resume_tx)
         }
-        fn store(&self) -> Store {
+        pub(super) fn store(&self) -> Store {
             Store::Dav(Dav {
                 client: reqwest::Client::builder()
                     .no_proxy()
@@ -1690,6 +1744,7 @@ mod tests {
             settings.preferences.webdav_url = fixture.url.clone();
             settings.preferences.webdav_username = "test".into();
         }
+        app.upload_revision(&fixture.store(), vec![]).await.unwrap();
         let first = app.sync_now(Provider::Webdav, None, None).await.unwrap();
         let mut index = fixture.store().index().await.unwrap().0;
         let mut remote_data = app.data.read().await.clone();
@@ -1733,8 +1788,8 @@ mod tests {
         for changes_after_metadata in [false, true] {
             let initial = version(vec![]);
             let latest = version(vec![initial.id.clone()]);
-            let old_body = serde_json::to_vec(&Index { versions: vec![initial.clone()] }).unwrap();
-            let new_body = serde_json::to_vec(&Index { versions: vec![initial, latest.clone()] }).unwrap();
+            let old_body = serde_json::to_vec(&Index { versions: vec![initial.clone()], ..Default::default() }).unwrap();
+            let new_body = serde_json::to_vec(&Index { versions: vec![initial, latest.clone()], ..Default::default() }).unwrap();
             let requests = Arc::new(Mutex::new(Vec::new()));
             let recorded = requests.clone();
             let fixture = HttpFixture::new(move |request| {
@@ -1769,7 +1824,7 @@ mod tests {
         Arc::get_mut(&mut app).unwrap().sync_credentials = Arc::new(Default::default());
         let prefs = Preferences { webdav_url: fixture.url.clone(), webdav_username: "test".into(), ..Default::default() };
         let input = |dav: Option<&str>, encryption: Option<&str>| SyncInput {
-            preferences: prefs.clone(), webdav_password: dav.map(str::to_owned), encryption_password: encryption.map(str::to_owned),
+            preferences: prefs.clone(), webdav_password: dav.map(str::to_owned), encryption_password: encryption.map(str::to_owned), generate_key: false,
         };
         let missing = app.configure_sync(input(Some("secret"), None)).await.unwrap_err();
         assert!(missing.to_string().contains("配置加密密码"));
@@ -1789,7 +1844,7 @@ mod tests {
         assert!(app.test_webdav(changed).await.unwrap_err().to_string().contains("重新输入"));
         std::fs::remove_file(dir.path().join("sync-settings.json")).unwrap();
         std::fs::create_dir(dir.path().join("sync-settings.json")).unwrap();
-        assert!(app.configure_sync(input(Some("changed"), Some("changed-encryption"))).await.is_err());
+        assert!(app.configure_sync(input(Some("changed"), None)).await.is_err());
         assert_eq!(&*app.sync_secret("webdav-password").await.unwrap(), "secret");
         assert_eq!(&*app.sync_secret("encryption-password").await.unwrap(), "audit-password");
     }
@@ -2026,59 +2081,6 @@ mod tests {
             assert_eq!(merged.heads().len(), 1);
         }
     }
-    #[tokio::test]
-    async fn webdav_version_limit_rejects_new_commits_without_corrupting_the_index() {
-        let fixture = Fixture::new(None, false);
-        let index = Index {
-            versions: (0..2000).map(|_| version(vec![])).collect(),
-        };
-        let original = serde_json::to_vec(&index).unwrap();
-        fixture
-            .files
-            .lock()
-            .unwrap()
-            .insert("/library/index.json".into(), original.clone());
-        let store = fixture.store();
-        let result = store.commit(version(vec![]), b"new-version".to_vec()).await;
-        let after = fixture
-            .files
-            .lock()
-            .unwrap()
-            .get("/library/index.json")
-            .unwrap()
-            .clone();
-        assert!(
-            after == original,
-            "a rejected commit must preserve the readable index"
-        );
-        assert!(result.unwrap_err().to_string().contains("版本过多"));
-        assert_eq!(store.index().await.unwrap().0.versions.len(), 2000);
-    }
-
-    #[tokio::test]
-    async fn local_version_limit_rejects_new_manifests_without_breaking_reads() {
-        let dir = TestDir::new();
-        for _ in 0..2000 {
-            let version = version(vec![]);
-            std::fs::write(
-                dir.path().join(format!("revision-{}.json", version.id)),
-                serde_json::to_vec(&version).unwrap(),
-            )
-            .unwrap();
-        }
-        let store = Store::Icloud(dir.path().to_owned());
-        let next = version(vec![]);
-        let result = store.commit(next.clone(), b"new-version".to_vec()).await;
-        assert!(result.unwrap_err().to_string().contains("版本过多"));
-        assert_eq!(store.index().await.unwrap().0.versions.len(), 2000);
-        assert!(
-            !dir.path()
-                .join(format!("revision-{}.json", next.id))
-                .exists()
-        );
-        assert!(!dir.path().join(format!("{}.velabackup", next.id)).exists());
-    }
-
     #[tokio::test]
     async fn webdav_without_a_strong_validator_can_read_but_cannot_overwrite_an_index() {
         for etags in [Etags::Missing, Etags::Weak] {

@@ -172,6 +172,7 @@ fn build_runtime_config_inner(
         state.dns_enhanced,
         state.ipv6_enabled,
         &state.dns,
+        &state.tun,
     )?;
     let (controller_port, controller_secret, exit_probe_port) = match controller {
         Some((port, secret, exit_port)) => (port, secret.to_string(), exit_port),
@@ -542,6 +543,7 @@ fn root_base(
     dns_enhanced: bool,
     ipv6_enabled: bool,
     preferences: &crate::dns::DnsPreferences,
+    tun_preferences: &crate::tun::TunPreferences,
 ) -> Result<Mapping> {
     let mut root = Mapping::new();
     insert_num(&mut root, "mixed-port", proxy_port);
@@ -632,7 +634,11 @@ fn root_base(
     insert_bool(&mut tun, "auto-route", true);
     insert_bool(&mut tun, "auto-detect-interface", true);
     insert_bool(&mut tun, "strict-route", false);
-    insert_num(&mut tun, "mtu", 9000u64);
+    let tun_preferences = tun_preferences.clone().normalized()?;
+    insert_num(&mut tun, "mtu", tun_preferences.mtu);
+    if !tun_preferences.excluded_routes.is_empty() {
+        tun.insert(Value::String("route-exclude-address".into()), Value::Sequence(tun_preferences.excluded_routes.into_iter().map(Value::String).collect()));
+    }
     if dns_enhanced {
         tun.insert(
             Value::String("dns-hijack".into()),
@@ -1355,6 +1361,7 @@ mod tests {
             for policy in ["direct", "split", "global"] {
                 for enable_tun in [false, true] {
                     let mut state = state_with_nodes();
+                    state.tun = crate::tun::TunPreferences { mtu: 1400, excluded_routes: vec!["10.0.0.0/8".into(), "fd00::/64".into()] };
                     state.fallback = DefaultFallback::Direct;
                     state.direct_only = policy == "direct";
                     state.global_proxy = policy == "global";

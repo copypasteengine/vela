@@ -11,6 +11,7 @@ mod core;
 mod core_manager;
 mod diagnostics;
 mod dns;
+mod tun;
 mod dns_probe;
 mod core_readiness;
 #[cfg(target_os = "macos")]
@@ -185,6 +186,15 @@ pub fn run() {
             commands::check_sync,
             commands::sync_now,
             commands::rotate_sync_library,
+            commands::cloud_history,
+            commands::set_history_retention,
+            commands::protect_cloud_version,
+            commands::unprotect_cloud_version,
+            commands::preview_cloud_version,
+            commands::sync_recovery_key,
+            commands::export_sync_recovery,
+            commands::change_sync_key,
+
             commands::get_snapshot,
             commands::get_snapshot_update,
             commands::get_strategy_exits,
@@ -228,6 +238,7 @@ pub fn run() {
             commands::set_proxy_port,
             commands::set_dns_enhanced,
             commands::set_dns_preferences,
+            commands::set_tun_preferences,
             commands::test_dns,
             commands::set_ipv6_enabled,
             commands::set_theme,

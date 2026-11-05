@@ -30,6 +30,8 @@ pub struct StoredState {
     pub dns_enhanced: bool,
     #[serde(default, skip_serializing_if = "crate::dns::DnsPreferences::is_default")]
     pub dns: crate::dns::DnsPreferences,
+    #[serde(default, skip_serializing_if = "crate::tun::TunPreferences::is_default")]
+    pub tun: crate::tun::TunPreferences,
     pub ipv6_enabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub close_connections_on_switch: bool,
@@ -67,6 +69,7 @@ impl Default for StoredState {
             proxy_port: 7890,
             dns_enhanced: true,
             dns: Default::default(),
+            tun: Default::default(),
             ipv6_enabled: false,
             close_connections_on_switch: false,
             silent_start: true,
@@ -902,6 +905,8 @@ pub struct AppSnapshot {
     pub direct_exit: Option<GeoInfo>,
     pub dns_enhanced: bool,
     pub dns: crate::dns::DnsPreferences,
+    #[serde(default, skip_serializing_if = "crate::tun::TunPreferences::is_default")]
+    pub tun: crate::tun::TunPreferences,
     pub ipv6_enabled: bool,
     pub close_connections_on_switch: bool,
     pub theme: ThemePreference,

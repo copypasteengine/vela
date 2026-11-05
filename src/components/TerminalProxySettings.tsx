@@ -1,11 +1,12 @@
 import { useState } from "react";
 import type { Snapshot } from "../types";
 
-export default function TerminalProxySettings({ connection, onToast }: {
+export default function TerminalProxySettings({ connection, platform, onToast }: {
   connection: Snapshot["connection"];
+  platform: string;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
-  const [shell, setShell] = useState("posix");
+  const [shell, setShell] = useState(platform.startsWith("windows") ? "powershell" : "posix");
   const [copying, setCopying] = useState(false);
   const port = connection.connected ? connection.proxyPort : null;
   const names = ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
@@ -22,7 +23,7 @@ export default function TerminalProxySettings({ connection, onToast }: {
     finally { setCopying(false); }
   };
   return <details className="terminal-proxy">
-    <summary>终端代理命令</summary>
+    <summary>让终端工具使用 Vela</summary>
     <p className="settings-explanation">只影响运行命令的终端及其子进程，适用于读取代理环境变量的工具；不会写入 shell 配置文件。清除命令会移除当前终端的代理变量。</p>
     <label className="field"><span>终端类型</span><select aria-label="终端类型" value={shell} onChange={event => setShell(event.target.value)}>
       <option value="posix">zsh / bash（macOS、Linux）</option><option value="powershell">PowerShell（Windows 等）</option>

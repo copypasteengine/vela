@@ -12,11 +12,11 @@ const mapText = (map: Record<string, string[]> = {}) => Object.entries(map).map(
 const draftOf = (prefs: DnsPreferences) => ({ bootstrap: prefs.bootstrap.join("\n"), upstreams: prefs.upstreams.join("\n"), policies: mapText(prefs.policies), fakeIpFilter: (prefs.fakeIpFilter || []).join("\n"), hosts: mapText(prefs.hosts) });
 type Field = keyof ReturnType<typeof draftOf>;
 const fields: { key: Field; label: string; hint: string; placeholder?: string }[] = [
-  { key: "bootstrap", label: "引导 DNS", hint: "每行一个 IP 地址，用于解析加密 DNS 服务的域名。" },
-  { key: "upstreams", label: "加密 DNS 上游", hint: "每行一个 HTTPS DNS 地址，最多 8 个。" },
-  { key: "policies", label: "域名专用 DNS", hint: "每行：域名 = 解析器。支持 IP、IP:端口、HTTPS 或 system；多个解析器用英文逗号分隔。+. 匹配域名及全部子域，*. 匹配一级子域。", placeholder: "+.corp.example = 192.168.1.53\nvpn.example = system" },
-  { key: "fakeIpFilter", label: "Fake-IP 例外", hint: "每行一个域名、+.域名或 *.域名。例外返回真实 IP；域名专用 DNS 和静态 hosts 会自动加入例外。", placeholder: "+.device.example" },
-  { key: "hosts", label: "静态 hosts", hint: "每行：完整域名 = IP。多个 IPv4 / IPv6 地址用英文逗号分隔，不支持通配符。", placeholder: "nas.corp.example = 192.168.1.10" },
+  { key: "bootstrap", label: "DNS 服务地址查询", hint: "每行一个 IP 地址，用于解析加密 DNS 服务的域名。" },
+  { key: "upstreams", label: "网站地址查询服务", hint: "每行一个 HTTPS DNS 地址，最多 8 个。" },
+  { key: "policies", label: "指定网站的查询服务", hint: "每行：域名 = 解析器。支持 IP、IP:端口、HTTPS 或 system；多个解析器用英文逗号分隔。+. 匹配域名及全部子域，*. 匹配一级子域。", placeholder: "+.corp.example = 192.168.1.53\nvpn.example = system" },
+  { key: "fakeIpFilter", label: "使用真实 IP 的网站", hint: "每行一个域名、+.域名或 *.域名。例外返回真实 IP；域名专用 DNS 和静态 hosts 会自动加入例外。", placeholder: "+.device.example" },
+  { key: "hosts", label: "固定网站地址", hint: "每行：完整域名 = IP。多个 IPv4 / IPv6 地址用英文逗号分隔，不支持通配符。", placeholder: "nas.corp.example = 192.168.1.10" },
 ];
 function validIp(value: string) {
   if (value.includes(":")) {
@@ -144,8 +144,8 @@ export default function DnsSettings({ preferences, enhanced, busy, onAction }: {
   </label>;
 
   return <details className="dns-settings">
-    <summary>自定义 DNS 与内网解析</summary>
-    <p className="settings-explanation">默认使用阿里与腾讯的加密 DNS。专用策略和静态 hosts 同时用于连接与独立节点核验；DNS 例外不改变分流规则，需要直连的内网地址请另行添加直连规则。</p>
+    <summary>网站与内网解析</summary>
+    <p className="settings-explanation">默认使用阿里与腾讯的加密查询服务。公司内网或设备域名无法打开时，可展开“内网 DNS 与域名例外”单独设置；这里只决定如何查到地址，连接方式仍由分流规则决定。</p>
     {!enhanced && <p className="form-note">智能 DNS 已关闭：当前连接跟随系统 DNS；这里的设置仍用于独立节点核验。</p>}
     <form onSubmit={event => { event.preventDefault(); void save(); }}>
       {error && <div className="form-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</div>}

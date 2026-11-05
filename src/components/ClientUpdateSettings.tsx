@@ -31,6 +31,7 @@ export default function ClientUpdateSettings({ currentVersion }: { currentVersio
       <div className="settings-actions"><button className="button subtle" disabled={!!busy || !token.trim()} onClick={() => void run("save", async () => { setStatus(await api.setClientUpdateToken(token)); setToken(""); setMessage("令牌已保存到系统凭据库"); })}>保存令牌</button>
         <button className="button subtle" disabled={!!busy || !status?.tokenSaved} onClick={() => void run("clear", async () => { setStatus(await api.setClientUpdateToken(null)); setToken(""); setMessage("更新令牌已清除"); })}>清除令牌</button></div>
     </details>
+    {status && !status.tokenSaved && <p className="form-note">版本库当前为私有，请先展开上方“私有仓库访问设置”保存访问令牌，或用浏览器登录 GitHub 查看版本。</p>}
     <div className="settings-actions"><button className="button primary" disabled={!!busy || !status?.tokenSaved} onClick={() => void run("check", async () => { const next = await api.checkClientUpdate(); setStatus(next); setMessage(next.release?.updateAvailable ? `发现新版本 ${next.release.version}` : "当前已是最新正式版本"); })}>{busy === "check" && <Spinner />}检查客户端更新</button>
       <button className="button subtle" disabled={!!busy} onClick={() => void run("page", () => api.openClientRelease(false))}>浏览器查看版本</button>
       {status?.release?.downloadUrl && <button className="button subtle" disabled={!!busy} onClick={() => void run("download", async () => {
@@ -41,7 +42,7 @@ export default function ClientUpdateSettings({ currentVersion }: { currentVersio
     </div>
     {downloadId && <OperationProgress kind="download" id={downloadId} />}
     {downloaded && <div><p className="settings-explanation">已保存：{downloaded}</p><button className="button subtle" disabled={!!busy} onClick={() => void run("folder", () => api.openDownloadDirectory())}>打开安装包所在目录</button></div>}
-    <p className="settings-explanation">使用已保存的只读令牌下载并验证 SHA-256，取消或校验失败会清除临时文件。安装前退出 Vela；不会自动安装或中断当前连接。</p>
+    <p className="settings-explanation">网络中断会自动重试并续传；仍失败时，下次选择相同保存目录即可继续。完成后自动核对文件完整性；取消或校验失败会清除下载片段。安装前请退出 Vela。</p>
     {status?.release && <details className="client-release-notes"><summary>{status.release.version} 更新说明</summary>
       {!status.release.assetName && <p className="form-note">此版本未提供适合本机系统和架构的安装包，请在版本页核对。</p>}
       <pre>{status.release.notes}</pre></details>}

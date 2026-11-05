@@ -80,6 +80,8 @@ export default function NodesPage({
         node.server,
         node.geo?.city,
         node.geo?.country,
+        node.geo?.countryCode,
+        node.geo ? countryName(node.geo.countryCode) : null,
       ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(normalized));

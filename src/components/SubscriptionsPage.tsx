@@ -431,9 +431,9 @@ function SubscriptionTrafficMeter({
       <div className="source-traffic-head">
         <span>
           剩余{" "}
-          <strong>{total == null ? "不限" : formatBytes(remaining)}</strong>
+          <strong>{total == null ? "未提供" : formatBytes(remaining)}</strong>
         </span>
-        <small>{total == null ? "不限流量" : `共 ${formatBytes(total)}`}</small>
+        <small>{total == null ? "服务商未提供总额度" : `共 ${formatBytes(total)}`}</small>
       </div>
       {total != null && (
         <div className="source-traffic-track" aria-hidden="true">
@@ -445,7 +445,7 @@ function SubscriptionTrafficMeter({
         <span>
           {traffic.expiresAt
             ? `${expired ? "已到期" : "到期"} ${dateOnly(traffic.expiresAt)}`
-            : "长期有效"}
+            : "未提供到期时间"}
         </span>
       </div>
     </div>
@@ -519,7 +519,7 @@ function SubscriptionModal({
             disabled={busy}
           >
             {busy ? <Spinner /> : <Plus size={16} />}
-            {preview ? "确认导入" : "下载并预览"}
+            {preview ? "确认导入" : mode === "url" ? "下载并预览" : "解析并预览"}
           </button>
         </>
       }
@@ -529,7 +529,7 @@ function SubscriptionModal({
         <p>{preview.note}</p>
         {preview.capacity && <CapacitySummary capacity={preview.capacity} />}
         <details><summary>节点列表（{preview.added.length}）</summary><p className="settings-explanation">{preview.added.slice(0, 100).join("、")}{preview.added.length > 100 ? "…仅展示前 100 个" : ""}</p></details>
-        {preview.ruleNote && <details open><summary>规则与资源导入详情</summary><pre className="log-view">{preview.ruleNote}</pre></details>}
+        {preview.ruleNote && <details><summary>规则与资源导入详情</summary><pre className="log-view">{preview.ruleNote}</pre></details>}
         <p className="settings-explanation">预览有效期为 5 分钟。配置变化后需返回重新预览。</p>
         {error && <p className="form-error" role="alert">{error}</p>}
       </div> : <fieldset className="form-grid subscription-input" disabled={busy}>
@@ -567,7 +567,7 @@ function SubscriptionModal({
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="例如：主机场"
+            placeholder="例如：日常使用"
           />
         </label>
         {mode === "url" ? (

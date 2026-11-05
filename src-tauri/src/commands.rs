@@ -241,6 +241,11 @@ pub async fn set_allow_lan(state: State<'_, AppState>, allow: bool) -> CommandRe
 }
 
 #[tauri::command]
+pub async fn set_tun_preferences(state: State<'_, AppState>, preferences: crate::tun::TunPreferences) -> CommandResult<ActionResult> {
+    state.inner.set_tun_preferences(preferences).await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn set_dns_preferences(
     state: State<'_, AppState>,
     preferences: crate::dns::DnsPreferences,
@@ -659,3 +664,43 @@ pub async fn clean_rule_resources(state: State<'_, AppState>, ids: Vec<String>, 
 pub async fn download_client_update(state: State<'_, AppState>, operation_id: String) -> CommandResult<Option<String>> { state.inner.download_client_update(operation_id).await.map_err(err) }
 #[tauri::command]
 pub async fn open_download_directory(state: State<'_, AppState>) -> CommandResult<()> { state.inner.open_download_directory().await.map_err(err) }
+
+#[tauri::command]
+pub async fn cloud_history(state: State<'_, AppState>, provider: crate::sync::Provider) -> CommandResult<Vec<crate::sync::history::HistoryItem>> {
+    state.inner.cloud_history(provider).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_history_retention(state: State<'_, AppState>, provider: crate::sync::Provider, keep: usize) -> CommandResult<crate::sync::SyncStatus> {
+    state.inner.set_history_retention(provider, keep).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn protect_cloud_version(state: State<'_, AppState>, provider: crate::sync::Provider, revision: String) -> CommandResult<()> {
+    state.inner.protect_cloud_version(provider, revision).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn preview_cloud_version(state: State<'_, AppState>, provider: crate::sync::Provider, revision: String) -> CommandResult<crate::sync::SyncStatus> {
+    state.inner.preview_cloud_version(provider, revision).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn sync_recovery_key(state: State<'_, AppState>) -> CommandResult<String> {
+    state.inner.sync_recovery_key().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn export_sync_recovery(state: State<'_, AppState>) -> CommandResult<bool> {
+    state.inner.export_sync_recovery().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn change_sync_key(state: State<'_, AppState>, password: Option<String>) -> CommandResult<crate::sync::SyncStatus> {
+    state.inner.change_sync_key(password).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn unprotect_cloud_version(state: State<'_, AppState>, provider: crate::sync::Provider, revision: String) -> CommandResult<()> {
+    state.inner.unprotect_cloud_version(provider, revision).await.map_err(err)
+}

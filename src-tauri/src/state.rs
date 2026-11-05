@@ -542,6 +542,7 @@ impl AppInner {
             direct_exit,
             dns_enhanced: data.dns_enhanced,
             dns: data.dns.clone(),
+            tun: data.tun.clone(),
             ipv6_enabled: data.ipv6_enabled,
             close_connections_on_switch: data.close_connections_on_switch,
             theme: data.theme,

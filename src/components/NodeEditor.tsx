@@ -40,7 +40,7 @@ export default function NodeEditor({ nodeId, busy, onClose, onSave, onLinks }: {
 }) {
   const [config, setConfig] = useState<NodeConfig>(() => initialConfig("ss"));
   const [drafts, setDrafts] = useState<Record<string, NodeConfig>>({});
-  const [mode, setMode] = useState<"form" | "yaml" | "links">("form");
+  const [mode, setMode] = useState<"form" | "yaml" | "links">(!nodeId && onLinks ? "links" : "form");
   const [yaml, setYaml] = useState("");
   const [links, setLinks] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
@@ -91,16 +91,16 @@ export default function NodeEditor({ nodeId, busy, onClose, onSave, onLinks }: {
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
   return <Modal wide title={nodeId ? "编辑节点" : "添加节点"}
-    description="按协议配置参数；留空采用内核默认。保存前校验配置，保存后核验真实连接。" onClose={onClose}
+    description={nodeId ? "保留现有参数，修改后自动检查配置并核验连接。" : "有分享链接时直接粘贴即可；没有链接时，再按服务商提供的信息手动填写。"} onClose={onClose}
     className="node-editor" footer={<><button className="button ghost" type="button" onClick={onClose}>取消</button><button className="button primary" type="button" disabled={busy || loading || loadFailed} onClick={() => void submit()}>{busy && <Spinner />}{nodeId ? "保存并核验" : "添加并核验"}</button></>}>
     {loading ? <div className="editor-loading"><Spinner />正在读取完整节点配置</div> : <>
       <div className="editor-toolbar"><div className="segmented" role="group" aria-label="节点编辑方式">
-        <button type="button" className={cx(mode === "form" && "active")} onClick={() => switchMode("form")}>参数表单</button>
-        <button type="button" className={cx(mode === "yaml" && "active")} onClick={() => switchMode("yaml")}>单节点 YAML</button>
+        <button type="button" className={cx(mode === "form" && "active")} onClick={() => switchMode("form")}>手动填写</button>
+        <button type="button" className={cx(mode === "yaml" && "active")} onClick={() => switchMode("yaml")}>高级配置（YAML）</button>
         {!nodeId && onLinks && <button type="button" className={cx(mode === "links" && "active")} onClick={() => switchMode("links")}>分享链接</button>}
       </div><span>{PROTOCOL_FIELDS[protocol]?.label || protocol}</span></div>
       {error && <div className="form-error" id={errorId} role="alert">{error}</div>}
-      {mode === "links" ? <label className="field"><span>分享链接</span><textarea rows={10} value={links} onChange={(e) => setLinks(e.target.value)} placeholder="每行一个链接，任何未识别行都会显示行号" /></label> : mode === "yaml" ? <label className="field"><span>完整单节点配置</span><textarea className="code-editor" rows={18} spellCheck={false} value={yaml} onChange={(e) => setYaml(e.target.value)} /><small>此视图包含节点凭据。只接受单节点对象，已有高级字段会完整保留。</small></label> : <>
+      {mode === "links" ? <label className="field"><span>分享链接</span><textarea autoFocus rows={10} value={links} onChange={(e) => setLinks(e.target.value)} placeholder="每行一个链接，任何未识别行都会显示行号" /></label> : mode === "yaml" ? <label className="field"><span>完整单节点配置</span><textarea className="code-editor" rows={18} spellCheck={false} value={yaml} onChange={(e) => setYaml(e.target.value)} /><small>此视图包含节点凭据。只接受单节点对象，已有高级字段会完整保留。</small></label> : <>
         <div className="field editor-protocol"><span>协议</span><Select value={protocol} ariaLabel="节点协议" options={Object.entries(PROTOCOL_FIELDS).map(([value, item]) => ({ value, label: item.label }))} onChange={(next) => {
           setDrafts((current) => ({ ...current, [protocol]: config })); setConfig(drafts[next] ?? initialConfig(next)); setFieldErrors({}); setError(null); setGeneration((n) => n + 1);
         }} /></div>

@@ -705,7 +705,20 @@ export function RuleModal({
   const [matchType, setMatchType] = useState<MatchType>(
     seed?.matchType ?? "domainSuffix",
   );
+  const basicMatchTypes: MatchType[] = ["domainSuffix", "domain", "ipCidr", "processName"];
+  const [moreMatchTypes, setMoreMatchTypes] = useState(Boolean(seed && !basicMatchTypes.includes(seed.matchType)));
   const [value, setValue] = useState(seed?.value ?? "");
+  const normalizedValue = (input = value) => {
+    const text = input.trim();
+    if (["domain", "domainSuffix"].includes(matchType) && /^https?:\/\//i.test(text)) {
+      try { const url = new URL(text); if (!url.username && !url.password) return url.hostname; } catch { /* validation below explains invalid input */ }
+    }
+    if (matchType === "ipCidr" && text.split(".").length === 4 && text.split(".").every(part => /^\d+$/.test(part) && String(Number(part)) === part && Number(part) <= 255)) return `${text}/32`;
+    if (matchType === "ipCidr6" && !text.includes("/") && text.includes(":")) {
+      try { new URL(`http://[${text}]/`); return `${text}/128`; } catch { /* preserve input for validation */ }
+    }
+    return text;
+  };
   const [noResolve, setNoResolve] = useState(seed
     ? seed.noResolve ?? ["ipCidr", "ipCidr6"].includes(seed.matchType)
     : false);
@@ -774,7 +787,7 @@ export function RuleModal({
         matchType,
         insertFirst,
         noResolve: ["ipCidr", "ipCidr6", "geoIp", "ruleSet"].includes(matchType) && noResolve,
-        value: value.trim(),
+        value: normalizedValue(),
         target,
         enabled,
       },
@@ -793,7 +806,7 @@ export function RuleModal({
   return (
     <Modal
       title={existing ? "编辑分流规则" : "添加分流规则"}
-      description="规则从上到下匹配；地区默认自动选快，节点页锁定线路后规则也会跟随。"
+      description="为指定网站或应用选择连接方式。通常填写网站域名，再选择地区或直连即可。"
       onClose={onClose}
       footer={
         <>
@@ -825,11 +838,9 @@ export function RuleModal({
             value={matchType}
             onChange={setMatchType}
             ariaLabel="匹配方式"
-            options={matchTypes.map((type) => ({
-              value: type,
-              label: matchTypeLabels[type],
-            }))}
+            options={(moreMatchTypes ? matchTypes : basicMatchTypes).map(type => ({ value: type, label: ({ domainSuffix: "网站及其子域名 · 常用", domain: "仅这个网站", ipCidr: "IP 地址或网段", processName: "指定应用" } as Partial<Record<MatchType, string>>)[type] || matchTypeLabels[type] }))}
           />
+          {!moreMatchTypes && <button type="button" className="text-button" disabled={busy} onClick={() => setMoreMatchTypes(true)}>更多匹配方式…</button>}
         </div>
         <label className="field">
           <span>匹配内容</span>
@@ -847,6 +858,7 @@ export function RuleModal({
             }}
             placeholder={matchType === "processPath" && snapshot.platform.startsWith("windows") ? "C:\\Program Files\\Mozilla Firefox\\firefox.exe" : matchType === "processName" && snapshot.platform.startsWith("windows") ? "firefox.exe" : placeholders[matchType]}
             autoFocus
+            onBlur={event => setValue(normalizedValue(event.currentTarget.value))}
           />
           )}
           {matchType === "ruleSet" && resourceError && <small role="alert">{resourceError}</small>}
@@ -922,7 +934,7 @@ export function RuleModal({
             {regions.length === 0 ? (
               <div className="field-warning">
                 <TriangleAlert size={15} />
-                还没有已识别地区。先到节点页完成测速，再添加地区规则。
+                还没有已识别地区。先到节点页完成核验，再添加地区规则。
               </div>
             ) : (
               <Select
@@ -951,7 +963,7 @@ export function RuleModal({
             {verifiedNodes.length === 0 ? (
               <div className="field-warning">
                 <TriangleAlert size={15} />
-                还没有已验证归属地的节点，请先完成节点测速。
+                还没有已验证归属地的节点，请先完成节点核验。
               </div>
             ) : (
               <Select
@@ -989,13 +1001,13 @@ function hintFor(type: MatchType) {
     case "domain":
       return "只匹配完整域名，不含子域名。";
     case "domainSuffix":
-      return "匹配该域名及所有子域名，最常用。";
+      return "例如 example.com 会包含 www.example.com。可以粘贴网址，离开输入框时会提取域名。";
     case "domainKeyword":
       return "域名中包含该关键词时匹配。";
     case "domainRegex":
       return "使用正则表达式匹配目标域名。";
     case "ipCidr":
-      return "例如 8.8.8.0/24，目标解析后匹配。";
+      return "可填写单个 IP（如 8.8.8.8）或网段（如 8.8.8.0/24）。";
     case "ipCidr6":
       return "例如 2001:db8::/32。需要先启用 IPv6 才能命中。";
     case "processName":

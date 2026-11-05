@@ -35,7 +35,7 @@ export default function NetworkDiagnosticsCard({ session }: { session?: string |
         <span className="settings-icon"><ShieldCheck size={19} /></span>
         <div>
           <h2>代理冲突检查</h2>
-          <p>Windows 检查正在运行的代理客户端、系统代理、PAC 和接管路由的虚拟网卡。关闭其他客户端的接管后可重新检查。</p>
+          <p>检查其他代理或 VPN 是否也在接管网络。发现问题会给出处理建议；仅安装过其他软件不会阻止连接。</p>
         </div>
         <button className="button subtle tiny" type="button" onClick={() => void check()} disabled={loading}>
           {loading ? <Spinner /> : <RefreshCw size={14} />}

@@ -53,7 +53,7 @@ impl Dav {
 
     async fn fetch_index(&self, expected: Option<&str>) -> Result<Option<(Index, IndexGuard)>> {
         let mut request = self
-            .request(Method::GET, "index.json")?
+            .request(Method::GET, self.index_name())?
             .header(header::CACHE_CONTROL, "no-cache");
         if let Some(etag) = expected {
             request = request.header(header::IF_MATCH, etag);
@@ -65,7 +65,7 @@ impl Dav {
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(expected
                 .is_none()
-                .then(|| (Index::default(), IndexGuard::Missing)));
+                .then(|| (self.empty_index(), IndexGuard::Missing)));
         }
         ensure!(
             response.status().is_success(),
@@ -77,6 +77,7 @@ impl Dav {
             .unwrap_or(IndexGuard::Unavailable);
         let index: Index =
             serde_json::from_slice(&Self::body(response).await?).context("WebDAV 索引格式损坏")?;
+        ensure!(self.index_name() == "index.json" || index.history.is_some(), "云端历史设置缺失，请检查配置库是否完整");
         index.validate()?;
         Ok(Some((index, guard)))
     }
@@ -103,7 +104,7 @@ impl Dav {
 
     async fn metadata_etag(&self) -> Result<Option<String>> {
         let response = self
-            .request(Method::HEAD, "index.json")?
+            .request(Method::HEAD, self.index_name())?
             .header(header::CACHE_CONTROL, "no-cache")
             .send()
             .await
@@ -118,7 +119,7 @@ impl Dav {
         ) {
             bail!("读取 WebDAV 文件属性返回 HTTP {}", response.status());
         }
-        let response = self.request(Method::from_bytes(b"PROPFIND")?, "index.json")?
+        let response = self.request(Method::from_bytes(b"PROPFIND")?, self.index_name())?
             .header("Depth", "0")
             .header(header::CACHE_CONTROL, "no-cache")
             .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
@@ -137,7 +138,7 @@ impl Dav {
         );
         let body = Self::body(response).await?;
         ensure!(body.len() <= 256 * 1024, "WebDAV 文件属性响应过大");
-        property_etag(&body, &self.base.join("index.json")?)
+        property_etag(&body, &self.base.join(self.index_name())?)
     }
 }
 

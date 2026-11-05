@@ -295,6 +295,7 @@ export interface Snapshot {
   directExit?: GeoInfo | null;
   dnsEnhanced: boolean;
   dns: DnsPreferences;
+  tun?: TunPreferences;
   ipv6Enabled: boolean;
   theme: ThemePreference;
 }
@@ -351,9 +352,12 @@ export type NodeConfig = Record<string, unknown>;
 export interface RestorePreview { token: string; createdAt: string; subscriptions: number; nodes: number; rules: number; currentSubscriptions: number; currentNodes: number; currentRules: number; devicePreferences: boolean; warnings: string[]; source: string; }
 export interface SnapshotView { name: string; createdAt: string; size: number; }
 export type SyncProvider = "webdav" | "icloud";
+export interface TunPreferences { mtu: number; excludedRoutes: string[]; }
 export interface SyncPreferences { active: SyncProvider | null; autoSync: boolean; webdavUrl: string; webdavUsername: string; icloudDir: string | null; }
 export interface CloudVersion { id: string; parents: string[]; createdAt: string; hash: string; }
-export interface SyncStatus { credentials: { webdavPasswordSaved: boolean; encryptionPasswordSaved: boolean; error?: string | null }; versionCount: number; revision: number; preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }
+export interface CloudHistoryItem { version: CloudVersion; protected: boolean; }
+export interface CloudHistorySummary { keep: number; available: number; protected: number; pendingCleanup: number; }
+export interface SyncStatus { history?: CloudHistorySummary | null; credentials: { webdavPasswordSaved: boolean; encryptionPasswordSaved: boolean; error?: string | null }; versionCount: number; revision: number; preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }
 
 export type SnapshotUpdate =
   | { kind: "full"; value: Snapshot }

@@ -372,6 +372,15 @@ async fn browser_backend() {
                     serde_json::json!({"traffic":null, "connections": {"sessionId":session, "connected":session.is_some(),
                         "updatedAt":now, "connections":connections, "uploadTotal":0, "downloadTotal":0, "memoryBytes":null}})
                 }
+                "set_tun_preferences" => match app.set_tun_preferences(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "cloud_history" => match app.cloud_history(serde_json::from_value(request["args"]["provider"].clone()).unwrap()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}), },
+                "set_history_retention" => match app.set_history_retention(serde_json::from_value(request["args"]["provider"].clone()).unwrap(), request["args"]["keep"].as_u64().unwrap() as usize).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}), },
+                "unprotect_cloud_version" => match app.unprotect_cloud_version(serde_json::from_value(request["args"]["provider"].clone()).unwrap(), request["args"]["revision"].as_str().unwrap().into()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}), },
+                "protect_cloud_version" => match app.protect_cloud_version(serde_json::from_value(request["args"]["provider"].clone()).unwrap(), request["args"]["revision"].as_str().unwrap().into()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}), },
+                "preview_cloud_version" => match app.preview_cloud_version(serde_json::from_value(request["args"]["provider"].clone()).unwrap(), request["args"]["revision"].as_str().unwrap().into()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}), },
+                "check_sync" => match app.check_sync(serde_json::from_value(request["args"]["provider"].clone()).unwrap()).await { Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}), },
                 "set_dns_preferences" => match app.set_dns_preferences(
                     serde_json::from_value(request["args"]["preferences"].clone()).unwrap(),
                 ).await {
