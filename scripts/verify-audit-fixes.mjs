@@ -544,6 +544,8 @@ try {
   await fill('网站 1的 DNS 地址 1', 'bad resolver');
   await evaluate(`document.querySelector('.dns-policies button[type="submit"]').click()`);
   await until(`document.querySelector('[aria-label="网站 1的 DNS 地址 1"]').getAttribute('aria-invalid') === 'true'`);
+  // Validation renders before focusInvalid moves focus on the next animation frame.
+  await until(`document.activeElement.getAttribute('aria-label') === '网站 1的 DNS 地址 1'`);
   assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), '网站 1的 DNS 地址 1');
   assert.deepEqual((await invoke('get_snapshot')).dns, dns);
   await fill('网站 1的 DNS 地址 1', '127.0.0.1:1');
