@@ -58,7 +58,6 @@ export default function Overview({
   notice?: string | null;
   noticeTone: "error" | "warning";
 }) {
-  const [showModeHelp, setShowModeHelp] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
@@ -202,7 +201,7 @@ export default function Overview({
             <RoutingPolicySwitch value={policy} onChange={onSetRoutingPolicy} disabled={disabled} />
           </div>
           <div>
-            <span>接管 <button type="button" className="text-button" aria-label="连接方式说明" onClick={() => setShowModeHelp(true)}>怎么选</button></span>
+            <span>接管</span>
             <div className="segmented" role="group" aria-label="接管方式">
               <button type="button" className={cx(snapshot.connectionMode === "systemProxy" && "active")}
                 aria-pressed={snapshot.connectionMode === "systemProxy"} disabled={disabled}
@@ -225,12 +224,6 @@ export default function Overview({
         </button>
       </PageHeader>
 
-      {showModeHelp && <Modal title="选择连接方式" description="两种方式都使用你选择的地区和规则。" onClose={() => setShowModeHelp(false)}>
-        <p><strong>系统代理：</strong>适合浏览器等遵循系统代理设置的软件，通常无需额外授权，可以先从它开始。</p>
-        <p><strong>TUN：</strong>用于系统代理不起作用的软件或 UDP 流量。首次使用需要系统管理员授权；Vela 会自动准备连接支持。</p>
-        <p className="settings-explanation">使用其他 VPN 时可先选系统代理。确需 TUN 时，可在设置 → 网络与资源 → 连接兼容性中调整。</p>
-        <button className="button primary" onClick={() => setShowModeHelp(false)}>知道了</button>
-      </Modal>}
       <section
         className="overview-network-panel"
         aria-label={connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}

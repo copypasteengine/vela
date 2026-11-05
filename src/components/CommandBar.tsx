@@ -220,6 +220,7 @@ export default function CommandBar({
         })}
       </nav>
 
+      <div className="command-route-group">
       <button
         type="button"
         className="command-route"
@@ -274,6 +275,7 @@ export default function CommandBar({
           ? <LoaderCircle size={15} className="spin" aria-hidden="true" />
           : <ChevronUp size={15} className="command-region-chevron" aria-hidden="true" />}
       </button>
+      </div>
 
       <button
         type="button"

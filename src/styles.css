@@ -568,6 +568,11 @@ button:disabled {
   gap: 2px;
 }
 
+.command-nav-item,
+.command-route {
+  border-radius: 11px;
+}
+
 .command-nav-item {
   position: relative;
   display: flex;
@@ -579,7 +584,6 @@ button:disabled {
   padding: 4px 8px;
   gap: 3px;
   border: 0;
-  border-radius: 11px;
   background: transparent;
   color: #6f796d;
   font-size: 12px;
@@ -624,17 +628,23 @@ button:disabled {
   text-align: center;
 }
 
+.command-route-group {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px;
+  border-inline: 1px solid var(--line);
+}
+
 .command-route {
   display: flex;
   align-items: center;
   flex: 1;
   min-width: 0;
   height: 50px;
-  padding: 0 16px;
+  padding: 0 6px;
   gap: 11px;
   border: 0;
-  border-left: 1px solid var(--line);
-  border-right: 1px solid var(--line);
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -5606,7 +5616,7 @@ button.node-book-empty {
     grid-column: auto;
   }
 
-  .command-route {
+  .command-route-group {
     min-width: 150px;
   }
 

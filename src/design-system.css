@@ -348,10 +348,16 @@ button:active:not(:disabled) {
 }
 .command-nav-item {
   color: var(--muted);
+}
+.command-nav-item,
+.command-route {
   transition: background-color var(--motion-fast), color var(--motion-fast);
 }
 .command-nav-item:hover {
   color: var(--text);
+}
+.command-nav-item:hover,
+.command-route:hover {
   background: var(--bg-soft);
 }
 .command-nav-item:active {
@@ -367,9 +373,6 @@ button:active:not(:disabled) {
 .command-nav-item em {
   color: var(--muted);
   background: rgba(var(--text-rgb), 0.06);
-}
-.command-route:hover {
-  background: rgba(var(--text-rgb), 0.025);
 }
 .route-flag {
   width: 32px;
