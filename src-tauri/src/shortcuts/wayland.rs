@@ -2,7 +2,7 @@
 use super::*;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 pub(super) struct Active {
     id: String,
     stop: tokio::sync::oneshot::Sender<()>,
@@ -95,6 +95,13 @@ fn update_assigned(
         })
         .collect();
     status.active_count = status.assigned.len();
+}
+fn assigned_keys(shortcuts: &[ashpd::desktop::global_shortcuts::Shortcut]) -> HashMap<String, Option<Shortcut>> {
+    shortcuts.iter().map(|shortcut| {
+        // The portal may replace the preferred trigger. Never record the old
+        // preference as if it were the physical combination the user pressed.
+        (shortcut.id().to_string(), shortcut.trigger_description().parse().ok())
+    }).collect()
 }
 async fn persist(app: &AppHandle, preferences: &Preferences) -> Result<()> {
     let path = app
@@ -220,6 +227,7 @@ async fn prepare(
         update_assigned(&mut current.status, bound.shortcuts(), &desired);
         current.status.clone()
     };
+    let mut assigned = assigned_keys(bound.shortcuts());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut pressed = HashSet::new();
@@ -238,7 +246,9 @@ async fn prepare(
                 event=activated.next()=>{
                     let Some(event)=event else {break;};
                     if event.session_handle().as_str()==path && current() && pressed.insert(event.shortcut_id().to_string()) {
-                        if let Some(binding)=desired.iter().find(|b| action_id(b.action)==event.shortcut_id()) {crate::tray::handle_shortcut(&app,binding.action);}
+                        if let Some(binding)=desired.iter().find(|b| action_id(b.action)==event.shortcut_id()) {
+                            if !super::record_registered(&app, assigned.get(event.shortcut_id()).copied().flatten()) { crate::tray::handle_shortcut(&app,binding.action); }
+                        }
                     }
                 }
                 event=deactivated.next()=>{
@@ -247,7 +257,7 @@ async fn prepare(
                 }
                 event=changed.next()=>{
                     let Some(event)=event else {break;};
-                    if event.session_handle().as_str()==path && current() {update_assigned(&mut app.state::<Shortcuts>().current.lock().unwrap().status,event.shortcuts(),&desired); pressed.clear();}
+                    if event.session_handle().as_str()==path && current() {update_assigned(&mut app.state::<Shortcuts>().current.lock().unwrap().status,event.shortcuts(),&desired); assigned = assigned_keys(event.shortcuts()); pressed.clear();}
                 }
             }
         }

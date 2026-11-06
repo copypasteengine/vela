@@ -6,25 +6,32 @@ const BACKUP_FILE: &str = "system-proxy-backup-windows.json";
 const PROXY_HOST: &str = "127.0.0.1";
 const SETTINGS_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RegistryValue {
     kind: String,
     data: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowsProxyBackup {
     version: u32,
     applied_port: u16,
-    proxy_enable: Option<RegistryValue>,
-    proxy_server: Option<RegistryValue>,
-    auto_config_url: Option<RegistryValue>,
-    auto_detect: Option<RegistryValue>,
+    #[serde(flatten)]
+    original: ProxySettings,
+    // Persist each intended write before touching the registry. None denotes
+    // a legacy backup, whose complete takeover values are still recognized.
+    #[serde(default)]
+    applied: Option<Vec<SettingKey>>,
+    // Keep the complete recovery snapshot until every write is verified. This
+    // also makes partial cleanup of another client's mixed endpoints retryable.
+    #[serde(default)]
+    restoring: Option<RestorePlan>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ProxySettings {
     proxy_enable: Option<RegistryValue>,
     proxy_server: Option<RegistryValue>,
@@ -32,27 +39,79 @@ struct ProxySettings {
     auto_detect: Option<RegistryValue>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum SettingKey {
+    ProxyEnable,
+    ProxyServer,
+    AutoConfigURL,
+    AutoDetect,
+}
+
+const MANAGED_KEYS: [SettingKey; 4] = [
+    SettingKey::ProxyEnable,
+    SettingKey::ProxyServer,
+    SettingKey::AutoConfigURL,
+    SettingKey::AutoDetect,
+];
+
+impl SettingKey {
+    fn name(self) -> &'static str {
+        match self {
+            Self::ProxyEnable => "ProxyEnable",
+            Self::ProxyServer => "ProxyServer",
+            Self::AutoConfigURL => "AutoConfigURL",
+            Self::AutoDetect => "AutoDetect",
+        }
+    }
+
+    fn value(self, settings: &ProxySettings) -> &Option<RegistryValue> {
+        match self {
+            Self::ProxyEnable => &settings.proxy_enable,
+            Self::ProxyServer => &settings.proxy_server,
+            Self::AutoConfigURL => &settings.auto_config_url,
+            Self::AutoDetect => &settings.auto_detect,
+        }
+    }
+
+    fn set(self, settings: &mut ProxySettings, value: Option<RegistryValue>) {
+        *match self {
+            Self::ProxyEnable => &mut settings.proxy_enable,
+            Self::ProxyServer => &mut settings.proxy_server,
+            Self::AutoConfigURL => &mut settings.auto_config_url,
+            Self::AutoDetect => &mut settings.auto_detect,
+        } = value;
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RestorePlan {
+    before: ProxySettings,
+    after: ProxySettings,
+}
+
 pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
+    anyhow::ensure!(port != 0, "系统代理端口无效");
     restore(data_dir)?;
-    let current = query_settings()?;
-    let backup = WindowsProxyBackup {
-        version: 1,
+    let mut backup = WindowsProxyBackup {
+        version: 2,
         applied_port: port,
-        proxy_enable: current.proxy_enable,
-        proxy_server: current.proxy_server,
-        auto_config_url: current.auto_config_url,
-        auto_detect: current.auto_detect,
+        original: query_settings()?,
+        applied: Some(Vec::new()),
+        restoring: None,
     };
     write_backup(data_dir, &backup)?;
 
-    let result = enable_proxy(port).and_then(|_| verify_enabled(port));
+    let result = apply_values(
+        &mut backup,
+        |backup| write_backup(data_dir, backup),
+        restore_value,
+    )
+    .and_then(|_| verify_enabled(port));
     if let Err(error) = result {
-        let restore_result = restore_values(&backup);
-        if restore_result.is_ok() {
-            let _ = std::fs::remove_file(backup_path(data_dir));
-        }
-        return Err(match restore_result {
-            Ok(()) => error,
+        // Reload the durable journal: a failed journal write must not be
+        // mistaken for a registry mutation that actually happened.
+        return Err(match restore(data_dir) {
+            Ok(_) => error,
             Err(restore_error) => anyhow!("{error}；恢复原代理设置失败：{restore_error}"),
         });
     }
@@ -67,53 +126,24 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
     }
     let bytes = std::fs::read(&path)
         .with_context(|| format!("读取系统代理备份失败：{}", path.display()))?;
-    let backup: WindowsProxyBackup =
+    let mut backup: WindowsProxyBackup =
         serde_json::from_slice(&bytes).context("解析 Windows 系统代理备份失败")?;
-    let current = query_settings()?;
-    // Another client/user may have taken over since we connected. Restoring an
-    // old snapshot in that case would overwrite their newer settings.
-    if !settings_match(
-        backup.applied_port,
-        current.proxy_enable.as_ref(),
-        current.proxy_server.as_ref(),
-        current.auto_config_url.as_ref(),
-        current.auto_detect.as_ref(),
-    ) {
-        // A client can replace only HTTPS while HTTP/SOCKS still point at us.
-        // Preserve its new endpoints, but remove our remaining endpoints before
-        // stopping the core so those protocols are not left on a dead port.
-        if let Some(current) = current.proxy_server {
-            let previous_enabled = backup
-                .proxy_enable
-                .as_ref()
-                .is_some_and(|value| parse_dword(&value.data) == Some(1));
-            let previous = backup
-                .proxy_server
-                .as_ref()
-                .filter(|_| previous_enabled)
-                .map(|value| value.data.as_str())
-                .unwrap_or_default();
-            if let Some(cleaned) =
-                clean_taken_over_server(&current.data, previous, backup.applied_port)
-            {
-                if cleaned.is_empty() {
-                    delete_value("ProxyServer")?;
-                    set_dword("ProxyEnable", 0)?;
-                } else {
-                    set_string("ProxyServer", &cleaned)?;
-                }
-                refresh_wininet();
-            }
-        }
-        std::fs::remove_file(&path)?;
-        return Ok(0);
-    }
-    restore_values(&backup)?;
-    verify_restored(&backup)?;
+    anyhow::ensure!(
+        matches!(backup.version, 1 | 2)
+            && backup.applied_port != 0
+            && (backup.version == 1 || backup.applied.is_some()),
+        "Windows 系统代理备份版本或端口无效"
+    );
+    let restored = restore_owned_values(
+        &mut backup,
+        query_settings,
+        |backup| write_backup(data_dir, backup),
+        restore_value,
+    )?;
     refresh_wininet();
     std::fs::remove_file(&path)
         .with_context(|| format!("删除系统代理备份失败：{}", path.display()))?;
-    Ok(1)
+    Ok(usize::from(restored))
 }
 
 fn backup_path(data_dir: &Path) -> PathBuf {
@@ -168,14 +198,50 @@ fn parse_settings(stdout: &str) -> ProxySettings {
     settings
 }
 
-fn enable_proxy(port: u16) -> Result<()> {
-    set_dword("ProxyEnable", 1)?;
-    set_string(
-        "ProxyServer",
-        &format!("http={PROXY_HOST}:{port};https={PROXY_HOST}:{port};socks={PROXY_HOST}:{port}"),
-    )?;
-    set_dword("AutoDetect", 0)?;
-    delete_value("AutoConfigURL")?;
+fn intended_value(key: SettingKey, port: u16) -> Option<RegistryValue> {
+    let (kind, data) = match key {
+        SettingKey::ProxyEnable => ("REG_DWORD", "0x1".into()),
+        SettingKey::ProxyServer => (
+            "REG_SZ",
+            format!("http={PROXY_HOST}:{port};https={PROXY_HOST}:{port};socks={PROXY_HOST}:{port}"),
+        ),
+        SettingKey::AutoConfigURL => return None,
+        SettingKey::AutoDetect => ("REG_DWORD", "0x0".into()),
+    };
+    Some(RegistryValue {
+        kind: kind.into(),
+        data,
+    })
+}
+
+fn matches_intended(key: SettingKey, value: &Option<RegistryValue>, port: u16) -> bool {
+    match key {
+        SettingKey::ProxyEnable => values_equal(value, &intended_value(key, port)),
+        SettingKey::ProxyServer => value
+            .as_ref()
+            .is_some_and(|value| value.kind == "REG_SZ" && server_matches(&value.data, port)),
+        SettingKey::AutoConfigURL => value
+            .as_ref()
+            .is_none_or(|value| value.kind == "REG_SZ" && value.data.trim().is_empty()),
+        SettingKey::AutoDetect => {
+            value.is_none() || values_equal(value, &intended_value(key, port))
+        }
+    }
+}
+
+fn apply_values(
+    backup: &mut WindowsProxyBackup,
+    mut save: impl FnMut(&WindowsProxyBackup) -> Result<()>,
+    mut set: impl FnMut(&str, Option<&RegistryValue>) -> Result<()>,
+) -> Result<()> {
+    for key in MANAGED_KEYS {
+        backup.applied.get_or_insert_with(Vec::new).push(key);
+        save(backup)?;
+        set(
+            key.name(),
+            intended_value(key, backup.applied_port).as_ref(),
+        )?;
+    }
     Ok(())
 }
 
@@ -201,6 +267,7 @@ pub fn active_change(port: u16) -> Result<Option<String>> {
     )))
 }
 
+#[cfg(test)]
 fn settings_match(
     port: u16,
     enabled: Option<&RegistryValue>,
@@ -308,50 +375,106 @@ fn clean_taken_over_server(current: &str, previous: &str, port: u16) -> Option<S
     changed.then_some(cleaned)
 }
 
-fn restore_values(backup: &WindowsProxyBackup) -> Result<()> {
-    restore_value("ProxyEnable", backup.proxy_enable.as_ref())?;
-    restore_value("ProxyServer", backup.proxy_server.as_ref())?;
-    restore_value("AutoConfigURL", backup.auto_config_url.as_ref())?;
-    restore_value("AutoDetect", backup.auto_detect.as_ref())?;
-    Ok(())
+fn values_equal(left: &Option<RegistryValue>, right: &Option<RegistryValue>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) if left.kind == "REG_DWORD" && right.kind == "REG_DWORD" => {
+            parse_dword(&left.data).is_some_and(|value| Some(value) == parse_dword(&right.data))
+        }
+        _ => left == right,
+    }
 }
 
-fn verify_restored(backup: &WindowsProxyBackup) -> Result<()> {
-    let current = query_settings()?;
-    for (name, expected, current) in [
-        (
-            "ProxyEnable",
-            backup.proxy_enable.as_ref(),
-            current.proxy_enable.as_ref(),
-        ),
-        (
-            "ProxyServer",
-            backup.proxy_server.as_ref(),
-            current.proxy_server.as_ref(),
-        ),
-        (
-            "AutoConfigURL",
-            backup.auto_config_url.as_ref(),
-            current.auto_config_url.as_ref(),
-        ),
-        (
-            "AutoDetect",
-            backup.auto_detect.as_ref(),
-            current.auto_detect.as_ref(),
-        ),
-    ] {
-        let matches = match (expected, current) {
-            (Some(expected), Some(current)) => {
-                expected.kind == current.kind && expected.data == current.data
+fn recovery_compatible(plan: &RestorePlan, current: &ProxySettings) -> bool {
+    MANAGED_KEYS.iter().all(|key| {
+        values_equal(key.value(current), key.value(&plan.before))
+            || values_equal(key.value(current), key.value(&plan.after))
+    })
+}
+
+fn restore_plan(backup: &WindowsProxyBackup, current: &ProxySettings) -> RestorePlan {
+    let recorded = |key| {
+        backup
+            .applied
+            .as_ref()
+            .is_none_or(|keys| keys.contains(&key))
+    };
+    let compatible = MANAGED_KEYS.iter().all(|key| {
+        values_equal(key.value(current), key.value(&backup.original))
+            || (recorded(*key) && matches_intended(*key, key.value(current), backup.applied_port))
+    });
+    let mut after = current.clone();
+    if compatible {
+        for key in MANAGED_KEYS.into_iter().filter(|key| recorded(*key)) {
+            key.set(&mut after, key.value(&backup.original).clone());
+        }
+    } else if let Some(server) = &current.proxy_server {
+        // Another client/user took over. Leave its global settings alone, but
+        // replace any remaining Vela endpoints before stopping our listener.
+        let previous_enabled = backup
+            .original
+            .proxy_enable
+            .as_ref()
+            .is_some_and(|value| parse_dword(&value.data) == Some(1));
+        let previous = backup
+            .original
+            .proxy_server
+            .as_ref()
+            .filter(|_| previous_enabled)
+            .map(|value| value.data.as_str())
+            .unwrap_or_default();
+        if let Some(cleaned) = clean_taken_over_server(&server.data, previous, backup.applied_port)
+        {
+            if cleaned.is_empty() {
+                after.proxy_server = None;
+                after.proxy_enable = Some(RegistryValue {
+                    kind: "REG_DWORD".into(),
+                    data: "0x0".into(),
+                });
+            } else {
+                after.proxy_server = Some(RegistryValue {
+                    kind: "REG_SZ".into(),
+                    data: cleaned,
+                });
             }
-            (None, None) => true,
-            _ => false,
-        };
-        if !matches {
-            bail!("Windows 系统代理设置没有完全恢复：{name}");
         }
     }
-    Ok(())
+    RestorePlan {
+        before: current.clone(),
+        after,
+    }
+}
+
+fn restore_owned_values(
+    backup: &mut WindowsProxyBackup,
+    mut query: impl FnMut() -> Result<ProxySettings>,
+    mut save: impl FnMut(&WindowsProxyBackup) -> Result<()>,
+    mut set: impl FnMut(&str, Option<&RegistryValue>) -> Result<()>,
+) -> Result<bool> {
+    let current = query()?;
+    let plan = backup
+        .restoring
+        .as_ref()
+        .filter(|plan| recovery_compatible(plan, &current))
+        .cloned()
+        .unwrap_or_else(|| restore_plan(backup, &current));
+    backup.restoring = Some(plan.clone());
+    // This journal stays on disk after a failed write, failed verification, or
+    // process interruption, including when some earlier fields are restored.
+    save(backup)?;
+    let mut restored = false;
+    for key in MANAGED_KEYS {
+        if !values_equal(key.value(&current), key.value(&plan.after)) {
+            set(key.name(), key.value(&plan.after).as_ref())?;
+            restored = true;
+        }
+    }
+    let verified = query()?;
+    for key in MANAGED_KEYS {
+        if !values_equal(key.value(&verified), key.value(&plan.after)) {
+            bail!("Windows 系统代理设置没有完全恢复：{}", key.name());
+        }
+    }
+    Ok(restored)
 }
 
 fn restore_value(name: &str, value: Option<&RegistryValue>) -> Result<()> {
@@ -359,14 +482,6 @@ fn restore_value(name: &str, value: Option<&RegistryValue>) -> Result<()> {
         Some(value) => set_raw(name, &value.kind, &value.data),
         None => delete_value(name),
     }
-}
-
-fn set_dword(name: &str, value: u32) -> Result<()> {
-    set_raw(name, "REG_DWORD", &format!("0x{value:x}"))
-}
-
-fn set_string(name: &str, value: &str) -> Result<()> {
-    set_raw(name, "REG_SZ", value)
 }
 
 fn set_raw(name: &str, kind: &str, value: &str) -> Result<()> {
@@ -438,6 +553,354 @@ public static class VelaWinInet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::cell::RefCell;
+
+    fn original_settings() -> ProxySettings {
+        parse_settings(
+            "ProxyEnable REG_DWORD 0x0\nProxyServer REG_SZ 192.0.2.1:8888\nAutoConfigURL REG_SZ https://pac.example/proxy.pac\nAutoDetect REG_DWORD 0x1",
+        )
+    }
+
+    fn backup() -> WindowsProxyBackup {
+        WindowsProxyBackup {
+            version: 2,
+            applied_port: 7890,
+            original: original_settings(),
+            applied: Some(Vec::new()),
+            restoring: None,
+        }
+    }
+
+    fn set_memory(state: &RefCell<ProxySettings>, name: &str, value: Option<&RegistryValue>) {
+        MANAGED_KEYS
+            .into_iter()
+            .find(|key| key.name() == name)
+            .unwrap()
+            .set(&mut state.borrow_mut(), value.cloned());
+    }
+
+    fn assert_settings_equal(left: &ProxySettings, right: &ProxySettings) {
+        for key in MANAGED_KEYS {
+            assert!(
+                values_equal(key.value(left), key.value(right)),
+                "{}: {left:?} != {right:?}",
+                key.name()
+            );
+        }
+    }
+
+    fn fully_applied(backup: &mut WindowsProxyBackup) -> RefCell<ProxySettings> {
+        let state = RefCell::new(backup.original.clone());
+        apply_values(
+            backup,
+            |_| Ok(()),
+            |name, value| {
+                set_memory(&state, name, value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        state
+    }
+
+    #[test]
+    fn recovers_every_interrupted_apply_without_enabling_the_previous_disabled_proxy() {
+        for failure in 0..MANAGED_KEYS.len() {
+            for failed_after_write in [false, true] {
+                let mut backup = backup();
+                let durable = RefCell::new(backup.clone());
+                let state = RefCell::new(backup.original.clone());
+                let mut writes = 0;
+                assert!(
+                    apply_values(
+                        &mut backup,
+                        |value| {
+                            *durable.borrow_mut() = value.clone();
+                            Ok(())
+                        },
+                        |name, value| {
+                            let fail = writes == failure;
+                            writes += 1;
+                            if !fail || failed_after_write {
+                                set_memory(&state, name, value);
+                            }
+                            anyhow::ensure!(!fail, "interrupted apply");
+                            Ok(())
+                        }
+                    )
+                    .is_err()
+                );
+                let mut reloaded = durable.into_inner();
+                restore_owned_values(
+                    &mut reloaded,
+                    || Ok(state.borrow().clone()),
+                    |_| Ok(()),
+                    |name, value| {
+                        set_memory(&state, name, value);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_settings_equal(&state.borrow(), &original_settings());
+            }
+        }
+    }
+
+    #[test]
+    fn journal_failure_never_mutates_the_unrecorded_setting() {
+        for failure in 0..MANAGED_KEYS.len() {
+            let mut backup = backup();
+            let durable = RefCell::new(backup.clone());
+            let state = RefCell::new(backup.original.clone());
+            let mut saves = 0;
+            assert!(
+                apply_values(
+                    &mut backup,
+                    |value| {
+                        let fail = saves == failure;
+                        saves += 1;
+                        anyhow::ensure!(!fail, "journal unavailable");
+                        *durable.borrow_mut() = value.clone();
+                        Ok(())
+                    },
+                    |name, value| {
+                        set_memory(&state, name, value);
+                        Ok(())
+                    }
+                )
+                .is_err()
+            );
+            let mut reloaded = durable.into_inner();
+            restore_owned_values(
+                &mut reloaded,
+                || Ok(state.borrow().clone()),
+                |_| Ok(()),
+                |name, value| {
+                    set_memory(&state, name, value);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_settings_equal(&state.borrow(), &original_settings());
+        }
+    }
+
+    #[test]
+    fn recovery_is_retryable_after_each_partial_restore_including_legacy_backups() {
+        for legacy in [false, true] {
+            for failure in 0..MANAGED_KEYS.len() {
+                let mut backup = backup();
+                let state = fully_applied(&mut backup);
+                if legacy {
+                    backup.version = 1;
+                    backup.applied = None;
+                }
+                let durable = RefCell::new(backup.clone());
+                let mut writes = 0;
+                assert!(
+                    restore_owned_values(
+                        &mut backup,
+                        || Ok(state.borrow().clone()),
+                        |value| {
+                            *durable.borrow_mut() = value.clone();
+                            Ok(())
+                        },
+                        |name, value| {
+                            set_memory(&state, name, value);
+                            let fail = writes == failure;
+                            writes += 1;
+                            anyhow::ensure!(!fail, "interrupted restore");
+                            Ok(())
+                        }
+                    )
+                    .is_err()
+                );
+                // Deserialize exactly the state that would survive a restart.
+                let mut reloaded =
+                    serde_json::from_slice(&serde_json::to_vec(&*durable.borrow()).unwrap())
+                        .unwrap();
+                restore_owned_values(
+                    &mut reloaded,
+                    || Ok(state.borrow().clone()),
+                    |_| Ok(()),
+                    |name, value| {
+                        set_memory(&state, name, value);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_settings_equal(&state.borrow(), &original_settings());
+            }
+        }
+    }
+
+    #[test]
+    fn restores_old_backups_interrupted_before_pac_and_auto_detect_recovery() {
+        let mut backup = backup();
+        let state = fully_applied(&mut backup);
+        backup.version = 1;
+        backup.applied = None;
+        state.borrow_mut().proxy_enable = backup.original.proxy_enable.clone();
+        state.borrow_mut().proxy_server = backup.original.proxy_server.clone();
+        restore_owned_values(
+            &mut backup,
+            || Ok(state.borrow().clone()),
+            |_| Ok(()),
+            |name, value| {
+                set_memory(&state, name, value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_settings_equal(&state.borrow(), &original_settings());
+    }
+
+    #[test]
+    fn optional_registry_normalization_does_not_prevent_restoring_original_pac() {
+        let mut backup = backup();
+        let state = fully_applied(&mut backup);
+        state.borrow_mut().proxy_server.as_mut().unwrap().data = "127.0.0.1:7890".into();
+        state.borrow_mut().auto_detect = None;
+        state.borrow_mut().auto_config_url = Some(RegistryValue {
+            kind: "REG_SZ".into(),
+            data: String::new(),
+        });
+        restore_owned_values(
+            &mut backup,
+            || Ok(state.borrow().clone()),
+            |_| Ok(()),
+            |name, value| {
+                set_memory(&state, name, value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_settings_equal(&state.borrow(), &original_settings());
+    }
+
+    #[test]
+    fn successful_command_without_the_expected_registry_change_keeps_recovery_retryable() {
+        let mut backup = backup();
+        let state = fully_applied(&mut backup);
+        let durable = RefCell::new(backup.clone());
+        assert!(
+            restore_owned_values(
+                &mut backup,
+                || Ok(state.borrow().clone()),
+                |value| {
+                    *durable.borrow_mut() = value.clone();
+                    Ok(())
+                },
+                |_, _| Ok(())
+            )
+            .is_err()
+        );
+        let mut reloaded = durable.into_inner();
+        assert!(reloaded.restoring.is_some());
+        restore_owned_values(
+            &mut reloaded,
+            || Ok(state.borrow().clone()),
+            |_| Ok(()),
+            |name, value| {
+                set_memory(&state, name, value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_settings_equal(&state.borrow(), &original_settings());
+    }
+
+    #[test]
+    fn third_party_takeover_preserves_new_settings_and_partial_cleanup_is_retryable() {
+        for mixed_endpoint in [false, true] {
+            let mut backup = backup();
+            let state = fully_applied(&mut backup);
+            let foreign_pac = RegistryValue {
+                kind: "REG_SZ".into(),
+                data: "https://other.example/pac".into(),
+            };
+            state.borrow_mut().auto_config_url = Some(foreign_pac.clone());
+            if mixed_endpoint {
+                state.borrow_mut().proxy_server.as_mut().unwrap().data =
+                    "http=127.0.0.1:7890;https=127.0.0.1:9090;socks=127.0.0.1:7890".into();
+            }
+            let durable = RefCell::new(backup.clone());
+            assert!(
+                restore_owned_values(
+                    &mut backup,
+                    || Ok(state.borrow().clone()),
+                    |value| {
+                        *durable.borrow_mut() = value.clone();
+                        Ok(())
+                    },
+                    |name, value| {
+                        set_memory(&state, name, value);
+                        bail!("interrupted cleanup")
+                    }
+                )
+                .is_err()
+            );
+            let mut reloaded = durable.into_inner();
+            restore_owned_values(
+                &mut reloaded,
+                || Ok(state.borrow().clone()),
+                |_| Ok(()),
+                |name, value| {
+                    set_memory(&state, name, value);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(state.borrow().auto_config_url, Some(foreign_pac));
+            if mixed_endpoint {
+                assert_eq!(
+                    state.borrow().proxy_server.as_ref().unwrap().data,
+                    "https=127.0.0.1:9090"
+                );
+                assert_eq!(
+                    parse_dword(&state.borrow().proxy_enable.as_ref().unwrap().data),
+                    Some(1)
+                );
+            } else {
+                assert!(state.borrow().proxy_server.is_none());
+                assert_eq!(
+                    parse_dword(&state.borrow().proxy_enable.as_ref().unwrap().data),
+                    Some(0)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_changes_after_interrupted_recovery_invalidate_the_old_plan() {
+        let mut backup = backup();
+        let state = fully_applied(&mut backup);
+        assert!(
+            restore_owned_values(
+                &mut backup,
+                || Ok(state.borrow().clone()),
+                |_| Ok(()),
+                |name, value| {
+                    set_memory(&state, name, value);
+                    bail!("interrupted restore")
+                }
+            )
+            .is_err()
+        );
+        let foreign = parse_settings(
+            "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ 127.0.0.1:9090\nAutoConfigURL REG_SZ https://other.example/pac\nAutoDetect REG_DWORD 0x1",
+        );
+        *state.borrow_mut() = foreign.clone();
+        restore_owned_values(
+            &mut backup,
+            || Ok(state.borrow().clone()),
+            |_| Ok(()),
+            |_, _| bail!("must preserve foreign settings"),
+        )
+        .unwrap();
+        assert_settings_equal(&state.borrow(), &foreign);
+    }
 
     #[test]
     fn reads_proxy_snapshot_with_optional_values_and_mixed_case_names() {

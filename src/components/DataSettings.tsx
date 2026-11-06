@@ -9,10 +9,11 @@ import { cx, formatRelative } from "../utils";
 import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
 
 const EMPTY: SyncPreferences = { active: null, autoSync: false, webdavUrl: "", webdavUsername: "", icloudDir: null };
-export default function DataSettings({ platform, busy, connected, onAction, onToast }: {
+export default function DataSettings({ platform, busy, connected, onAction, onToast, onRestored }: {
   platform: string; busy: boolean; connected: boolean;
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+  onRestored: () => void;
 }) {
   const supportsIcloud = platform.startsWith("macos-") || platform.startsWith("windows-");
   const [status, setStatus] = useState<SyncStatus | null>(null);
@@ -45,8 +46,8 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   const [preview, setPreview] = useState<RestorePreview | null>(null);
   const [snapshots, setSnapshots] = useState<SnapshotView[] | null>(null);
   const [confirmLocal, setConfirmLocal] = useState(false);
-  const [confirmRotate, setConfirmRotate] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState<SyncProvider | null>(null);
+  const [historyProvider, setHistoryProvider] = useState<SyncProvider | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   useEffect(() => {
     let active = true;
@@ -87,8 +88,8 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
     <section className="setting-section sync-settings">
       <div className="settings-card-head"><span className="settings-icon"><Cloud size={19} /></span><div><h2>云同步</h2><p>{supportsIcloud ? "WebDAV 与 iCloud Drive 共用加密版本，冲突时保留双方配置。" : "通过 WebDAV 同步加密配置，支持坚果云、NAS 与自建服务。"}</p></div></div>
       <div className="segmented sync-provider-tabs" role="group" aria-label="同步服务">
-        <button type="button" className={cx(provider === "webdav" && "active")} aria-pressed={provider === "webdav"} onClick={() => setProvider("webdav")}>WebDAV</button>
-        {supportsIcloud && <button type="button" className={cx(provider === "icloud" && "active")} aria-pressed={provider === "icloud"} onClick={() => setProvider("icloud")}>iCloud Drive</button>}
+        <button type="button" className={cx(provider === "webdav" && "active")} aria-pressed={provider === "webdav"} disabled={blocked} onClick={() => setProvider("webdav")}>WebDAV</button>
+        {supportsIcloud && <button type="button" className={cx(provider === "icloud" && "active")} aria-pressed={provider === "icloud"} disabled={blocked} onClick={() => setProvider("icloud")}>iCloud Drive</button>}
       </div>
       <div className="form-grid">
         {provider === "webdav" ? <>
@@ -107,7 +108,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
         <button className="button subtle" disabled={blocked} onClick={() => void perform("save-sync", async () => { const next = await api.configureSync(prefs, webdavPassword, encryptionPassword, !status?.credentials?.encryptionPasswordSaved && !encryptionPassword); updateStatus(next); setPrefs(next.preferences); setWebdavPassword(""); setEncryptionPassword(""); onToast("同步设置已保存"); })}>{operation === "save-sync" && <Spinner />}保存同步设置</button>
         {provider === "webdav" && <button className="button subtle" disabled={blocked || !prefs.webdavUrl.trim() || !prefs.webdavUsername.trim()} onClick={() => void perform("test-webdav", async () => { setConnectionTest(null); const result = await api.testWebdav(prefs, webdavPassword); setConnectionTest(`${result.message}（${result.elapsedMs} ms）`); })}>{operation === "test-webdav" && <Spinner />}测试连接</button>}
         <button className="button subtle" disabled={blocked || dirty} onClick={() => void perform("check-sync", async () => { updateStatus(await api.checkSync(provider)); })}>检查目录</button>
-        <button className="button subtle" disabled={blocked || dirty || !credentialsReady} onClick={() => void perform("history", async () => { updateStatus(await api.checkSync(provider)); setHistoryOpen(true); })}><History size={15} />云端历史</button>
+        <button className="button subtle" disabled={blocked || dirty || !credentialsReady} onClick={() => { const target = provider; void perform("history", async () => { updateStatus(await api.checkSync(target)); setHistoryProvider(target); }); }}><History size={15} />云端历史</button>
         <button className="button primary" disabled={blocked || dirty || !credentialsReady} onClick={() => void sync()}>{status?.busy || operation === "sync" ? <Spinner /> : <Cloud size={15} />}立即同步</button>
       </div>
       {provider === "webdav" && <p className="settings-explanation">测试连接使用当前输入内容，会创建专用目录及临时测试文件并清理文件；不会上传配置，无需填写配置加密密码。</p>}
@@ -130,7 +131,7 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
       {backupMode === "export" && <>{!useSavedKey && <label className="field full"><span>再次输入密码</span><input type="password" autoComplete="new-password" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></label>}<div className="field full inline-field"><div><span>包含本机偏好</span><small>接管方式、DNS、IPv6、局域网和启动偏好。</small></div><Switch checked={includeDevice} onChange={setIncludeDevice} label="备份包含本机偏好" /></div><div className="field full inline-field"><div><span>包含引用的证书文件</span><small>可读取的证书和私钥会放入加密包；缺失文件会在恢复预览中列出。</small></div><Switch checked={includeFiles} onChange={setIncludeFiles} label="备份包含引用文件" /></div><p className="form-note">请妥善保存密码或恢复资料；密钥丢失后无法解密备份。</p></>}
       {error && <div className="form-error field full" role="alert">{error}</div>}</div>
     </Modal>}
-    {preview && <Modal title="恢复配置预览" description={`${preview.source} · ${new Date(preview.createdAt).toLocaleString()}`} onClose={closePreview} footer={<><button className="button ghost" onClick={closePreview}>取消</button><button className="button primary" disabled={busy || operation !== null} onClick={() => void perform("restore", async () => { const ok = await onAction("restore", () => api.applyRestore(preview.token)); if (ok) { setPreview(null); updateStatus(await api.syncStatus()); } })}>保留快照并恢复</button></>}>
+    {preview && <Modal title="恢复配置预览" description={`${preview.source} · ${new Date(preview.createdAt).toLocaleString()}`} onClose={closePreview} footer={<><button className="button ghost" onClick={closePreview}>取消</button><button className="button primary" disabled={busy || operation !== null} onClick={() => void perform("restore", async () => { const ok = await onAction("restore", () => api.applyRestore(preview.token)); if (ok) { setPreview(null); onRestored(); updateStatus(await api.syncStatus()); } })}>保留快照并恢复</button></>}>
       <table className="restore-comparison"><thead><tr><th>配置</th><th>当前</th><th>恢复后</th></tr></thead><tbody>{[["订阅", preview.currentSubscriptions, preview.subscriptions], ["节点", preview.currentNodes, preview.nodes], ["规则", preview.currentRules, preview.rules]].map(([name, current, next]) => <tr key={name}><td>{name}</td><td>{current}</td><td>{next}</td></tr>)}</tbody></table>
       <p className="settings-explanation">此操作替换整套用户配置，原配置会保留快照。{connected ? "应用时将先断开当前连接。" : ""}{preview.devicePreferences ? "包含备份中的本机偏好。" : "沿用当前设备偏好。"}</p>
       {preview.warnings.map((warning, i) => <p className="form-note" key={i}>{warning}</p>)}
@@ -139,11 +140,11 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
       {snapshots.length ? snapshots.map((snapshot) => <div className="snapshot-row" key={snapshot.name}><span>{new Date(snapshot.createdAt).toLocaleString()}</span><button className="button subtle tiny" disabled={blocked} onClick={() => void perform("snapshot-preview", async () => { setPreview(await api.previewSnapshot(snapshot.name)); setSnapshots(null); })}>预览</button></div>) : <p className="settings-explanation">暂无快照。下一次配置变更时会自动保留原版本。</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
     </Modal>}
-    {historyOpen && status && <CloudHistory provider={provider} status={status} onClose={() => setHistoryOpen(false)} onStatus={updateStatus} onPreview={next => { updateStatus(next); setPreview(next.pendingPreview || null); setHistoryOpen(false); }} onUpgrade={() => { setHistoryOpen(false); setConfirmRotate(true); }} />}
+    {historyProvider && <CloudHistory provider={historyProvider} onClose={() => setHistoryProvider(null)} onStatus={updateStatus} onPreview={next => { updateStatus(next); setPreview(next.pendingPreview || null); setHistoryProvider(null); }} onUpgrade={() => { setConfirmRotate(historyProvider); setHistoryProvider(null); }} />}
     {recoveryOpen && <SyncRecovery onClose={() => setRecoveryOpen(false)} onStatus={next => { updateStatus(next); setPrefs(next.preferences); }} />}
-    {confirmRotate && <ConfirmDialog title="开启历史自动管理？" description="将当前本机配置加密写入新目录，并切换本机同步位置。旧目录、历史和其他设备的版本都会保留。其他设备需手动改用新目录；当前未合并的修改仍在旧库中。" confirmLabel="开启并切换" busy={blocked} error={error} onClose={() => { if (!operation) setConfirmRotate(false); }} onConfirm={() => perform("rotate", async () => {
-      const next = await api.rotateSyncLibrary(provider);
-      updateStatus(next); setPrefs(next.preferences); setPreview(null); setConfirmRotate(false);
+    {confirmRotate && <ConfirmDialog title="开启历史自动管理？" description="将当前本机配置加密写入新目录，并切换本机同步位置。旧目录、历史和其他设备的版本都会保留。其他设备需手动改用新目录；当前未合并的修改仍在旧库中。" confirmLabel="开启并切换" busy={blocked} error={error} onClose={() => { if (!operation) setConfirmRotate(null); }} onConfirm={() => perform("rotate", async () => {
+      const next = await api.rotateSyncLibrary(confirmRotate);
+      updateStatus(next); setPrefs(next.preferences); setPreview(null); setConfirmRotate(null);
       onToast("已切换新配置库，请在其他设备更新同步目录");
     })} />}
     {confirmLocal && <ConfirmDialog title="采用本机配置？" description="将本机配置保存为新的加密版本，云端历史版本继续保留。其它设备需要同步后再确认应用。" confirmLabel="生成新版本" busy={blocked} onClose={() => setConfirmLocal(false)} onConfirm={async () => { setConfirmLocal(false); await sync("local"); }} />}

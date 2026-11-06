@@ -19,7 +19,9 @@ pub(super) async fn fingerprint() -> Result<Vec<String>> {
             }
         }
     }
-    addresses.extend(crate::network_diagnostics::fingerprint().await);
+    // Missing diagnostics are an unknown sample, never an empty routing table.
+    // Otherwise a slow Windows query can trigger a needless full core reload.
+    addresses.extend(crate::network_diagnostics::fingerprint().await?);
     addresses.sort();
     addresses.dedup();
     Ok(addresses)
@@ -106,8 +108,10 @@ impl AppInner {
             {
                 return Ok(Recovery::Cancelled);
             }
-            if inner.scan.lock().await.running || inner.core_install_running.load(Ordering::SeqCst)
-            {
+            // Download preparation may coexist with an active connection.
+            // Actual core replacement holds this same configuration lock and
+            // refuses connected sessions, so it cannot race this recovery.
+            if inner.scan.lock().await.running {
                 return Ok(Recovery::Deferred);
             }
             let system_mode =
@@ -273,6 +277,55 @@ mod tests {
         assert!(app.runtime_controller.lock().unwrap().is_none());
         assert!(app.local_core.lock().unwrap().is_none());
     }
+
+    #[tokio::test]
+    async fn core_download_allows_recovery_while_active_scan_still_defers_it() {
+        use tokio::io::AsyncReadExt;
+        // Stop at the actual controller request, then cancel. This exercises
+        // recovery without changing system proxy settings or starting a core.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let fixture = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut byte = [0];
+            socket.read_exact(&mut byte).await.unwrap();
+            let _ = sent.send(());
+            std::future::pending::<()>().await;
+        });
+        let dir = crate::test_support::TestDir::new();
+        let app = crate::test_support::app(dir.path(), StoredState {
+            direct_only: true,
+            connection_mode: ConnectionMode::Tun,
+            ..Default::default()
+        });
+        app.connection.lock().await.connected = true;
+        app.core_install_running.store(true, Ordering::SeqCst);
+        *app.runtime_controller.lock().unwrap() = Some(mihomo_api::ControllerInfo {
+            port,
+            secret: "fixture".into(),
+        });
+        app.runtime_proxy_port.store(17899, Ordering::SeqCst);
+        app.runtime_exit_probe_port.store(17900, Ordering::SeqCst);
+        app.scan.lock().await.running = true;
+        assert_eq!(
+            app.recover_network_change(0, 0, "fixture").await.unwrap(),
+            Recovery::Deferred
+        );
+        app.scan.lock().await.running = false;
+        let recovery = tokio::spawn(app.recover_network_change(0, 0, "fixture"));
+        let began = tokio::time::timeout(Duration::from_secs(3), received).await;
+        app.request_connection_cancel();
+        let result = tokio::time::timeout(Duration::from_millis(500), recovery).await;
+        fixture.abort();
+        let _ = fixture.await;
+        began.expect("download deferred the controller reload").unwrap();
+        assert!(result.unwrap().unwrap().unwrap_err().to_string().contains("取消"));
+        assert!(app.core_install_running.load(Ordering::SeqCst));
+        assert!(app.config_apply.try_lock().is_ok());
+        assert!(app.local_core.lock().unwrap().is_none());
+    }
+
     #[tokio::test]
     #[ignore = "requires prepared Mihomo"]
     async fn local_forwarding_survives_refresh_and_transaction_rollback() {

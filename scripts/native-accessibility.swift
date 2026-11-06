@@ -3,13 +3,14 @@ import AppKit
 import ApplicationServices
 let args = CommandLine.arguments
 if args.count < 3 { print("usage: pid dump|press|fill|key|resize|window target [value]"); exit(2) }
+if let session = CGSessionCopyCurrentDictionary() as? [String:Any], session["CGSSessionScreenIsLocked"] as? Bool == true { print("macOS session is locked; unlock before native UI acceptance"); exit(6) }
 let pid = pid_t(args[1])!
 let app = AXUIElementCreateApplication(pid)
 func get(_ e: AXUIElement, _ key: String) -> CFTypeRef? { var value: CFTypeRef?; return AXUIElementCopyAttributeValue(e, key as CFString, &value) == .success ? value : nil }
 func str(_ e: AXUIElement, _ key: String) -> String { get(e, key) as? String ?? "" }
 func texts(_ e: AXUIElement) -> [String] { [kAXTitleAttribute,kAXDescriptionAttribute,kAXValueAttribute].map{str(e,$0)} }
 var elements: [AXUIElement] = []
-func walk(_ e: AXUIElement, _ depth: Int) { if depth > 40 || elements.count > 15000 {return}; elements.append(e); if let children = get(e,kAXChildrenAttribute) as? [AXUIElement] {for child in children {walk(child,depth+1)}} }
+func walk(_ e: AXUIElement, _ depth: Int) { if depth > 40 || elements.count > 15000 || elements.contains(where: { CFEqual($0,e) }) {return}; elements.append(e); if let children = get(e,kAXChildrenAttribute) as? [AXUIElement] {for child in children {walk(child,depth+1)}} }
 // Only traverse this application's windows; system menu items are irrelevant.
 elements.append(app)
 for window in (get(app,kAXWindowsAttribute) as? [AXUIElement]) ?? [] { walk(window,0) }
@@ -21,6 +22,7 @@ case "dump":
  let rows = elements.enumerated().compactMap { index,e -> [String:Any]? in
    let role=str(e,kAXRoleAttribute); let t=texts(e); if t.allSatisfy({$0.isEmpty}) && !role.contains("TextField") {return nil}
    var row: [String:Any] = ["index":index,"role":role,"title":t[0],"description":t[1],"value":t[2],"enabled":get(e,kAXEnabledAttribute) as? Bool ?? false]
+   if ["AXCheckBox", "AXSwitch"].contains(role), let checked = get(e,kAXValueAttribute) as? NSNumber { row["checked"] = checked.boolValue }
    var point = CGPoint.zero; var size = CGSize.zero
    if let position = get(e,kAXPositionAttribute), let dimensions = get(e,kAXSizeAttribute), CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(dimensions) == AXValueGetTypeID(), AXValueGetValue(position as! AXValue,.cgPoint,&point), AXValueGetValue(dimensions as! AXValue,.cgSize,&size) {
      row["frame"] = ["x":point.x,"y":point.y,"width":size.width,"height":size.height]

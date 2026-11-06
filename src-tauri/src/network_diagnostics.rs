@@ -107,9 +107,9 @@ pub async fn inspect(
     Ok(report)
 }
 
-pub(crate) async fn fingerprint() -> Vec<String> {
+pub(crate) async fn fingerprint() -> Result<Vec<String>> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    { unix::routing_facts().await.fingerprint }
+    { Ok(unix::routing_facts().await.fingerprint) }
     #[cfg(target_os = "windows")]
     { windows::fingerprint().await }
 }

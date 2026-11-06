@@ -330,9 +330,28 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                         let controller = crate::core::allocate_local_port(0)?;
                         let proxy = crate::core::allocate_local_port(controller)?;
                         let allow_lan = inner.data.read().await.allow_lan;
-                        let yaml = format!(
-                            "mixed-port: {proxy}\nallow-lan: {allow_lan}\nexternal-controller: 127.0.0.1:{controller}\nsecret: native-smoke-fixture\nmode: direct\nrules: ['MATCH,DIRECT']\n"
-                        );
+                        let yaml = if request["configured"].as_bool() == Some(true) {
+                            // Profile the actual generated configuration in the native UI,
+                            // while keeping OS proxy and privileged TUN takeover disabled.
+                            let data = inner.data.read().await.clone();
+                            let exit = loop {
+                                let port = crate::core::allocate_local_port(proxy)?;
+                                if port != controller { break port; }
+                            };
+                            let config = crate::config::build_runtime_config_with_controller(
+                                &data, proxy, false, controller, "native-smoke-fixture", exit, &inner.runtime_dir,
+                            )?;
+                            inner.runtime_exit_probe_port.store(exit, std::sync::atomic::Ordering::SeqCst);
+                            let routes = crate::core::ProbeRoute::allocate(
+                                &crate::mihomo_api::ControllerInfo { port: controller, secret: "native-smoke-fixture".into() },
+                                &[proxy, controller, exit], 4,
+                            )?;
+                            let yaml = crate::core::ProbeRoute::attach(&config.yaml, &routes)?;
+                            *inner.runtime_probe_routes.lock().unwrap() = routes;
+                            yaml
+                        } else {
+                            format!("mixed-port: {proxy}\nallow-lan: {allow_lan}\nexternal-controller: 127.0.0.1:{controller}\nsecret: native-smoke-fixture\nmode: direct\nrules: ['MATCH,DIRECT']\n")
+                        };
                         let path = inner
                             .core
                             .read()
@@ -344,6 +363,8 @@ async fn serve(app: &tauri::AppHandle, dir: &Path) -> Result<()> {
                             crate::local_core::LocalCore::start(&path, &inner.runtime_dir, &yaml)?;
                         core.readiness.wait().await?;
                         write(dir, "core.json", &json!({"pid":core.pid(), "port":proxy}))?;
+                        *inner.runtime_readiness.lock().unwrap() = Some(core.readiness.clone());
+                        inner.runtime_proxy_port.store(proxy, std::sync::atomic::Ordering::SeqCst);
                         *inner.local_core.lock().unwrap() = Some(core);
                         if full_ui() {
                             // Exercise real traffic streams in the full native application,

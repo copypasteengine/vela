@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +44,18 @@ struct Current {
     status: Status,
     bindings: Vec<Binding>,
 }
+#[derive(Clone)]
+struct Recording {
+    token: String,
+    window: String,
+}
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedShortcut {
+    token: String,
+    shortcut: Option<String>,
+    error: Option<String>,
+}
 pub struct Shortcuts {
     #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -52,6 +64,74 @@ pub struct Shortcuts {
     current: Mutex<Current>,
     pressed: Mutex<HashSet<u32>>,
     applying: AtomicBool,
+    recording: Mutex<Option<Recording>>,
+}
+
+fn recorded_combination(shortcut: Shortcut) -> String {
+    let mut parts = Vec::new();
+    for (modifier, name) in [
+        (Modifiers::CONTROL, "Ctrl"),
+        (Modifiers::ALT, "Alt"),
+        (Modifiers::SHIFT, "Shift"),
+        (Modifiers::SUPER, "Super"),
+    ] {
+        if shortcut.mods.contains(modifier) { parts.push(name.to_string()); }
+    }
+    parts.push(shortcut.key.to_string());
+    parts.join("+")
+}
+
+// Registered shortcuts can be consumed by the OS before the WebView receives
+// keydown. Forward them to the active recorder instead of running their action.
+// Keep the OS registrations intact so recording never loses a key to another app.
+fn record_registered(app: &AppHandle, shortcut: Option<Shortcut>) -> bool {
+    let service = app.state::<Shortcuts>();
+    let recording = service.recording.lock().unwrap().clone();
+    let Some(recording) = recording else { return false; };
+    let focused = app.get_webview_window(&recording.window)
+        .is_some_and(|window| window.is_focused().unwrap_or(false));
+    if !focused {
+        end_recording(&mut service.recording.lock().unwrap(), &recording.token);
+        return false;
+    }
+    let _ = app.emit_to(recording.window, "vela://shortcut-recorded", RecordedShortcut {
+        token: recording.token,
+        shortcut: shortcut.map(recorded_combination),
+        error: shortcut.is_none().then(|| "桌面系统未提供可识别的按键，请换一组组合键；保存时也可在系统授权窗口调整".into()),
+    });
+    true
+}
+
+fn end_recording(recording: &mut Option<Recording>, token: &str) {
+    if recording.as_ref().is_some_and(|current| current.token == token) {
+        *recording = None;
+    }
+}
+
+#[tauri::command]
+pub fn begin_shortcut_recording(app: AppHandle, window: tauri::WebviewWindow, token: String) -> Result<(), String> {
+    if window.label() != "main" || !window.is_focused().unwrap_or(false) {
+        return Err("请在 Vela 窗口中录入快捷键".into());
+    }
+    if token.is_empty() || token.len() > 64 { return Err("快捷键录入会话无效".into()); }
+    *app.state::<Shortcuts>().recording.lock().unwrap() = Some(Recording { token, window: window.label().into() });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn end_shortcut_recording(app: AppHandle, token: String) {
+    end_recording(&mut app.state::<Shortcuts>().recording.lock().unwrap(), &token);
+}
+
+pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if matches!(event, tauri::WindowEvent::Focused(false) | tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+        if let Some(service) = window.app_handle().try_state::<Shortcuts>() {
+            let mut recording = service.recording.lock().unwrap();
+            if recording.as_ref().is_some_and(|current| current.window == window.label()) {
+                *recording = None;
+            }
+        }
+    }
 }
 fn parse(preferences: &Preferences) -> Result<Vec<Binding>> {
     let mut ids = HashSet::new();
@@ -194,6 +274,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 .find(|b| b.shortcut.id() == id)
                 .map(|b| b.action);
             if let Some(action) = action {
+                if record_registered(app, Some(*shortcut)) { return; }
                 crate::tray::handle_shortcut(app, action);
             }
         })
@@ -228,6 +309,7 @@ pub fn setup(app: &AppHandle) {
         operation: Default::default(),
         pressed: Default::default(),
         applying: AtomicBool::new(false),
+        recording: Default::default(),
         current: Mutex::new(Current {
             status: Status {
                 preferences: preferences.clone(),
@@ -342,6 +424,23 @@ mod tests {
             ..Default::default()
         })
         .unwrap()
+    }
+    #[test]
+    fn recording_emits_combinations_that_preserve_registered_keys() {
+        for value in ["Ctrl+Shift+KeyK", "Super+Alt+ArrowUp", "Alt+Digit7", "Ctrl+Backquote", "Ctrl+Alt+Shift+Super+F24"] {
+            let shortcut = bindings(value)[0].shortcut;
+            let recorded = recorded_combination(shortcut);
+            let parsed = bindings(&recorded)[0].shortcut;
+            assert_eq!(parsed.id(), shortcut.id(), "{value} became {recorded}");
+        }
+    }
+    #[test]
+    fn late_recorder_cleanup_cannot_end_the_new_capture() {
+        let mut recording = Some(Recording { token: "new".into(), window: "main".into() });
+        end_recording(&mut recording, "old");
+        assert_eq!(recording.as_ref().unwrap().token, "new");
+        end_recording(&mut recording, "new");
+        assert!(recording.is_none());
     }
     #[test]
     fn rejects_bare_keys_and_equivalent_duplicates() {

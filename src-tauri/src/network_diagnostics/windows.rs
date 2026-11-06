@@ -7,6 +7,7 @@ use serde::Deserialize;
 struct WindowsNetwork {
     processes: Vec<Process>,
     adapters: Vec<Adapter>,
+    routes: Vec<Route>,
     proxy_enabled: bool,
     proxy_server: String,
     pac_enabled: bool,
@@ -27,7 +28,14 @@ struct Adapter {
     name: String,
     description: String,
     physical: bool,
-    routed: bool,
+    index: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Route {
+    prefix: String,
+    interface_index: u32,
     metric: u64,
 }
 
@@ -36,19 +44,25 @@ struct Adapter {
 const SNAPSHOT_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0', '0.0.0.0/1', '128.0.0.0/1', '0.0.0.0/2', '64.0.0.0/2', '128.0.0.0/2', '192.0.0.0/2') })
-$interfaces = @(Get-NetIPInterface -AddressFamily IPv4)
+$interfaces = @(Get-NetIPInterface)
+$routes = @(Get-NetRoute -PolicyStore ActiveStore | Where-Object {
+    $prefixLength = [int]($_.DestinationPrefix.Split('/')[-1])
+    $prefixLength -le 2 -or ($_.AddressFamily -eq 'IPv6' -and $prefixLength -le 3)
+} | ForEach-Object {
+    $route = $_
+    $ipInterface = $interfaces | Where-Object { $_.InterfaceIndex -eq $route.InterfaceIndex -and $_.AddressFamily -eq $route.AddressFamily } | Select-Object -First 1
+    if ($null -ne $ipInterface) {
+        @{ prefix = [string]$route.DestinationPrefix; interfaceIndex = [long]$route.InterfaceIndex; metric = [long]$route.RouteMetric + [long]$ipInterface.InterfaceMetric }
+    }
+})
 $adapters = @(Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
-    $adapterIndex = $_.ifIndex
-    $route = $routes | Where-Object { $_.InterfaceIndex -eq $adapterIndex } | Sort-Object RouteMetric | Select-Object -First 1
-    $ipInterface = $interfaces | Where-Object { $_.InterfaceIndex -eq $adapterIndex } | Select-Object -First 1
-    @{ name = [string]$_.Name; description = [string]$_.InterfaceDescription; physical = [bool]$_.HardwareInterface; routed = [bool]($null -ne $route); metric = [long]$route.RouteMetric + [long]$ipInterface.InterfaceMetric }
+    @{ name = [string]$_.Name; description = [string]$_.InterfaceDescription; physical = [bool]$_.HardwareInterface; index = [long]$_.ifIndex }
 })
 $settings = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 $processes = @(Get-Process | ForEach-Object { @{ name = [string]$_.ProcessName; pid = [long]$_.Id } })
 $tcpOwners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
 $udpOwners = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
-@{ processes = $processes; adapters = $adapters; proxyEnabled = [bool]$settings.ProxyEnable; proxyServer = [string]$settings.ProxyServer; pacEnabled = -not [string]::IsNullOrWhiteSpace($settings.AutoConfigURL); autoDetect = [bool]$settings.AutoDetect; portOwners = @($tcpOwners + $udpOwners | Select-Object -Unique); proxyPort = $velaPort } | ConvertTo-Json -Depth 5 -Compress
+@{ processes = $processes; adapters = $adapters; routes = $routes; proxyEnabled = [bool]$settings.ProxyEnable; proxyServer = [string]$settings.ProxyServer; pacEnabled = -not [string]::IsNullOrWhiteSpace($settings.AutoConfigURL); autoDetect = [bool]$settings.AutoDetect; portOwners = @($tcpOwners + $udpOwners | Select-Object -Unique); proxyPort = $velaPort } | ConvertTo-Json -Depth 5 -Compress
 "#;
 
 pub async fn inspect(
@@ -110,6 +124,56 @@ fn is_proxy_process(name: &str) -> bool {
     )
 }
 
+// Only broad routes participate in takeover detection: IPv4 /0-/2 and
+// IPv6 /0-/3 (including global unicast 2000::/3). Split each family at the
+// smallest supported prefix, then apply Windows' longest-prefix/metric order.
+// This excludes standby defaults without missing split-default VPN routes.
+fn routed_interfaces(facts: &WindowsNetwork) -> std::collections::HashSet<u32> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let routes = facts
+        .routes
+        .iter()
+        .filter_map(|route| {
+            let prefix = route.prefix.parse::<ipnet::IpNet>().ok()?;
+            let broad = match prefix {
+                ipnet::IpNet::V4(net) => net.prefix_len() <= 2,
+                ipnet::IpNet::V6(net) => net.prefix_len() <= 3,
+            };
+            (broad
+                && facts
+                    .adapters
+                    .iter()
+                    .any(|adapter| adapter.index == route.interface_index))
+            .then_some((route, prefix))
+        })
+        .collect::<Vec<_>>();
+    let samples = (0..4)
+        .map(|i| IpAddr::V4(Ipv4Addr::from((i as u32) << 30)))
+        .chain((0..8).map(|i| IpAddr::V6(Ipv6Addr::from((i as u128) << 125))));
+    let mut winners = std::collections::HashSet::new();
+    for sample in samples {
+        let matching = routes
+            .iter()
+            .filter(|(_, prefix)| prefix.contains(&sample))
+            .collect::<Vec<_>>();
+        let Some(best_prefix) = matching.iter().map(|(_, prefix)| prefix.prefix_len()).max() else {
+            continue;
+        };
+        let best_metric = matching
+            .iter()
+            .filter(|(_, prefix)| prefix.prefix_len() == best_prefix)
+            .map(|(route, _)| route.metric)
+            .min()
+            .unwrap();
+        for (route, prefix) in matching {
+            if prefix.prefix_len() == best_prefix && route.metric == best_metric {
+                winners.insert(route.interface_index);
+            }
+        }
+    }
+    winners
+}
+
 fn analyze(
     report: &mut NetworkDiagnostics,
     facts: WindowsNetwork,
@@ -149,6 +213,7 @@ fn analyze(
             ),
         });
     }
+    let effective_routes = routed_interfaces(&facts);
     for adapter in &facts.adapters {
         let own = own_tun_running && adapter.name.eq_ignore_ascii_case("Vela");
         let identity = format!("{} {}", adapter.name, adapter.description).to_ascii_lowercase();
@@ -170,7 +235,7 @@ fn analyze(
             ]
             .iter()
             .any(|token| identity.contains(token));
-        if !own && adapter.routed && virtual_proxy {
+        if !own && effective_routes.contains(&adapter.index) && virtual_proxy {
             report.external_tun = true;
             report.issues.push(NetworkIssue {
                 level: "error".into(),
@@ -184,9 +249,18 @@ fn analyze(
     report.outbound_interface = facts
         .adapters
         .iter()
-        .filter(|adapter| adapter.physical && adapter.routed)
-        .min_by_key(|adapter| adapter.metric)
-        .map(|adapter| adapter.name.clone());
+        .filter(|adapter| adapter.physical)
+        .filter_map(|adapter| {
+            facts
+                .routes
+                .iter()
+                .filter(|route| route.interface_index == adapter.index)
+                .map(|route| route.metric)
+                .min()
+                .map(|metric| (adapter, metric))
+        })
+        .min_by_key(|(_, metric)| *metric)
+        .map(|(adapter, _)| adapter.name.clone());
     if facts.proxy_enabled {
         report.issues.push(NetworkIssue {
             level: "info".into(),
@@ -218,10 +292,15 @@ mod tests {
         let facts = serde_json::from_value(serde_json::json!({
             "processes": [{"name":"mihomo","pid":100}, {"name":"verge-mihomo","pid":200}],
             "adapters": [
-                {"name":"Ethernet","description":"Intel Ethernet","physical":true,"routed":true,"metric":25},
-                {"name":"Meta","description":"Mihomo Tunnel","physical":false,"routed":true,"metric":0}
+                {"name":"Ethernet","description":"Intel Ethernet","physical":true,"index":1},
+                {"name":"Meta","description":"Mihomo Tunnel","physical":false,"index":2}
+            ],
+            "routes": [
+                {"prefix":"0.0.0.0/0","interfaceIndex":1,"metric":25},
+                {"prefix":"0.0.0.0/0","interfaceIndex":2,"metric":0}
             ]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut report = report();
         analyze(&mut report, facts, Some(100), false);
         assert!(report.external_tun);
@@ -237,16 +316,94 @@ mod tests {
         let facts = serde_json::from_value(serde_json::json!({
             "processes": [{"name":"mihomo","pid":100}],
             "adapters": [
-                {"name":"Vela","description":"Wintun","physical":false,"routed":true,"metric":0},
-                {"name":"Clash","description":"Wintun","physical":false,"routed":false,"metric":0},
-                {"name":"Wi-Fi","description":"WiFi","physical":true,"routed":true,"metric":10}
+                {"name":"Vela","description":"Wintun","physical":false,"index":1},
+                {"name":"Clash","description":"Wintun","physical":false,"index":2},
+                {"name":"Wi-Fi","description":"WiFi","physical":true,"index":3}
+            ],
+            "routes": [
+                {"prefix":"0.0.0.0/0","interfaceIndex":1,"metric":0},
+                {"prefix":"0.0.0.0/0","interfaceIndex":3,"metric":10}
             ]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut report = report();
         analyze(&mut report, facts, Some(100), true);
         assert!(!report.external_tun);
         report.ensure_probe_safe().unwrap();
         assert!(report.issues.is_empty());
+    }
+
+    fn analyze_routes(routes: serde_json::Value) -> NetworkDiagnostics {
+        let facts = serde_json::from_value(serde_json::json!({
+            "adapters": [
+                {"name":"Ethernet","description":"Intel Ethernet","physical":true,"index":1},
+                {"name":"WireGuard","description":"VPN tunnel","physical":false,"index":2}
+            ],
+            "routes": routes
+        }))
+        .unwrap();
+        let mut report = report();
+        analyze(&mut report, facts, None, false);
+        report
+    }
+
+    #[test]
+    fn standby_default_route_does_not_block_a_faster_physical_default() {
+        let report = analyze_routes(serde_json::json!([
+            {"prefix":"0.0.0.0/0","interfaceIndex":1,"metric":10},
+            {"prefix":"0.0.0.0/0","interfaceIndex":2,"metric":1000}
+        ]));
+        assert!(!report.external_tun);
+        report.ensure_connect_safe().unwrap();
+        assert_eq!(report.outbound_interface.as_deref(), Some("Ethernet"));
+    }
+
+    #[test]
+    fn split_default_routes_win_regardless_of_a_higher_metric() {
+        for prefix in ["0.0.0.0/1", "128.0.0.0/1", "64.0.0.0/2"] {
+            let report = analyze_routes(serde_json::json!([
+                {"prefix":"0.0.0.0/0","interfaceIndex":1,"metric":10},
+                {"prefix":prefix,"interfaceIndex":2,"metric":1000}
+            ]));
+            assert!(report.external_tun, "{prefix}");
+        }
+    }
+
+    #[test]
+    fn equal_cost_default_can_route_traffic_through_the_vpn() {
+        let report = analyze_routes(serde_json::json!([
+            {"prefix":"0.0.0.0/0","interfaceIndex":1,"metric":10},
+            {"prefix":"0.0.0.0/0","interfaceIndex":2,"metric":10}
+        ]));
+        assert!(report.external_tun);
+    }
+
+    #[test]
+    fn address_families_are_compared_independently_and_ipv6_takeover_is_detected() {
+        for prefix in ["::/0", "8000::/1", "2000::/3"] {
+            let report = analyze_routes(serde_json::json!([
+                {"prefix":"0.0.0.0/0","interfaceIndex":1,"metric":10},
+                {"prefix":prefix,"interfaceIndex":2,"metric":1000}
+            ]));
+            assert!(report.external_tun, "{prefix}");
+        }
+        let report = analyze_routes(serde_json::json!([
+            {"prefix":"::/0","interfaceIndex":1,"metric":10},
+            {"prefix":"::/0","interfaceIndex":2,"metric":1000}
+        ]));
+        assert!(!report.external_tun);
+    }
+
+    #[test]
+    fn fully_shadowed_default_and_specific_private_routes_do_not_block() {
+        let report = analyze_routes(serde_json::json!([
+            {"prefix":"0.0.0.0/0","interfaceIndex":2,"metric":0},
+            {"prefix":"0.0.0.0/1","interfaceIndex":1,"metric":1000},
+            {"prefix":"128.0.0.0/1","interfaceIndex":1,"metric":1000},
+            {"prefix":"10.0.0.0/8","interfaceIndex":2,"metric":0},
+            {"prefix":"invalid","interfaceIndex":2,"metric":0}
+        ]));
+        assert!(!report.external_tun);
     }
 
     #[test]
@@ -279,8 +436,53 @@ mod tests {
     }
 }
 
-pub(super) async fn fingerprint() -> Vec<String> {
-    let script = "$ErrorActionPreference='Stop'; $r=@(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1') } | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.DestinationPrefix,$_.NextHop,$_.InterfaceIndex,$_.RouteMetric }); $d=@(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object { '{0}|{1}' -f $_.InterfaceIndex,($_.ServerAddresses -join ',') }); @($r+$d) | ConvertTo-Json -Compress";
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), crate::process::command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).kill_on_drop(true).output()).await;
-    match result { Ok(Ok(output)) if output.status.success() => serde_json::from_slice::<Vec<String>>(&output.stdout).unwrap_or_default(), _ => Vec::new() }
+pub(super) async fn fingerprint() -> Result<Vec<String>> {
+    let script = "$ErrorActionPreference='Stop'; $r=@(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1') } | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.DestinationPrefix,$_.NextHop,$_.InterfaceIndex,$_.RouteMetric }); $d=@(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object { '{0}|{1}' -f $_.InterfaceIndex,($_.ServerAddresses -join ',') }); ConvertTo-Json -InputObject @($r+$d) -Compress";
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::process::command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("读取 Windows 路由与 DNS 状态超时")?
+    .context("无法读取 Windows 路由与 DNS 状态")?;
+    parse_fingerprint(output.status.success(), &output.stdout)
+}
+
+fn parse_fingerprint(success: bool, output: &[u8]) -> Result<Vec<String>> {
+    anyhow::ensure!(success, "读取 Windows 路由与 DNS 状态失败");
+    serde_json::from_slice(output).context("Windows 路由与 DNS 状态格式无效")
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_routing_facts_are_not_treated_as_a_network_change() {
+        assert!(parse_fingerprint(false, b"[]").is_err());
+        for invalid in [
+            b"".as_slice(),
+            b"null",
+            b"\"one-route\"",
+            b"invalid",
+            b"[42]",
+        ] {
+            assert!(parse_fingerprint(true, invalid).is_err());
+        }
+        assert_eq!(
+            parse_fingerprint(true, b"[]").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_fingerprint(true, br#"["one-route"]"#).unwrap(),
+            ["one-route"]
+        );
+        assert_eq!(
+            parse_fingerprint(true, br#"["route","dns"]"#).unwrap(),
+            ["route", "dns"]
+        );
+    }
 }

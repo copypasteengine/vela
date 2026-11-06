@@ -109,6 +109,18 @@ pub fn config() -> StoredState {
     }
 }
 
+/// Synthetic executable for exercising the real update download/unpack/check
+/// pipeline on Unix without fetching or replacing a user's installed core.
+#[cfg(unix)]
+pub fn core_update_archive() -> Vec<u8> {
+    use std::io::Write;
+    let mut binary = b"#!/bin/sh\necho 'Mihomo Meta v999.0.0 test fixture'\nexit 0\n#".to_vec();
+    binary.resize(1_000_001, b' ');
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip.write_all(&binary).unwrap();
+    gzip.finish().unwrap()
+}
+
 // A complete, synthetic MMDB: one search node, every address resolves to US.
 // Generated here so tests do not depend on a downloaded database or user data.
 pub fn country_database() -> Vec<u8> {

@@ -163,6 +163,13 @@ pub struct HistoryItem {
     version: CloudVersion,
     protected: bool,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryView {
+    pub provider: Provider,
+    pub history: Option<HistorySummary>,
+    pub items: Vec<HistoryItem>,
+}
 impl Index {
     pub(super) fn history_summary(&self) -> Option<HistorySummary> {
         self.history.as_ref().map(|h| HistorySummary {
@@ -373,8 +380,9 @@ impl Store {
     }
 }
 impl AppInner {
-    pub(super) async fn update_history_status(&self, index: &Index) {
+    pub(super) async fn update_history_status(&self, provider: Provider, index: &Index) {
         let mut status = self.sync_status.lock().await;
+        if status.provider != Some(provider) { return; }
         status.version_count = index.versions.len();
         status.history = index.history_summary();
     }
@@ -401,7 +409,7 @@ impl AppInner {
                     })
                     .await?;
             }
-            self.update_history_status(&index).await;
+            self.update_history_status(provider, &index).await;
             let history = index.history.as_ref().unwrap();
             let prefs = self.sync_settings.lock().await.preferences.clone();
             let location = match provider {
@@ -454,7 +462,7 @@ impl AppInner {
                     .history_event(Event::Deleted { ids: vec![id] })
                     .await?;
             }
-            self.update_history_status(&index).await;
+            self.update_history_status(provider, &index).await;
             Ok::<(), anyhow::Error>(())
         }
         .await;
@@ -463,13 +471,12 @@ impl AppInner {
                 Some("配置已同步；历史整理暂未完成，下次同步会重试".into());
         }
     }
-    pub async fn cloud_history(&self, provider: Provider) -> Result<Vec<HistoryItem>> {
+    pub async fn cloud_history(&self, provider: Provider) -> Result<HistoryView> {
         let _guard = self
             .sync_operation
             .try_lock()
             .context("同步进行中，请稍候")?;
         let (index, _) = self.sync_store(provider).await?.index().await?;
-        self.update_history_status(&index).await;
         let mut versions = index
             .versions
             .iter()
@@ -487,7 +494,9 @@ impl AppInner {
             })
             .collect::<Vec<_>>();
         versions.sort_by(|a, b| b.version.created_at.cmp(&a.version.created_at));
-        Ok(versions)
+        // Keep the summary and rows from the same provider and index read.
+        // Merely viewing another library must not mutate the active sync status.
+        Ok(HistoryView { provider, history: index.history_summary(), items: versions })
     }
     pub async fn set_history_retention(
         &self,
@@ -517,7 +526,7 @@ impl AppInner {
                 keep,
             })
             .await?;
-        self.update_history_status(&index).await;
+        self.update_history_status(provider, &index).await;
         self.publish_sync().await;
         Ok(self.sync_status().await)
     }
@@ -562,7 +571,7 @@ impl AppInner {
         let index = store
             .history_event(Event::Protect { revision, copy })
             .await?;
-        self.update_history_status(&index).await;
+        self.update_history_status(provider, &index).await;
         self.publish_sync().await;
         Ok(())
     }
@@ -595,7 +604,7 @@ impl AppInner {
                 })
                 .await?;
         }
-        self.update_history_status(&store.index().await?.0).await;
+        self.update_history_status(provider, &store.index().await?.0).await;
         self.publish_sync().await;
         Ok(())
     }
@@ -623,6 +632,7 @@ impl AppInner {
         );
         self.sync_status.lock().await.heads = index.heads();
         self.sync_status.lock().await.provider = Some(provider);
+        self.update_history_status(provider, &index).await;
         let hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
         if self.stage_cloud(&store, provider, version, &hash).await? {
             if let Some(pending) = self.pending_restore.lock().await.as_mut() {
@@ -665,6 +675,37 @@ mod tests {
             index.versions.push(version(parents, n as i64));
         }
         index
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[tokio::test]
+    async fn viewing_and_editing_other_library_keeps_provider_summary_and_rows_together() {
+        let dir = TestDir::new();
+        let library = dir.path().join(format!("library-v2-{}", uuid::Uuid::new_v4()));
+        let store = Store::Icloud(library.join("Vela-configuration"));
+        store.initialize_v2().await.unwrap();
+        for version in chain(3).versions {
+            store.commit(version, b"history-fixture".to_vec()).await.unwrap();
+        }
+        let app = crate::test_support::app(dir.path(), Default::default());
+        app.sync_settings.lock().await.preferences.icloud_dir = Some(library.to_string_lossy().into());
+        {
+            let mut status = app.sync_status.lock().await;
+            status.provider = Some(Provider::Webdav);
+            status.version_count = 9;
+            status.history = Some(HistorySummary { keep: 100, available: 9, protected: 0, pending_cleanup: 0 });
+        }
+        let first = app.cloud_history(Provider::Icloud).await.unwrap();
+        assert_eq!(first.provider, Provider::Icloud);
+        assert_eq!(first.items.len(), 3);
+        assert_eq!(first.history.unwrap().keep, 50);
+        app.set_history_retention(Provider::Icloud, 20).await.unwrap();
+        let updated = app.cloud_history(Provider::Icloud).await.unwrap();
+        assert_eq!(updated.history.unwrap().keep, 20);
+        assert_eq!(updated.items.len(), 3);
+        let status = app.sync_status.lock().await;
+        assert_eq!(status.provider, Some(Provider::Webdav));
+        assert_eq!(status.version_count, 9);
+        assert_eq!(status.history.as_ref().unwrap().keep, 100);
     }
     #[test]
     fn long_history_has_no_save_count_cap_and_retention_preserves_heads_and_conflicts() {

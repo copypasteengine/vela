@@ -358,6 +358,7 @@ export interface SyncPreferences { active: SyncProvider | null; autoSync: boolea
 export interface CloudVersion { id: string; parents: string[]; createdAt: string; hash: string; }
 export interface CloudHistoryItem { version: CloudVersion; protected: boolean; }
 export interface CloudHistorySummary { keep: number; available: number; protected: number; pendingCleanup: number; }
+export interface CloudHistoryView { provider: SyncProvider; history: CloudHistorySummary | null; items: CloudHistoryItem[]; }
 export interface SyncStatus { history?: CloudHistorySummary | null; credentials: { webdavPasswordSaved: boolean; encryptionPasswordSaved: boolean; error?: string | null }; versionCount: number; revision: number; preferences: SyncPreferences; busy: boolean; state: string; message?: string | null; error?: string | null; lastSuccess?: string | null; provider?: SyncProvider | null; heads: CloudVersion[]; pendingPreview?: RestorePreview | null; }
 
 export type SnapshotUpdate =

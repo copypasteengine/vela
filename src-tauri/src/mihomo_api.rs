@@ -180,6 +180,7 @@ pub fn client() -> Result<reqwest::Client> {
     Ok(CONTROLLER_CLIENT.get().cloned().unwrap_or(client))
 }
 
+#[cfg(test)]
 pub async fn proxies(
     client: &reqwest::Client,
     controller: &ControllerInfo,
@@ -194,6 +195,41 @@ pub async fn proxies(
         bail!("内核代理状态返回 HTTP {}", response.status());
     }
     response.json().await.context("内核代理状态返回无效 JSON")
+}
+
+/// Read only the requested groups and their selected paths. Fetching /proxies
+/// serializes every node, history and private probe group inside Mihomo.
+pub async fn proxy_paths(
+    client: &reqwest::Client,
+    controller: &ControllerInfo,
+    groups: impl IntoIterator<Item = String>,
+) -> Result<ProxiesResponse> {
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let mut result = ProxiesResponse::default();
+        for group in groups {
+            let mut name = group;
+            for depth in 0..=16 {
+                if result.proxies.contains_key(&name) {
+                    break;
+                }
+                anyhow::ensure!(depth < 16, "内核出口选择层级过深");
+                let encoded = percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+                let response = client
+                    .get(format!("http://127.0.0.1:{}/proxies/{encoded}", controller.port))
+                    .bearer_auth(&controller.secret)
+                    .send().await.context("内核出口状态请求失败")?;
+                anyhow::ensure!(response.status().is_success(), "内核出口状态返回 HTTP {}", response.status());
+                let proxy: ProxyInfo = response.json().await.context("内核出口状态返回无效 JSON")?;
+                let next = proxy.now.clone();
+                result.proxies.insert(name, proxy);
+                match next {
+                    Some(next) => name = next,
+                    None => break,
+                }
+            }
+        }
+        Ok(result)
+    }).await.context("读取内核出口状态超时")?
 }
 
 pub async fn connections(client: &reqwest::Client, controller: &ControllerInfo) -> Result<ConnectionsResponse> {
@@ -472,6 +508,59 @@ mod tests {
         )
         .unwrap();
         assert!(snapshot.group_exit("NODE-rule").is_none());
+    }
+
+    #[tokio::test]
+    async fn selected_paths_skip_unrelated_nodes_and_reuse_shared_exits() {
+        use crate::test_support::{HttpFixture, http_response};
+        use std::sync::{Arc, Mutex};
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let seen = requested.clone();
+        let fixture = HttpFixture::new(move |request| {
+            assert!(request.to_ascii_lowercase().contains("authorization: bearer fixture"));
+            let path = request.split_whitespace().nth(1).unwrap();
+            let name = path.strip_prefix("/proxies/").expect("must not request the full node catalogue");
+            let name = percent_encoding::percent_decode_str(name).decode_utf8().unwrap().into_owned();
+            seen.lock().unwrap().push(name.clone());
+            let body = match name.as_str() {
+                "PIN-CURRENT" => serde_json::json!({"now":"nested", "all":["nested", "unrelated"]}),
+                "nested" | "REGION-US" => serde_json::json!({"now":"出口 / A#1", "all":["出口 / A#1", "unrelated"]}),
+                "出口 / A#1" => serde_json::json!({"history":[{"delay":12},{"delay":0}]}),
+                _ => panic!("unexpected query: {name}"),
+            };
+            http_response("200 OK", "", &serde_json::to_vec(&body).unwrap())
+        }).await;
+        let controller = super::ControllerInfo { port: fixture.port, secret: "fixture".into() };
+        let status = super::proxy_paths(&super::client().unwrap(), &controller,
+            ["PIN-CURRENT".into(), "REGION-US".into(), "PIN-CURRENT".into()]).await.unwrap();
+        assert_eq!(requested.lock().unwrap().as_slice(), ["PIN-CURRENT", "nested", "出口 / A#1", "REGION-US"]);
+        for group in ["PIN-CURRENT", "REGION-US"] {
+            let exit = status.group_exit(group).unwrap();
+            assert_eq!(exit.node, "出口 / A#1");
+            assert_eq!(exit.delay_ms, Some(12));
+        }
+        let empty = super::proxy_paths(&super::client().unwrap(), &controller, []).await.unwrap();
+        assert!(empty.proxies.is_empty());
+        assert_eq!(requested.lock().unwrap().len(), 4, "no request for suspended or direct-only routes");
+    }
+
+    #[tokio::test]
+    async fn selected_paths_do_not_loop_or_fall_back_to_full_catalogue_on_failure() {
+        use crate::test_support::{HttpFixture, http_response};
+        let fixture = HttpFixture::new(|request| {
+            if request.starts_with("GET /proxies/cycle ") {
+                http_response("200 OK", "", br#"{"now":"cycle","all":["cycle"]}"#)
+            } else {
+                assert!(request.starts_with("GET /proxies/missing "));
+                http_response("404 Not Found", "", br#"{"message":"not found"}"#)
+            }
+        }).await;
+        let controller = super::ControllerInfo { port: fixture.port, secret: "fixture".into() };
+        let client = super::client().unwrap();
+        let cycle = super::proxy_paths(&client, &controller, ["cycle".into()]).await.unwrap();
+        assert!(cycle.group_exit("cycle").is_none());
+        let error = super::proxy_paths(&client, &controller, ["missing".into()]).await.unwrap_err();
+        assert!(error.to_string().contains("404"));
     }
 
     #[tokio::test]

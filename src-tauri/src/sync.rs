@@ -15,6 +15,7 @@ use std::{
 use zeroize::Zeroizing;
 
 mod webdav;
+mod conflicts;
 pub(crate) mod history;
 mod keys;
 use webdav::IndexGuard;
@@ -971,7 +972,7 @@ impl AppInner {
             return Ok(());
         }
         let heads = index.heads();
-        self.update_history_status(&index).await;
+        self.update_history_status(provider, &index).await;
         self.sync_status.lock().await.heads = heads.clone();
         let current_hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
         let base = self
@@ -1007,7 +1008,7 @@ impl AppInner {
             let parents = heads.iter().map(|v| v.id.clone()).collect();
             let (uploaded, merged) = self.upload_revision(&store, parents).await?;
             let merged_heads = merged.heads();
-            self.update_history_status(&merged).await;
+            self.update_history_status(provider, &merged).await;
             self.sync_status.lock().await.heads = merged_heads.clone();
             self.record_base(provider, uploaded.id, uploaded.hash)
                 .await?;
@@ -1062,21 +1063,7 @@ impl AppInner {
         let data = self.data.read().await.clone();
         let password = self.sync_secret("encryption-password").await?;
         let file_base = self.runtime_dir.clone();
-        let bytes = tokio::task::spawn_blocking(move || {
-            backup::encrypt(
-                &backup::archive(&data, false, true, Vec::new(), &file_base)?,
-                &password,
-            )
-        })
-        .await??;
-        storage::atomic_write(
-            &self.data_dir.join(format!(
-                "sync-conflicts/local-{}.velabackup",
-                Utc::now().format("%Y%m%dT%H%M%S%.3f")
-            )),
-            &bytes,
-        )
-        .await?;
+        conflicts::preserve(self.data_dir.join("sync-conflicts"), data, file_base, password).await?;
         let mut status = self.sync_status.lock().await;
         status.state = "conflict".into();
         status.message = Some("本机和云端有不同配置，已保留双方版本，请选择要应用的配置".into());

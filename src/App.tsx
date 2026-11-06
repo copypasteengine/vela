@@ -55,6 +55,8 @@ export default function App() {
   const [page, setPage] = useState<Page>("overview");
   const [regionsOpen, setRegionsOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [coreUpdating, setCoreUpdating] = useState(false);
+  const coreUpdateInFlight = useRef(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [startupError, setStartupError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -347,8 +349,25 @@ export default function App() {
     [runAction],
   );
   const installCoreUpdate = useCallback(
-    async () => runAction("core-update", api.installCoreUpdate),
-    [runAction],
+    async () => {
+      if (coreUpdateInFlight.current) return false;
+      coreUpdateInFlight.current = true;
+      setCoreUpdating(true);
+      try {
+        const result = await api.installCoreUpdate();
+        acceptSnapshot(result.snapshot);
+        if (result.message) showToast(result.message);
+        return true;
+      } catch (error) {
+        showToast(humanError(error), "error");
+        await refresh();
+        return false;
+      } finally {
+        coreUpdateInFlight.current = false;
+        setCoreUpdating(false);
+      }
+    },
+    [acceptSnapshot, refresh, showToast],
   );
   const recheckCore = useCallback(
     async () => runAction("core-recheck", api.recheckCore),
@@ -642,6 +661,7 @@ export default function App() {
                 onResourceRules={id => { setResourceRules(id); setPage("rules"); }}
                 snapshot={snapshot}
                 busy={busy}
+                coreUpdating={coreUpdating}
                 onAction={runAction}
                 onInstallHelper={installHelper}
                 onUninstallHelper={uninstallHelper}

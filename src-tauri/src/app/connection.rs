@@ -91,9 +91,6 @@ impl AppInner {
         if self.scan.lock().await.running {
             bail!("节点检测进行中，请等待检测完成后再连接");
         }
-        if self.core_install_running.load(Ordering::SeqCst) {
-            bail!("内核更新中，请等待更新完成后再连接");
-        }
         let stale_core = self.local_core.lock().unwrap().take();
         if let Some(core) = stale_core {
             tokio::task::spawn_blocking(move || core.stop())

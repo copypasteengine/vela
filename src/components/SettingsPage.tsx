@@ -50,6 +50,7 @@ export default function SettingsPage({
   onSetIpv6Enabled,
   onCheckCoreUpdate,
   onInstallCoreUpdate,
+  coreUpdating,
   onRecheckCore,
   onSetCoreUpdatePreferences,
   onToast,
@@ -68,6 +69,7 @@ export default function SettingsPage({
   onSetIpv6Enabled: (enabled: boolean) => Promise<boolean>;
   onCheckCoreUpdate: () => Promise<boolean>;
   onInstallCoreUpdate: () => Promise<boolean>;
+  coreUpdating: boolean;
   onRecheckCore: () => Promise<boolean>;
   onSetCoreUpdatePreferences: (
     autoCheck: boolean,
@@ -84,6 +86,7 @@ export default function SettingsPage({
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(
     null,
   );
+  const [launchRevision, setLaunchRevision] = useState(0);
   const [launchBusy, setLaunchBusy] = useState<"autostart" | "silent" | null>(
     null,
   );
@@ -109,6 +112,7 @@ export default function SettingsPage({
 
   useEffect(() => {
     let active = true;
+    setLaunchSettings(null);
     void api
       .launchSettings()
       .then((settings) => {
@@ -120,7 +124,7 @@ export default function SettingsPage({
     return () => {
       active = false;
     };
-  }, [onToast]);
+  }, [onToast, launchRevision]);
 
   const setAutostart = async (enabled: boolean) => {
     setLaunchBusy("autostart");
@@ -274,7 +278,7 @@ export default function SettingsPage({
 
       <div className="settings-board">
         {section === "network" && <div className="settings-group-heading"><h2>连接与访问</h2><p>连接支持、基础网络和 TUN 兼容性。</p></div>}
-        {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} />}
+        {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} onRestored={() => setLaunchRevision(revision => revision + 1)} />}
         <section className="setting-section" hidden={section !== "network"}>
           <div className="settings-card-head">
             <span
@@ -536,7 +540,7 @@ export default function SettingsPage({
             <button
               className="button subtle tiny"
               type="button"
-              disabled={busy !== null}
+              disabled={busy !== null || coreUpdating}
               onClick={onCheckCoreUpdate}
             >
               {busy === "core-check" ? (
@@ -549,18 +553,18 @@ export default function SettingsPage({
             <button
               className="button subtle tiny"
               type="button"
-              disabled={resourceBusy || connected}
+              disabled={resourceBusy || connected || coreUpdating}
               onClick={onInstallCoreUpdate}
               title={
                 connected ? "请先断开连接再更新内核" : "下载并替换当前内核"
               }
             >
-              {busy === "core-update" ? (
+              {coreUpdating ? (
                 <Spinner size={14} />
               ) : (
                 <Download size={14} />
               )}
-              {core.updateAvailable ? "下载更新" : "下载最新"}
+              {coreUpdating ? "正在准备更新…" : core.updateAvailable ? "下载更新" : "下载最新"}
             </button>
             <button
               className="button subtle tiny"
@@ -581,6 +585,7 @@ export default function SettingsPage({
               打开当前内核位置
             </button>
           </div>
+          {coreUpdating && <p className="settings-explanation" role="status">正在下载并检查内核，可以继续使用 Vela；仅在未连接且没有检测任务时替换。</p>}
           <p className="settings-explanation">
             内置内核位于应用安装目录。自定义目录首次使用时只有 README.txt；下载更新或手动安装后才会写入内核文件。
           </p>
@@ -641,7 +646,7 @@ export default function SettingsPage({
               <button
                 className="text-button"
                 type="button"
-                disabled={controlsDisabled}
+                disabled={controlsDisabled || coreUpdating}
                 onClick={onRecheckCore}
               >
                 {busy === "core-recheck" ? "检测中…" : "重新检测"}

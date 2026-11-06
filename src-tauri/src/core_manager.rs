@@ -170,28 +170,57 @@ pub async fn fetch_latest_release() -> Result<CoreRelease> {
     })
 }
 
-pub async fn install_release(data_dir: &Path, release: &CoreRelease) -> Result<PathBuf> {
+/// Owns a verified temporary binary. Dropping a cancelled/obsolete update never
+/// replaces the active core, and always removes its staging file.
+pub struct PreparedCore {
+    temporary: PathBuf,
+    destination: PathBuf,
+    version: String,
+}
+
+impl Drop for PreparedCore {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.temporary);
+    }
+}
+
+impl PreparedCore {
+    pub fn install(self) -> Result<CoreResolution> {
+        replace_file(&self.temporary, &self.destination)?;
+        Ok(CoreResolution {
+            path: Some(self.destination.clone()),
+            version: Some(self.version.clone()),
+            source: "user".into(),
+            warning: None,
+        })
+    }
+}
+
+pub async fn prepare_release(data_dir: &Path, release: &CoreRelease) -> Result<PreparedCore> {
     let directory = ensure_user_core_dir(data_dir)?;
     let archive = download_archive(release).await?;
-    let binary = unpack_core(&release.asset_name, &archive)?;
-    if binary.len() < MIN_CORE_BYTES as usize || binary.len() > MAX_CORE_BYTES {
-        bail!("解压后的 Mihomo 内核大小异常");
-    }
-
-    let temporary = directory.join(format!("{}.{}.tmp", binary_name(), uuid::Uuid::new_v4()));
-    std::fs::write(&temporary, binary)?;
-    set_executable(&temporary)?;
-    let check_path = temporary.clone();
-    if tokio::task::spawn_blocking(move || inspect_core(&check_path))
-        .await?
-        .is_none()
-    {
-        let _ = std::fs::remove_file(&temporary);
-        bail!("下载的 Mihomo 内核无法执行，未替换当前版本");
-    }
-    let destination = directory.join(binary_name());
-    replace_file(&temporary, &destination)?;
-    Ok(destination)
+    let asset_name = release.asset_name.clone();
+    tokio::task::spawn_blocking(move || {
+        let binary = unpack_core(&asset_name, &archive)?;
+        anyhow::ensure!(
+            (MIN_CORE_BYTES as usize..=MAX_CORE_BYTES).contains(&binary.len()),
+            "解压后的 Mihomo 内核大小异常"
+        );
+        // The worker owns cleanup even if its async caller is cancelled while
+        // decompressing or checking the executable.
+        let mut prepared = PreparedCore {
+            temporary: directory.join(format!("{}.{}.tmp", binary_name(), uuid::Uuid::new_v4())),
+            destination: directory.join(binary_name()),
+            version: String::new(),
+        };
+        std::fs::write(&prepared.temporary, binary)?;
+        set_executable(&prepared.temporary)?;
+        prepared.version = inspect_core(&prepared.temporary)
+            .context("下载的 Mihomo 内核无法执行，未替换当前版本")?;
+        Ok(prepared)
+    })
+    .await
+    .context("准备内核更新失败")?
 }
 
 async fn download_archive(release: &CoreRelease) -> Result<Vec<u8>> {
@@ -612,6 +641,37 @@ fn version_numbers(value: &str) -> Option<Vec<u64>> {
 mod tests {
     use super::{is_newer_version, verify_digest, version_numbers};
     use sha2::{Digest, Sha256};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prepared_update_only_replaces_on_commit_and_dropped_staging_is_removed() {
+        let archive = crate::test_support::core_update_archive();
+        let digest = format!("sha256:{:x}", Sha256::digest(&archive));
+        let server = crate::test_support::HttpFixture::new(move |_| {
+            crate::test_support::http_response("200 OK", "", &archive)
+        }).await;
+        let dir = crate::test_support::TestDir::new();
+        let destination = super::ensure_user_core_dir(dir.path()).unwrap().join(super::binary_name());
+        std::fs::write(&destination, b"original core").unwrap();
+        let release = super::CoreRelease {
+            version: "v999.0.0".into(), asset_name: "mihomo.gz".into(),
+            download_url: server.url(), digest: Some(digest),
+        };
+        let prepared = super::prepare_release(dir.path(), &release).await.unwrap();
+        let staging = prepared.temporary.clone();
+        assert!(staging.exists());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"original core");
+        drop(prepared);
+        assert!(!staging.exists());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"original core");
+        let prepared = super::prepare_release(dir.path(), &release).await.unwrap();
+        let staging = prepared.temporary.clone();
+        let resolution = prepared.install().unwrap();
+        assert!(!staging.exists());
+        assert_eq!(resolution.path.as_deref(), Some(destination.as_path()));
+        assert!(resolution.version.unwrap().contains("v999.0.0"));
+        assert_eq!(std::fs::read(destination.with_file_name(format!("{}.backup", super::binary_name()))).unwrap(), b"original core");
+    }
 
     #[test]
     fn current_core_location_tracks_the_selected_binary_separately_from_user_installation() {

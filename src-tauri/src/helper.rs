@@ -270,9 +270,19 @@ async fn run_macos_uninstall(helper: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn ps_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+// Windows PowerShell 5.1 reads BOM-less .ps1 files using the local ANSI
+// code page. A UTF-8 BOM keeps Unicode account/install paths intact.
+#[cfg(any(target_os = "windows", test))]
+fn windows_script_bytes(script: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(3 + script.len());
+    bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+    bytes.extend_from_slice(script.as_bytes());
+    bytes
 }
 
 #[cfg(target_os = "windows")]
@@ -288,7 +298,7 @@ async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<
         ps_quote(token)
     );
     let _script = TemporaryScript(script_path.clone());
-    tokio::fs::write(&script_path, script).await?;
+    tokio::fs::write(&script_path, windows_script_bytes(&script)).await?;
     let output = crate::process::command("powershell.exe")
         .args([
             "-NoProfile",
@@ -322,7 +332,7 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
         uuid::Uuid::new_v4().simple()
     ));
     let _script = TemporaryScript(script_path.clone());
-    tokio::fs::write(&script_path, script).await?;
+    tokio::fs::write(&script_path, windows_script_bytes(&script)).await?;
     let output = crate::process::command("powershell.exe")
         .args([
             "-NoProfile",
@@ -385,6 +395,50 @@ async fn run_linux_authorized(helper: &Path, arguments: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_scripts_preserve_unicode_spaces_and_single_quotes() {
+        let path = r"C:\用户\O'Brien 目录\Vela helper.exe";
+        assert_eq!(ps_quote(path), r"'C:\用户\O''Brien 目录\Vela helper.exe'");
+        let script = format!("Write-Output {}\n", ps_quote(path));
+        let bytes = windows_script_bytes(&script);
+        assert_eq!(&bytes[..3], &[0xef, 0xbb, 0xbf]);
+        assert_eq!(std::str::from_utf8(&bytes[3..]).unwrap(), script);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_powershell_decodes_unicode_script_without_elevation() {
+        let expected = r"C:\用户\O'Brien 目录\Vela helper.exe";
+        let script = format!(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\nWrite-Output {}\n",
+            ps_quote(expected)
+        );
+        let path = std::env::temp_dir().join(format!("vela-脚本测试-{}.ps1", uuid::Uuid::new_v4()));
+        let _temporary = TemporaryScript(path.clone());
+        tokio::fs::write(&path, windows_script_bytes(&script))
+            .await
+            .unwrap();
+        let output = crate::process::command("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(&path)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+    }
 
     fn current_status() -> HelperStatus {
         HelperStatus {

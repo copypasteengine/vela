@@ -159,6 +159,7 @@ try {
           return;
         }
         if (command === 'get_shortcuts' && window.shortcutRecorderFixture) return { preferences: { show: '', connection: '', policy: '' }, available: true, activeCount: 0, error: null, backend: 'native', assigned: [] };
+        if (command === 'begin_shortcut_recording' || command === 'end_shortcut_recording') return;
         if (command === 'plugin:window|set_theme') { window.nativeThemeCalls++; throw new Error('Native theme belongs to the backend'); }
         if (command === 'plugin:event|listen') { window.eventHandlers[args.event] = args.handler; return args.handler; }
         if (command === 'take_tray_notice') { const notice = window.pendingTrayNotice; window.pendingTrayNotice = null; return notice; }
@@ -701,6 +702,7 @@ try {
   await evaluate(`window.shortcutRecorderFixture = true`);
   await until(`!document.querySelector('.shortcut-settings [aria-label="设置显示主窗口快捷键"]').disabled`);
   await evaluate(`document.querySelector('[aria-label="设置显示主窗口快捷键"]').focus()`);
+  await until(`document.querySelector('[aria-label="设置显示主窗口快捷键"]').placeholder === '请按下组合键…'`);
   await cdp('Input.dispatchKeyEvent', {type:'keyDown', key:'K', code:'KeyK', modifiers:10, windowsVirtualKeyCode:75});
   await cdp('Input.dispatchKeyEvent', {type:'keyUp', key:'K', code:'KeyK', modifiers:10, windowsVirtualKeyCode:75});
   await until(`document.querySelector('[aria-label="设置显示主窗口快捷键"]').value === 'Ctrl + Shift + K'`);

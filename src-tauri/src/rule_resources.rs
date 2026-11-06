@@ -430,6 +430,10 @@ async fn resolve_inner(
         Ok(v @ Value::Mapping(_)) => v,
         _ => return crate::subscription::parse_subscription_bundle(input),
     };
+    // Validate the original response before adding expanded fields. An HTTP
+    // 200 error object must never become a valid empty subscription by gaining
+    // an injected `rules: []`, nor may a mistyped field silently lose data.
+    crate::subscription::validate_clash_mapping(value.as_mapping().unwrap())?;
     let mut notes = Vec::new();
     if let Some(providers) = value.get("proxy-providers") {
         let providers = providers
@@ -1118,6 +1122,30 @@ fn refreshed_payload(bytes: &[u8], previous: &Resource) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn subscription_errors_and_mistyped_fields_are_rejected_before_expansion() {
+        let dir = crate::test_support::TestDir::new();
+        for input in [
+            r#"{"error":"subscription expired"}"#,
+            "status: failed\nmessage: unavailable\n",
+            "proxies: unavailable\nrules: []\n",
+            "proxies: []\nrules: unavailable\n",
+            "proxies: []\nrules: [42]\n",
+            "proxy-providers: []\n",
+            "rule-providers: []\nrules: []\n",
+        ] {
+            assert!(crate::subscription::parse_subscription_bundle(input).is_err(), "{input}");
+            for import_rules in [false, true] {
+                assert!(resolve(input, "source", dir.path(), None, import_rules).await.is_err(), "{input}");
+            }
+        }
+        // A deliberate, correctly typed empty list remains distinguishable
+        // from an error response, and rules-only subscriptions remain valid.
+        for input in ["proxies: []\n", "rules: ['DOMAIN,example.com,DIRECT']\n"] {
+            assert!(resolve(input, "source", dir.path(), None, true).await.is_ok());
+        }
+    }
+
     #[tokio::test]
     async fn inline_resources_are_namespaced_and_validated_by_the_real_core() {
         let dir = crate::test_support::TestDir::new();

@@ -379,10 +379,37 @@ fn parse_subscription_share_links(text: &str) -> Result<Vec<ParsedProxy>> {
     parse_share_links(&lines)
 }
 
+pub(crate) fn validate_clash_mapping(mapping: &serde_yaml::Mapping) -> Result<()> {
+    anyhow::ensure!(
+        ["proxies", "proxy-providers", "rule-providers", "rules"]
+            .iter()
+            .any(|key| mapping.contains_key(Value::String((*key).into()))),
+        "响应不包含节点或规则配置，原有订阅已保留"
+    );
+    for key in ["proxies", "rules"] {
+        if let Some(value) = mapping.get(Value::String(key.into())) {
+            anyhow::ensure!(value.is_sequence(), "订阅中的 {key} 必须是列表，原有订阅已保留");
+        }
+    }
+    for key in ["proxy-providers", "rule-providers"] {
+        if let Some(value) = mapping.get(Value::String(key.into())) {
+            anyhow::ensure!(value.is_mapping(), "订阅中的 {key} 必须是映射，原有订阅已保留");
+        }
+    }
+    if let Some(Value::Sequence(rules)) = mapping.get(Value::String("rules".into())) {
+        anyhow::ensure!(
+            rules.iter().all(Value::is_string),
+            "订阅中的 rules 包含非文本规则，原有订阅已保留"
+        );
+    }
+    Ok(())
+}
+
 fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
     let value: Value = serde_yaml::from_str(text).context("YAML 解析失败")?;
     let (items, rules): (Vec<Value>, Vec<String>) = match value {
         Value::Mapping(mapping) => {
+            validate_clash_mapping(&mapping)?;
             let key = Value::String("proxies".into());
             let proxies = match mapping.get(&key) {
                 Some(Value::Sequence(sequence)) => sequence.clone(),

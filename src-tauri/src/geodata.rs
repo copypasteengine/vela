@@ -14,6 +14,12 @@ use std::{
 use tokio::io::AsyncWriteExt;
 
 const MAX_BYTES: usize = 128 * 1024 * 1024;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeoUpdate {
+    Changed,
+    Unchanged,
+    Cancelled,
+}
 pub const DEFAULT_URL: &str =
     "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb";
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,19 +209,11 @@ impl AppInner {
         let inner = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let result = inner.download_geo().await;
-            if let Err(e) = result {
-                inner.geo_status.lock().await.error = Some(e.to_string());
-            }
-            inner.refresh_geo_metadata().await;
-            if inner.geo_status.lock().await.available {
-                inner.activate_geo_update().await;
-            }
-            inner.geo_status.lock().await.busy = false;
-            inner.publish_geo().await;
+            let _ = inner.finish_geo_update(result).await;
         });
         Ok(self.geo_status().await)
     }
-    async fn download_geo(&self) -> Result<()> {
+    async fn download_geo(&self) -> Result<GeoUpdate> {
         let prefs = self.data.read().await.geoip.clone();
         let mut builder = reqwest::Client::builder()
             .no_proxy()
@@ -230,7 +228,7 @@ impl AppInner {
             builder = builder.proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?);
         }
         let request = builder.build()?.get(&prefs.url).send();
-        let mut response = tokio::select! { r = request => r.context("无法下载数据库，请检查下载源和通道")?, _ = self.geo_cancelled() => bail!("下载已取消") };
+        let mut response = tokio::select! { r = request => r.context("无法下载数据库，请检查下载源和通道")?, _ = self.geo_cancelled() => return Ok(GeoUpdate::Cancelled) };
         if !response.status().is_success() {
             bail!("下载服务器返回 HTTP {}", response.status());
         }
@@ -248,7 +246,7 @@ impl AppInner {
             let mut received = 0;
             let mut last_update = tokio::time::Instant::now() - Duration::from_secs(1);
             loop {
-                let chunk = tokio::select! { c = response.chunk() => c.context("数据库下载中断")?, _ = self.geo_cancelled() => bail!("下载已取消") };
+                let chunk = tokio::select! { c = response.chunk() => c.context("数据库下载中断")?, _ = self.geo_cancelled() => return Ok(GeoUpdate::Cancelled) };
                 let Some(chunk) = chunk else { break; };
                 received += chunk.len(); if received > MAX_BYTES { bail!("数据库超过 128 MB"); }
                 file.write_all(&chunk).await?;
@@ -256,10 +254,9 @@ impl AppInner {
                 if last_update.elapsed() >= Duration::from_millis(100) { self.publish_geo().await; last_update = tokio::time::Instant::now(); }
             }
             file.sync_all().await?; drop(file);
-            inspect(&tokio::fs::read(&temp).await?)?;
-            tokio::fs::rename(&temp, path(&self.data_dir)).await?;
+            let update = self.save_geo_database(&tokio::fs::read(&temp).await?).await?;
             self.geo_status.lock().await.source = Some(prefs.url);
-            Ok::<(), anyhow::Error>(())
+            Ok::<_, anyhow::Error>(update)
         }.await;
         let _ = tokio::fs::remove_file(&temp).await;
         result
@@ -285,30 +282,56 @@ impl AppInner {
                 .pick_file()
                 .await;
             let Some(file) = file else {
-                return Ok(());
+                return Ok(GeoUpdate::Cancelled);
             };
             if tokio::fs::metadata(file.path()).await?.len() > MAX_BYTES as u64 {
                 bail!("数据库超过 128 MB");
             }
             let bytes = tokio::fs::read(file.path()).await?;
-            inspect(&bytes)?;
-            storage::atomic_write(&path(&self.data_dir), &bytes).await?;
+            let update = self.save_geo_database(&bytes).await?;
             self.geo_status.lock().await.source = Some("本地导入".into());
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(update)
         }
         .await;
+        self.finish_geo_update(result).await?;
+        Ok(self.geo_status().await)
+    }
+
+    async fn save_geo_database(&self, bytes: &[u8]) -> Result<GeoUpdate> {
+        inspect(bytes)?;
+        let target = path(&self.data_dir);
+        let existing = match tokio::fs::read(&target).await {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        if existing.as_deref() == Some(bytes) {
+            // A successful check still refreshes the weekly update deadline;
+            // otherwise an unchanged upstream file would be fetched hourly.
+            tokio::fs::OpenOptions::new().write(true).open(&target).await?
+                .into_std().await.set_modified(std::time::SystemTime::now())?;
+            return Ok(GeoUpdate::Unchanged);
+        }
+        storage::atomic_write(&target, bytes).await?;
+        Ok(GeoUpdate::Changed)
+    }
+
+    async fn finish_geo_update(&self, result: Result<GeoUpdate>) -> Result<()> {
         {
             let mut status = self.geo_status.lock().await;
-            status.busy = false;
             status.error = result.as_ref().err().map(ToString::to_string);
         }
-        self.refresh_geo_metadata().await;
-        if result.is_ok() {
+        // A failed download, closing the import dialog, or receiving the same
+        // database must leave live routing and its measurements untouched.
+        if matches!(&result, Ok(GeoUpdate::Changed | GeoUpdate::Unchanged)) {
+            self.refresh_geo_metadata().await;
+        }
+        if matches!(&result, Ok(GeoUpdate::Changed)) {
             self.activate_geo_update().await;
         }
+        self.geo_status.lock().await.busy = false;
         self.publish_geo().await;
-        result?;
-        Ok(self.geo_status().await)
+        result.map(|_| ())
     }
 
     async fn activate_geo_update(&self) {
@@ -368,6 +391,84 @@ impl AppInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_and_identical_downloads_do_not_schedule_a_core_reload() {
+        use crate::test_support::{HttpFixture, TestDir, http_response};
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = requests.clone();
+        let original = crate::test_support::country_database();
+        let mut changed = original.clone();
+        let offset = changed.windows(9).position(|part| part == b"Vela test").unwrap();
+        changed[offset..offset + 9].copy_from_slice(b"Vela next");
+        inspect(&changed).unwrap();
+        let new_database = changed.clone();
+        let server = HttpFixture::new(move |_| {
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 => http_response("503 Service Unavailable", "", b"unavailable"),
+                1 => http_response("200 OK", "", &original),
+                _ => http_response("200 OK", "", &new_database),
+            }
+        }).await;
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), Default::default());
+        app.save_geo_database(&crate::test_support::country_database()).await.unwrap();
+        app.refresh_geo_metadata().await;
+        app.data.write().await.geoip.url = server.url();
+        app.connection.lock().await.connected = true;
+        // A live scan defers activation. Its pending flag reveals whether the
+        // real download completion path requested a reload, without touching
+        // personal system proxy settings or starting a core for this fixture.
+        app.scan.lock().await.running = true;
+        for step in 0..3 {
+            app.start_geo_download().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while app.geo_status.lock().await.busy {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+            let status = app.geo_status().await;
+            assert!(status.available);
+            assert_eq!(status.pending_apply, step == 2);
+            assert_eq!(status.error.is_some(), step == 0);
+        }
+        assert_eq!(std::fs::read(path(dir.path())).unwrap(), changed);
+    }
+
+    #[tokio::test]
+    async fn cancelled_import_or_download_keeps_the_running_database() {
+        let server = crate::test_support::HttpFixture::new(|_| {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: keep-alive\r\n\r\npartial".to_vec()
+        }).await;
+        let dir = crate::test_support::TestDir::new();
+        let app = crate::test_support::app(dir.path(), Default::default());
+        let original = crate::test_support::country_database();
+        app.save_geo_database(&original).await.unwrap();
+        app.refresh_geo_metadata().await;
+        app.connection.lock().await.connected = true;
+        app.scan.lock().await.running = true;
+        app.geo_status.lock().await.busy = true;
+        app.finish_geo_update(Ok(GeoUpdate::Cancelled)).await.unwrap();
+        let status = app.geo_status().await;
+        assert!(!status.busy && !status.pending_apply && status.available);
+        assert!(status.error.is_none());
+        assert_eq!(std::fs::read(path(dir.path())).unwrap(), original);
+        app.data.write().await.geoip.url = server.url();
+        app.start_geo_download().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while app.geo_status.lock().await.received == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            app.geo_cancel.store(true, Ordering::SeqCst);
+            while app.geo_status.lock().await.busy {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        let status = app.geo_status().await;
+        assert!(status.error.is_none() && !status.pending_apply);
+        assert_eq!(std::fs::read(path(dir.path())).unwrap(), original);
+        assert!(!dir.path().join("resources/geo-download.tmp").exists());
+    }
+
     #[tokio::test]
     #[ignore = "requires the prepared Mihomo core and local HTTP sockets"]
     async fn first_import_without_geo_can_proxy_the_database_download_and_activate_rules() {

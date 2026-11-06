@@ -1,0 +1,144 @@
+use super::*;
+use crate::test_support::{self, TestDir};
+use std::sync::atomic::AtomicBool;
+
+#[tokio::test]
+async fn network_diagnostics_checks_active_port_until_reconnected() {
+    let dir = TestDir::new();
+    let mut config = test_support::config();
+    config.proxy_port = 7891;
+    let app = test_support::app(dir.path(), config);
+    for (connected, port, expected) in [
+        (true, Some(7890), 7890),
+        (false, Some(7890), 7891),
+        (false, None, 7891),
+        (true, Some(7891), 7891),
+    ] {
+        {
+            let mut connection = app.connection.lock().await;
+            connection.connected = connected;
+            connection.proxy_port = port;
+        }
+        assert_eq!(app.network_diagnostic_target().await.2, expected);
+    }
+}
+
+#[tokio::test]
+async fn failed_preference_saves_roll_back_and_do_not_leak_into_next_save() {
+    let dir = TestDir::new();
+    let mut config = test_support::config();
+    config.silent_start = false;
+    config.core_auto_check = false;
+    config.core_auto_update = false;
+    let app = test_support::app(dir.path(), config);
+    // Deterministic storage failure on all platforms, without chmod assumptions.
+    std::fs::create_dir(dir.path().join("state.json")).unwrap();
+    assert!(app.set_silent_start(true).await.is_err());
+    assert!(app.set_core_update_preferences(false, true).await.is_err());
+    {
+        let data = app.data.read().await;
+        assert!(!data.silent_start);
+        assert!(!data.core_auto_check);
+        assert!(!data.core_auto_update);
+    }
+    std::fs::remove_dir(dir.path().join("state.json")).unwrap();
+    app.persist().await.unwrap();
+    let stored = crate::storage::load_state(dir.path()).await.unwrap();
+    assert!(!stored.silent_start && !stored.core_auto_check && !stored.core_auto_update);
+    app.set_silent_start(true).await.unwrap();
+    app.set_core_update_preferences(false, true).await.unwrap();
+    let stored = crate::storage::load_state(dir.path()).await.unwrap();
+    assert!(stored.silent_start && stored.core_auto_check && stored.core_auto_update);
+}
+
+#[tokio::test]
+async fn slow_core_download_does_not_lock_settings_and_exit_cancels_it() {
+    let requested = Arc::new(AtomicBool::new(false));
+    let seen = requested.clone();
+    let server = test_support::HttpFixture::new(move |_| {
+        seen.store(true, Ordering::SeqCst);
+        // Keep the download genuinely waiting for bytes; no external network.
+        b"HTTP/1.1 200 OK\r\nContent-Length: 99999\r\nConnection: keep-alive\r\n\r\n".to_vec()
+    }).await;
+    let dir = TestDir::new();
+    let app = test_support::app(dir.path(), test_support::config());
+    let destination = crate::core_manager::ensure_user_core_dir(dir.path()).unwrap()
+        .join(crate::core_manager::binary_name());
+    std::fs::write(&destination, b"previous core must remain untouched").unwrap();
+    let release = crate::core_manager::CoreRelease {
+        version: "v999.0.0".into(), asset_name: "mihomo.gz".into(),
+        download_url: server.url(), digest: None,
+    };
+    let update = app.install_core_update_with(async { Ok(release) });
+    let exit = async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !requested.load(Ordering::SeqCst) { sleep(Duration::from_millis(10)).await; }
+        }).await.expect("download did not start");
+        tokio::time::timeout(Duration::from_secs(1), app.set_silent_start(true))
+            .await.expect("download blocked configuration writes").unwrap();
+        app.shutting_down.store(true, Ordering::SeqCst);
+        let _guard = tokio::time::timeout(Duration::from_millis(300), app.config_apply.lock())
+            .await.expect("exit cannot acquire configuration lock");
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(update, exit)
+    }).await.expect("exit waited for network timeout");
+    assert!(result.unwrap_err().to_string().contains("取消"));
+    assert!(!app.core_install_running.load(Ordering::SeqCst));
+    assert_eq!(std::fs::read(destination).unwrap(), b"previous core must remain untouched");
+}
+
+#[tokio::test]
+async fn cancelled_core_update_releases_its_busy_flag() {
+    let dir = TestDir::new();
+    let app = test_support::app(dir.path(), test_support::config());
+    let worker = app.clone();
+    let task = tokio::spawn(async move {
+        worker.install_core_update_with(std::future::pending()).await
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !app.core_install_running.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(!app.core_install_running.load(Ordering::SeqCst));
+    assert!(app.config_apply.try_lock().is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connection_or_scan_started_during_download_prevents_core_replacement() {
+    let archive = test_support::core_update_archive();
+    let server = test_support::HttpFixture::new(move |_| {
+        test_support::http_response("200 OK", "", &archive)
+    }).await;
+    for mode in ["connecting", "connected", "scanning"] {
+        let dir = TestDir::new();
+        let app = test_support::app(dir.path(), test_support::config());
+        let directory = crate::core_manager::ensure_user_core_dir(dir.path()).unwrap();
+        let destination = directory.join(crate::core_manager::binary_name());
+        std::fs::write(&destination, b"previous core").unwrap();
+        let release = async {
+            // This runs after the initial disconnected check, while download
+            // preparation owns no config lock. Model a concurrent user action.
+            let _guard = app.config_apply.lock().await;
+            match mode {
+                "connecting" => app.connection.lock().await.starting = true,
+                "connected" => app.connection.lock().await.connected = true,
+                _ => app.scan.lock().await.running = true,
+            }
+            Ok(crate::core_manager::CoreRelease {
+                version: "v999.0.0".into(), asset_name: "mihomo.gz".into(),
+                download_url: server.url(), digest: None,
+            })
+        };
+        assert!(app.install_core_update_with(release).await.is_err(), "{mode}");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"previous core", "{mode}");
+        assert!(!app.core_install_running.load(Ordering::SeqCst));
+        assert!(std::fs::read_dir(&directory).unwrap().all(|entry| {
+            !entry.unwrap().file_name().to_string_lossy().ends_with(".tmp")
+        }));
+    }
+}

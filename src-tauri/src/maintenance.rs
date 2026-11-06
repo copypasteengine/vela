@@ -694,6 +694,41 @@ mod tests {
             "proxies:\n  - {{name: Stable, type: ss, server: stable.vendor.example, port: 443, cipher: aes-128-gcm, password: {password}}}\nrules:\n  - DOMAIN,{rule},DIRECT\n  - GEOIP,CN,DIRECT\n"
         )
     }
+    #[tokio::test]
+    async fn http_error_document_preserves_subscription_nodes_pins_and_rules() {
+        let server = HttpFixture::new(|_| {
+            http_response("200 OK", "Content-Type: application/json\r\n", br#"{"error":"subscription expired"}"#)
+        }).await;
+        let dir = TestDir::new();
+        let mut state = crate::test_support::config();
+        state.maintenance.verification_enabled = false;
+        let source = source(server.url());
+        // Keep an independent manual node: the all-empty core validator must
+        // not be the only thing that protects an existing source from errors.
+        let mut node = state.nodes[0].clone();
+        node.id = "subscribed-node".into();
+        node.name = "Feed node".into();
+        node.proxy["name"] = node.name.clone().into();
+        node.subscription_id = Some(source.id.clone());
+        node.manual = false;
+        state.nodes.push(node.clone());
+        state.subscriptions.push(source.clone());
+        state.region_pins.insert("US".into(), node.id.clone());
+        state.rules.push(serde_json::from_value(serde_json::json!({
+            "id":"local-rule", "matchType":"domain", "value":"local.example", "enabled":true,
+            "target":{"kind":"node","value":node.id}
+        })).unwrap());
+        state.rules.push(serde_json::from_value(serde_json::json!({
+            "id":"source-rule", "matchType":"domain", "value":"feed.example", "enabled":true,
+            "subscriptionId":source.id, "target":{"kind":"direct"}
+        })).unwrap());
+        let before = serde_json::to_value(&state).unwrap();
+        let app = crate::test_support::app(dir.path(), state);
+        let error = app.refresh_source(&source, true).await.unwrap_err();
+        assert!(error.to_string().contains("原有订阅已保留"), "{error:#}");
+        assert_eq!(serde_json::to_value(&*app.data.read().await).unwrap(), before);
+    }
+
     #[test]
     fn scheduling_bounds_retries_and_distinguishes_ip_checks_from_country_cache() {
         let now = Utc::now();

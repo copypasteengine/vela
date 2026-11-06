@@ -149,6 +149,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            crate::shortcuts::window_event(window, event);
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 crate::tray::hide_main_window(window.app_handle());
@@ -158,6 +159,8 @@ pub fn run() {
             tray::take_tray_notice,
             shortcuts::get_shortcuts,
             shortcuts::set_shortcuts,
+            shortcuts::begin_shortcut_recording,
+            shortcuts::end_shortcut_recording,
             commands::set_subscription_enabled,
             commands::get_node_config,
             commands::save_node_config,

@@ -2,6 +2,8 @@ mod connection;
 mod network;
 mod routing;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 use routing::prepare_routing_change;
 
 use crate::config::{
@@ -81,16 +83,19 @@ impl AppInner {
     ) -> Result<crate::network_diagnostics::NetworkDiagnostics> {
         #[cfg(test)]
         if let Some(report) = &self.network_fixture { return Ok(report.clone()); }
-        let (pid, connected) = {
-            let connection = self.connection.lock().await;
-            (connection.core_pid, connection.connected)
-        };
-        let data = self.data.read().await;
-        let tun = connected && data.connection_mode == ConnectionMode::Tun;
-        let port = data.proxy_port;
-        let allow_lan = data.allow_lan;
-        drop(data);
+        let (pid, tun, port, allow_lan) = self.network_diagnostic_target().await;
         crate::network_diagnostics::inspect(pid, tun, port, allow_lan).await
+    }
+
+    async fn network_diagnostic_target(&self) -> (Option<u32>, bool, u16, bool) {
+        let data = self.data.read().await;
+        let connection = self.connection.lock().await;
+        let port = if connection.connected {
+            connection.proxy_port.unwrap_or(data.proxy_port)
+        } else {
+            data.proxy_port
+        };
+        (connection.core_pid, connection.connected && data.connection_mode == ConnectionMode::Tun, port, data.allow_lan)
     }
 
     pub(crate) async fn validate_imported_nodes(&self, nodes: &[ManagedNode]) -> Result<()> {
@@ -349,7 +354,13 @@ impl AppInner {
 
         let controller = controller.ok_or_else(|| anyhow!("内核控制器尚未就绪"))?;
         let client = mihomo_api::client()?;
-        let proxies = mihomo_api::proxies(&client, &controller).await?;
+        let groups = default_exit
+            .group_name
+            .iter()
+            .chain(rules.iter().filter_map(|rule| rule.group_name.as_ref()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let proxies = mihomo_api::proxy_paths(&client, &controller, groups).await?;
         if has_default {
             fill_strategy_exit(&mut default_exit, &proxies, &data.nodes);
         }
@@ -399,11 +410,15 @@ impl AppInner {
 
     async fn active_default_node(&self) -> Option<String> {
         let controller = self.runtime_controller.lock().unwrap().clone()?;
-        crate::mihomo_api::proxies(&crate::mihomo_api::client().ok()?, &controller)
-            .await
-            .ok()?
-            .group_exit("PIN-CURRENT")
-            .map(|exit| exit.node)
+        crate::mihomo_api::proxy_paths(
+            &crate::mihomo_api::client().ok()?,
+            &controller,
+            ["PIN-CURRENT".into()],
+        )
+        .await
+        .ok()?
+        .group_exit("PIN-CURRENT")
+        .map(|exit| exit.node)
     }
 
     pub async fn refresh_network_exit(&self) -> Result<()> {
@@ -638,22 +653,58 @@ impl AppInner {
     }
 
     pub async fn install_core_update(self: &Arc<Self>) -> Result<ActionResult> {
+        self.install_core_update_with(core_manager::fetch_latest_release()).await
+    }
+
+    async fn install_core_update_with(
+        self: &Arc<Self>,
+        release: impl std::future::Future<Output = Result<core_manager::CoreRelease>>,
+    ) -> Result<ActionResult> {
         if self.core_install_running.swap(true, Ordering::SeqCst) {
             bail!("正在准备内核更新，请稍候");
         }
-        let result = async {
-            let _config = self.config_apply.lock().await;
-            self.ensure_not_scanning().await?;
+        struct Finish<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+        }
+        let _finish = Finish(&self.core_install_running);
+        let revision = self.connect_revision.load(Ordering::SeqCst);
+        let result: Result<String> = async {
             {
-                let connection = self.connection.lock().await;
-                if connection.connected || connection.starting {
-                    bail!("请先断开连接再更新内核");
-                }
+                let _config = self.config_apply.lock().await;
+                self.ensure_core_replacement_safe().await?;
             }
-            self.install_core_update_inner().await
+            // Network and executable checks must not hold the configuration
+            // lock. Exit/disconnect can cancel this entire preparation phase.
+            let (release, prepared) = self.core_update_stage(revision, async {
+                let release = release.await?;
+                {
+                    let mut core = self.core.write().unwrap();
+                    core.latest_version = Some(release.version.clone());
+                    core.checked_at = Some(Utc::now());
+                    core.error = None;
+                }
+                self.ensure_no_core_downgrade(&release)?;
+                let prepared = core_manager::prepare_release(&self.data_dir, &release).await?;
+                Ok((release, prepared))
+            }).await?;
+            {
+                let _config = self.core_update_stage(revision, async {
+                    Ok(self.config_apply.lock().await)
+                }).await?;
+                self.ensure_core_update_current(revision)?;
+                self.ensure_core_replacement_safe().await?;
+                self.ensure_no_core_downgrade(&release)?;
+                // Only the local, already-verified replacement is serialized.
+                self.update_core_resolution(prepared.install()?);
+                let mut core = self.core.write().unwrap();
+                core.latest_version = Some(release.version.clone());
+                core.checked_at = Some(Utc::now());
+            }
+            self.refresh_helper_status().await;
+            Ok(format!("Mihomo 已更新到 {}，下次连接使用新内核", release.version))
         }
         .await;
-        self.core_install_running.store(false, Ordering::SeqCst);
         match result {
             Ok(message) => Ok(ActionResult {
                 snapshot: self.snapshot().await,
@@ -666,14 +717,44 @@ impl AppInner {
         }
     }
 
-    async fn install_core_update_inner(&self) -> Result<String> {
-        let release = core_manager::fetch_latest_release().await?;
-        {
-            let mut core = self.core.write().unwrap();
-            core.latest_version = Some(release.version.clone());
-            core.checked_at = Some(Utc::now());
-            core.error = None;
+    fn ensure_core_update_current(&self, revision: u64) -> Result<()> {
+        anyhow::ensure!(
+            !self.shutting_down.load(Ordering::SeqCst)
+                && self.connect_revision.load(Ordering::SeqCst) == revision,
+            "内核更新已取消，当前版本未改变"
+        );
+        Ok(())
+    }
+
+    async fn core_update_stage<T>(
+        &self,
+        revision: u64,
+        work: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<T> {
+        self.ensure_core_update_current(revision)?;
+        tokio::select! {
+            biased;
+            _ = async {
+                while self.ensure_core_update_current(revision).is_ok() {
+                    sleep(Duration::from_millis(25)).await;
+                }
+            } => { self.ensure_core_update_current(revision)?; unreachable!() }
+            result = work => result,
         }
+    }
+
+    async fn ensure_core_replacement_safe(&self) -> Result<()> {
+        anyhow::ensure!(!self.shutting_down.load(Ordering::SeqCst), "应用正在退出");
+        self.ensure_not_scanning().await?;
+        let connection = self.connection.lock().await;
+        anyhow::ensure!(
+            !connection.connected && !connection.starting,
+            "请先断开连接再更新内核；当前版本未改变"
+        );
+        Ok(())
+    }
+
+    fn ensure_no_core_downgrade(&self, release: &core_manager::CoreRelease) -> Result<()> {
         if self
             .core_version()
             .as_deref()
@@ -684,23 +765,7 @@ impl AppInner {
                 release.version
             );
         }
-        if self.connection.lock().await.connected {
-            bail!("更新期间连接被建立，已取消替换内核");
-        }
-        core_manager::install_release(&self.data_dir, &release).await?;
-        let resolution =
-            core_manager::resolve_core_async(&self.data_dir, &self.resource_dir).await?;
-        self.update_core_resolution(resolution);
-        self.refresh_helper_status().await;
-        {
-            let mut core = self.core.write().unwrap();
-            core.latest_version = Some(release.version.clone());
-            core.checked_at = Some(Utc::now());
-        }
-        Ok(format!(
-            "Mihomo 已更新到 {}，下次连接使用新内核",
-            release.version
-        ))
+        Ok(())
     }
 
     pub async fn recheck_core(self: &Arc<Self>) -> Result<ActionResult> {
@@ -737,12 +802,18 @@ impl AppInner {
         auto_update: bool,
     ) -> Result<ActionResult> {
         let _config = self.config_apply.lock().await;
-        {
+        let previous = {
             let mut data = self.data.write().await;
+            let previous = (data.core_auto_check, data.core_auto_update);
             data.core_auto_check = auto_check || auto_update;
             data.core_auto_update = auto_update;
+            previous
+        };
+        if let Err(error) = self.persist().await {
+            let mut data = self.data.write().await;
+            (data.core_auto_check, data.core_auto_update) = previous;
+            return Err(error);
         }
-        self.persist().await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(match (auto_check || auto_update, auto_update) {
@@ -756,6 +827,19 @@ impl AppInner {
 
     pub fn open_core_dir(&self) -> Result<()> {
         core_manager::open_core_dir(&self.data_dir)
+    }
+
+    pub(crate) async fn set_silent_start(&self, enabled: bool) -> Result<()> {
+        let _config = self.config_apply.lock().await;
+        let previous = {
+            let mut data = self.data.write().await;
+            std::mem::replace(&mut data.silent_start, enabled)
+        };
+        if let Err(error) = self.persist().await {
+            self.data.write().await.silent_start = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn current_core_dir(&self) -> Result<std::path::PathBuf> {
@@ -1736,9 +1820,6 @@ impl AppInner {
             self.lock_config_after_background_scan().await?
         };
         anyhow::ensure!(!self.shutting_down.load(Ordering::SeqCst), "应用正在退出");
-        if self.core_install_running.load(Ordering::SeqCst) {
-            bail!("内核更新中，请完成后再检测节点");
-        }
         {
             let scan = self.scan.lock().await;
             if scan.running {
@@ -1803,9 +1884,6 @@ impl AppInner {
             let mut scan = self.scan.lock().await;
             if scan.running {
                 return Ok(false);
-            }
-            if self.core_install_running.load(Ordering::SeqCst) {
-                bail!("内核更新中，请完成后再检测节点");
             }
             *scan = ScanState {
                 running: true,
@@ -2481,7 +2559,13 @@ impl AppInner {
                 let controller = inner.runtime_controller.lock().unwrap().clone();
                 let proxies =
                     if let (Some(controller), Ok(client)) = (controller, mihomo_api::client()) {
-                        mihomo_api::proxies(&client, &controller).await.ok()
+                        if inner.data.read().await.direct_only {
+                            None
+                        } else {
+                            mihomo_api::proxy_paths(&client, &controller, ["PIN-CURRENT".into()])
+                                .await
+                                .ok()
+                        }
                     } else {
                         None
                     };

@@ -111,9 +111,7 @@ pub async fn set_silent_start(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> CommandResult<LaunchSettings> {
-    let _config = state.inner.config_apply.lock().await;
-    state.inner.data.write().await.silent_start = enabled;
-    state.inner.persist().await.map_err(err)?;
+    state.inner.set_silent_start(enabled).await.map_err(err)?;
     Ok(LaunchSettings {
         autostart_enabled: crate::launch::is_autostart_enabled(),
         silent_start: enabled,
@@ -654,7 +652,7 @@ pub async fn clean_rule_resources(state: State<'_, AppState>, ids: Vec<String>, 
 
 
 #[tauri::command]
-pub async fn cloud_history(state: State<'_, AppState>, provider: crate::sync::Provider) -> CommandResult<Vec<crate::sync::history::HistoryItem>> {
+pub async fn cloud_history(state: State<'_, AppState>, provider: crate::sync::Provider) -> CommandResult<crate::sync::history::HistoryView> {
     state.inner.cloud_history(provider).await.map_err(err)
 }
 
