@@ -254,7 +254,7 @@ async fn real_process_rules_reject_only_matching_local_processes() {
             }
         };
         let build = |data: &StoredState| {
-            config::build_runtime_config_with_controller(
+            let built = config::build_runtime_config_with_controller(
                 data,
                 proxy,
                 false,
@@ -264,7 +264,10 @@ async fn real_process_rules_reject_only_matching_local_processes() {
                 dir.path(),
             )
             .unwrap()
-            .yaml
+            .yaml;
+            let mut yaml: serde_yaml::Value = serde_yaml::from_str(&built).unwrap();
+            yaml["log-level"] = "debug".into();
+            serde_yaml::to_string(&yaml).unwrap()
         };
         let core = crate::core::ProbeCore::start(
             &inner.core_path().unwrap(),
@@ -298,7 +301,8 @@ async fn real_process_rules_reject_only_matching_local_processes() {
             .unwrap();
         assert!(
             !rejected.status.success(),
-            "{kind:?} must match the curl process"
+            "{kind:?} must match the curl process; core log:\n{}",
+            core.test_log().await
         );
         let other_process = reqwest::Client::builder()
             .no_proxy()

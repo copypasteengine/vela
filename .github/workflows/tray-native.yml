@@ -33,7 +33,7 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
-          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
+          sudo python3 scripts/prepare-linux-apt.py
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y build-essential dbus-x11 dconf-cli gsettings-desktop-schemas libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb openbox xdotool xclip scrot fonts-noto-cjk
       - uses: actions/setup-node@v7
@@ -53,7 +53,10 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: npm run prepare:sidecars
-      - run: cargo test --workspace --locked -- --include-ignored
+      - run: cargo test --workspace --locked -- --include-ignored --skip real_process_rules_reject_only_matching_local_processes
+      - name: Verify real process rules
+        if: runner.os != 'Windows'
+        run: cargo test -p vela --locked real_process_rules_reject_only_matching_local_processes -- --ignored --test-threads=1
       - run: cargo build -p vela --locked --features tray-smoke
       - name: Windows native menu clicks
         if: runner.os == 'Windows'

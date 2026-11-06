@@ -569,6 +569,11 @@ impl ProbeCore {
     }
 
     #[cfg(test)]
+    pub async fn test_log(&self) -> String {
+        tokio::fs::read_to_string(&self.log_path).await.unwrap_or_default()
+    }
+
+    #[cfg(test)]
     pub fn route(&self) -> ProbeRoute {
         ProbeRoute {
             proxy_port: self.proxy_port,

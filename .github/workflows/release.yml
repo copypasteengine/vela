@@ -64,7 +64,7 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
-          sudo sed -i 's|http://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list
+          sudo python3 scripts/prepare-linux-apt.py
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y \
             build-essential \
@@ -115,7 +115,13 @@ jobs:
         run: node scripts/verify-release.mjs
 
       - name: Run tests
-        run: cargo test --workspace --locked -- --include-ignored
+        run: cargo test --workspace --locked -- --include-ignored --skip real_process_rules_reject_only_matching_local_processes
+
+      - name: Verify real process rules
+        if: runner.os != 'Windows'
+        # Mihomo scans /proc on Linux; parallel tests spawn/terminate many cores.
+        # Keep the real process-name/path assertions outside that process churn.
+        run: cargo test -p vela --locked real_process_rules_reject_only_matching_local_processes -- --ignored --test-threads=1
 
       - name: Verify browser interactions before release
         if: runner.os == 'Linux'
