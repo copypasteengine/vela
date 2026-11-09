@@ -81,6 +81,22 @@ pub struct PendingSubscription {
     pub next: StoredState,
     pub source: SubscriptionSource,
     pub created: std::time::Instant,
+    expiry_task: Option<tokio::task::AbortHandle>,
+}
+const SUBSCRIPTION_PREVIEW_TTL: Duration = Duration::from_secs(300);
+
+impl PendingSubscription {
+    pub(crate) fn new(view: SubscriptionPreview, baseline: Vec<u8>, next: StoredState, source: SubscriptionSource) -> Self {
+        Self { view, baseline, next, source, created: std::time::Instant::now(), expiry_task: None }
+    }
+}
+
+impl Drop for PendingSubscription {
+    fn drop(&mut self) {
+        if let Some(task) = self.expiry_task.take() {
+            task.abort();
+        }
+    }
 }
 
 fn subscription_due(
@@ -204,6 +220,21 @@ impl AppInner {
         if pending.as_ref().is_some_and(|p| p.view.token == token) { *pending = None; }
     }
 
+    pub(crate) async fn store_subscription_preview(self: &Arc<Self>, mut preview: PendingSubscription) {
+        let token = preview.view.token.clone();
+        let remaining = SUBSCRIPTION_PREVIEW_TTL.saturating_sub(preview.created.elapsed());
+        let weak = Arc::downgrade(self);
+        let mut pending = self.pending_subscription.lock().await;
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(remaining).await;
+            if let Some(inner) = weak.upgrade() {
+                inner.discard_subscription_preview(token).await;
+            }
+        });
+        preview.expiry_task = Some(task.abort_handle());
+        *pending = Some(preview);
+    }
+
     pub async fn apply_subscription_preview(self: &Arc<Self>, token: String) -> Result<ActionResult> {
         let _refresh = self.subscription_refresh.try_lock().context("已有订阅正在更新，请稍候")?;
         self.prepare_user_edit().await?;
@@ -211,7 +242,7 @@ impl AppInner {
         self.ensure_not_scanning().await?;
         let mut pending = self.pending_subscription.lock().await;
         let preview = pending.as_ref().context("预览已失效，请重新刷新订阅")?;
-        ensure!(preview.view.token == token && preview.created.elapsed() < Duration::from_secs(300), "预览已过期，请重新刷新订阅");
+        ensure!(preview.view.token == token && preview.created.elapsed() < SUBSCRIPTION_PREVIEW_TTL, "预览已过期，请重新刷新订阅");
         // Strict baseline includes verification and subscription metadata so no
         // newer background work is overwritten by this immutable candidate.
         ensure!(serde_json::to_vec(&*self.data.read().await)? == preview.baseline, "配置在预览后已变化，请重新刷新订阅");
@@ -522,7 +553,7 @@ impl AppInner {
                 rules_after: next.rules.iter().filter(|r| r.subscription_id.as_deref() == Some(source.id.as_str())).count(),
                 rule_note: next.subscriptions.iter().find(|s| s.id == source.id).and_then(|s| s.rule_import_note.clone()), note: note.clone(),
             };
-            *self.pending_subscription.lock().await = Some(PendingSubscription { view, baseline: serde_json::to_vec(&current)?, next, source: source.clone(), created: std::time::Instant::now() });
+            self.store_subscription_preview(PendingSubscription::new(view, serde_json::to_vec(&current)?, next, source.clone())).await;
             return Ok(note);
         }
         self.transact_routing_data_locked(|data| {
@@ -841,6 +872,55 @@ mod tests {
         assert!(after.nodes[0].geo.is_none() && after.nodes[0].checked_at.is_none());
         assert!(!after.rules[0].enabled);
         assert_eq!(after.rules.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn subscription_preview_expiry_releases_state_and_cancels_replaced_timers() {
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), StoredState::default());
+        let pending = |token: &str| PendingSubscription::new(
+            SubscriptionPreview {
+                capacity: None, token: token.into(), source_name: "expiry".into(),
+                added: vec![], removed: vec![], changed: vec![], rules_before: 0,
+                rules_after: 0, rule_note: None, note: String::new(),
+            },
+            vec![0; 1024], StoredState::default(), source("https://example.com/".into()),
+        );
+        let timer = || async {
+            app.pending_subscription.lock().await.as_ref().unwrap().expiry_task.as_ref().unwrap().clone()
+        };
+        app.store_subscription_preview(pending("old")).await;
+        let old_timer = timer().await;
+        app.store_subscription_preview(pending("new")).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !old_timer.is_finished() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        app.discard_subscription_preview("old".into()).await;
+        assert_eq!(app.pending_subscription.lock().await.as_ref().unwrap().view.token, "new");
+        let new_timer = timer().await;
+        app.discard_subscription_preview("new".into()).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !new_timer.is_finished() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        assert!(app.pending_subscription.lock().await.is_none());
+
+        let mut expired = pending("expired");
+        expired.created -= SUBSCRIPTION_PREVIEW_TTL;
+        app.store_subscription_preview(expired).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while app.pending_subscription.lock().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+
+        app.store_subscription_preview(pending("shutdown")).await;
+        let last_timer = timer().await;
+        let weak = Arc::downgrade(&app);
+        drop(app);
+        assert!(weak.upgrade().is_none(), "expiry must not retain the application");
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !last_timer.is_finished() { tokio::task::yield_now().await; }
+        }).await.unwrap();
     }
 
     #[tokio::test]

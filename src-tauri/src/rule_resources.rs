@@ -159,10 +159,51 @@ pub fn provider_id(source: &str, name: &str) -> String {
         &format!("{:x}", Sha256::digest(format!("{source}\0{name}")))[..20]
     )
 }
+
+#[derive(Clone, Copy)]
+struct ResourceBudget {
+    resources: usize,
+    entries: usize,
+    bytes: usize,
+    json_bytes: usize,
+}
+impl Default for ResourceBudget {
+    fn default() -> Self {
+        Self { resources: 0, entries: 0, bytes: 0, json_bytes: 2 }
+    }
+}
+impl ResourceBudget {
+    fn check_payload(&self, entries: usize, bytes: usize) -> Result<()> {
+        ensure!(
+            self.entries + entries <= 500_000 && self.bytes + bytes <= 6 * 1024 * 1024,
+            "规则资源合计超过 500000 条或 6 MB，请减少重复的大型分类"
+        );
+        Ok(())
+    }
+
+    fn add(&mut self, id: &str, resource: &Resource) -> Result<()> {
+        ensure!(self.resources < 128, "规则资源超过 128 个");
+        let bytes = resource.payload.iter().map(String::len).sum();
+        self.check_payload(resource.payload.len(), bytes)?;
+        // Include the map key, colon, and inter-entry comma, without serializing
+        // all previously accepted payloads again for every provider.
+        let json_bytes = self.json_bytes + serde_json::to_vec(id)?.len() + 1
+            + serde_json::to_vec(resource)?.len() + usize::from(self.resources > 0);
+        ensure!(
+            json_bytes <= 6 * 1024 * 1024,
+            "规则资源合计超过 500000 条或 6 MB，请减少重复的大型分类"
+        );
+        self.resources += 1;
+        self.entries += resource.payload.len();
+        self.bytes += bytes;
+        self.json_bytes = json_bytes;
+        Ok(())
+    }
+}
+
 pub fn validate_all(resources: &BTreeMap<String, Resource>) -> Result<()> {
     ensure!(resources.len() <= 128, "规则资源超过 128 个");
-    let mut entries = 0;
-    let mut bytes = 0;
+    let mut budget = ResourceBudget::default();
     for (id, resource) in resources {
         ensure!(
             id.len() <= 192
@@ -172,15 +213,8 @@ pub fn validate_all(resources: &BTreeMap<String, Resource>) -> Result<()> {
             "规则资源标识无效"
         );
         resource.validate()?;
-        entries += resource.payload.len();
-        bytes += resource.payload.iter().map(String::len).sum::<usize>();
+        budget.add(id, resource)?;
     }
-    ensure!(
-        entries <= 500_000
-            && bytes <= 6 * 1024 * 1024
-            && serde_json::to_vec(resources)?.len() <= 6 * 1024 * 1024,
-        "规则资源合计超过 500000 条或 6 MB，请减少重复的大型分类"
-    );
     Ok(())
 }
 pub fn attach(root: &mut serde_yaml::Mapping, state: &crate::models::StoredState) -> Result<()> {
@@ -276,6 +310,9 @@ async fn fetch_checked(
         validate(&bytes)?;
         return Ok(bytes);
     }
+    // The validated disk cache remains available if the replacement fails.
+    // Release its body before buffering a new, potentially 128 MiB database.
+    drop(cached);
     ensure!(
         response.status().is_success(),
         "资源服务器返回 HTTP {}；原有配置已保留",
@@ -547,6 +584,7 @@ async fn resolve_inner(
     }
     let mut resources = BTreeMap::new();
     if import_rules {
+        let mut budget = ResourceBudget::default();
         let mut geosites = HashSet::new();
         let mut rules = value
             .get("rules")
@@ -577,6 +615,7 @@ async fn resolve_inner(
                         .and_then(|d| d.get(Value::String(name.into())))
                         .with_context(|| format!("RULE-SET 引用了未声明的规则集“{name}”"))?;
                     let resource = load_provider(name, definition, dir, port).await?;
+                    budget.add(&id, &resource)?;
                     notes.push(format!(
                         "规则集“{name}”：已验证 {} 条，本地快照随订阅刷新",
                         resource.payload.len()
@@ -600,10 +639,10 @@ async fn resolve_inner(
         if !geosites.is_empty() {
             ensure!(geosites.len() <= 64, "订阅 GEOSITE 分类超过 64 个");
             let bytes = fetch_checked(GEOSITE_URL, dir, port, 128 * 1024 * 1024, |bytes| {
-                geosite_resources(bytes, &geosites).map(|_| ())
+                geosite_resources_with_budget(bytes, &geosites, budget).map(|_| ())
             })
             .await?;
-            resources.extend(geosite_resources(&bytes, &geosites)?);
+            resources.extend(geosite_resources_with_budget(&bytes, &geosites, budget)?);
             notes.push(format!(
                 "GEOSITE：已验证 {} 个分类，使用 MetaCubeX 数据库本地快照",
                 geosites.len()
@@ -773,6 +812,13 @@ fn geosite_resources(
     bytes: &[u8],
     requested: &HashSet<String>,
 ) -> Result<BTreeMap<String, Resource>> {
+    geosite_resources_with_budget(bytes, requested, ResourceBudget::default())
+}
+fn geosite_resources_with_budget(
+    bytes: &[u8],
+    requested: &HashSet<String>,
+    mut budget: ResourceBudget,
+) -> Result<BTreeMap<String, Resource>> {
     let mut output = BTreeMap::new();
     let mut sites = 0;
     fields(bytes, |tag, wire| {
@@ -794,11 +840,14 @@ fn geosite_resources(
             .filter(|name| name.split('@').next() == Some(code.as_str()))
         {
             let mut payload = Vec::new();
+            let mut payload_bytes = 0;
             fields(site, |tag, wire| {
                 if let (2, Wire::Bytes(domain)) = (tag, wire) {
                     if let Some(line) =
                         geosite_domain(domain, name.split_once('@').map(|(_, a)| a))?
                     {
+                        payload_bytes += line.len();
+                        budget.check_payload(payload.len() + 1, payload_bytes)?;
                         payload.push(line);
                         ensure!(payload.len() <= MAX_ENTRIES, "GEOSITE 分类超过 200000 条");
                     }
@@ -814,8 +863,10 @@ fn geosite_resources(
                 updated_at: chrono::Utc::now(),
             };
             resource.validate()?;
+            let id = format!("geosite-{name}");
+            budget.add(&id, &resource)?;
             ensure!(
-                output.insert(format!("geosite-{name}"), resource).is_none(),
+                output.insert(id, resource).is_none(),
                 "GEOSITE 分类重复"
             );
         }
@@ -1122,6 +1173,39 @@ fn refreshed_payload(bytes: &[u8], previous: &Resource) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oversized_resource_bundles_stop_before_fetching_remaining_providers() {
+        use crate::test_support::{HttpFixture, http_response};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        for (payload, expected_requests) in [
+            (format!("{}.example.com\n", "a".repeat(28)).repeat(80_000), 2),
+            ("a.cn\n".repeat(180_000), 3),
+        ] {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let server = HttpFixture::new({
+                let requests = requests.clone();
+                move |_| {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    http_response("200 OK", "", payload.as_bytes())
+                }
+            }).await;
+            let providers = (0..4).map(|i| (format!("sites{i}"), serde_json::json!({
+                "type": "http", "behavior": "domain", "format": "text",
+                "url": format!("http://127.0.0.1:{}/rules/{i}", server.port),
+            }))).collect::<BTreeMap<_, _>>();
+            let input = serde_yaml::to_string(&serde_json::json!({
+                "rule-providers": providers,
+                "rules": (0..4).map(|i| format!("RULE-SET,sites{i},DIRECT")).collect::<Vec<_>>(),
+            })).unwrap();
+            let dir = crate::test_support::TestDir::new();
+            let error = resolve(&input, "source", dir.path(), None, true).await.unwrap_err();
+            assert!(error.to_string().contains("规则资源合计超过"), "{error}");
+            assert_eq!(requests.load(Ordering::SeqCst), expected_requests);
+        }
+    }
+
     #[tokio::test]
     async fn subscription_errors_and_mistyped_fields_are_rejected_before_expansion() {
         let dir = crate::test_support::TestDir::new();
@@ -1244,7 +1328,12 @@ mod tests {
                         );
                         http_response("304 Not Modified", "", b"")
                     }
-                    _ => http_response("200 OK", "ETag: \"bad\"\r\n", b"<html>failed</html>"),
+                    2 => http_response("200 OK", "ETag: \"bad\"\r\n", b"<html>failed</html>"),
+                    3 => http_response("200 OK", "ETag: \"two\"\r\n", b"payload: ['+.changed.example']"),
+                    _ => {
+                        assert!(request.to_ascii_lowercase().contains("if-none-match: \"two\""));
+                        http_response("304 Not Modified", "", b"")
+                    }
                 }
             }
         })
@@ -1270,7 +1359,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(retained.payload, first.payload);
-        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        step.store(3, Ordering::SeqCst);
+        let replacement = load_provider("sites", &definition, dir.path(), None).await.unwrap();
+        assert_eq!(replacement.payload, ["+.changed.example"]);
+        step.store(4, Ordering::SeqCst);
+        let replacement_cached = load_provider("sites", &definition, dir.path(), None).await.unwrap();
+        assert_eq!(replacement_cached.payload, replacement.payload);
+        assert_eq!(requests.load(Ordering::SeqCst), 6);
     }
     #[tokio::test]
     async fn process_lookup_follows_active_rules_inside_providers() {
@@ -1302,8 +1397,43 @@ mod tests {
         assert_eq!(build(&state), "off");
     }
     fn string(tag: u8, value: &[u8]) -> Vec<u8> {
-        assert!(value.len() < 128);
-        [vec![(tag << 3) | 2, value.len() as u8], value.to_vec()].concat()
+        let mut bytes = vec![(tag << 3) | 2];
+        let mut length = value.len();
+        while length >= 128 {
+            bytes.push((length as u8 & 0x7f) | 0x80);
+            length >>= 7;
+        }
+        bytes.push(length as u8);
+        bytes.extend_from_slice(value);
+        bytes
+    }
+
+    #[test]
+    fn geosite_expansion_stops_at_the_shared_budget_before_later_invalid_data() {
+        let attr = [string(1, b"cn"), vec![16, 1]].concat();
+        let domain = [vec![8, 3], string(2, b"a.cn"), string(3, &attr)].concat();
+        let site = [string(1, b"EXAMPLE"), string(2, &domain).repeat(180_000)].concat();
+        let mut bytes = string(1, &site);
+        // If the decoder keeps expanding after exceeding the budget, it reaches
+        // this malformed record instead of reporting the aggregate limit.
+        bytes.push(0xff);
+        let error = geosite_resources(&bytes, &HashSet::from([
+            "example".into(), "example@cn".into(), "example@!other".into(),
+        ])).unwrap_err();
+        assert!(error.to_string().contains("规则资源合计超过"), "{error}");
+
+        let resource = Resource {
+            name: "existing".into(), behavior: Behavior::Domain,
+            payload: vec!["a.cn".into(); 180_000], url: None, format: None,
+            updated_at: chrono::Utc::now(),
+        };
+        let mut budget = ResourceBudget::default();
+        budget.add("first", &resource).unwrap();
+        budget.add("second", &resource).unwrap();
+        let error = geosite_resources_with_budget(
+            &bytes, &HashSet::from(["example".into()]), budget,
+        ).unwrap_err();
+        assert!(error.to_string().contains("规则资源合计超过"), "{error}");
     }
     #[test]
     fn geosite_filters_attributes_and_refuses_truncated_or_unknown_data() {

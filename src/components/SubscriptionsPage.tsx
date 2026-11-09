@@ -3,7 +3,7 @@ import { api } from "../api";
 import type { ConfigurationCapacity, SubscriptionPreview } from "../types";
 import { interactionState, maintenanceMessage } from "../experience";
 import PageHeader from "./PageHeader";
-import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
   Pencil,
@@ -37,6 +37,53 @@ import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
 
+function useSubscriptionPreview() {
+  const owner = useRef({ active: false, job: null as string | null, token: null as string | null });
+  const [operationId, setOperationId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<SubscriptionPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const current = owner.current;
+    current.active = true;
+    return () => {
+      current.active = false;
+      if (current.job) void api.cancelOperation("subscription", current.job).catch(() => {});
+      if (current.token) void api.discardSubscriptionPreview(current.token).catch(() => {});
+      current.token = null;
+    };
+  }, []);
+  const clear = () => {
+    const token = owner.current.token;
+    owner.current.token = null;
+    setPreview(null); setError(null);
+    if (token) void api.discardSubscriptionPreview(token).catch(cause => {
+      if (owner.current.active) setError(String(cause));
+    });
+  };
+  const prepare = async (request: (job: string) => Promise<SubscriptionPreview>) => {
+    const current = owner.current;
+    if (!current.active || current.job) return;
+    const job = crypto.randomUUID();
+    current.job = job; setOperationId(job); setError(null);
+    try {
+      const next = await request(job);
+      // Cancellation can race with a completed request. Release its own token
+      // even after the page or import dialog has already disappeared.
+      if (!current.active) {
+        await api.discardSubscriptionPreview(next.token);
+        return;
+      }
+      current.token = next.token; setPreview(next);
+    } catch (cause) {
+      if (current.active) setError(String(cause));
+    } finally {
+      current.job = null;
+      if (current.active) setOperationId(null);
+    }
+  };
+  return { operationId, preview, error, setError, prepare, clear };
+}
+
 export default function SubscriptionsPage({
   snapshot,
   busy,
@@ -65,21 +112,13 @@ export default function SubscriptionsPage({
   ) => Promise<boolean>;
   onDeleteManualNode: (id: string, onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
-  const [operationId, setOperationId] = useState<string | null>(null);
+  const { operationId, preview: refreshPreview, error: refreshError, setError: setRefreshError, prepare, clear: closeRefresh } = useSubscriptionPreview();
   const [refreshing, setRefreshing] = useState<string | null>(null);
-  const [refreshPreview, setRefreshPreview] = useState<SubscriptionPreview | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
   const previewRefresh = async (id: string) => {
     if (refreshing) return;
-    const job = crypto.randomUUID(); setOperationId(job);
-    setRefreshing(id); setRefreshError(null);
-    try { setRefreshPreview(await api.previewSubscription(id, job)); }
-    catch (error) { setRefreshError(String(error)); }
-    finally { setRefreshing(null); setOperationId(null); }
-  };
-  const closeRefresh = () => {
-    if (refreshPreview) void api.discardSubscriptionPreview(refreshPreview.token).catch(error => setRefreshError(String(error)));
-    setRefreshPreview(null); setRefreshError(null);
+    setRefreshing(id);
+    try { await prepare(job => api.previewSubscription(id, job)); }
+    finally { setRefreshing(null); }
   };
   const [subscriptionModal, setSubscriptionModal] = useState(false);
   const [manualModal, setManualModal] = useState(false);
@@ -130,7 +169,7 @@ export default function SubscriptionsPage({
         </div>
       )}
 
-      {refreshPreview && <Modal title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={closeRefresh} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) setRefreshPreview(null); }}>确认更新</button></>}>
+      {refreshPreview && <Modal title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={closeRefresh} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) closeRefresh(); }}>确认更新</button></>}>
         <table className="restore-comparison"><thead><tr><th>变更</th><th>数量</th></tr></thead><tbody>{[["新增节点", refreshPreview.added.length], ["参数变化", refreshPreview.changed.length], ["移除节点", refreshPreview.removed.length]].map(([name, count]) => <tr key={name}><td>{name}</td><td>{count}</td></tr>)}<tr><td>订阅规则</td><td>{refreshPreview.rulesBefore} → {refreshPreview.rulesAfter}</td></tr></tbody></table>
         {refreshPreview.capacity && <CapacitySummary capacity={refreshPreview.capacity} />}
         {([["新增", refreshPreview.added], ["参数变化", refreshPreview.changed], ["移除", refreshPreview.removed]] as const).filter(([, names]) => names.length).map(([label, names]) => <details key={label}><summary>{label}节点（{names.length}）</summary><p className="settings-explanation">{names.slice(0, 100).join("、")}{names.length > 100 ? "…仅展示前 100 个" : ""}</p></details>)}
@@ -464,16 +503,13 @@ function SubscriptionModal({
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
 }) {
-  const [operationId, setOperationId] = useState<string | null>(null);
-  const [working, setWorking] = useState(false);
-  const [preview, setPreview] = useState<SubscriptionPreview | null>(null);
-  const busy = externalBusy || working;
+  const { operationId, preview, error, setError, prepare, clear } = useSubscriptionPreview();
+  const busy = externalBusy || operationId !== null;
   const [mode, setMode] = useState<"url" | "content">("url");
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [content, setContent] = useState("");
   const [importRules, setImportRules] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const errorId = useId();
 
   const submit = async () => {
@@ -489,27 +525,25 @@ function SubscriptionModal({
       return;
     }
     if (busy) return;
-    const job = crypto.randomUUID(); setOperationId(job);
-    setWorking(true);
-    try { setPreview(await api.previewNewSubscription(
+    await prepare(job => api.previewNewSubscription(
       {
         name: name.trim() || null,
         url: mode === "url" ? url.trim() : null,
         content: mode === "content" ? content : null,
         importRules,
       }, job,
-    )); } catch (cause) { setError(String(cause)); } finally { setWorking(false); setOperationId(null); }
+    ));
   };
 
   return (
     <Modal
       title={preview ? "订阅导入预览" : "添加订阅"}
       description="订阅会保存在本机，节点密码不会发送到任何第三方服务。"
-      onClose={() => { if (busy) return; if (preview) void api.discardSubscriptionPreview(preview.token).catch(() => {}); onClose(); }}
+      onClose={() => { if (busy) return; clear(); onClose(); }}
       footer={
         <>
           <button className="button ghost" type="button" disabled={busy} onClick={() => {
-            if (preview) { void api.discardSubscriptionPreview(preview.token).catch(() => {}); setPreview(null); setError(null); }
+            if (preview) clear();
             else onClose();
           }}>{preview ? "返回修改" : "取消"}</button>
           <button

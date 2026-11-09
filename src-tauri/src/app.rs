@@ -992,7 +992,7 @@ impl AppInner {
                 data.subscriptions.push(source.clone()); data.nodes.extend(nodes); data.rules.extend(imported_rules); Ok(())
             })?;
             view.capacity = Some(self.check_capacity(&next).await?);
-            *self.pending_subscription.lock().await = Some(crate::maintenance::PendingSubscription { view, baseline, next, source, created: std::time::Instant::now() });
+            self.store_subscription_preview(crate::maintenance::PendingSubscription::new(view, baseline, next, source)).await;
             return Ok(None);
         }
         let node_ids = nodes.iter().map(|node| node.id.clone()).collect::<Vec<_>>();

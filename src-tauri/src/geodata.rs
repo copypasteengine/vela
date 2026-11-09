@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +59,31 @@ pub struct GeoStatus {
 }
 pub fn path(data_dir: &Path) -> PathBuf {
     data_dir.join("resources/Country.mmdb")
+}
+
+async fn database_matches(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if file.metadata().await?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    // Keep comparison memory independent of the database size.
+    let mut buffer = vec![0u8; 64 * 1024];
+    for expected in bytes.chunks(buffer.len()) {
+        match file.read_exact(&mut buffer[..expected.len()]).await {
+            Ok(_) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if &buffer[..expected.len()] != expected {
+            return Ok(false);
+        }
+    }
+    // Also reject a file that grew after the metadata check.
+    Ok(file.read(&mut buffer[..1]).await? == 0)
 }
 pub fn inspect(bytes: &[u8]) -> Result<(String, Option<DateTime<Utc>>)> {
     if bytes.len() > MAX_BYTES {
@@ -300,12 +325,7 @@ impl AppInner {
     async fn save_geo_database(&self, bytes: &[u8]) -> Result<GeoUpdate> {
         inspect(bytes)?;
         let target = path(&self.data_dir);
-        let existing = match tokio::fs::read(&target).await {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        if existing.as_deref() == Some(bytes) {
+        if database_matches(&target, bytes).await? {
             // A successful check still refreshes the weekly update deadline;
             // otherwise an unchanged upstream file would be fetched hourly.
             tokio::fs::OpenOptions::new().write(true).open(&target).await?
@@ -391,6 +411,26 @@ impl AppInner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn database_comparison_checks_all_chunks_and_length() {
+        let dir = crate::test_support::TestDir::new();
+        let file = dir.path().join("database");
+        let bytes = vec![42; 2 * 64 * 1024 + 7];
+        assert!(!database_matches(&file, &bytes).await.unwrap());
+        tokio::fs::write(&file, &bytes).await.unwrap();
+        assert!(database_matches(&file, &bytes).await.unwrap());
+        for index in [0, 64 * 1024, bytes.len() - 1] {
+            let mut changed = bytes.clone();
+            changed[index] ^= 1;
+            assert!(!database_matches(&file, &changed).await.unwrap());
+        }
+        assert!(!database_matches(&file, &bytes[..bytes.len() - 1]).await.unwrap());
+        tokio::fs::write(&file, &bytes[..bytes.len() - 1]).await.unwrap();
+        assert!(!database_matches(&file, &bytes).await.unwrap());
+        tokio::fs::write(&file, b"").await.unwrap();
+        assert!(database_matches(&file, b"").await.unwrap());
+    }
+
     #[tokio::test]
     async fn failed_and_identical_downloads_do_not_schedule_a_core_reload() {
         use crate::test_support::{HttpFixture, TestDir, http_response};

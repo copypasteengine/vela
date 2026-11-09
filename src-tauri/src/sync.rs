@@ -42,7 +42,7 @@ pub struct CloudRestore {
     // Resolve only branches the user actually reviewed; a later remote edit stays a conflict.
     pub parents: Vec<String>,
 }
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Preferences {
     pub active: Option<Provider>,
@@ -928,6 +928,33 @@ impl AppInner {
             .sync_operation
             .try_lock()
             .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        self.sync_now_locked(provider, resolution, revision).await
+    }
+
+    async fn auto_sync_if_current(&self, expected: &Preferences) -> Result<Option<String>> {
+        let _guard = self
+            .sync_operation
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        // configure_sync uses the same gate: a saved preference change cannot
+        // race this check and start an obsolete automatic upload.
+        let prefs = self.sync_settings.lock().await.preferences.clone();
+        if !prefs.auto_sync || &prefs != expected || self.pending_restore.lock().await.is_some() {
+            return Ok(None);
+        }
+        let Some(provider) = prefs.active else { return Ok(None); };
+        ensure_provider_supported(provider)?;
+        let hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
+        self.sync_now_locked(provider, None, None).await?;
+        Ok(Some(hash))
+    }
+
+    async fn sync_now_locked(
+        &self,
+        provider: Provider,
+        resolution: Option<String>,
+        revision: Option<String>,
+    ) -> Result<SyncStatus> {
         {
             let mut status = self.sync_status.lock().await;
             status.busy = true;
@@ -1234,8 +1261,9 @@ impl AppInner {
                     continue;
                 }
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                last_local = backup::config_hash(&*inner.data.read().await, &inner.runtime_dir);
-                let _ = inner.sync_now(provider, None, None).await;
+                if let Ok(Some(hash)) = inner.auto_sync_if_current(&prefs).await {
+                    last_local = hash;
+                }
             }
         });
     }
@@ -1262,6 +1290,52 @@ mod tests {
             created_at: Utc::now(),
             hash: "a".repeat(64),
         }
+    }
+
+    #[tokio::test]
+    async fn delayed_auto_sync_respects_saved_preferences_and_restore_previews() {
+        let fixture = Fixture::new(None, false);
+        let dir = TestDir::new();
+        let app = crate::test_support::app(dir.path(), Default::default());
+        let expected = Preferences {
+            active: Some(Provider::Webdav),
+            auto_sync: true,
+            webdav_url: fixture.url.clone(),
+            webdav_username: "test".into(),
+            ..Default::default()
+        };
+        app.sync_settings.lock().await.preferences = expected.clone();
+        let mut disabled = expected.clone();
+        disabled.auto_sync = false;
+        app.configure_sync(SyncInput {
+            preferences: disabled,
+            webdav_password: None,
+            encryption_password: None,
+            generate_key: false,
+        }).await.unwrap();
+        // This is the task waking after its debounce with the old preferences.
+        assert!(app.auto_sync_if_current(&expected).await.unwrap().is_none());
+        let mut changed = expected.clone();
+        changed.active = Some(Provider::Icloud);
+        app.sync_settings.lock().await.preferences = changed;
+        assert!(app.auto_sync_if_current(&expected).await.unwrap().is_none());
+        let mut changed = expected.clone();
+        changed.webdav_url.push_str("other-library/");
+        app.sync_settings.lock().await.preferences = changed;
+        assert!(app.auto_sync_if_current(&expected).await.unwrap().is_none());
+
+        app.sync_settings.lock().await.preferences = expected.clone();
+        let archive = backup::archive(&*app.data.read().await, false, true, vec![], &app.runtime_dir).unwrap();
+        app.stage_restore(archive, "fixture".into()).await.unwrap();
+        assert!(app.auto_sync_if_current(&expected).await.unwrap().is_none());
+        assert!(fixture.files.lock().unwrap().is_empty(), "obsolete automatic jobs must not upload");
+        assert!(!app.sync_status.lock().await.busy);
+        *app.pending_restore.lock().await = None;
+
+        assert!(app.auto_sync_if_current(&expected).await.unwrap().is_some());
+        assert!(!fixture.files.lock().unwrap().is_empty(), "current automatic jobs still upload");
+        app.sync_settings.lock().await.preferences.auto_sync = false;
+        assert!(app.sync_now(Provider::Webdav, None, None).await.is_ok(), "manual sync remains available");
     }
 
     #[tokio::test]

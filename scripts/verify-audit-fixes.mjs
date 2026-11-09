@@ -145,6 +145,7 @@ try {
     // Adapt the OS clipboard only; exercise the real command generation and click handler.
     Object.defineProperty(navigator.clipboard, 'writeText', { value: async text => { window.lastCopiedText = text; } });
     window.directoryOpenRequests = [];
+    window.subscriptionPreviewTokens = []; window.subscriptionDiscarded = [];
     window.callbacks = {}; window.callbackId = 0;
     window.eventHandlers = {};
     window.pendingTrayNotice = { id: 1, page: 'nodes', message: '托盘启动跳转已保留', error: false };
@@ -166,6 +167,14 @@ try {
         if (command.startsWith('plugin:')) return;
         const result = await (await fetch('http://127.0.0.1:${backendPort}', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, args }) })).json();
         if (result?.fixtureError) throw new Error(result.fixtureError);
+        if (command === 'discard_subscription_preview') window.subscriptionDiscarded.push(args.token);
+        if (command === 'preview_subscription' || command === 'preview_new_subscription') {
+          window.subscriptionPreviewTokens.push(result.token);
+          if (window.holdSubscriptionPreview) {
+            window.holdSubscriptionPreview = false;
+            return new Promise(resolve => { window.releaseSubscriptionPreview = () => resolve(result); });
+          }
+        }
         if (command === 'get_snapshot_update') { if (result.kind === 'full') window.fullUpdates++; else window.liveUpdates++; }
         if (command === 'set_maintenance_preferences' && window.holdMaintenance) {
           window.holdMaintenance = false;
@@ -726,6 +735,27 @@ try {
   await invoke("fixture_subscription");
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('订阅')).click()`);
   await until(`document.body.textContent.includes('Preview fixture')`);
+  // A finished backend response can arrive after page cleanup even when cancel
+  // reports that the job has already ended. Its token must still be discarded.
+  await evaluate(`window.holdSubscriptionPreview = true; document.querySelector('[aria-label="刷新订阅"]').click()`);
+  await until(`window.releaseSubscriptionPreview`);
+  const latePreviewToken = await evaluate(`window.subscriptionPreviewTokens.at(-1)`);
+  await navigate('节点');
+  await evaluate(`window.releaseSubscriptionPreview(); delete window.releaseSubscriptionPreview`);
+  await until(`window.subscriptionDiscarded.includes(${JSON.stringify(latePreviewToken)})`);
+  assert((await invoke('apply_subscription_preview', {token: latePreviewToken})).fixtureError, 'late preview was released in the backend');
+  await navigate('订阅');
+  await until(`document.querySelector('[aria-label="刷新订阅"]')`);
+  await evaluate(`document.querySelector('[aria-label="刷新订阅"]').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('订阅更新预览')`);
+  const displayedPreviewToken = await evaluate(`window.subscriptionPreviewTokens.at(-1)`);
+  // Tray navigation can dismiss a page even while its modal is visible.
+  await evaluate(`window.pendingTrayNotice = {id: 3, page: 'nodes', message: null, error: false}; window.callbacks[window.eventHandlers['vela://tray']]({payload:null})`);
+  await until(`window.subscriptionDiscarded.includes(${JSON.stringify(displayedPreviewToken)})`);
+  assert((await invoke('apply_subscription_preview', {token: displayedPreviewToken})).fixtureError, 'visible preview is released on unmount');
+  await navigate('订阅');
+  await until(`document.querySelector('[aria-label="刷新订阅"]')`);
+  console.log('PASS: navigating away releases both displayed and delayed subscription previews');
   await evaluate(`document.querySelector('[aria-label="刷新订阅"]').click()`);
   await until(`document.querySelector('[role="dialog"]')?.textContent.includes('订阅更新预览')`);
   assert(!(await invoke('get_snapshot')).nodes.some(n => n.name === 'Preview node'), 'preview must not change saved nodes');
@@ -748,6 +778,20 @@ try {
   assert(slowDownloadClosed,'cancel closes actual subscription transfer');
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '取消').click()`);
   console.log('PASS: cancelling a real stalled subscription download closes HTTP and preserves the draft');
+  slowDownloadClosed = false;
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.trim() === '添加订阅').click()`);
+  await until(`document.querySelector('[role="dialog"] .subscription-input')`);
+  await evaluate(`(() => { const input = document.querySelector('[role="dialog"] input[placeholder^="https://"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(slowUrl)}); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('下载并预览')).click()`);
+  await until(`document.querySelector('.operation-progress')?.textContent.includes('下载订阅')`);
+  await evaluate(`window.pendingTrayNotice = {id: 4, page: 'nodes', message: null, error: false}; window.callbacks[window.eventHandlers['vela://tray']]({payload:null})`);
+  await until(`document.querySelector('.nodes-page') && !document.querySelector('[role="dialog"]')`);
+  for (let i = 0; i < 100 && !slowDownloadClosed; i++) await pause(50);
+  assert(slowDownloadClosed, 'unmount cancels its actual in-flight subscription transfer');
+  assert.equal((await invoke('get_snapshot')).nodes.length, beforeCancel);
+  await navigate('订阅');
+  await until(`document.querySelector('[aria-label="手动添加节点"]')`);
+  console.log('PASS: leaving an import dialog cancels its running download');
   const importedContent = `proxy-providers:
   local:
     type: inline

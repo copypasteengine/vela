@@ -1,20 +1,50 @@
-#[cfg(target_os = "macos")]
-use vela_ipc::HELPER_LABEL;
-use vela_ipc::{
-    HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
-};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+#[cfg(target_os = "macos")]
+use vela_ipc::HELPER_LABEL;
+use vela_ipc::{
+    HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
+};
 
 const MAX_REQUEST_BYTES: usize = vela_ipc::MAX_HELPER_REQUEST_BYTES;
+const MAX_CLIENTS: usize = 8;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(50);
+
+struct ClientPermit(Arc<AtomicUsize>);
+
+impl ClientPermit {
+    fn acquire(clients: &Arc<AtomicUsize>) -> Option<Self> {
+        let mut count = clients.load(Ordering::Acquire);
+        loop {
+            if count >= MAX_CLIENTS {
+                return None;
+            }
+            match clients.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(Arc::clone(clients))),
+                Err(current) => count = current,
+            }
+        }
+    }
+}
+
+impl Drop for ClientPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[cfg(windows)]
 mod windows_daemon;
@@ -294,15 +324,14 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
         .map_err(|error| format!("cannot listen on {HELPER_ADDRESS}: {error}"))?;
     helper_log(&state, "helper service listening");
     listener.set_nonblocking(true).map_err(io_error)?;
+    let clients = Arc::new(AtomicUsize::new(0));
     while !stopping.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let state = Arc::clone(&state);
-                thread::spawn(move || {
-                    if let Err(error) = handle_client(stream, &state) {
-                        helper_log(&state, &format!("request failed: {error}"));
-                    }
-                });
+                let deadline = Instant::now() + REQUEST_TIMEOUT;
+                if let Err(error) = spawn_client(stream, Arc::clone(&state), &clients, deadline) {
+                    helper_log(&state, &format!("cannot start request worker: {error}"));
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(50))
@@ -317,21 +346,68 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
     Ok(())
 }
 
-fn handle_client(mut stream: TcpStream, state: &State) -> Result<(), String> {
+fn spawn_client(
+    stream: TcpStream,
+    state: Arc<State>,
+    clients: &Arc<AtomicUsize>,
+    deadline: Instant,
+) -> std::io::Result<Option<thread::JoinHandle<()>>> {
+    let Some(permit) = ClientPermit::acquire(clients) else {
+        // Closing excess connections also bounds unauthenticated request buffers.
+        return Ok(None);
+    };
+    thread::Builder::new()
+        .name("helper-request".into())
+        .spawn(move || {
+            // Release the slot on success, request failure, or worker panic.
+            // Builder also drops the closure (and permit) if spawning fails.
+            let _permit = permit;
+            if let Err(error) = handle_client(stream, &state, deadline) {
+                helper_log(&state, &format!("request failed: {error}"));
+            }
+        })
+        .map(Some)
+}
+
+fn read_request(stream: &mut TcpStream, deadline: Instant) -> std::io::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0; 8192];
+    while buffer.len() <= MAX_REQUEST_BYTES {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "request timed out")
+            })?;
+        // A per-read timeout alone lets a slow sender keep a worker forever.
+        stream.set_read_timeout(Some(remaining))?;
+        let limit = chunk.len().min(MAX_REQUEST_BYTES + 1 - buffer.len());
+        match stream.read(&mut chunk[..limit]) {
+            Ok(0) => break,
+            Ok(count) => {
+                if buffer.len() + count > buffer.capacity() {
+                    let capacity =
+                        (buffer.capacity().max(chunk.len()) * 2).min(MAX_REQUEST_BYTES + 1);
+                    buffer.reserve_exact(capacity - buffer.len());
+                }
+                buffer.extend_from_slice(&chunk[..count]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(buffer)
+}
+
+fn handle_client(mut stream: TcpStream, state: &State, deadline: Instant) -> Result<(), String> {
     // Accepted sockets can inherit the listener's nonblocking flag on macOS.
     // Read the complete request with timeouts, including delayed fragments.
     stream.set_nonblocking(false).map_err(io_error)?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(15)))
-        .map_err(io_error)?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(15)))
+        .set_write_timeout(Some(REQUEST_TIMEOUT))
         .map_err(io_error)?;
 
-    let mut buffer = Vec::new();
-    Read::take(&mut stream, MAX_REQUEST_BYTES as u64 + 1)
-        .read_to_end(&mut buffer)
-        .map_err(io_error)?;
+    let buffer = read_request(&mut stream, deadline).map_err(io_error)?;
     if buffer.len() > MAX_REQUEST_BYTES {
         write_response(&mut stream, HelperResponse::error("request is too large"))?;
         return Ok(());
@@ -1127,7 +1203,13 @@ mod resource_tests {
         let (finished, result) = std::sync::mpsc::channel();
         let server_state = Arc::clone(&state);
         let thread = thread::spawn(move || {
-            finished.send(handle_client(server, &server_state)).unwrap();
+            finished
+                .send(handle_client(
+                    server,
+                    &server_state,
+                    Instant::now() + REQUEST_TIMEOUT,
+                ))
+                .unwrap();
         });
         let early = result.recv_timeout(Duration::from_millis(50));
         let waited = matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
@@ -1155,6 +1237,113 @@ mod resource_tests {
         let response: HelperResponse = serde_json::from_slice(&response).unwrap();
         assert!(response.ok);
     }
+
+    fn socket_pair(listener: &TcpListener) -> (TcpStream, TcpStream) {
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn request_workers_reject_excess_clients_and_reuse_released_slots() {
+        let state = Arc::new(test_state());
+        let dir = state.paths.data_dir.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let clients = Arc::new(AtomicUsize::new(0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut connections = Vec::new();
+        for _ in 0..MAX_CLIENTS {
+            let (client, server) = socket_pair(&listener);
+            let worker = spawn_client(server, Arc::clone(&state), &clients, deadline)
+                .unwrap()
+                .unwrap();
+            connections.push((client, worker));
+        }
+        assert_eq!(clients.load(Ordering::Acquire), MAX_CLIENTS);
+        let (mut rejected, server) = socket_pair(&listener);
+        assert!(
+            spawn_client(server, Arc::clone(&state), &clients, deadline)
+                .unwrap()
+                .is_none()
+        );
+        rejected
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        assert_eq!(rejected.read(&mut [0]).unwrap(), 0);
+
+        let (client, worker) = connections.pop().unwrap();
+        drop(client);
+        worker.join().unwrap();
+        assert_eq!(clients.load(Ordering::Acquire), MAX_CLIENTS - 1);
+        let (mut client, server) = socket_pair(&listener);
+        let worker = spawn_client(server, Arc::clone(&state), &clients, deadline)
+            .unwrap()
+            .unwrap();
+        client
+            .write_all(b"{\"token\":\"test\",\"command\":\"ping\"}")
+            .unwrap();
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut response = Vec::new();
+        client.read_to_end(&mut response).unwrap();
+        assert!(
+            serde_json::from_slice::<HelperResponse>(&response)
+                .unwrap()
+                .ok
+        );
+        worker.join().unwrap();
+        for (client, worker) in connections {
+            drop(client);
+            worker.join().unwrap();
+        }
+        assert_eq!(clients.load(Ordering::Acquire), 0);
+        drop(state);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn trickled_request_cannot_extend_the_absolute_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (mut client, mut server) = socket_pair(&listener);
+        let deadline = Instant::now() + Duration::from_millis(250);
+        let worker = thread::spawn(move || read_request(&mut server, deadline));
+        // Keep sending more often than the timeout, without ever sending EOF.
+        let writer = thread::spawn(move || {
+            for _ in 0..40 {
+                if client.write_all(b" ").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+        let error = worker.join().unwrap().unwrap_err();
+        let finished = Instant::now();
+        writer.join().unwrap();
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ));
+        assert!(finished < deadline + Duration::from_millis(500));
+    }
+
+    #[test]
+    fn request_limit_accepts_full_size_and_rejects_one_extra_byte() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        for length in [MAX_REQUEST_BYTES, MAX_REQUEST_BYTES + 1] {
+            let (mut client, mut server) = socket_pair(&listener);
+            let writer = thread::spawn(move || {
+                client.write_all(&vec![b'x'; length]).unwrap();
+                client.shutdown(std::net::Shutdown::Write).unwrap();
+            });
+            let request = read_request(&mut server, Instant::now() + REQUEST_TIMEOUT).unwrap();
+            writer.join().unwrap();
+            assert_eq!(request.len(), length);
+            assert!(request.capacity() <= MAX_REQUEST_BYTES + 1);
+        }
+    }
+
     #[test]
     fn rejected_geo_chunks_never_replace_the_installed_resource() {
         let state = test_state();
