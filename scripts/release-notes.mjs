@@ -67,7 +67,10 @@ export function generateReleaseNotes({ root, version, repository, commit, runId,
   // Ignore this tag on reruns; notes still describe changes from its predecessor.
   // Only ancestors of the built commit qualify, including when an older run is retried.
   if (previousTag === undefined) {
-    const releases = JSON.parse(execFileSync("gh", ["api", `repos/${repository}/releases?per_page=100`], { encoding: "utf8" }));
+    // Release bodies and asset metadata grow beyond spawnSync's buffer limit.
+    // Only these three fields are needed to choose an ancestor release.
+    const releases = JSON.parse(execFileSync("gh", ["api", `repos/${repository}/releases?per_page=100`,
+      "--jq", "[.[] | {tag_name, draft, prerelease}]"], { encoding: "utf8" }));
     previousTag = releases.filter(release => !release.draft && !release.prerelease && release.tag_name !== `v${version}`)
       .find(release => spawnSync("git", ["merge-base", "--is-ancestor", `refs/tags/${release.tag_name}`, commit], { cwd: root, stdio: "ignore" }).status === 0)?.tag_name ?? null;
   }

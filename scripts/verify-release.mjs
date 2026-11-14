@@ -49,7 +49,12 @@ import { appendFileSync, writeFileSync, readFileSync, existsSync } from 'node:fs
 const args = process.argv.slice(2);
 appendFileSync(process.env.AUDIT_GH_CALLS, JSON.stringify(args) + '\\n');
 if (args[0] === 'release' && args[1] === 'view') process.exit(process.env.AUDIT_RELEASE_EXISTS === 'yes' ? 0 : 1);
-if (args[0] === 'api' && args[1].includes('/releases?')) { process.stdout.write('[]'); process.exit(0); }
+if (args[0] === 'api' && args[1].includes('/releases?')) {
+  // Without server-response projection, a realistic history exceeds Node's
+  // default synchronous output buffer and prevents publication.
+  process.stdout.write(args.includes('--jq') ? '[]' : JSON.stringify([{body:'x'.repeat(2 * 1024 * 1024)}]));
+  process.exit(0);
+}
 if (args[0] === 'api' && args.includes('POST')) {
   if (process.env.AUDIT_TAG_EXISTS === 'yes') process.exit(1);
   writeFileSync(process.env.AUDIT_CREATED_TAG, args.find(arg => arg.startsWith('sha=')).slice(4));
