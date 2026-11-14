@@ -7,6 +7,23 @@ import { readFile, writeFile, mkdtemp, mkdir, rm } from "node:fs/promises";
 import { join, extname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
+import ts from "typescript";
+
+// Exercise production topology helpers without introducing a frontend test runtime.
+const chainModule = ts.transpileModule(await readFile(new URL('../src/proxyChain.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const { traceProxyChain, chainDependents } = await import(`data:text/javascript;base64,${Buffer.from(chainModule).toString('base64')}`);
+const topology = [
+  { id: 'a', name: 'A', available: true },
+  { id: 'b', name: 'B', available: true, dialerProxy: 'A' },
+  { id: 'c', name: 'C', available: true, dialerProxy: 'B' },
+];
+assert.deepEqual(traceProxyChain(topology[2], new Map(topology.map(node => [node.name, node]))).hops.map(node => node.name), ['A', 'B', 'C']);
+assert.deepEqual([...chainDependents('B', topology)], ['B', 'C']);
+assert(traceProxyChain({ ...topology[0], dialerProxy: 'Missing' }, new Map()).error.includes('找不到'));
+assert(traceProxyChain({ ...topology[0], available: false }, new Map()).error.includes('停用'));
+assert(traceProxyChain(topology[2], new Map([...topology.map(node => [node.name, node]), ['A', { ...topology[0], dialerProxy: 'C' }]])).error.includes('循环'));
 
 const root = resolve(import.meta.dirname, "..");
 const evidenceDir = process.env.VELA_AUDIT_EVIDENCE_DIR || join(root, "docs/audit-evidence");
@@ -364,6 +381,82 @@ try {
   await writeFile(join(evidenceDir,'nodes-5001.json'),JSON.stringify({nodes:5001,renderedPageSize:100,lastNodeSearch:true,loadAndSearchMs:performance.now()-largeStarted},null,2));
   await evaluate(`document.querySelector('[aria-label="清除搜索"]').click()`);
   await invoke("fixture_nodes", { count: 215 });
+  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('215')`);
+
+  // Chain creation uses the real save/validation pipeline. Exit-verification state
+  // is supplied separately: these loopback nodes deliberately cannot reach a proxy.
+  await invoke('fixture_nodes', { count: 3, chain: true });
+  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('3')`);
+  await click('.nodes-page .page-heading', '链式代理');
+  await until(`document.querySelector('.proxy-chain-dialog')`);
+  assert.equal(await evaluate(`document.querySelector('.proxy-chain-dialog .modal-footer .primary').disabled`), true);
+  const chainPick = async (title, name) => {
+    await evaluate(`(() => {
+      const picker = [...document.querySelectorAll('.chain-picker')].find(el => el.querySelector('h3').textContent === ${JSON.stringify(title)});
+      [...picker.querySelectorAll('.chain-option')].find(el => el.querySelector('strong').textContent === ${JSON.stringify(name)}).querySelector('input').click();
+    })()`);
+  };
+  await chainPick('入口节点', 'Node 000');
+  await chainPick('落地节点', 'Node 001');
+  await evaluate(`document.querySelector('.chain-picker input:checked').focus()`);
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await until(`document.querySelector('.chain-picker input:checked')?.value === 'fixture-node-2'`);
+  await chainPick('入口节点', 'Node 000');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.chain-route strong')].map(el => el.textContent)`), ['Node 000', 'Node 001']);
+  assert.equal(await evaluate(`document.querySelector('[aria-label="线路名称"]').value`), 'Node 001 · 经 Node 000');
+  assert.equal(await evaluate(`document.querySelectorAll('.proxy-chain-dialog textarea').length`), 0, 'chain operation never requires YAML');
+  await fill('搜索入口节点', 'no-such-node');
+  await until(`document.querySelector('.chain-picker-empty')`);
+  // The current selection remains visible when filtering so it cannot disappear silently.
+  assert.equal(await evaluate(`document.querySelector('.chain-picker input:checked')?.value`), 'fixture-node-0');
+  await fill('搜索入口节点', '');
+  for (const [theme, width, height] of [['light', 1200, 780], ['dark', 1000, 680]]) {
+    await invoke('set_theme', { theme });
+    await until(`document.documentElement.dataset.theme === '${theme}'`);
+    await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    assert.equal(await evaluate(`(() => { const el = document.querySelector('.proxy-chain-dialog'), d = el.getBoundingClientRect(); return d.left >= 0 && d.right <= innerWidth && d.top >= 0 && d.bottom <= innerHeight && el.clientWidth >= el.scrollWidth; })()`), true, 'chain dialog fits the desktop window');
+    await writeFile(join(evidenceDir, `chain-${theme}-${width}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  }
+  await click('.proxy-chain-dialog .modal-footer', '保存并核验');
+  await until(`document.querySelector('.chain-result-heading')`);
+  let chainSnapshot = await invoke('get_snapshot');
+  const chain = chainSnapshot.nodes.find(node => node.name === 'Node 001 · 经 Node 000');
+  assert(chain?.manual && chain.dialerProxy === 'Node 000', 'saved chain is visible in the actual Rust snapshot');
+  const chainConfig = await invoke('get_node_config', { nodeId: chain.id });
+  assert.equal(chainConfig['dialer-proxy'], 'Node 000');
+  assert.equal((await invoke('get_node_config', { nodeId: 'fixture-node-1' }))['dialer-proxy'], undefined, 'creating a chain preserves the source node');
+  assert.equal(await evaluate(`document.querySelector('.proxy-chain-dialog .modal-footer .primary').disabled`), true, 'unverified chain cannot be selected');
+  await invoke('fixture_chain_verified', { nodeId: chain.id });
+  await until(`!document.querySelector('.proxy-chain-dialog .modal-footer .primary').disabled`);
+  await click('.proxy-chain-dialog .modal-footer', '设为默认出口');
+  await until(`!document.querySelector('[role="dialog"]')`);
+  chainSnapshot = await invoke('get_snapshot');
+  assert.equal(chainSnapshot.nodes.find(node => node.id === chain.id).selected, true);
+  assert.equal(chainSnapshot.directOnly, false);
+  await until(`document.querySelector('[aria-label="编辑链路 Node 001 · 经 Node 000"]')`);
+  await evaluate(`document.querySelector('[aria-label="编辑链路 Node 001 · 经 Node 000"]').click()`);
+  await until(`document.querySelector('.chain-fixed-exit')`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.chain-option')].find(el => el.querySelector('strong').textContent === 'Node 001 · 经 Node 000').querySelector('input').disabled`), true, 'self-reference cannot be selected');
+  await chainPick('入口节点', 'Node 002');
+  await click('.proxy-chain-dialog .modal-footer', '保存并核验');
+  await until(`document.querySelector('.chain-result-heading')`);
+  assert.equal((await invoke('get_node_config', { nodeId: chain.id }))['dialer-proxy'], 'Node 002', 'editing updates the existing chain');
+  await invoke('fixture_chain_verified', { nodeId: chain.id });
+  await click('.proxy-chain-dialog .modal-footer', '完成');
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await until(`document.querySelector('[aria-label="编辑链路 Node 001 · 经 Node 000"]')`);
+  await evaluate(`document.querySelector('[aria-label="编辑链路 Node 001 · 经 Node 000"]').click()`);
+  await until(`document.querySelector('.chain-fixed-exit')`);
+  await chainPick('入口节点', '不使用前置节点');
+  await click('.proxy-chain-dialog .modal-footer', '保存并核验');
+  await until(`document.querySelector('.chain-result-heading')`);
+  assert.equal((await invoke('get_node_config', { nodeId: chain.id }))['dialer-proxy'], undefined, 'removing the entry preserves the node and removes its dependency');
+  await invoke('fixture_chain_verified', { nodeId: chain.id });
+  await click('.proxy-chain-dialog .modal-footer', '完成');
+  await until(`!document.querySelector('[role="dialog"]')`);
+  console.log('PASS: searchable visual chain builder, hop order, no YAML, persisted creation/editing, original node preservation, cycle prevention, verified-only atomic exit selection, light/dark desktop layouts');
+  await invoke('fixture_nodes', { count: 215, resetChain: true });
   await until(`document.querySelector('.region-group-toggle')?.textContent.includes('215')`);
 
   // The DNS option is editable and persisted by the production Rust method.

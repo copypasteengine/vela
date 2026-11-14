@@ -39,7 +39,8 @@ async fn new_subscription_uses_the_connected_proxy() {
                 name: None,
                 url: Some(url),
                 content: None,
-                import_rules: Some(false)
+                import_rules: Some(false),
+                auto_update: None,
             })
             .await
             .is_err()

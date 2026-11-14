@@ -20,6 +20,29 @@ pub(super) fn prepare_routing_change(
 }
 
 impl AppInner {
+    pub async fn use_node_exit(self: &Arc<Self>, node_id: String) -> Result<ActionResult> {
+        // Pin and select together so a failed runtime update cannot leave half a selection.
+        self.transact_routing_data(|data| {
+            crate::nodes::probe_nodes(data, &HashSet::from([node_id.as_str()]))?;
+            let node = data.node(&node_id).ok_or_else(|| anyhow!("节点已不存在，请重新选择线路"))?;
+            anyhow::ensure!(data.node_available(node), "此节点的来源已停用");
+            anyhow::ensure!(node.probe_error.is_none(), "线路核验失败，请重新核验后使用");
+            let code = node.geo.as_ref()
+                .ok_or_else(|| anyhow!("请等待线路完成出口核验"))?
+                .country_code.to_ascii_uppercase();
+            anyhow::ensure!(code.len() == 2 && code.bytes().all(|ch| ch.is_ascii_alphabetic()), "线路尚未获得有效的出口地区");
+            data.region_pins.insert(code.clone(), node_id.clone());
+            data.selected_region = Some(code);
+            data.default_exit_mode = DefaultExitMode::Region;
+            data.direct_only = false;
+            Ok(())
+        }).await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some("已将线路设为默认出口；该地区的规则也会使用此线路".into()),
+        })
+    }
+
     // Publish a settings change only after the running core accepts the complete candidate.
     pub(crate) async fn transact_routing_data(
         self: &Arc<Self>,

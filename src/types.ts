@@ -38,6 +38,7 @@ export interface NodeView {
   server: string;
   port: number;
   manual: boolean;
+  dialerProxy?: string | null;
   subscriptionId?: string | null;
   subscriptionName?: string | null;
   geo?: GeoInfo | null;
@@ -50,6 +51,7 @@ export interface NodeView {
 }
 
 export interface SubscriptionView {
+  autoUpdate: boolean;
   checkedAt?: string | null;
   refreshNote?: string | null;
   enabled: boolean;
@@ -316,6 +318,7 @@ export interface ActionResult {
 }
 
 export interface SubscriptionInput {
+  autoUpdate?: boolean | null;
   name?: string | null;
   url?: string | null;
   content?: string | null;

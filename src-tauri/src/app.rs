@@ -946,6 +946,7 @@ impl AppInner {
         let source = SubscriptionSource {
             id: source_id.clone(),
             enabled: true,
+            auto_update: !is_inline && input.auto_update.unwrap_or(true),
             name: suggested_name.unwrap_or_else(|| "订阅".into()),
             url: if is_inline { None } else { url },
             content: if is_inline { Some(content.clone()) } else { None },

@@ -3,6 +3,74 @@ use crate::test_support::{self, TestDir};
 use std::sync::atomic::AtomicBool;
 
 #[tokio::test]
+async fn chain_exit_selection_pins_and_selects_in_one_persisted_change() {
+    let dir = TestDir::new();
+    let mut data = test_support::config();
+    data.direct_only = true;
+    data.default_exit_mode = DefaultExitMode::Auto;
+    data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({
+        "ip":"203.0.113.2", "countryCode":"JP", "country":"Japan", "source":"fixture", "checkedAt": Utc::now()
+    })).unwrap());
+    let id = data.nodes[0].id.clone();
+    let app = test_support::app(dir.path(), data);
+    let result = app.use_node_exit(id.clone()).await.unwrap();
+    assert_eq!(result.snapshot.selected_region.as_deref(), Some("JP"));
+    assert!(!result.snapshot.direct_only);
+    assert!(result.snapshot.nodes.iter().find(|node| node.id == id).unwrap().selected);
+    let saved: StoredState = serde_json::from_slice(&std::fs::read(dir.path().join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved.region_pins.get("JP"), Some(&id));
+    assert_eq!(saved.default_exit_mode, DefaultExitMode::Region);
+}
+
+#[tokio::test]
+async fn chain_exit_selection_rejects_missing_or_unverified_nodes_without_changes() {
+    let dir = TestDir::new();
+    let data = test_support::config();
+    let id = data.nodes[0].id.clone();
+    let app = test_support::app(dir.path(), data);
+    app.persist().await.unwrap();
+    let before = std::fs::read(dir.path().join("state.json")).unwrap();
+    assert!(app.use_node_exit("missing".into()).await.is_err());
+    assert!(app.use_node_exit(id.clone()).await.unwrap_err().to_string().contains("核验"));
+    {
+        let mut data = app.data.write().await;
+        data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({
+            "ip":"203.0.113.2", "countryCode":"JP", "country":"Japan", "source":"fixture", "checkedAt": Utc::now()
+        })).unwrap());
+        data.nodes[0].probe_error = Some("latest verification failed".into());
+    }
+    assert!(app.use_node_exit(id).await.unwrap_err().to_string().contains("核验失败"));
+    let data = app.data.read().await;
+    assert!(data.region_pins.is_empty());
+    assert_eq!(data.selected_region.as_deref(), Some("US"));
+    assert_eq!(std::fs::read(dir.path().join("state.json")).unwrap(), before);
+}
+
+#[tokio::test]
+async fn chain_exit_selection_requires_available_dependencies_even_while_disconnected() {
+    let dir = TestDir::new();
+    let mut data = test_support::config();
+    data.direct_only = true;
+    let mut entry = data.nodes[0].clone();
+    entry.id = "entry".into();
+    entry.name = "Entry".into();
+    entry.proxy["name"] = "Entry".into();
+    entry.manual = false;
+    entry.subscription_id = Some("unavailable-source".into());
+    data.nodes[0].proxy["dialer-proxy"] = "Entry".into();
+    data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({
+        "ip":"203.0.113.2", "countryCode":"JP", "country":"Japan", "source":"fixture", "checkedAt": Utc::now()
+    })).unwrap());
+    let id = data.nodes[0].id.clone();
+    data.nodes.push(entry);
+    let app = test_support::app(dir.path(), data);
+    assert!(app.use_node_exit(id).await.unwrap_err().to_string().contains("来源已停用"));
+    let data = app.data.read().await;
+    assert!(data.direct_only);
+    assert!(data.region_pins.is_empty());
+}
+
+#[tokio::test]
 async fn network_diagnostics_checks_active_port_until_reconnected() {
     let dir = TestDir::new();
     let mut config = test_support::config();

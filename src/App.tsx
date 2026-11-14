@@ -17,6 +17,7 @@ import type {
   ConnectionMode,
   DefaultFallback,
   NodeConfig,
+  NodeView,
   RoutingPolicy,
   RuleInput,
   Snapshot,
@@ -427,7 +428,25 @@ export default function App() {
     [runAction],
   );
   const setSubscriptionEnabled = useCallback(async (id: string, enabled: boolean, pauseProxy = false) => runAction(`source:${id}`, () => api.setSubscriptionEnabled(id, enabled, pauseProxy)), [runAction]);
+  const setSubscriptionAutoUpdate = useCallback(async (id: string, enabled: boolean) => runAction(`source-auto:${id}`, () => api.setSubscriptionAutoUpdate(id, enabled)), [runAction]);
   const saveNodeConfig = useCallback(async (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => runAction("manual", () => api.saveNodeConfig(id, value), { onError }), [runAction]);
+  const saveProxyChain = useCallback(async (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => {
+    const before = new Set(latestSnapshot.current?.nodes.map(node => node.id));
+    let saved: NodeView | null = null;
+    const ok = await runAction("chain", async () => {
+      const result = await api.saveNodeConfig(id, value);
+      saved = result.snapshot.nodes.find(node => id ? node.id === id : !before.has(node.id) && node.manual && node.name === String(value.name).trim()) ?? null;
+      return result;
+    }, { onError });
+    // Saving can persist the new node before a network safety check refuses
+    // verification. Keep the saved result visible so retrying cannot duplicate it.
+    if (!ok && !id) {
+      saved = latestSnapshot.current?.nodes.find(node => !before.has(node.id) && node.manual && node.name === String(value.name).trim()) ?? null;
+    }
+    return saved;
+  }, [runAction]);
+  const useChain = useCallback(async (nodeId: string, onError?: ActionErrorHandler) =>
+    runAction("use-chain", () => api.useNodeExit(nodeId), { onError }), [runAction]);
   const addManualLinks = useCallback(
     async (links: string, name?: string, onError?: ActionErrorHandler) =>
       runAction("manual", () => api.addManualLinks(links, name), { onError }),
@@ -625,6 +644,8 @@ export default function App() {
                 onVerifyNodes={verifyNodes}
                 onCancelScan={cancelScan}
                 onSaveNodeConfig={saveNodeConfig}
+                onSaveChain={saveProxyChain}
+                onUseChain={useChain}
                 onNavigateSubscriptions={() => setPage("subscriptions")}
               />
             )}
@@ -651,6 +672,7 @@ export default function App() {
                 onDeleteSubscription={deleteSubscription}
                 onSetSubscriptionRuleImport={setSubscriptionRuleImport}
                 onSetSubscriptionEnabled={setSubscriptionEnabled}
+                onSetSubscriptionAutoUpdate={setSubscriptionAutoUpdate}
                 onSaveNodeConfig={saveNodeConfig}
                 onAddManualLinks={addManualLinks}
                 onDeleteManualNode={deleteManualNode}

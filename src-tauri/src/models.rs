@@ -288,6 +288,8 @@ pub fn default_enabled() -> bool {
 pub struct SubscriptionSource {
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    #[serde(default = "default_enabled")]
+    pub auto_update: bool,
     pub id: String,
     pub name: String,
     pub url: Option<String>,
@@ -639,6 +641,7 @@ pub struct SubscriptionInput {
     pub url: Option<String>,
     pub content: Option<String>,
     pub import_rules: Option<bool>,
+    pub auto_update: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -724,6 +727,7 @@ pub struct NodeView {
     pub server: String,
     pub port: u16,
     pub manual: bool,
+    pub dialer_proxy: Option<String>,
     pub subscription_id: Option<String>,
     pub subscription_name: Option<String>,
     pub geo: Option<GeoInfo>,
@@ -739,6 +743,7 @@ pub struct NodeView {
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionView {
     pub enabled: bool,
+    pub auto_update: bool,
     pub id: String,
     pub name: String,
     pub url: Option<String>,

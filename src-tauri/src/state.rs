@@ -372,6 +372,10 @@ impl AppInner {
                     server: node.server.clone(),
                     port: node.port,
                     manual: node.manual,
+                    dialer_proxy: node.proxy["dialer-proxy"]
+                        .as_str()
+                        .filter(|name| !name.is_empty() && *name != "DIRECT")
+                        .map(str::to_owned),
                     subscription_id: node.subscription_id.clone(),
                     subscription_name: node
                         .subscription_id
@@ -460,6 +464,7 @@ impl AppInner {
                 });
                 SubscriptionView {
                     enabled: source.enabled,
+                    auto_update: source.auto_update && source.url.is_some() && source.content.is_none(),
                     id: source.id.clone(),
                     name: source.name.clone(),
                     url: source.url.clone(),

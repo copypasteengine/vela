@@ -1532,6 +1532,7 @@ mod tests {
         });
         let source = SubscriptionSource {
             enabled: true,
+            auto_update: true,
             id: "retry-source".into(),
             name: "Retry".into(),
             url: Some(url),

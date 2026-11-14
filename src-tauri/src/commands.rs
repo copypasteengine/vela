@@ -185,6 +185,15 @@ pub async fn set_subscription_rule_import(
 }
 
 #[tauri::command]
+pub async fn set_subscription_auto_update(
+    state: State<'_, AppState>,
+    subscription_id: String,
+    enabled: bool,
+) -> CommandResult<ActionResult> {
+    state.inner.set_subscription_auto_update(subscription_id, enabled).await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn add_manual_node(
     state: State<'_, AppState>,
     input: ManualNodeInput,
@@ -462,6 +471,10 @@ pub async fn save_node_config(
         .save_node_config(node_id, value)
         .await
         .map_err(err)
+}
+#[tauri::command]
+pub async fn use_node_exit(state: State<'_, AppState>, node_id: String) -> CommandResult<ActionResult> {
+    state.inner.use_node_exit(node_id).await.map_err(err)
 }
 #[tauri::command]
 pub async fn get_geo_status(

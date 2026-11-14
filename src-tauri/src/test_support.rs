@@ -451,6 +451,26 @@ async fn browser_backend() {
                 )
                 .unwrap(),
                 "disconnect" => serde_json::to_value(app.disconnect().await.unwrap()).unwrap(),
+                "get_node_config" => match app.get_node_config(request["args"]["nodeId"].as_str().unwrap().into()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "save_node_config" => match app.save_node_config(request["args"]["nodeId"].as_str().map(str::to_owned), serde_yaml::to_value(&request["args"]["value"]).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "use_node_exit" => match app.use_node_exit(request["args"]["nodeId"].as_str().unwrap().into()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "fixture_chain_verified" => {
+                    if app.scan.lock().await.running { app.cancel_scan().await.unwrap(); }
+                    while app.scan.lock().await.running { tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+                    let mut data = app.data.write().await;
+                    let node = data.nodes.iter_mut().find(|node| node.id == request["args"]["nodeId"].as_str().unwrap()).unwrap();
+                    node.geo = Some(serde_json::from_value(serde_json::json!({"ip":"203.0.113.2","countryCode":"US","country":"US","source":"fixture","checkedAt":chrono::Utc::now()})).unwrap());
+                    node.checked_at = Some(chrono::Utc::now());
+                    node.probe_error = None;
+                    app.invalidate_catalogue();
+                    serde_json::Value::Null
+                },
                 "fixture_nodes" => {
                     let mut data = app.data.write().await;
                     data.nodes = config().nodes;
@@ -465,7 +485,26 @@ async fn browser_backend() {
                     data.nodes = (0..request["args"]["count"].as_u64().unwrap_or(1)).map(|i| {
                         let mut node = node.clone(); node.id = format!("fixture-node-{i}"); node.name = format!("Node {i:03}"); node.proxy["name"] = serde_yaml::Value::String(node.name.clone()); node
                     }).collect();
+                    if request["args"]["chain"].as_bool() == Some(true) {
+                        // Connection attempts fail on loopback; no public proxy or DNS traffic.
+                        for node in &mut data.nodes {
+                            node.server = "127.0.0.1".into();
+                            node.port = 9;
+                            node.proxy["server"] = "127.0.0.1".into();
+                            node.proxy["port"] = 9.into();
+                        }
+                        data.subscriptions.push(serde_json::from_value(serde_json::json!({
+                            "id":"chain-source", "name":"链路测试订阅", "url":null, "content":"proxies: []", "createdAt":chrono::Utc::now(), "nodeCount":1, "enabled":true, "importRules":false
+                        })).unwrap());
+                        data.nodes[1].manual = false;
+                        data.nodes[1].subscription_id = Some("chain-source".into());
+                    }
                     data.selected_region = Some("US".into());
+                    if request["args"]["resetChain"].as_bool() == Some(true) {
+                        data.direct_only = true;
+                        data.region_pins.clear();
+                        data.subscriptions.retain(|source| source.id != "chain-source");
+                    }
                     app.invalidate_catalogue();
                     serde_json::Value::Null
                 }

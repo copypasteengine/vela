@@ -83,7 +83,9 @@ fn mac_virtual_routes(text: &str) -> BTreeSet<String> {
     let mut interfaces = BTreeSet::new();
     for line in text.lines() {
         let parts: Vec<_> = line.split_whitespace().collect();
-        if parts.len() >= 4 && broad_route(parts[0]) && parts[2].contains('U') {
+        // macOS keeps interface-scoped (I) defaults for inactive utun links.
+        // They do not capture traffic without an explicit interface scope.
+        if parts.len() >= 4 && broad_route(parts[0]) && parts[2].contains('U') && !parts[2].contains('I') {
             if let Some(name) = parts.iter().skip(3).find(|name| virtual_interface(name)) {
                 interfaces.insert((*name).to_owned());
             }
@@ -365,6 +367,13 @@ mod tests {
             external_tun: false,
             port_conflict: false,
         }
+    }
+    #[test]
+    fn scoped_macos_defaults_do_not_capture_unscoped_traffic() {
+        let idle = "default fe80::%utun0 UGcIg utun0\ndefault fe80::%utun1 UGcIg utun1";
+        assert!(mac_virtual_routes(idle).is_empty());
+        let active = format!("{idle}\ndefault link#21 UCSg utun6\n128.0/1 link#21 UCS utun6");
+        assert_eq!(mac_virtual_routes(&active), BTreeSet::from(["utun6".into()]));
     }
     #[test]
     fn ignores_idle_utun_and_inactive_linux_policy_tables_but_detects_split_default_routes() {

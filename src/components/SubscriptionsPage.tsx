@@ -91,6 +91,7 @@ export default function SubscriptionsPage({
   onDeleteSubscription,
   onSetSubscriptionRuleImport,
   onSetSubscriptionEnabled,
+  onSetSubscriptionAutoUpdate,
   onSaveNodeConfig,
   onAddManualLinks,
   onDeleteManualNode,
@@ -104,6 +105,7 @@ export default function SubscriptionsPage({
     enabled: boolean,
   ) => Promise<boolean>;
   onSetSubscriptionEnabled: (id: string, enabled: boolean, pauseProxy?: boolean) => Promise<boolean>;
+  onSetSubscriptionAutoUpdate: (id: string, enabled: boolean) => Promise<boolean>;
   onSaveNodeConfig: (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => Promise<boolean>;
   onAddManualLinks: (
     links: string,
@@ -173,7 +175,7 @@ export default function SubscriptionsPage({
         <table className="restore-comparison"><thead><tr><th>变更</th><th>数量</th></tr></thead><tbody>{[["新增节点", refreshPreview.added.length], ["参数变化", refreshPreview.changed.length], ["移除节点", refreshPreview.removed.length]].map(([name, count]) => <tr key={name}><td>{name}</td><td>{count}</td></tr>)}<tr><td>订阅规则</td><td>{refreshPreview.rulesBefore} → {refreshPreview.rulesAfter}</td></tr></tbody></table>
         {refreshPreview.capacity && <CapacitySummary capacity={refreshPreview.capacity} />}
         {([["新增", refreshPreview.added], ["参数变化", refreshPreview.changed], ["移除", refreshPreview.removed]] as const).filter(([, names]) => names.length).map(([label, names]) => <details key={label}><summary>{label}节点（{names.length}）</summary><p className="settings-explanation">{names.slice(0, 100).join("、")}{names.length > 100 ? "…仅展示前 100 个" : ""}</p></details>)}
-        <p className="settings-explanation">后台自动刷新仍按计划应用更新。预览期间若配置发生变化，需重新刷新。</p>
+        <p className="settings-explanation">仅开启自动更新的订阅会按计划更新。预览期间若配置发生变化，需重新刷新。</p>
         {refreshPreview.ruleNote && <details><summary>规则导入详情</summary><pre className="log-view">{refreshPreview.ruleNote}</pre></details>}
         {refreshError && <p className="form-error" role="alert">{refreshError}</p>}
       </Modal>}
@@ -249,6 +251,12 @@ export default function SubscriptionsPage({
                     )}
                     {source.refreshNote && <p className="source-rule-note">{source.refreshNote}</p>}
                     <div className="source-rule-switch"><span>参与出口</span><Switch checked={source.enabled} onChange={(enabled) => { if (enabled) void onSetSubscriptionEnabled(source.id, true); else { setPauseError(null); setPausingSource(source); } }} disabled={controlsDisabled} label={`${source.name} 参与出口`} /><small>{source.enabled ? "节点按地区共同参与自动选择" : "来源已停用，保留节点与规则"}</small></div>
+                    <div className="source-rule-switch">
+                      <span>自动更新</span>
+                      <Switch checked={source.autoUpdate} onChange={(enabled) => void onSetSubscriptionAutoUpdate(source.id, enabled)}
+                        disabled={controlsDisabled || !source.url} label={`${source.name} 自动更新`} />
+                      <small>{!source.url ? "粘贴内容无更新地址，仅支持手动维护" : !source.autoUpdate ? "仅手动刷新；不支持自动更新的订阅请关闭" : !snapshot.maintenance.subscriptionsEnabled ? "已开启，等待全局订阅自动更新开启" : !source.enabled ? "已开启，来源停用期间暂停更新" : `每 ${snapshot.maintenance.subscriptionHours} 小时自动检查更新`}</small>
+                    </div>
                     <div className="source-rule-switch">
                       <span>订阅规则</span>
                       <Switch
@@ -510,6 +518,7 @@ function SubscriptionModal({
   const [url, setUrl] = useState("");
   const [content, setContent] = useState("");
   const [importRules, setImportRules] = useState(true);
+  const [autoUpdate, setAutoUpdate] = useState(true);
   const errorId = useId();
 
   const submit = async () => {
@@ -531,6 +540,7 @@ function SubscriptionModal({
         url: mode === "url" ? url.trim() : null,
         content: mode === "content" ? content : null,
         importRules,
+        autoUpdate: mode === "url" && autoUpdate,
       }, job,
     ));
   };
@@ -648,6 +658,10 @@ function SubscriptionModal({
             )}
           </label>
         )}
+        {mode === "url" && <div className="field full inline-field">
+          <div><span>自动更新</span><small>按全局更新周期自动检查；不支持自动更新的订阅请关闭，之后仍可手动刷新。</small></div>
+          <Switch checked={autoUpdate} onChange={setAutoUpdate} label="新订阅自动更新" />
+        </div>}
         <div className="field full inline-field">
           <div>
             <span>导入订阅规则</span>

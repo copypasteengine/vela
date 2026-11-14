@@ -2,7 +2,7 @@ import { interactionState, maintenanceMessage } from "../experience";
 import { usePageState } from "../usePageState";
 import PageHeader from "./PageHeader";
 import { lazy, Suspense, useMemo, useState } from "react";
-import { ChevronRight, Pencil, Pin, RefreshCw, Search, Server, X } from "lucide-react";
+import { ChevronRight, Link2, Pencil, Pin, RefreshCw, Search, Server, X } from "lucide-react";
 import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
 import {
   countryName,
@@ -15,8 +15,10 @@ import {
   protocolLabel,
 } from "../utils";
 import { Spinner } from "./ui";
+import type { SaveProxyChain } from "./ProxyChainDialog";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
+const ProxyChainDialog = lazy(() => import("./ProxyChainDialog"));
 
 export default function NodesPage({
   snapshot,
@@ -27,6 +29,8 @@ export default function NodesPage({
   onCancelScan,
   onNavigateSubscriptions,
   onSaveNodeConfig,
+  onSaveChain,
+  onUseChain,
 }: {
   snapshot: Snapshot;
   busy: string | null;
@@ -36,6 +40,8 @@ export default function NodesPage({
   onCancelScan: () => void;
   onNavigateSubscriptions: () => void;
   onSaveNodeConfig: (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => Promise<boolean>;
+  onSaveChain: SaveProxyChain;
+  onUseChain: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
   const [query, setQuery] = usePageState("nodes.query", "");
   const [filter, setFilter] = usePageState<string>("nodes.filter", "all");
@@ -47,6 +53,7 @@ export default function NodesPage({
     if (code !== "all") setExpanded((current) => ({ ...current, [code]: true }));
   };
   const [editor, setEditor] = useState<string | null>(null);
+  const [chainDialog, setChainDialog] = useState<{ node?: NodeView } | null>(null);
   const scanning = snapshot.scan.running;
   const { routingBusy: controlsDisabled, backgroundScan } = interactionState(snapshot, busy);
   const regions = useMemo(
@@ -128,6 +135,9 @@ export default function NodesPage({
         title="节点"
         description="管理线路、核验真实归属地与固定地区节点。"
       >
+        <button className="button subtle" type="button" disabled={controlsDisabled || snapshot.nodes.filter(node => node.available).length < 2} onClick={() => setChainDialog({})}>
+          <Link2 size={16} aria-hidden="true" />链式代理
+        </button>
         {scanning ? (
           <button
             className="icon-button"
@@ -314,6 +324,7 @@ export default function NodesPage({
                         scanning && snapshot.scan.current === node.name
                       }
                       onEdit={() => setEditor(node.id)}
+                      onChain={() => setChainDialog({ node })}
                       onSetRegionPin={onSetRegionPin}
                       onVerifyNodes={onVerifyNodes}
                     />
@@ -336,6 +347,9 @@ export default function NodesPage({
           return ok;
         }} />
       </Suspense>}
+      {chainDialog && <Suspense fallback={<span role="status">正在打开链式代理…</span>}>
+        <ProxyChainDialog snapshot={snapshot} busy={busy} initialNode={chainDialog.node} onClose={() => setChainDialog(null)} onSave={onSaveChain} onUse={onUseChain} onVerify={onVerifyNodes} />
+      </Suspense>}
     </div>
   );
 }
@@ -347,6 +361,7 @@ function NodeRow({
   disabled,
   verifying,
   onEdit,
+  onChain,
   onSetRegionPin,
   onVerifyNodes,
 }: {
@@ -356,6 +371,7 @@ function NodeRow({
   disabled: boolean;
   verifying: boolean;
   onEdit: () => void;
+  onChain: () => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onVerifyNodes: (nodeIds: string[]) => void;
 }) {
@@ -372,6 +388,7 @@ function NodeRow({
           {node.manual && <em>手动</em>}
           {!node.available && <em>来源已停用</em>}
         </span>
+        {node.dialerProxy && <span className="node-chain-summary" title={`经 ${node.dialerProxy} → ${node.name}`}><Link2 size={12} aria-hidden="true" />经 {node.dialerProxy}</span>}
       </div>
       <div className="node-place">
         <strong title={node.geo ? locationLine(node) : undefined}>
@@ -391,6 +408,10 @@ function NodeRow({
         <span>{node.probeError ? "最近尝试：" : ""}{formatRelative(node.checkedAt)}</span>
       </div>
       <div className="node-mode">
+        <button type="button" className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")} disabled={disabled || !node.available} onClick={onChain}
+          title={node.manual && node.dialerProxy ? "编辑链式代理" : "创建链式代理"} aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}>
+          <Link2 size={14} aria-hidden="true" />
+        </button>
         {node.manual && <button type="button" className="node-icon-action" disabled={disabled} onClick={onEdit} title="编辑完整参数" aria-label={`编辑 ${node.name}`}>
           <Pencil size={13} />
         </button>}

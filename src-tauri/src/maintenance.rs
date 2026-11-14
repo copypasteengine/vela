@@ -106,6 +106,7 @@ fn subscription_due(
 ) -> bool {
     if !prefs.subscriptions_enabled
         || !source.enabled
+        || !source.auto_update
         || source.url.is_none()
         || source.content.is_some()
     {
@@ -180,9 +181,36 @@ fn same_source(a: &SubscriptionSource, b: &SubscriptionSource) -> bool {
         && a.content == b.content
         && a.import_rules == b.import_rules
         && a.enabled == b.enabled
+        && a.auto_update == b.auto_update
 }
 
 impl AppInner {
+    pub async fn set_subscription_auto_update(
+        self: &Arc<Self>,
+        id: String,
+        enabled: bool,
+    ) -> Result<ActionResult> {
+        let _guard = self.config_apply.lock().await;
+        let old = {
+            let mut data = self.data.write().await;
+            let source = data.subscriptions.iter_mut().find(|s| s.id == id).context("订阅不存在")?;
+            ensure!(!enabled || (source.url.is_some() && source.content.is_none()), "粘贴内容的订阅不支持自动更新");
+            let old = source.auto_update;
+            source.auto_update = enabled;
+            old
+        };
+        if let Err(error) = self.persist().await {
+            if let Some(source) = self.data.write().await.subscriptions.iter_mut().find(|s| s.id == id) {
+                source.auto_update = old;
+            }
+            return Err(error);
+        }
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(if enabled { "此订阅已开启自动更新" } else { "此订阅已关闭自动更新，仍可手动刷新" }.into()),
+        })
+    }
+
     pub async fn set_maintenance_preferences(
         self: &Arc<Self>,
         preferences: MaintenancePreferences,
@@ -277,6 +305,9 @@ impl AppInner {
             .find(|s| s.id == id)
             .cloned()
             .context("订阅不存在")?;
+        if background {
+            ensure!(subscription_due(&source, &self.data.read().await.maintenance, Utc::now()), "此订阅无需自动更新");
+        }
         let result = self.refresh_source(&source, background).await;
         if let Err(error) = &result {
             let _config = self.config_apply.lock().await;
@@ -724,6 +755,51 @@ mod tests {
         format!(
             "proxies:\n  - {{name: Stable, type: ss, server: stable.vendor.example, port: 443, cipher: aes-128-gcm, password: {password}}}\nrules:\n  - DOMAIN,{rule},DIRECT\n  - GEOIP,CN,DIRECT\n"
         )
+    }
+    #[tokio::test]
+    async fn per_source_auto_update_persists_skips_background_and_keeps_manual_refresh() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let calls = hits.clone();
+        let server = HttpFixture::new(move |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            http_response("200 OK", "", yaml("secret", "example.test").as_bytes())
+        }).await;
+        let dir = TestDir::new();
+        let mut state = crate::test_support::config();
+        let source = source(server.url());
+        assert!(source.auto_update, "legacy subscriptions retain scheduled updates");
+        assert!(subscription_due(&source, &state.maintenance, Utc::now()));
+        state.subscriptions.push(source.clone());
+        let app = crate::test_support::app(dir.path(), state);
+        let result = app.set_subscription_auto_update(source.id.clone(), false).await.unwrap();
+        assert!(!result.snapshot.subscriptions[0].auto_update);
+        assert!(app.data.read().await.subscriptions[0].enabled);
+        let stored: StoredState = serde_json::from_slice(&std::fs::read(dir.path().join("state.json")).unwrap()).unwrap();
+        assert!(!stored.subscriptions[0].auto_update);
+        assert!(!subscription_due(&stored.subscriptions[0], &stored.maintenance, Utc::now()));
+        assert!(app.refresh_subscription_impl(source.id.clone(), true).await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        let preview = app.preview_subscription(source.id.clone()).await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "manual refresh still downloads");
+        app.discard_subscription_preview(preview.token).await;
+        app.set_subscription_auto_update(source.id.clone(), true).await.unwrap();
+        let data = app.data.read().await;
+        assert!(subscription_due(&data.subscriptions[0], &data.maintenance, Utc::now()));
+        drop(data);
+        assert!(app.set_subscription_auto_update("missing".into(), false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn inline_subscription_cannot_enable_auto_update() {
+        let dir = TestDir::new();
+        let mut state = crate::test_support::config();
+        let mut source = source("https://example.test".into());
+        source.url = None;
+        source.content = Some(yaml("secret", "example.test"));
+        state.subscriptions.push(source.clone());
+        let app = crate::test_support::app(dir.path(), state);
+        assert!(app.set_subscription_auto_update(source.id.clone(), true).await.is_err());
+        assert!(!subscription_due(&source, &app.data.read().await.maintenance, Utc::now()));
     }
     #[tokio::test]
     async fn http_error_document_preserves_subscription_nodes_pins_and_rules() {
