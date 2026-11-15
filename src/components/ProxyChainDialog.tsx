@@ -29,11 +29,10 @@ export default function ProxyChainDialog({ snapshot, busy, initialNode, onClose,
   const savingRef = useRef(false);
   const [saved, setSaved] = useState<NodeView | null>(null);
   const nodes = snapshot.nodes;
-  const byName = useMemo(() => new Map(nodes.map(node => [node.name, node])), [nodes]);
   const exit = nodes.find(node => node.id === exitId);
   const entry = nodes.find(node => node.id === entryId);
   const blocked = useMemo(() => chainDependents(editing ? initialNode?.name : undefined, nodes), [editing, initialNode?.name, nodes]);
-  const entryChain = useMemo(() => traceProxyChain(entry, byName), [entry, byName]);
+  const entryChain = useMemo(() => traceProxyChain(entry, nodes), [entry, nodes]);
   const name = editing ? initialNode!.name : customName ?? (exit && entry ? `${exit.name} · 经 ${entry.name}` : "");
   const { routingBusy } = interactionState(snapshot, busy);
   const disabled = routingBusy || saving;
@@ -45,7 +44,7 @@ export default function ProxyChainDialog({ snapshot, busy, initialNode, onClose,
     : entryChain.error
     ?? (!name.trim() ? "请填写线路名称。" : !editing && nodes.some(node => node.name === name.trim()) ? "已有同名线路，请换一个名称。" : null);
   const savedNode = saved ? nodes.find(node => node.id === saved.id) : undefined;
-  const savedChain = traceProxyChain(savedNode, byName);
+  const savedChain = traceProxyChain(savedNode, nodes);
   const ready = Boolean(savedNode?.available && savedNode.geo && !savedNode.probeError && !savedChain.error);
   const hops = savedNode ? savedChain.hops : [...entryChain.hops, ...(exit ? [exit] : [])];
   const errorId = useId();

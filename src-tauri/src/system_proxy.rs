@@ -15,19 +15,33 @@ mod linux;
 mod windows;
 
 // None means unchanged, Some describes an observed change, Err means unreadable.
-pub fn verify_active(port: u16) -> Result<Option<String>> {
+pub fn verify_active(port: u16, data_dir: &Path) -> Result<Option<String>> {
     #[cfg(target_os = "windows")]
-    return windows::active_change(port);
+    {
+        let _ = data_dir;
+        return windows::active_change(port);
+    }
     #[cfg(target_os = "linux")]
-    return linux::active_change(port);
+    {
+        let _ = data_dir;
+        return linux::active_change(port);
+    }
     #[cfg(target_os = "macos")]
     {
-        let services = network_services()?;
-        if services.is_empty() {
-            return Ok(Some("没有可用的系统代理网络服务".into()));
-        }
-        for service in services {
-            if let Some(change) = service_change(&capture_service(&service)?, port) {
+        // Verify only the services this session captured. A network adapter
+        // plugged in while connected has no proxy yet and must not look like
+        // a third-party takeover.
+        let path = data_dir.join(BACKUP_FILE);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Ok(None);
+        };
+        let backup: ProxyBackup = serde_json::from_slice(&bytes).context("解析系统代理备份失败")?;
+        let existing = existing_services()?;
+        for service in &backup.services {
+            if !existing.contains(&service.name) {
+                continue;
+            }
+            if let Some(change) = service_change(&capture_service(&service.name)?, port) {
                 return Ok(Some(change));
             }
         }
@@ -35,19 +49,26 @@ pub fn verify_active(port: u16) -> Result<Option<String>> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = port;
+        let _ = (port, data_dir);
         Ok(None)
     }
 }
 
 #[cfg(target_os = "macos")]
 fn service_change(current: &ServiceBackup, port: u16) -> Option<String> {
-    for (label, setting) in [("HTTP", &current.web), ("HTTPS", &current.secure_web), ("SOCKS", &current.socks)] {
+    for (label, setting) in [
+        ("HTTP", &current.web),
+        ("HTTPS", &current.secure_web),
+        ("SOCKS", &current.socks),
+    ] {
         if !setting.enabled || !proxy_owned(setting, port) {
             return Some(format!("{} 的 {label} 系统代理已改变", current.name));
         }
     }
-    current.auto.enabled.then(|| format!("{} 已启用自动代理 PAC", current.name))
+    current
+        .auto
+        .enabled
+        .then(|| format!("{} 已启用自动代理 PAC", current.name))
 }
 
 #[cfg(target_os = "macos")]
@@ -406,8 +427,16 @@ fn existing_services() -> Result<std::collections::HashSet<String>> {
 #[cfg(target_os = "macos")]
 fn restore_proxy(service: &str, setting: &ProxySetting, set: &str, state: &str) -> Result<()> {
     let port = setting.port.to_string();
+    if !setting.enabled {
+        // Disable before changing the endpoint: -setwebproxy implicitly
+        // enables the proxy, and a failure in between must not leave a
+        // previously disabled proxy active.
+        networksetup(&[state, service, "off"])?;
+        networksetup(&[set, service, &setting.server, &port])?;
+        return Ok(());
+    }
     networksetup(&[set, service, &setting.server, &port])?;
-    networksetup(&[state, service, if setting.enabled { "on" } else { "off" }])?;
+    networksetup(&[state, service, "on"])?;
     Ok(())
 }
 
@@ -458,14 +487,33 @@ mod tests {
 
     #[test]
     fn detects_disabled_changed_and_pac_proxies_without_treating_read_errors_as_changes() {
-        let proxy = ProxySetting { enabled: true, server: PROXY_HOST.into(), port: 7890 };
-        let original = ServiceBackup { name: "Wi-Fi".into(), web: proxy.clone(), secure_web: proxy.clone(), socks: proxy, auto: Default::default() };
+        let proxy = ProxySetting {
+            enabled: true,
+            server: PROXY_HOST.into(),
+            port: 7890,
+        };
+        let original = ServiceBackup {
+            name: "Wi-Fi".into(),
+            web: proxy.clone(),
+            secure_web: proxy.clone(),
+            socks: proxy,
+            auto: Default::default(),
+        };
         assert_eq!(service_change(&original, 7890), None);
         for protocol in 0..3 {
             let mut current = original.clone();
-            match protocol { 0 => &mut current.web, 1 => &mut current.secure_web, _ => &mut current.socks }.enabled = false;
+            match protocol {
+                0 => &mut current.web,
+                1 => &mut current.secure_web,
+                _ => &mut current.socks,
+            }
+            .enabled = false;
             assert!(service_change(&current, 7890).is_some());
-            let setting = match protocol { 0 => &mut current.web, 1 => &mut current.secure_web, _ => &mut current.socks };
+            let setting = match protocol {
+                0 => &mut current.web,
+                1 => &mut current.secure_web,
+                _ => &mut current.socks,
+            };
             setting.enabled = true;
             setting.port = 9999;
             assert!(service_change(&current, 7890).is_some());

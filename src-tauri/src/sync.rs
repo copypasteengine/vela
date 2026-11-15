@@ -14,10 +14,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-mod webdav;
 mod conflicts;
 pub(crate) mod history;
 mod keys;
+mod webdav;
 use webdav::IndexGuard;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,31 +106,55 @@ impl Index {
 
     fn validate(&self) -> Result<()> {
         // Resource limits are based on encoded bytes, not the lifetime number of saves.
-        ensure!(serde_json::to_vec(self)?.len() <= backup::MAX_ARCHIVE, "云端版本目录超过安全读取大小，请创建新配置库");
+        ensure!(
+            serde_json::to_vec(self)?.len() <= backup::MAX_ARCHIVE,
+            "云端版本目录超过安全读取大小，请创建新配置库"
+        );
         let mut ids = HashSet::new();
         let mut children = BTreeMap::<&str, Vec<&str>>::new();
         let mut indegree = BTreeMap::new();
         for v in &self.versions {
-            ensure!(uuid::Uuid::parse_str(&v.id).is_ok() && ids.insert(v.id.as_str()), "云端版本索引损坏");
-            ensure!(v.parents.len() <= 2000, "同时存在的未合并版本过多，请先解决冲突");
+            ensure!(
+                uuid::Uuid::parse_str(&v.id).is_ok() && ids.insert(v.id.as_str()),
+                "云端版本索引损坏"
+            );
+            ensure!(
+                v.parents.len() <= 2000,
+                "同时存在的未合并版本过多，请先解决冲突"
+            );
             let parents = v.parents.iter().collect::<HashSet<_>>();
             ensure!(parents.len() == v.parents.len(), "云端父版本重复");
             indegree.insert(v.id.as_str(), parents.len());
-            for parent in parents { children.entry(parent).or_default().push(&v.id); }
+            for parent in parents {
+                children.entry(parent).or_default().push(&v.id);
+            }
         }
-        ensure!(children.keys().all(|id| ids.contains(id)), "云端父版本尚未就绪，请等待同步完成；不会创建覆盖版本");
-        let mut queue = indegree.iter().filter_map(|(id, n)| (*n == 0).then_some(*id)).collect::<Vec<_>>();
+        ensure!(
+            children.keys().all(|id| ids.contains(id)),
+            "云端父版本尚未就绪，请等待同步完成；不会创建覆盖版本"
+        );
+        let mut queue = indegree
+            .iter()
+            .filter_map(|(id, n)| (*n == 0).then_some(*id))
+            .collect::<Vec<_>>();
         let mut visited = 0;
         while let Some(id) = queue.pop() {
             visited += 1;
             for child in children.get(id).into_iter().flatten() {
                 let count = indegree.get_mut(child).unwrap();
                 *count -= 1;
-                if *count == 0 { queue.push(child); }
+                if *count == 0 {
+                    queue.push(child);
+                }
             }
         }
-        ensure!(visited == self.versions.len(), "云端版本关系包含循环，已停止同步");
-        if let Some(history) = &self.history { history.validate(&ids)?; }
+        ensure!(
+            visited == self.versions.len(),
+            "云端版本关系包含循环，已停止同步"
+        );
+        if let Some(history) = &self.history {
+            history.validate(&ids)?;
+        }
         Ok(())
     }
     fn heads(&self) -> Vec<CloudVersion> {
@@ -185,18 +209,25 @@ pub struct ConnectionTest {
 
 fn dav_url(value: &str) -> Result<url::Url> {
     let mut url = url::Url::parse(value.trim()).context("WebDAV 地址无效")?;
-    ensure!(matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
-        && url.username().is_empty() && url.password().is_none()
-        && url.query().is_none() && url.fragment().is_none(),
-        "WebDAV 需使用无内嵌凭据的 HTTP / HTTPS 目录地址");
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "WebDAV 需使用无内嵌凭据的 HTTP / HTTPS 目录地址"
+    );
     url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
     Ok(url)
 }
 
 fn same_dav_account(previous: &Preferences, next: &Preferences) -> bool {
     match (dav_url(&previous.webdav_url), dav_url(&next.webdav_url)) {
-        (Ok(a), Ok(b)) => a.origin() == b.origin()
-            && previous.webdav_username.trim() == next.webdav_username.trim(),
+        (Ok(a), Ok(b)) => {
+            a.origin() == b.origin()
+                && previous.webdav_username.trim() == next.webdav_username.trim()
+        }
         _ => false,
     }
 }
@@ -290,7 +321,10 @@ struct Dav {
 
 fn read_local_index(dir: &Path) -> Result<Index> {
     let v2 = history::is_v2_dir(dir);
-    let mut index = Index { history: v2.then(history::History::default), ..Default::default() };
+    let mut index = Index {
+        history: v2.then(history::History::default),
+        ..Default::default()
+    };
     let mut total_bytes = 0u64;
     let mut events = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -301,11 +335,16 @@ fn read_local_index(dir: &Path) -> Result<Index> {
         }
         if name.ends_with(".json") {
             total_bytes += entry.metadata()?.len();
-            ensure!(total_bytes <= backup::MAX_ARCHIVE as u64, "云端版本目录超过安全读取大小，请创建新配置库");
+            ensure!(
+                total_bytes <= backup::MAX_ARCHIVE as u64,
+                "云端版本目录超过安全读取大小，请创建新配置库"
+            );
         }
         if v2 && name.starts_with("history-") && name.ends_with(".json") {
             ensure!(entry.metadata()?.len() <= 1024 * 1024, "历史记录过大");
-            events.push(serde_json::from_slice::<history::Event>(&std::fs::read(entry.path())?)?);
+            events.push(serde_json::from_slice::<history::Event>(&std::fs::read(
+                entry.path(),
+            )?)?);
             continue;
         }
         if !name.starts_with(if v2 { "entry-" } else { "revision-" }) || !name.ends_with(".json") {
@@ -318,53 +357,97 @@ fn read_local_index(dir: &Path) -> Result<Index> {
                 .context("iCloud 版本清单损坏或尚未下载完成")?,
         );
     }
-    if let Some(history) = &mut index.history { for event in events { history.apply(event)?; } }
+    if let Some(history) = &mut index.history {
+        for event in events {
+            history.apply(event)?;
+        }
+    }
     index.validate()?;
     Ok(index)
 }
 
 impl Dav {
     fn index_name(&self) -> &'static str {
-        if history::is_v2_name(self.base.path().trim_end_matches('/').rsplit('/').next().unwrap_or("")) { "index-v2.json" } else { "index.json" }
+        if history::is_v2_name(
+            self.base
+                .path()
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(""),
+        ) {
+            "index-v2.json"
+        } else {
+            "index.json"
+        }
     }
     fn empty_index(&self) -> Index {
-        Index { history: (self.index_name() != "index.json").then(history::History::default), ..Default::default() }
+        Index {
+            history: (self.index_name() != "index.json").then(history::History::default),
+            ..Default::default()
+        }
     }
     fn new(preferences: &Preferences, password: Zeroizing<String>) -> Result<Self> {
-        ensure!(!preferences.webdav_username.trim().is_empty(), "请填写 WebDAV 用户名");
+        ensure!(
+            !preferences.webdav_username.trim().is_empty(),
+            "请填写 WebDAV 用户名"
+        );
         Ok(Self {
-            client: reqwest::Client::builder().no_proxy()
+            client: reqwest::Client::builder()
+                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(60)).build()?,
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(60))
+                .build()?,
             base: dav_url(&preferences.webdav_url)?,
-            username: preferences.webdav_username.trim().into(), password,
+            username: preferences.webdav_username.trim().into(),
+            password,
         })
     }
 
     async fn test_connection(&self) -> Result<ConnectionTest> {
         let start = std::time::Instant::now();
-        let response = self.request(reqwest::Method::from_bytes(b"MKCOL")?, "")?
-            .send().await.map_err(|_| anyhow::anyhow!("无法连接 WebDAV，请检查地址、网络与证书"))?;
-        ensure!(response.status().is_success() || response.status() == 405,
-            "WebDAV 目录不可用：HTTP {}，请检查登录密码及目录权限", response.status());
+        let response = self
+            .request(reqwest::Method::from_bytes(b"MKCOL")?, "")?
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("无法连接 WebDAV，请检查地址、网络与证书"))?;
+        ensure!(
+            response.status().is_success() || response.status() == 405,
+            "WebDAV 目录不可用：HTTP {}，请检查登录密码及目录权限",
+            response.status()
+        );
         let name = format!(".vela-test-{}.txt", uuid::Uuid::new_v4());
         let content = format!("Vela connection test {}", uuid::Uuid::new_v4());
-        let response = self.request(reqwest::Method::PUT, &name)?.header("If-None-Match", "*")
-            .body(content.clone()).send().await;
+        let response = self
+            .request(reqwest::Method::PUT, &name)?
+            .header("If-None-Match", "*")
+            .body(content.clone())
+            .send()
+            .await;
         // A timed-out PUT may have succeeded remotely; attempt cleanup in that case too.
         if let Ok(response) = &response {
-            ensure!(response.status().is_success(), "WebDAV 写入测试失败：HTTP {}", response.status());
+            ensure!(
+                response.status().is_success(),
+                "WebDAV 写入测试失败：HTTP {}",
+                response.status()
+            );
         }
         let result = async {
             response.map_err(|_| anyhow::anyhow!("WebDAV 写入测试超时或连接中断"))?;
             self.test_write_conditions(&name, &content).await
-        }.await;
+        }
+        .await;
         let cleanup = self.request(reqwest::Method::DELETE, &name)?.send().await;
-        ensure!(cleanup.is_ok_and(|r| r.status().is_success() || r.status() == 404),
-            "测试文件清理失败，请检查删除权限并删除目录中的 {name}");
+        ensure!(
+            cleanup.is_ok_and(|r| r.status().is_success() || r.status() == 404),
+            "测试文件清理失败，请检查删除权限并删除目录中的 {name}"
+        );
         result?;
-        Ok(ConnectionTest { elapsed_ms: start.elapsed().as_millis() as u64,
-            message: "WebDAV 登录、读写、删除和防覆盖测试通过，临时文件已清理".into() })
+        Ok(ConnectionTest {
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            message: "WebDAV 登录、读写、删除和防覆盖测试通过，临时文件已清理".into(),
+        })
     }
     fn request(&self, method: reqwest::Method, relative: &str) -> Result<reqwest::RequestBuilder> {
         Ok(self
@@ -418,16 +501,25 @@ enum Store {
 // A user may select an existing library itself, including one created by an
 // earlier version. New libraries always use the Vela directory name.
 fn icloud_library_dir(selected: &Path) -> PathBuf {
-    let is_library = selected.file_name().is_some_and(|name| name == "Vela-configuration")
+    let is_library = selected
+        .file_name()
+        .is_some_and(|name| name == "Vela-configuration")
         || std::fs::read_dir(selected).is_ok_and(|entries| {
             entries.flatten().any(|entry| {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                let name = name.strip_suffix(".icloud").unwrap_or(&name).trim_start_matches('.');
+                let name = name
+                    .strip_suffix(".icloud")
+                    .unwrap_or(&name)
+                    .trim_start_matches('.');
                 name.starts_with("revision-") && name.ends_with(".json")
             })
         });
-    if is_library { selected.to_owned() } else { selected.join("Vela-configuration") }
+    if is_library {
+        selected.to_owned()
+    } else {
+        selected.join("Vela-configuration")
+    }
 }
 
 impl Store {
@@ -458,9 +550,17 @@ impl Store {
                 for extension in [backup::EXTENSION, backup::LEGACY_EXTENSION] {
                     let response = dav
                         .request(reqwest::Method::GET, &format!("versions/{id}.{extension}"))?
-                        .send().await.context("无法下载云端配置")?;
-                    if response.status() == reqwest::StatusCode::NOT_FOUND { continue; }
-                    ensure!(response.status().is_success(), "下载云端配置返回 HTTP {}", response.status());
+                        .send()
+                        .await
+                        .context("无法下载云端配置")?;
+                    if response.status() == reqwest::StatusCode::NOT_FOUND {
+                        continue;
+                    }
+                    ensure!(
+                        response.status().is_success(),
+                        "下载云端配置返回 HTTP {}",
+                        response.status()
+                    );
                     return Dav::body(response).await;
                 }
                 bail!("云端配置文件不存在，请等待同步完成后重试")
@@ -475,7 +575,10 @@ impl Store {
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                                 // An evicted iCloud file may only have a placeholder.
                                 // Still coordinate its logical path so macOS can download it.
-                                if !directory.join(format!(".{id}.{extension}.icloud")).try_exists()? {
+                                if !directory
+                                    .join(format!(".{id}.{extension}.icloud"))
+                                    .try_exists()?
+                                {
                                     continue;
                                 }
                             }
@@ -483,7 +586,10 @@ impl Store {
                             Ok(_) => {}
                         }
                         return coordinated(&path, false, |path| {
-                            ensure!(std::fs::metadata(path)?.len() <= backup::MAX_ARCHIVE as u64, "配置包过大");
+                            ensure!(
+                                std::fs::metadata(path)?.len() <= backup::MAX_ARCHIVE as u64,
+                                "配置包过大"
+                            );
                             Ok(std::fs::read(path)?)
                         });
                     }
@@ -522,7 +628,8 @@ impl Store {
                     let request = dav
                         .request(reqwest::Method::PUT, dav.index_name())?
                         .header(reqwest::header::CONTENT_TYPE, "application/json");
-                    let response = guard.apply(request)?
+                    let response = guard
+                        .apply(request)?
                         .body(serde_json::to_vec(&index)?)
                         .send()
                         .await
@@ -547,14 +654,34 @@ impl Store {
                         read_local_index(dir)?.add_version(version.clone())?;
                         ensure!(
                             !dir.join(format!("{}.velabackup", version.id)).exists()
-                                && !dir.join(format!("{}.{}", version.id, backup::LEGACY_EXTENSION)).exists()
-                                && !dir.join(format!("{}{}.json", if history::is_v2_dir(dir) { "entry-" } else { "revision-" }, version.id)).exists(),
+                                && !dir
+                                    .join(format!("{}.{}", version.id, backup::LEGACY_EXTENSION))
+                                    .exists()
+                                && !dir
+                                    .join(format!(
+                                        "{}{}.json",
+                                        if history::is_v2_dir(dir) {
+                                            "entry-"
+                                        } else {
+                                            "revision-"
+                                        },
+                                        version.id
+                                    ))
+                                    .exists(),
                             "此配置版本已存在，未覆盖原文件"
                         );
                         atomic_sync(&dir.join(format!("{}.velabackup", version.id)), &bytes)?;
                         // Immutable manifests preserve branches across devices; local coordination is not a cloud lock.
                         atomic_sync(
-                            &dir.join(format!("{}{}.json", if history::is_v2_dir(dir) { "entry-" } else { "revision-" }, version.id)),
+                            &dir.join(format!(
+                                "{}{}.json",
+                                if history::is_v2_dir(dir) {
+                                    "entry-"
+                                } else {
+                                    "revision-"
+                                },
+                                version.id
+                            )),
                             &serde_json::to_vec(&version)?,
                         )
                     })
@@ -569,7 +696,10 @@ impl AppInner {
     /// Start a new library under a unique directory. The old index and every
     /// encrypted revision remain untouched, including other devices' branches.
     pub async fn rotate_sync_library(&self, provider: Provider) -> Result<SyncStatus> {
-        let _operation = self.sync_operation.try_lock().map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        let _operation = self
+            .sync_operation
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
         {
             let mut status = self.sync_status.lock().await;
             status.busy = true;
@@ -591,30 +721,61 @@ impl AppInner {
         Ok(self.sync_status().await)
     }
 
-    async fn create_sync_library(&self, provider: Provider, password: Zeroizing<String>) -> Result<(String, CloudVersion, Index)> {
+    async fn create_sync_library(
+        &self,
+        provider: Provider,
+        password: Zeroizing<String>,
+    ) -> Result<(String, CloudVersion, Index)> {
         let store = self.sync_store(provider).await?;
         let name = format!("library-v2-{}", uuid::Uuid::new_v4());
         let (store, location) = match store {
             Store::Dav(mut dav) => {
+                // Re-rotating an already rotated library must not nest
+                // library-v2-* directories inside each other.
+                let mut base = dav.base.clone();
+                let path = base.path().trim_end_matches('/').to_string();
+                if let Some((parent, last)) = path.rsplit_once('/') {
+                    if last.starts_with("library-v2-") {
+                        base.set_path(&format!("{parent}/"));
+                    }
+                }
                 dav.prepare().await?;
-                dav.base = dav.base.join(&format!("{name}/"))?;
+                dav.base = base.join(&format!("{name}/"))?;
                 let location = dav.base.to_string();
                 (Store::Dav(dav), location)
             }
             Store::Icloud(directory) => {
-                let parent = directory.parent().context("iCloud 目录无效")?.join(name);
-                let location = parent.to_string_lossy().into_owned();
-                (Store::Icloud(parent.join("Vela-configuration")), location)
+                let current = directory.parent().context("iCloud 目录无效")?;
+                let parent = if current
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(|value| value.starts_with("library-v2-"))
+                {
+                    current.parent().unwrap_or(current)
+                } else {
+                    current
+                };
+                let location = parent.join(&name);
+                let location = location.to_string_lossy().into_owned();
+                (
+                    Store::Icloud(parent.join(&name).join("Vela-configuration")),
+                    location,
+                )
             }
         };
         store.initialize_v2().await?;
-        let (uploaded, index) = self.upload_revision_with_key(&store, Vec::new(), password.clone()).await?;
-        self.cloud_archive_with_key(&store, &uploaded, password).await?;
+        let (uploaded, index) = self
+            .upload_revision_with_key(&store, Vec::new(), password.clone())
+            .await?;
+        self.cloud_archive_with_key(&store, &uploaded, password)
+            .await?;
         Ok((location, uploaded, index))
     }
     async fn rotate_sync_library_inner(&self, provider: Provider) -> Result<()> {
         let previous = self.sync_settings.lock().await.clone();
-        let password = self.sync_secret(crate::sync_credentials::ENCRYPTION).await?;
+        let password = self
+            .sync_secret(crate::sync_credentials::ENCRYPTION)
+            .await?;
         let (location, uploaded, index) = self.create_sync_library(provider, password).await?;
         {
             let mut settings = self.sync_settings.lock().await;
@@ -622,16 +783,29 @@ impl AppInner {
                 Provider::Webdav => settings.preferences.webdav_url = location.clone(),
                 Provider::Icloud => settings.preferences.icloud_dir = Some(location.clone()),
             }
-            settings.bases.insert(provider, Base { revision: uploaded.id, local_hash: uploaded.hash });
+            settings.bases.insert(
+                provider,
+                Base {
+                    revision: uploaded.id,
+                    local_hash: uploaded.hash,
+                },
+            );
             settings.last_success = Some(Utc::now());
         }
         if let Err(error) = self.save_sync_settings().await {
             *self.sync_settings.lock().await = previous;
-            return Err(error.context(format!("新配置库已创建于 {location}，本机仍使用原目录；请重新保存同步位置")));
+            return Err(error.context(format!(
+                "新配置库已创建于 {location}，本机仍使用原目录；请重新保存同步位置"
+            )));
         }
         let mut pending = self.pending_restore.lock().await;
-        let invalidate_preview = pending.as_ref().and_then(|p| p.cloud.as_ref()).is_some_and(|cloud| cloud.provider == provider);
-        if invalidate_preview { *pending = None; }
+        let invalidate_preview = pending
+            .as_ref()
+            .and_then(|p| p.cloud.as_ref())
+            .is_some_and(|cloud| cloud.provider == provider);
+        if invalidate_preview {
+            *pending = None;
+        }
         drop(pending);
         {
             let mut status = self.sync_status.lock().await;
@@ -639,10 +813,18 @@ impl AppInner {
             status.version_count = index.versions.len();
             status.history = index.history_summary();
             status.heads = index.heads();
-            if invalidate_preview { status.pending_preview = None; }
+            if invalidate_preview {
+                status.pending_preview = None;
+            }
             status.error = None;
-            status.state = if status.pending_preview.is_some() { "pending" } else { "idle" }.into();
-            status.message = Some("已创建新配置库，旧目录与历史版本完整保留；其他设备请改用新目录".into());
+            status.state = if status.pending_preview.is_some() {
+                "pending"
+            } else {
+                "idle"
+            }
+            .into();
+            status.message =
+                Some("已创建新配置库，旧目录与历史版本完整保留；其他设备请改用新目录".into());
         }
         Ok(())
     }
@@ -669,9 +851,11 @@ impl AppInner {
             }
         }
         let credentials = self.sync_credentials.clone();
-        let credentials = tokio::task::spawn_blocking(move || credentials.status()).await
+        let credentials = tokio::task::spawn_blocking(move || credentials.status())
+            .await
             .unwrap_or_else(|_| crate::sync_credentials::CredentialStatus {
-                error: Some("读取系统凭据失败，请重试".into()), ..Default::default()
+                error: Some("读取系统凭据失败，请重试".into()),
+                ..Default::default()
             });
         let settings = self.sync_settings.lock().await;
         let mut status = self.sync_status.lock().await;
@@ -687,23 +871,36 @@ impl AppInner {
     }
 
     async fn sync_secret(&self, key: &'static str) -> Result<Zeroizing<String>> {
-        ensure!(!self.data_dir.join("sync-key-change.json").exists(), "上次密钥更换尚未完成，请重新打开同步设置以恢复；本次未上传配置");
+        ensure!(
+            !self.data_dir.join("sync-key-change.json").exists(),
+            "上次密钥更换尚未完成，请重新打开同步设置以恢复；本次未上传配置"
+        );
         let credentials = self.sync_credentials.clone();
         tokio::task::spawn_blocking(move || credentials.required(key)).await?
     }
     pub async fn test_webdav(&self, input: SyncInput) -> Result<ConnectionTest> {
-        let _guard = self.sync_operation.try_lock().map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
+        let _guard = self
+            .sync_operation
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("同步进行中，请稍候"))?;
         let password = match input.webdav_password.filter(|p| !p.is_empty()) {
             Some(password) => Zeroizing::new(password),
             None => {
                 let saved = self.sync_settings.lock().await.preferences.clone();
-                ensure!(same_dav_account(&saved, &input.preferences), "服务器或账号已变更，请重新输入 WebDAV 登录密码");
+                ensure!(
+                    same_dav_account(&saved, &input.preferences),
+                    "服务器或账号已变更，请重新输入 WebDAV 登录密码"
+                );
                 self.sync_secret(crate::sync_credentials::WEBDAV).await?
             }
         };
         let mut dav = Dav::new(&input.preferences, password)?;
-        dav.client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(10)).build()?;
+        dav.client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(10))
+            .build()?;
         dav.test_connection().await
     }
     pub async fn configure_sync(&self, mut input: SyncInput) -> Result<SyncStatus> {
@@ -726,17 +923,32 @@ impl AppInner {
             ensure!(!prefs.webdav_username.is_empty(), "请填写 WebDAV 用户名");
             if input.webdav_password.as_ref().is_none_or(|p| p.is_empty()) {
                 let saved = self.sync_settings.lock().await.preferences.clone();
-                ensure!(same_dav_account(&saved, &prefs), "服务器或账号已变更，请重新输入 WebDAV 登录密码");
+                ensure!(
+                    same_dav_account(&saved, &prefs),
+                    "服务器或账号已变更，请重新输入 WebDAV 登录密码"
+                );
                 self.sync_secret(crate::sync_credentials::WEBDAV).await?;
             }
         }
-        if prefs.active == Some(Provider::Webdav) { ensure!(!prefs.webdav_url.is_empty(), "请填写 WebDAV 目录地址"); }
-        if prefs.active == Some(Provider::Icloud) { ensure!(prefs.icloud_dir.as_ref().is_some_and(|d| !d.is_empty()), "请选择 iCloud Drive 目录"); }
+        if prefs.active == Some(Provider::Webdav) {
+            ensure!(!prefs.webdav_url.is_empty(), "请填写 WebDAV 目录地址");
+        }
+        if prefs.active == Some(Provider::Icloud) {
+            ensure!(
+                prefs.icloud_dir.as_ref().is_some_and(|d| !d.is_empty()),
+                "请选择 iCloud Drive 目录"
+            );
+        }
         input.preferences = prefs.clone();
         self.validate_new_sync_key(&mut input).await?;
         if (!prefs.webdav_url.is_empty() || prefs.icloud_dir.is_some())
-            && input.encryption_password.as_ref().is_none_or(|p| p.is_empty()) {
-            self.sync_secret(crate::sync_credentials::ENCRYPTION).await?;
+            && input
+                .encryption_password
+                .as_ref()
+                .is_none_or(|p| p.is_empty())
+        {
+            self.sync_secret(crate::sync_credentials::ENCRYPTION)
+                .await?;
         }
         if prefs.auto_sync {
             ensure!(prefs.active.is_some(), "请先选择一个自动同步来源");
@@ -862,7 +1074,7 @@ impl AppInner {
         status.provider = Some(provider);
         status.heads = index.heads();
         status.version_count = index.versions.len();
-            status.history = index.history_summary();
+        status.history = index.history_summary();
         status.error = None;
         status.message = Some(
             if status.heads.is_empty() {
@@ -877,11 +1089,26 @@ impl AppInner {
         Ok(self.sync_status().await)
     }
     async fn cloud_archive(&self, store: &Store, version: &CloudVersion) -> Result<Archive> {
-        self.cloud_archive_with_key(store, version, self.sync_secret(crate::sync_credentials::ENCRYPTION).await?).await
+        self.cloud_archive_with_key(
+            store,
+            version,
+            self.sync_secret(crate::sync_credentials::ENCRYPTION)
+                .await?,
+        )
+        .await
     }
-    async fn cloud_archive_with_key(&self, store: &Store, version: &CloudVersion, password: Zeroizing<String>) -> Result<Archive> {
+    async fn cloud_archive_with_key(
+        &self,
+        store: &Store,
+        version: &CloudVersion,
+        password: Zeroizing<String>,
+    ) -> Result<Archive> {
         let (index, _) = store.index().await?;
-        let id = index.history.as_ref().and_then(|h| h.protected.get(&version.id)).unwrap_or(&version.id);
+        let id = index
+            .history
+            .as_ref()
+            .and_then(|h| h.protected.get(&version.id))
+            .unwrap_or(&version.id);
         let bytes = store.read(id).await?;
         let archive =
             tokio::task::spawn_blocking(move || backup::decrypt(&bytes, &password)).await??;
@@ -899,13 +1126,24 @@ impl AppInner {
         store: &Store,
         parents: Vec<String>,
     ) -> Result<(CloudVersion, Index)> {
-        self.upload_revision_with_key(store, parents, self.sync_secret(crate::sync_credentials::ENCRYPTION).await?).await
+        self.upload_revision_with_key(
+            store,
+            parents,
+            self.sync_secret(crate::sync_credentials::ENCRYPTION)
+                .await?,
+        )
+        .await
     }
-    async fn upload_revision_with_key(&self, store: &Store, parents: Vec<String>, password: Zeroizing<String>) -> Result<(CloudVersion, Index)> {
+    async fn upload_revision_with_key(
+        &self,
+        store: &Store,
+        parents: Vec<String>,
+        password: Zeroizing<String>,
+    ) -> Result<(CloudVersion, Index)> {
         let data = self.data.read().await.clone();
         let file_base = self.runtime_dir.clone();
         let (version, bytes) = tokio::task::spawn_blocking(move || {
-            let archive = backup::archive(&data, false, true, parents, &file_base)?;
+            let archive = backup::archive_for_sync(&data, false, true, parents, &file_base)?;
             let version = CloudVersion {
                 id: archive.revision.clone(),
                 parents: archive.parents.clone(),
@@ -942,7 +1180,9 @@ impl AppInner {
         if !prefs.auto_sync || &prefs != expected || self.pending_restore.lock().await.is_some() {
             return Ok(None);
         }
-        let Some(provider) = prefs.active else { return Ok(None); };
+        let Some(provider) = prefs.active else {
+            return Ok(None);
+        };
         ensure_provider_supported(provider)?;
         let hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
         self.sync_now_locked(provider, None, None).await?;
@@ -984,7 +1224,8 @@ impl AppInner {
         resolution: Option<String>,
         revision: Option<String>,
     ) -> Result<()> {
-        self.sync_secret(crate::sync_credentials::ENCRYPTION).await?;
+        self.sync_secret(crate::sync_credentials::ENCRYPTION)
+            .await?;
         ensure!(
             resolution
                 .as_deref()
@@ -995,10 +1236,26 @@ impl AppInner {
         let (index, _) = store.index().await?;
         if index.versions.is_empty() && index.history.is_none() {
             self.rotate_sync_library_inner(provider).await?;
-            self.sync_status.lock().await.message = Some("已创建加密同步配置，自动保留最近 50 份历史；其他设备请使用保存后的同步目录".into());
+            self.sync_status.lock().await.message = Some(
+                "已创建加密同步配置，自动保留最近 50 份历史；其他设备请使用保存后的同步目录".into(),
+            );
             return Ok(());
         }
         let heads = index.heads();
+        // Heads the user actually saw in the conflict dialog. A branch that
+        // appeared after that review must stay a conflict instead of being
+        // silently marked as merged.
+        let reviewed = self.sync_status.lock().await.heads.clone();
+        let reviewed_parents = |current: &[CloudVersion]| -> Vec<String> {
+            if reviewed.is_empty() {
+                return current.iter().map(|v| v.id.clone()).collect();
+            }
+            reviewed
+                .iter()
+                .filter(|reviewed| current.iter().any(|head| head.id == reviewed.id))
+                .map(|reviewed| reviewed.id.clone())
+                .collect()
+        };
         self.update_history_status(provider, &index).await;
         self.sync_status.lock().await.heads = heads.clone();
         let current_hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
@@ -1014,8 +1271,9 @@ impl AppInner {
                 .iter()
                 .find(|v| Some(v.id.as_str()) == revision.as_deref())
                 .context("云端版本已变化，请重新同步后选择")?;
+            let parents = reviewed_parents(&heads);
             if self
-                .stage_cloud(&store, provider, selected, &current_hash)
+                .stage_cloud(&store, provider, selected, &current_hash, parents)
                 .await?
             {
                 return Ok(());
@@ -1031,8 +1289,10 @@ impl AppInner {
         {
             // A local resolution must not silently switch the encryption key
             // of an existing library or merge unreadable remote branches.
-            for head in &heads { self.cloud_archive(&store, head).await?; }
-            let parents = heads.iter().map(|v| v.id.clone()).collect();
+            for head in &heads {
+                self.cloud_archive(&store, head).await?;
+            }
+            let parents = reviewed_parents(&heads);
             let (uploaded, merged) = self.upload_revision(&store, parents).await?;
             let merged_heads = merged.heads();
             self.update_history_status(provider, &merged).await;
@@ -1075,7 +1335,13 @@ impl AppInner {
             }
             if base.as_ref().is_some_and(|b| b.local_hash == current_hash) {
                 if self
-                    .stage_cloud_archive(provider, head, archive, &current_hash)
+                    .stage_cloud_archive(
+                        provider,
+                        head,
+                        archive,
+                        &current_hash,
+                        vec![head.id.clone()],
+                    )
                     .await?
                 {
                     return Ok(());
@@ -1090,7 +1356,13 @@ impl AppInner {
         let data = self.data.read().await.clone();
         let password = self.sync_secret("encryption-password").await?;
         let file_base = self.runtime_dir.clone();
-        conflicts::preserve(self.data_dir.join("sync-conflicts"), data, file_base, password).await?;
+        conflicts::preserve(
+            self.data_dir.join("sync-conflicts"),
+            data,
+            file_base,
+            password,
+        )
+        .await?;
         let mut status = self.sync_status.lock().await;
         status.state = "conflict".into();
         status.message = Some("本机和云端有不同配置，已保留双方版本，请选择要应用的配置".into());
@@ -1103,12 +1375,14 @@ impl AppInner {
         provider: Provider,
         version: &CloudVersion,
         expected_local_hash: &str,
+        parents: Vec<String>,
     ) -> Result<bool> {
         self.stage_cloud_archive(
             provider,
             version,
             self.cloud_archive(store, version).await?,
             expected_local_hash,
+            parents,
         )
         .await
     }
@@ -1118,15 +1392,8 @@ impl AppInner {
         version: &CloudVersion,
         archive: Archive,
         expected_local_hash: &str,
+        parents: Vec<String>,
     ) -> Result<bool> {
-        let parents = self
-            .sync_status
-            .lock()
-            .await
-            .heads
-            .iter()
-            .map(|head| head.id.clone())
-            .collect();
         let Some(preview) = self
             .stage_restore_with_context(
                 archive,
@@ -1179,6 +1446,38 @@ impl AppInner {
         drop(settings);
         self.save_sync_settings().await
     }
+    pub(crate) async fn discard_cloud_preview(&self, token: &str) {
+        {
+            let mut pending = self.pending_restore.lock().await;
+            if pending.as_ref().is_some_and(|p| p.token == token) {
+                *pending = None;
+            }
+        }
+        {
+            let mut status = self.sync_status.lock().await;
+            if status
+                .pending_preview
+                .as_ref()
+                .is_some_and(|preview| preview.token == token)
+            {
+                status.pending_preview = None;
+                if status.state == "pending" {
+                    let conflict = status.heads.len() > 1;
+                    status.state = if conflict { "conflict" } else { "idle" }.into();
+                    status.message = Some(
+                        if conflict {
+                            "同步冲突尚未解决"
+                        } else {
+                            "已取消待应用的云端配置"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        self.publish_sync().await;
+    }
+
     pub async fn sync_after_restore(&self, cloud: Option<CloudRestore>) -> Result<()> {
         self.sync_status.lock().await.pending_preview = None;
         if let Some(cloud) = cloud {
@@ -1241,7 +1540,11 @@ impl AppInner {
                         if let Some(provider) = provider {
                             // Cleanup is independent of the user's sync result and
                             // has a short budget; interrupted deletes are idempotent.
-                            let _ = tokio::time::timeout(Duration::from_secs(8), inner.maintain_history(provider)).await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(8),
+                                inner.maintain_history(provider),
+                            )
+                            .await;
                             inner.publish_sync().await;
                         }
                     }
@@ -1312,7 +1615,9 @@ mod tests {
             webdav_password: None,
             encryption_password: None,
             generate_key: false,
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         // This is the task waking after its debounce with the old preferences.
         assert!(app.auto_sync_if_current(&expected).await.unwrap().is_none());
         let mut changed = expected.clone();
@@ -1325,66 +1630,128 @@ mod tests {
         assert!(app.auto_sync_if_current(&expected).await.unwrap().is_none());
 
         app.sync_settings.lock().await.preferences = expected.clone();
-        let archive = backup::archive(&*app.data.read().await, false, true, vec![], &app.runtime_dir).unwrap();
+        let archive = backup::archive(
+            &*app.data.read().await,
+            false,
+            true,
+            vec![],
+            &app.runtime_dir,
+        )
+        .unwrap();
         app.stage_restore(archive, "fixture".into()).await.unwrap();
         assert!(app.auto_sync_if_current(&expected).await.unwrap().is_none());
-        assert!(fixture.files.lock().unwrap().is_empty(), "obsolete automatic jobs must not upload");
+        assert!(
+            fixture.files.lock().unwrap().is_empty(),
+            "obsolete automatic jobs must not upload"
+        );
         assert!(!app.sync_status.lock().await.busy);
         *app.pending_restore.lock().await = None;
 
         assert!(app.auto_sync_if_current(&expected).await.unwrap().is_some());
-        assert!(!fixture.files.lock().unwrap().is_empty(), "current automatic jobs still upload");
+        assert!(
+            !fixture.files.lock().unwrap().is_empty(),
+            "current automatic jobs still upload"
+        );
         app.sync_settings.lock().await.preferences.auto_sync = false;
-        assert!(app.sync_now(Provider::Webdav, None, None).await.is_ok(), "manual sync remains available");
+        assert!(
+            app.sync_now(Provider::Webdav, None, None).await.is_ok(),
+            "manual sync remains available"
+        );
     }
 
     #[tokio::test]
     async fn cloud_libraries_read_legacy_backups_and_write_only_vela_versions() {
         let bytes = include_bytes!("../test-data/legacy-pinroute.prbackup").to_vec();
         let archived = backup::decrypt(&bytes, "legacy-fixture-password").unwrap();
-        let old = CloudVersion { id: archived.revision.clone(), parents: vec![], created_at: archived.created_at, hash: archived.content_hash.clone() };
-        let index = Index { versions: vec![old.clone()], ..Default::default() };
+        let old = CloudVersion {
+            id: archived.revision.clone(),
+            parents: vec![],
+            created_at: archived.created_at,
+            hash: archived.content_hash.clone(),
+        };
+        let index = Index {
+            versions: vec![old.clone()],
+            ..Default::default()
+        };
         let fixture = Fixture::new(None, false);
         {
             let mut files = fixture.files.lock().unwrap();
-            files.insert("/library/index.json".into(), serde_json::to_vec(&index).unwrap());
-            files.insert(format!("/library/versions/{}.prbackup", old.id), bytes.clone());
+            files.insert(
+                "/library/index.json".into(),
+                serde_json::to_vec(&index).unwrap(),
+            );
+            files.insert(
+                format!("/library/versions/{}.prbackup", old.id),
+                bytes.clone(),
+            );
         }
         let dir = TestDir::new();
         let library = dir.path().join("old-library");
         std::fs::create_dir(&library).unwrap();
         std::fs::write(library.join(format!("{}.prbackup", old.id)), &bytes).unwrap();
-        std::fs::write(library.join(format!("revision-{}.json", old.id)), serde_json::to_vec(&old).unwrap()).unwrap();
+        std::fs::write(
+            library.join(format!("revision-{}.json", old.id)),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
         assert_eq!(icloud_library_dir(&library), library);
-        assert_eq!(icloud_library_dir(dir.path()), dir.path().join("Vela-configuration"));
+        assert_eq!(
+            icloud_library_dir(dir.path()),
+            dir.path().join("Vela-configuration")
+        );
         let pending_library = dir.path().join("pending-library");
         std::fs::create_dir(&pending_library).unwrap();
-        std::fs::write(pending_library.join(format!(".revision-{}.json.icloud", old.id)), b"placeholder").unwrap();
+        std::fs::write(
+            pending_library.join(format!(".revision-{}.json.icloud", old.id)),
+            b"placeholder",
+        )
+        .unwrap();
         assert_eq!(icloud_library_dir(&pending_library), pending_library);
         for store in [fixture.store(), Store::Icloud(library.clone())] {
-            let decoded = backup::decrypt(&store.read(&old.id).await.unwrap(), "legacy-fixture-password").unwrap();
+            let decoded = backup::decrypt(
+                &store.read(&old.id).await.unwrap(),
+                "legacy-fixture-password",
+            )
+            .unwrap();
             assert_eq!(backup::config_hash(&decoded.config, dir.path()), old.hash);
             let next = version(vec![old.id.clone()]);
-            let updated = store.commit(next.clone(), b"new-version".to_vec()).await.unwrap();
+            let updated = store
+                .commit(next.clone(), b"new-version".to_vec())
+                .await
+                .unwrap();
             assert_eq!(updated.versions.len(), 2);
             assert_eq!(store.read(&next.id).await.unwrap(), b"new-version");
             assert_eq!(store.read(&old.id).await.unwrap(), bytes);
             match &store {
                 Store::Dav(_) => {
                     let mut files = fixture.files.lock().unwrap();
-                    assert!(files.contains_key(&format!("/library/versions/{}.velabackup", next.id)));
-                    assert!(!files.contains_key(&format!("/library/versions/{}.prbackup", next.id)));
-                    files.insert(format!("/library/versions/{}.velabackup", old.id), b"damaged".to_vec());
+                    assert!(
+                        files.contains_key(&format!("/library/versions/{}.velabackup", next.id))
+                    );
+                    assert!(
+                        !files.contains_key(&format!("/library/versions/{}.prbackup", next.id))
+                    );
+                    files.insert(
+                        format!("/library/versions/{}.velabackup", old.id),
+                        b"damaged".to_vec(),
+                    );
                 }
                 Store::Icloud(path) => {
                     assert!(path.join(format!("{}.velabackup", next.id)).is_file());
                     assert!(!path.join(format!("{}.prbackup", next.id)).exists());
-                    std::fs::write(path.join(format!("{}.velabackup", old.id)), b"damaged").unwrap();
+                    std::fs::write(path.join(format!("{}.velabackup", old.id)), b"damaged")
+                        .unwrap();
                 }
             }
             // Only absence allows the legacy suffix fallback; a damaged new file
             // must surface an error rather than silently restore another file.
-            assert!(backup::decrypt(&store.read(&old.id).await.unwrap(), "legacy-fixture-password").is_err());
+            assert!(
+                backup::decrypt(
+                    &store.read(&old.id).await.unwrap(),
+                    "legacy-fixture-password"
+                )
+                .is_err()
+            );
         }
     }
 
@@ -1395,7 +1762,8 @@ mod tests {
         let right = version(vec![root.id.clone()]);
         let mut index = Index {
             versions: vec![root.clone(), left.clone(), right.clone()],
-         ..Default::default() };
+            ..Default::default()
+        };
         index.validate().unwrap();
         assert_eq!(index.heads().len(), 2);
         index
@@ -1405,14 +1773,16 @@ mod tests {
         assert_eq!(index.heads().len(), 1);
         let mut cycle = Index {
             versions: vec![left.clone(), right.clone()],
-         ..Default::default() };
+            ..Default::default()
+        };
         cycle.versions[0].parents = vec![right.id];
         cycle.versions[1].parents = vec![left.id];
         assert!(cycle.validate().is_err());
         assert!(
             Index {
-                versions: vec![version(vec![uuid::Uuid::new_v4().to_string()])]
-           , ..Default::default() }
+                versions: vec![version(vec![uuid::Uuid::new_v4().to_string()])],
+                ..Default::default()
+            }
             .validate()
             .is_err()
         );
@@ -1522,7 +1892,11 @@ mod tests {
             Self::with_options(conflict, etags, None)
         }
 
-        fn with_options(conflict: Option<CloudVersion>, etags: Etags, fault: Option<&'static str>) -> Self {
+        fn with_options(
+            conflict: Option<CloudVersion>,
+            etags: Etags,
+            fault: Option<&'static str>,
+        ) -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
             let url = format!("http://{}/library/", listener.local_addr().unwrap());
@@ -1598,9 +1972,14 @@ mod tests {
                     let mut body = Vec::new();
                     match method {
                         "MKCOL" => status = 201,
-                        "DELETE" => { files.remove(path); status = 204; },
+                        "DELETE" => {
+                            files.remove(path);
+                            status = 204;
+                        }
                         "GET" | "HEAD" => {
-                            let condition = lower.lines().find_map(|line| line.strip_prefix("if-match:").map(str::trim));
+                            let condition = lower
+                                .lines()
+                                .find_map(|line| line.strip_prefix("if-match:").map(str::trim));
                             if let Some(value) = files.get(path) {
                                 if condition.is_some_and(|etag| etag != format!("\"{revision}\"")) {
                                     status = 412;
@@ -1632,11 +2011,14 @@ mod tests {
                             if fault.is_some_and(|name| supplied.starts_with(name)) {
                                 files.insert(path.into(), request[end..end + content_len].to_vec());
                                 status = 201;
-                            } else if path.ends_with("index.json") || path.ends_with("index-v2.json") {
+                            } else if path.ends_with("index.json")
+                                || path.ends_with("index-v2.json")
+                            {
                                 if let Some(remote) = conflict.take() {
                                     let index = Index {
                                         versions: vec![remote],
-                                     ..Default::default() };
+                                        ..Default::default()
+                                    };
                                     files.insert(path.into(), serde_json::to_vec(&index).unwrap());
                                     revision += 1;
                                     status = 412;
@@ -1653,14 +2035,24 @@ mod tests {
                                     revision += 1;
                                     status = 201;
                                 }
-                            } else if fault == Some("reject-updates") && supplied.starts_with("if-match:") {
+                            } else if fault == Some("reject-updates")
+                                && supplied.starts_with("if-match:")
+                            {
                                 status = 412;
                             } else if matches!(fault, Some("accept-stale" | "write-on-412"))
-                                && revision > 1 && supplied == "if-match: \"1\"" {
+                                && revision > 1
+                                && supplied == "if-match: \"1\""
+                            {
                                 files.insert(path.into(), request[end..end + content_len].to_vec());
-                                status = if fault == Some("write-on-412") { 412 } else { 201 };
-                            } else if (files.contains_key(path) && supplied != format!("if-match: \"{revision}\""))
-                                || (!files.contains_key(path) && supplied != "if-none-match: *") {
+                                status = if fault == Some("write-on-412") {
+                                    412
+                                } else {
+                                    201
+                                };
+                            } else if (files.contains_key(path)
+                                && supplied != format!("if-match: \"{revision}\""))
+                                || (!files.contains_key(path) && supplied != "if-none-match: *")
+                            {
                                 status = 412;
                             } else {
                                 files.insert(path.into(), request[end..end + content_len].to_vec());
@@ -1670,12 +2062,22 @@ mod tests {
                         }
                         _ => status = 405,
                     }
-                    let revision = if fault == Some("fixed-etag") { 1 } else { revision };
+                    let revision = if fault == Some("fixed-etag") {
+                        1
+                    } else {
+                        revision
+                    };
                     let etag = match etags {
                         Etags::Strong => format!("ETag: \"{revision}\"\r\n"),
                         Etags::Weak => format!("ETag: W/\"{revision}\"\r\n"),
                         Etags::HeadOnly if method == "HEAD" => format!("ETag: \"{revision}\"\r\n"),
-                        Etags::IdentityOnly if lower.lines().any(|line| line == "accept-encoding: identity") => format!("ETag: \"{revision}\"\r\n"),
+                        Etags::IdentityOnly
+                            if lower
+                                .lines()
+                                .any(|line| line == "accept-encoding: identity") =>
+                        {
+                            format!("ETag: \"{revision}\"\r\n")
+                        }
                         _ => String::new(),
                     };
                     let response = format!(
@@ -1737,27 +2139,68 @@ mod tests {
     async fn connection_test_reports_auth_and_cleans_up_after_read_failure() {
         use crate::test_support::{HttpFixture, http_response};
         for delete_status in ["204 No Content", "403 Forbidden"] {
-            let requests = Arc::new(Mutex::new(Vec::new())); let recorded = requests.clone();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let recorded = requests.clone();
             let fixture = HttpFixture::new(move |request| {
                 let method = request.split_whitespace().next().unwrap();
                 recorded.lock().unwrap().push(method.to_owned());
-                let status = match method { "MKCOL" | "PUT" => "201 Created", "DELETE" => delete_status, _ => "401 Unauthorized" };
+                let status = match method {
+                    "MKCOL" | "PUT" => "201 Created",
+                    "DELETE" => delete_status,
+                    _ => "401 Unauthorized",
+                };
                 http_response(status, "", b"")
-            }).await;
-            let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
-            let error = Dav::new(&preferences, Zeroizing::new("not-a-real-password".into())).unwrap().test_connection().await.unwrap_err();
-            if delete_status.starts_with("204") { assert!(error.to_string().contains("读取测试失败：HTTP 401"), "{error:#}"); }
-            else { assert!(error.to_string().contains("清理失败") && error.to_string().contains(".vela-test-"), "{error:#}"); }
+            })
+            .await;
+            let preferences = Preferences {
+                webdav_url: fixture.url(),
+                webdav_username: "test".into(),
+                ..Default::default()
+            };
+            let error = Dav::new(&preferences, Zeroizing::new("not-a-real-password".into()))
+                .unwrap()
+                .test_connection()
+                .await
+                .unwrap_err();
+            if delete_status.starts_with("204") {
+                assert!(
+                    error.to_string().contains("读取测试失败：HTTP 401"),
+                    "{error:#}"
+                );
+            } else {
+                assert!(
+                    error.to_string().contains("清理失败")
+                        && error.to_string().contains(".vela-test-"),
+                    "{error:#}"
+                );
+            }
             assert_eq!(*requests.lock().unwrap(), ["MKCOL", "PUT", "GET", "DELETE"]);
         }
         let fixture = HttpFixture::new(|_| http_response("401 Unauthorized", "", b"")).await;
-        let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
-        assert!(Dav::new(&preferences, Zeroizing::new("wrong-password".into())).unwrap().test_connection().await.unwrap_err().to_string().contains("登录密码"));
+        let preferences = Preferences {
+            webdav_url: fixture.url(),
+            webdav_username: "test".into(),
+            ..Default::default()
+        };
+        assert!(
+            Dav::new(&preferences, Zeroizing::new("wrong-password".into()))
+                .unwrap()
+                .test_connection()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("登录密码")
+        );
     }
 
     #[tokio::test]
     async fn webdav_second_sync_without_etag_is_read_only_and_keeps_the_remote_version() {
-        for etags in [Etags::Missing, Etags::Weak, Etags::HeadOnly, Etags::PropfindOnly] {
+        for etags in [
+            Etags::Missing,
+            Etags::Weak,
+            Etags::HeadOnly,
+            Etags::PropfindOnly,
+        ] {
             let fixture = Fixture::with_etags(None, etags);
             let dir = TestDir::new();
             let app = crate::test_support::app(dir.path(), Default::default());
@@ -1788,9 +2231,14 @@ mod tests {
     async fn connection_test_rejects_ignored_preconditions_and_cleans_up() {
         for ignored in ["if-none-match:", "if-match:"] {
             let fixture = Fixture::with_options(None, Etags::Strong, Some(ignored));
-            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            let Store::Dav(dav) = fixture.store() else {
+                unreachable!()
+            };
             let error = dav.test_connection().await.unwrap_err();
-            assert!(error.to_string().contains("未正确执行条件写入"), "{error:#}");
+            assert!(
+                error.to_string().contains("未正确执行条件写入"),
+                "{error:#}"
+            );
             assert!(fixture.files.lock().unwrap().is_empty());
         }
     }
@@ -1799,7 +2247,9 @@ mod tests {
     async fn connection_test_rejects_missing_write_validators_and_cleans_up() {
         for etags in [Etags::Missing, Etags::Weak] {
             let fixture = Fixture::with_etags(None, etags);
-            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            let Store::Dav(dav) = fixture.store() else {
+                unreachable!()
+            };
             let error = dav.test_connection().await.unwrap_err();
             assert!(error.to_string().contains("版本标记"), "{error:#}");
             assert!(fixture.files.lock().unwrap().is_empty());
@@ -1808,15 +2258,25 @@ mod tests {
 
     #[tokio::test]
     async fn connection_test_verifies_updates_with_get_head_and_propfind_validators() {
-        for etags in [Etags::Strong, Etags::HeadOnly, Etags::PropfindOnly, Etags::IdentityOnly] {
+        for etags in [
+            Etags::Strong,
+            Etags::HeadOnly,
+            Etags::PropfindOnly,
+            Etags::IdentityOnly,
+        ] {
             let fixture = Fixture::with_etags(None, etags);
-            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            let Store::Dav(dav) = fixture.store() else {
+                unreachable!()
+            };
             dav.test_connection().await.unwrap();
             assert!(fixture.files.lock().unwrap().is_empty());
             let conditions = fixture.conditions.lock().unwrap();
             assert_eq!(conditions.len(), 5);
             assert_eq!(conditions[3], "if-match: \"1\"");
-            assert_eq!(conditions[4], conditions[3], "retrying the old validator must be rejected");
+            assert_eq!(
+                conditions[4], conditions[3],
+                "retrying the old validator must be rejected"
+            );
         }
     }
 
@@ -1825,9 +2285,15 @@ mod tests {
         let fixture = Fixture::with_etags(None, Etags::IdentityOnly);
         let store = fixture.store();
         let root = version(vec![]);
-        store.commit(root.clone(), b"encrypted-root".to_vec()).await.unwrap();
+        store
+            .commit(root.clone(), b"encrypted-root".to_vec())
+            .await
+            .unwrap();
         let next = version(vec![root.id.clone()]);
-        let index = store.commit(next.clone(), b"encrypted-next".to_vec()).await.unwrap();
+        let index = store
+            .commit(next.clone(), b"encrypted-next".to_vec())
+            .await
+            .unwrap();
         assert_eq!(index.versions.len(), 2);
         assert_eq!(index.heads()[0], next);
         assert_eq!(store.read(&root.id).await.unwrap(), b"encrypted-root");
@@ -1843,10 +2309,18 @@ mod tests {
             ("write-on-412", "测试文件内容不一致"),
         ] {
             let fixture = Fixture::with_options(None, Etags::Strong, Some(behavior));
-            let Store::Dav(dav) = fixture.store() else { unreachable!() };
+            let Store::Dav(dav) = fixture.store() else {
+                unreachable!()
+            };
             let error = dav.test_connection().await.unwrap_err();
-            assert!(error.to_string().contains(expected), "{behavior}: {error:#}");
-            assert!(fixture.files.lock().unwrap().is_empty(), "{behavior}: temporary file was not cleaned up");
+            assert!(
+                error.to_string().contains(expected),
+                "{behavior}: {error:#}"
+            );
+            assert!(
+                fixture.files.lock().unwrap().is_empty(),
+                "{behavior}: temporary file was not cleaned up"
+            );
         }
     }
 
@@ -1867,33 +2341,67 @@ mod tests {
         remote_data.rules.push(serde_json::from_value(serde_json::json!({
             "id":"remote", "matchType":"domain", "value":"remote.example", "target":{"kind":"direct"}, "enabled":true,
         })).unwrap());
-        let archive = backup::archive(&remote_data, false, true, vec![first.heads[0].id.clone()], &app.runtime_dir).unwrap();
-        index.add_version(CloudVersion {
-            id: archive.revision.clone(), parents: archive.parents.clone(),
-            created_at: archive.created_at, hash: archive.content_hash.clone(),
-        }).unwrap();
+        let archive = backup::archive(
+            &remote_data,
+            false,
+            true,
+            vec![first.heads[0].id.clone()],
+            &app.runtime_dir,
+        )
+        .unwrap();
+        index
+            .add_version(CloudVersion {
+                id: archive.revision.clone(),
+                parents: archive.parents.clone(),
+                created_at: archive.created_at,
+                hash: archive.content_hash.clone(),
+            })
+            .unwrap();
         {
             let mut files = fixture.files.lock().unwrap();
-            files.insert("/library/index.json".into(), serde_json::to_vec(&index).unwrap());
-            files.insert(format!("/library/versions/{}.velabackup", archive.revision), backup::encrypt(&archive, "audit-password").unwrap());
+            files.insert(
+                "/library/index.json".into(),
+                serde_json::to_vec(&index).unwrap(),
+            );
+            files.insert(
+                format!("/library/versions/{}.velabackup", archive.revision),
+                backup::encrypt(&archive, "audit-password").unwrap(),
+            );
         }
         let files = fixture.files.lock().unwrap().clone();
         let writes = fixture.conditions.lock().unwrap().len();
         let preview = app.sync_now(Provider::Webdav, None, None).await.unwrap();
         assert_eq!(preview.state, "pending");
         assert!(app.data.read().await.rules.is_empty());
-        app.apply_restore(preview.pending_preview.unwrap().token).await.unwrap();
+        app.apply_restore(preview.pending_preview.unwrap().token)
+            .await
+            .unwrap();
         assert_eq!(app.data.read().await.rules[0].value, "remote.example");
-        assert_eq!(app.sync_now(Provider::Webdav, None, None).await.unwrap().state, "idle");
+        assert_eq!(
+            app.sync_now(Provider::Webdav, None, None)
+                .await
+                .unwrap()
+                .state,
+            "idle"
+        );
         assert_eq!(*fixture.files.lock().unwrap(), files);
         assert_eq!(fixture.conditions.lock().unwrap().len(), writes);
         app.save_rule(None, serde_json::from_value(serde_json::json!({
             "matchType":"domain", "value":"local.example", "target":{"kind":"direct"}, "enabled":true,
         })).unwrap()).await.unwrap();
-        assert!(app.sync_now(Provider::Webdav, None, None).await.unwrap_err().to_string().contains("强 ETag"));
+        assert!(
+            app.sync_now(Provider::Webdav, None, None)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("强 ETag")
+        );
         let failed = app.sync_status().await;
         assert!(!failed.busy);
-        assert_eq!(failed.message.as_deref(), Some("同步未完成，请查看具体原因"));
+        assert_eq!(
+            failed.message.as_deref(),
+            Some("同步未完成，请查看具体原因")
+        );
         assert_eq!(*fixture.files.lock().unwrap(), files);
         assert_eq!(fixture.conditions.lock().unwrap().len(), writes);
     }
@@ -1904,31 +2412,73 @@ mod tests {
         for changes_after_metadata in [false, true] {
             let initial = version(vec![]);
             let latest = version(vec![initial.id.clone()]);
-            let old_body = serde_json::to_vec(&Index { versions: vec![initial.clone()], ..Default::default() }).unwrap();
-            let new_body = serde_json::to_vec(&Index { versions: vec![initial, latest.clone()], ..Default::default() }).unwrap();
+            let old_body = serde_json::to_vec(&Index {
+                versions: vec![initial.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+            let new_body = serde_json::to_vec(&Index {
+                versions: vec![initial, latest.clone()],
+                ..Default::default()
+            })
+            .unwrap();
             let requests = Arc::new(Mutex::new(Vec::new()));
             let recorded = requests.clone();
             let fixture = HttpFixture::new(move |request| {
                 let mut requests = recorded.lock().unwrap();
                 requests.push(request.clone());
-                let condition = request.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("if-match:").map(|value| value.trim().to_owned()));
+                let condition = request.lines().find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("if-match:")
+                        .map(|value| value.trim().to_owned())
+                });
                 match request.split_whitespace().next().unwrap() {
                     "HEAD" => {
-                        let revision = if changes_after_metadata && requests.len() == 2 { 1 } else { 2 };
+                        let revision = if changes_after_metadata && requests.len() == 2 {
+                            1
+                        } else {
+                            2
+                        };
                         http_response("200 OK", &format!("ETag: \"{revision}\"\r\n"), b"")
                     }
-                    "GET" if condition.as_deref() == Some("\"1\"") => http_response("412 Precondition Failed", "", b""),
-                    "GET" => http_response("200 OK", "", if requests.len() == 1 { &old_body } else { &new_body }),
+                    "GET" if condition.as_deref() == Some("\"1\"") => {
+                        http_response("412 Precondition Failed", "", b"")
+                    }
+                    "GET" => http_response(
+                        "200 OK",
+                        "",
+                        if requests.len() == 1 {
+                            &old_body
+                        } else {
+                            &new_body
+                        },
+                    ),
                     _ => panic!("unexpected request: {request}"),
                 }
-            }).await;
-            let preferences = Preferences { webdav_url: fixture.url(), webdav_username: "test".into(), ..Default::default() };
+            })
+            .await;
+            let preferences = Preferences {
+                webdav_url: fixture.url(),
+                webdav_username: "test".into(),
+                ..Default::default()
+            };
             let dav = Dav::new(&preferences, Zeroizing::new("secret".into())).unwrap();
             let (index, guard) = dav.writable_index().await.unwrap();
             assert_eq!(index.heads()[0].id, latest.id);
             assert!(matches!(guard, IndexGuard::Etag(value) if value == "\"2\""));
-            assert_eq!(requests.lock().unwrap().len(), if changes_after_metadata { 6 } else { 3 });
-            assert!(requests.lock().unwrap().last().unwrap().to_ascii_lowercase().contains("if-match: \"2\""));
+            assert_eq!(
+                requests.lock().unwrap().len(),
+                if changes_after_metadata { 6 } else { 3 }
+            );
+            assert!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .to_ascii_lowercase()
+                    .contains("if-match: \"2\"")
+            );
         }
     }
 
@@ -1938,31 +2488,70 @@ mod tests {
         let dir = TestDir::new();
         let mut app = crate::test_support::app(dir.path(), Default::default());
         Arc::get_mut(&mut app).unwrap().sync_credentials = Arc::new(Default::default());
-        let prefs = Preferences { webdav_url: fixture.url.clone(), webdav_username: "test".into(), ..Default::default() };
-        let input = |dav: Option<&str>, encryption: Option<&str>| SyncInput {
-            preferences: prefs.clone(), webdav_password: dav.map(str::to_owned), encryption_password: encryption.map(str::to_owned), generate_key: false,
+        let prefs = Preferences {
+            webdav_url: fixture.url.clone(),
+            webdav_username: "test".into(),
+            ..Default::default()
         };
-        let missing = app.configure_sync(input(Some("secret"), None)).await.unwrap_err();
+        let input = |dav: Option<&str>, encryption: Option<&str>| SyncInput {
+            preferences: prefs.clone(),
+            webdav_password: dav.map(str::to_owned),
+            encryption_password: encryption.map(str::to_owned),
+            generate_key: false,
+        };
+        let missing = app
+            .configure_sync(input(Some("secret"), None))
+            .await
+            .unwrap_err();
         assert!(missing.to_string().contains("配置加密密码"));
         assert!(!app.sync_credentials.status().webdav_password_saved);
         let tested = app.test_webdav(input(Some("secret"), None)).await.unwrap();
         assert!(tested.message.contains("清理"));
         assert!(fixture.files.lock().unwrap().is_empty());
         assert!(!app.sync_credentials.status().webdav_password_saved);
-        let status = app.configure_sync(input(Some("secret"), Some("audit-password"))).await.unwrap();
-        assert!(status.credentials.webdav_password_saved && status.credentials.encryption_password_saved);
+        let status = app
+            .configure_sync(input(Some("secret"), Some("audit-password")))
+            .await
+            .unwrap();
+        assert!(
+            status.credentials.webdav_password_saved
+                && status.credentials.encryption_password_saved
+        );
         app.configure_sync(input(None, None)).await.unwrap();
         app.test_webdav(input(None, None)).await.unwrap();
         app.sync_now(Provider::Webdav, None, None).await.unwrap();
-        assert!(fixture.files.lock().unwrap().keys().any(|p| p.ends_with(".velabackup")));
+        assert!(
+            fixture
+                .files
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|p| p.ends_with(".velabackup"))
+        );
         let mut changed = input(None, None);
         changed.preferences.webdav_username = "other-account".into();
-        assert!(app.test_webdav(changed).await.unwrap_err().to_string().contains("重新输入"));
+        assert!(
+            app.test_webdav(changed)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("重新输入")
+        );
         std::fs::remove_file(dir.path().join("sync-settings.json")).unwrap();
         std::fs::create_dir(dir.path().join("sync-settings.json")).unwrap();
-        assert!(app.configure_sync(input(Some("changed"), None)).await.is_err());
-        assert_eq!(&*app.sync_secret("webdav-password").await.unwrap(), "secret");
-        assert_eq!(&*app.sync_secret("encryption-password").await.unwrap(), "audit-password");
+        assert!(
+            app.configure_sync(input(Some("changed"), None))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            &*app.sync_secret("webdav-password").await.unwrap(),
+            "secret"
+        );
+        assert_eq!(
+            &*app.sync_secret("encryption-password").await.unwrap(),
+            "audit-password"
+        );
     }
 
     #[tokio::test]
@@ -1971,43 +2560,76 @@ mod tests {
         let fixture = Fixture::new(None, false);
         let dir = TestDir::new();
         let mut data = crate::models::StoredState::default();
-        data.rules.push(serde_json::from_value(serde_json::json!({
-            "id":"old-cidr", "matchType":"ipCidr", "value":"203.0.113.0/24",
-            "target":{"kind":"direct"}, "enabled":true,
-        })).unwrap());
+        data.rules.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"old-cidr", "matchType":"ipCidr", "value":"203.0.113.0/24",
+                "target":{"kind":"direct"}, "enabled":true,
+            }))
+            .unwrap(),
+        );
         let mut archive = backup::archive(&data, false, true, vec![], dir.path()).unwrap();
         archive.config.version = 2;
         // Reproduce the pre-upgrade hash directly, without the new hash helper.
-        archive.content_hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&archive.config).unwrap()));
-        let version = CloudVersion { id: archive.revision.clone(), parents: vec![], created_at: archive.created_at, hash: archive.content_hash.clone() };
+        archive.content_hash = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&archive.config).unwrap())
+        );
+        let version = CloudVersion {
+            id: archive.revision.clone(),
+            parents: vec![],
+            created_at: archive.created_at,
+            hash: archive.content_hash.clone(),
+        };
         let store = fixture.store();
-        store.commit(version.clone(), backup::encrypt(&archive, "audit-password").unwrap()).await.unwrap();
+        store
+            .commit(
+                version.clone(),
+                backup::encrypt(&archive, "audit-password").unwrap(),
+            )
+            .await
+            .unwrap();
         let app = crate::test_support::app(dir.path(), data);
         {
             let mut settings = app.sync_settings.lock().await;
             settings.preferences.webdav_url = fixture.url.clone();
             settings.preferences.webdav_username = "test".into();
-            settings.bases.insert(Provider::Webdav, Base { revision: version.id.clone(), local_hash: version.hash.clone() });
+            settings.bases.insert(
+                Provider::Webdav,
+                Base {
+                    revision: version.id.clone(),
+                    local_hash: version.hash.clone(),
+                },
+            );
         }
         let restored = app.cloud_archive(&store, &version).await.unwrap();
         assert_eq!(restored.config.version, 2);
         assert!(restored.config.rules[0].no_resolve());
-        assert_eq!(backup::config_hash(&*app.data.read().await, &app.runtime_dir), version.hash);
+        assert_eq!(
+            backup::config_hash(&*app.data.read().await, &app.runtime_dir),
+            version.hash
+        );
         let status = app.sync_now(Provider::Webdav, None, None).await.unwrap();
         assert_eq!(status.state, "idle");
-        assert_eq!(status.version_count, 1, "an upgrade alone must not publish a new configuration");
+        assert_eq!(
+            status.version_count, 1,
+            "an upgrade alone must not publish a new configuration"
+        );
         assert!(status.pending_preview.is_none());
     }
 
     #[tokio::test]
     async fn library_rotation_preserves_branches_and_rolls_back_settings_on_write_failure() {
         let providers = [Provider::Webdav, Provider::Icloud];
-        for provider in providers.into_iter().filter(|p| ensure_provider_supported(*p).is_ok()) {
+        for provider in providers
+            .into_iter()
+            .filter(|p| ensure_provider_supported(*p).is_ok())
+        {
             for fail_save in [false, true] {
                 let fixture = Fixture::new(None, false);
                 let local = TestDir::new();
                 let cloud = TestDir::new();
-                let app = crate::test_support::app(local.path(), crate::models::StoredState::default());
+                let app =
+                    crate::test_support::app(local.path(), crate::models::StoredState::default());
                 {
                     let mut settings = app.sync_settings.lock().await;
                     settings.preferences.webdav_url = fixture.url.clone();
@@ -2019,25 +2641,50 @@ mod tests {
                 let root = version(vec![]);
                 let left = version(vec![root.id.clone()]);
                 let right = version(vec![root.id.clone()]);
-                for (revision, bytes) in [(root.clone(), b"encrypted-root"), (left.clone(), b"encrypted-left"), (right.clone(), b"encrypted-next")] {
+                for (revision, bytes) in [
+                    (root.clone(), b"encrypted-root"),
+                    (left.clone(), b"encrypted-left"),
+                    (right.clone(), b"encrypted-next"),
+                ] {
                     old.commit(revision, bytes.to_vec()).await.unwrap();
                 }
                 let old_index = serde_json::to_value(old.index().await.unwrap().0).unwrap();
-                if fail_save { std::fs::create_dir(local.path().join("sync-settings.json")).unwrap(); }
+                if fail_save {
+                    std::fs::create_dir(local.path().join("sync-settings.json")).unwrap();
+                }
                 let result = app.rotate_sync_library(provider).await;
-                assert_eq!(serde_json::to_value(old.index().await.unwrap().0).unwrap(), old_index);
+                assert_eq!(
+                    serde_json::to_value(old.index().await.unwrap().0).unwrap(),
+                    old_index
+                );
                 assert_eq!(old.read(&left.id).await.unwrap(), b"encrypted-left");
                 assert_eq!(old.read(&right.id).await.unwrap(), b"encrypted-next");
                 assert_eq!(old.index().await.unwrap().0.heads().len(), 2);
                 assert!(!app.sync_status().await.busy);
                 if fail_save {
                     assert!(result.unwrap_err().to_string().contains("本机仍使用原目录"));
-                    assert_eq!(serde_json::to_value(&*app.sync_settings.lock().await).unwrap(), serde_json::to_value(previous).unwrap());
+                    assert_eq!(
+                        serde_json::to_value(&*app.sync_settings.lock().await).unwrap(),
+                        serde_json::to_value(previous).unwrap()
+                    );
                     let new_archives = match provider {
-                        Provider::Webdav => fixture.files.lock().unwrap().keys().filter(|p| p.contains("/library-") && p.ends_with(".velabackup")).count(),
-                        Provider::Icloud => std::fs::read_dir(cloud.path()).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("library-")).count(),
+                        Provider::Webdav => fixture
+                            .files
+                            .lock()
+                            .unwrap()
+                            .keys()
+                            .filter(|p| p.contains("/library-") && p.ends_with(".velabackup"))
+                            .count(),
+                        Provider::Icloud => std::fs::read_dir(cloud.path())
+                            .unwrap()
+                            .filter_map(Result::ok)
+                            .filter(|e| e.file_name().to_string_lossy().starts_with("library-"))
+                            .count(),
                     };
-                    assert_eq!(new_archives, 1, "completed new library must remain recoverable");
+                    assert_eq!(
+                        new_archives, 1,
+                        "completed new library must remain recoverable"
+                    );
                 } else {
                     let status = result.unwrap();
                     assert_eq!(status.version_count, 1);
@@ -2045,8 +2692,14 @@ mod tests {
                     assert!(status.heads[0].parents.is_empty());
                     let new = app.sync_store(provider).await.unwrap();
                     let archive = app.cloud_archive(&new, &status.heads[0]).await.unwrap();
-                    assert_eq!(archive.content_hash, backup::config_hash(&*app.data.read().await, &app.runtime_dir));
-                    assert_eq!(serde_json::to_value(AppInner::load_sync(local.path())).unwrap(), serde_json::to_value(&*app.sync_settings.lock().await).unwrap());
+                    assert_eq!(
+                        archive.content_hash,
+                        backup::config_hash(&*app.data.read().await, &app.runtime_dir)
+                    );
+                    assert_eq!(
+                        serde_json::to_value(AppInner::load_sync(local.path())).unwrap(),
+                        serde_json::to_value(&*app.sync_settings.lock().await).unwrap()
+                    );
                 }
             }
         }
@@ -2207,7 +2860,11 @@ mod tests {
             );
             let original = fixture.files.lock().unwrap().clone();
             assert!(fixture.store().index().await.is_ok());
-            let error = fixture.store().commit(version(vec![]), b"never-uploaded".to_vec()).await.unwrap_err();
+            let error = fixture
+                .store()
+                .commit(version(vec![]), b"never-uploaded".to_vec())
+                .await
+                .unwrap_err();
             assert!(error.to_string().contains("强 ETag"));
             assert_eq!(*fixture.files.lock().unwrap(), original);
             assert!(fixture.conditions.lock().unwrap().is_empty());

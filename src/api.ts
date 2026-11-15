@@ -68,12 +68,12 @@ export const api = {
   previewCloudVersion: (provider: SyncProvider, revision: string) => invoke<SyncStatus>("preview_cloud_version", { provider, revision }),
   syncRecoveryKey: () => invoke<string>("sync_recovery_key"),
   exportSyncRecovery: () => invoke<boolean>("export_sync_recovery"),
-  changeSyncKey: (password?: string) => invoke<SyncStatus>("change_sync_key", { password: password || null }),
+  changeSyncKey: (password?: string) => invoke<SyncStatus>("change_sync_key", { password: password ?? null }),
   syncStatus: () => invoke<SyncStatus>("get_sync_status"),
   rotateSyncLibrary: (provider: SyncProvider) => invoke<SyncStatus>("rotate_sync_library", { provider }),
-  configureSync: (preferences: SyncPreferences, webdavPassword?: string, encryptionPassword?: string, generateKey = false) => invoke<SyncStatus>("configure_sync", { input: { preferences, generateKey, webdavPassword: webdavPassword || null, encryptionPassword: encryptionPassword || null } }),
+  configureSync: (preferences: SyncPreferences, webdavPassword?: string, encryptionPassword?: string, generateKey = false) => invoke<SyncStatus>("configure_sync", { input: { preferences, generateKey, webdavPassword: webdavPassword ?? null, encryptionPassword: encryptionPassword ?? null } }),
   pickIcloudDir: () => invoke<string | null>("pick_icloud_dir"),
-  testWebdav: (preferences: SyncPreferences, webdavPassword?: string) => invoke<{ elapsedMs: number; message: string }>("test_webdav", { input: { preferences, webdavPassword: webdavPassword || null, encryptionPassword: null } }),
+  testWebdav: (preferences: SyncPreferences, webdavPassword?: string) => invoke<{ elapsedMs: number; message: string }>("test_webdav", { input: { preferences, webdavPassword: webdavPassword ?? null, encryptionPassword: null } }),
   checkSync: (provider: SyncProvider) => invoke<SyncStatus>("check_sync", { provider }),
   syncNow: (provider: SyncProvider, resolution?: "local" | "remote", revision?: string) => invoke<SyncStatus>("sync_now", { provider, resolution: resolution ?? null, revision: revision ?? null }),
   snapshot: () => invoke<Snapshot>("get_snapshot"),
@@ -112,7 +112,7 @@ export const api = {
   addManualNode: (input: ManualNodeInput) =>
     invoke<ActionResult>("add_manual_node", { input }),
   addManualLinks: (links: string, name?: string | null) =>
-    invoke<ActionResult>("add_manual_links", { links, name: name || null }),
+    invoke<ActionResult>("add_manual_links", { links, name: name ?? null }),
   deleteManualNode: (nodeId: string) =>
     invoke<ActionResult>("delete_manual_node", { nodeId }),
   setDefaultExitMode: (mode: "region" | "auto") =>

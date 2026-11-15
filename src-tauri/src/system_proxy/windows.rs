@@ -48,10 +48,11 @@ enum SettingKey {
 }
 
 const MANAGED_KEYS: [SettingKey; 4] = [
-    SettingKey::ProxyEnable,
     SettingKey::ProxyServer,
     SettingKey::AutoConfigURL,
     SettingKey::AutoDetect,
+    // Enable manual mode only after every endpoint has been updated.
+    SettingKey::ProxyEnable,
 ];
 
 impl SettingKey {
@@ -87,6 +88,10 @@ impl SettingKey {
 struct RestorePlan {
     before: ProxySettings,
     after: ProxySettings,
+    // Set when ProxyEnable was turned off before endpoints were rewritten.
+    // A retry must accept that temporary state and restore `after` fully.
+    #[serde(default)]
+    disabled_first: bool,
 }
 
 pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
@@ -161,8 +166,11 @@ fn write_backup(data_dir: &Path, backup: &WindowsProxyBackup) -> Result<()> {
 }
 
 fn query_settings() -> Result<ProxySettings> {
-    let output = vela_runtime::background_command("reg")
-        .args(["query", SETTINGS_KEY])
+    // reg.exe writes the active console code page. Switch that console to
+    // UTF-8 first so a non-ASCII AutoConfigURL round-trips unchanged.
+    let command = format!("chcp 65001>nul & reg query {SETTINGS_KEY}");
+    let output = vela_runtime::background_command("cmd")
+        .args(["/D", "/C", &command])
         .output()
         .context("无法读取 Windows 系统代理设置")?;
     // Read the key once. A failed registry command is not an absent value and
@@ -388,6 +396,12 @@ fn recovery_compatible(plan: &RestorePlan, current: &ProxySettings) -> bool {
     MANAGED_KEYS.iter().all(|key| {
         values_equal(key.value(current), key.value(&plan.before))
             || values_equal(key.value(current), key.value(&plan.after))
+            || (plan.disabled_first
+                && *key == SettingKey::ProxyEnable
+                && key
+                    .value(current)
+                    .as_ref()
+                    .is_some_and(|value| parse_dword(&value.data) == Some(0)))
     })
 }
 
@@ -441,6 +455,7 @@ fn restore_plan(backup: &WindowsProxyBackup, current: &ProxySettings) -> Restore
     RestorePlan {
         before: current.clone(),
         after,
+        disabled_first: false,
     }
 }
 
@@ -451,18 +466,47 @@ fn restore_owned_values(
     mut set: impl FnMut(&str, Option<&RegistryValue>) -> Result<()>,
 ) -> Result<bool> {
     let current = query()?;
-    let plan = backup
+    let mut plan = backup
         .restoring
         .as_ref()
         .filter(|plan| recovery_compatible(plan, &current))
         .cloned()
         .unwrap_or_else(|| restore_plan(backup, &current));
+    let current_enabled = current
+        .proxy_enable
+        .as_ref()
+        .is_some_and(|value| parse_dword(&value.data) == Some(1));
+    let endpoint_change = [
+        SettingKey::ProxyServer,
+        SettingKey::AutoConfigURL,
+        SettingKey::AutoDetect,
+    ]
+    .iter()
+    .any(|key| !values_equal(key.value(&current), key.value(&plan.after)));
+    if current_enabled && endpoint_change {
+        plan.disabled_first = true;
+    }
+    let disabled_first = plan.disabled_first && current_enabled;
     backup.restoring = Some(plan.clone());
     // This journal stays on disk after a failed write, failed verification, or
     // process interruption, including when some earlier fields are restored.
     save(backup)?;
     let mut restored = false;
+    if disabled_first {
+        // Disable before touching endpoints; the loop restores ProxyEnable
+        // last because it is the final entry in MANAGED_KEYS.
+        set(
+            "ProxyEnable",
+            intended_value(SettingKey::AutoDetect, 0).as_ref(),
+        )?;
+        restored = true;
+    }
     for key in MANAGED_KEYS {
+        if disabled_first && key == SettingKey::ProxyEnable {
+            set(key.name(), key.value(&plan.after).as_ref())?;
+            restored = true;
+            continue;
+        }
         if !values_equal(key.value(&current), key.value(&plan.after)) {
             set(key.name(), key.value(&plan.after).as_ref())?;
             restored = true;

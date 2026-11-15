@@ -282,6 +282,13 @@ async fn upstream(
         while let Some(result) = tasks.join_next().await {
             if let Ok(Ok(ips)) = result {
                 addresses.extend(ips);
+                if !addresses.is_empty() {
+                    // One working bootstrap answer is enough; do not let an
+                    // unreachable secondary server add its full timeout to
+                    // every DoH measurement.
+                    tasks.abort_all();
+                    break;
+                }
             }
         }
         addresses.sort();

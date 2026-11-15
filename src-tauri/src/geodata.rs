@@ -74,7 +74,7 @@ async fn database_matches(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
     let mut buffer = vec![0u8; 64 * 1024];
     for expected in bytes.chunks(buffer.len()) {
         match file.read_exact(&mut buffer[..expected.len()]).await {
-            Ok(_) => {},
+            Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
             Err(error) => return Err(error),
         }
@@ -150,7 +150,7 @@ impl AppInner {
         if !matches!(url.scheme(), "http" | "https") {
             bail!("下载源仅支持 HTTP / HTTPS");
         }
-        let _guard = self.config_apply.lock().await;
+        let _guard = self.lock_config_after_background_scan().await?;
         if self.geo_status.lock().await.busy {
             bail!("数据库操作进行中，请先取消或等待完成");
         }
@@ -179,30 +179,56 @@ impl AppInner {
     }
     pub async fn require_geo_ready(&self, data: &crate::models::StoredState) -> Result<bool> {
         let paused = self.runtime_rule_pause_reasons(data);
-        let needed = data
-            .rules
-            .iter()
-            .any(|r| !paused.contains_key(&r.id) && (r.match_type == MatchType::GeoIp || crate::rule_resources::key(r.match_type, &r.value).and_then(|key| data.rule_resources.get(&key)).is_some_and(|r| r.needs_geoip())));
+        let needed = data.rules.iter().any(|r| {
+            !paused.contains_key(&r.id)
+                && (r.match_type == MatchType::GeoIp
+                    || crate::rule_resources::key(r.match_type, &r.value)
+                        .and_then(|key| data.rule_resources.get(&key))
+                        .is_some_and(|r| r.needs_geoip()))
+        });
         if needed {
             inspect(&tokio::fs::read(path(&self.data_dir)).await?)?;
         }
         Ok(needed)
     }
-    pub async fn prepare_geo_runtime(
-        &self,
-        data: &crate::models::StoredState,
-        tun: bool,
-    ) -> Result<()> {
-        if !self.require_geo_ready(data).await? {
+    pub async fn prepare_geo_runtime(&self, tun: bool, needed: bool) -> Result<()> {
+        if !needed {
             return Ok(());
         }
         let bytes = tokio::fs::read(path(&self.data_dir)).await?;
-        storage::atomic_write(&self.runtime_dir.join("Country.mmdb"), &bytes).await?;
+        let runtime_path = self.runtime_dir.join("Country.mmdb");
+        let runtime_current = tokio::fs::read(&runtime_path)
+            .await
+            .is_ok_and(|existing| existing == bytes);
+        if !runtime_current {
+            if let Err(error) = storage::atomic_write(&runtime_path, &bytes).await {
+                // Windows keeps Country.mmdb open while the core runs. A live
+                // core cannot re-read a replaced database anyway; keep the old
+                // file and let the next connection apply the new one instead of
+                // failing an otherwise valid rule or region change.
+                if !(runtime_path.is_file()
+                    && error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied))
+                {
+                    return Err(error);
+                }
+            }
+        }
         if tun {
             use base64::Engine;
-            use vela_ipc::HelperCommand;
             use sha2::{Digest, Sha256};
+            use vela_ipc::HelperCommand;
             let digest = format!("{:x}", Sha256::digest(&bytes));
+            if self
+                .geo_uploaded
+                .lock()
+                .unwrap()
+                .as_deref()
+                .is_some_and(|uploaded| uploaded == digest)
+            {
+                return Ok(());
+            }
             for (index, part) in bytes.chunks(512 * 1024).enumerate() {
                 crate::helper::request_async(
                     self.helper_token.clone(),
@@ -216,6 +242,7 @@ impl AppInner {
                 )
                 .await?;
             }
+            *self.geo_uploaded.lock().unwrap() = Some(digest);
         }
         Ok(())
     }
@@ -328,8 +355,13 @@ impl AppInner {
         if database_matches(&target, bytes).await? {
             // A successful check still refreshes the weekly update deadline;
             // otherwise an unchanged upstream file would be fetched hourly.
-            tokio::fs::OpenOptions::new().write(true).open(&target).await?
-                .into_std().await.set_modified(std::time::SystemTime::now())?;
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&target)
+                .await?
+                .into_std()
+                .await
+                .set_modified(std::time::SystemTime::now())?;
             return Ok(GeoUpdate::Unchanged);
         }
         storage::atomic_write(&target, bytes).await?;
@@ -424,8 +456,14 @@ mod tests {
             changed[index] ^= 1;
             assert!(!database_matches(&file, &changed).await.unwrap());
         }
-        assert!(!database_matches(&file, &bytes[..bytes.len() - 1]).await.unwrap());
-        tokio::fs::write(&file, &bytes[..bytes.len() - 1]).await.unwrap();
+        assert!(
+            !database_matches(&file, &bytes[..bytes.len() - 1])
+                .await
+                .unwrap()
+        );
+        tokio::fs::write(&file, &bytes[..bytes.len() - 1])
+            .await
+            .unwrap();
         assert!(!database_matches(&file, &bytes).await.unwrap());
         tokio::fs::write(&file, b"").await.unwrap();
         assert!(database_matches(&file, b"").await.unwrap());
@@ -438,20 +476,24 @@ mod tests {
         let count = requests.clone();
         let original = crate::test_support::country_database();
         let mut changed = original.clone();
-        let offset = changed.windows(9).position(|part| part == b"Vela test").unwrap();
+        let offset = changed
+            .windows(9)
+            .position(|part| part == b"Vela test")
+            .unwrap();
         changed[offset..offset + 9].copy_from_slice(b"Vela next");
         inspect(&changed).unwrap();
         let new_database = changed.clone();
-        let server = HttpFixture::new(move |_| {
-            match count.fetch_add(1, Ordering::SeqCst) {
-                0 => http_response("503 Service Unavailable", "", b"unavailable"),
-                1 => http_response("200 OK", "", &original),
-                _ => http_response("200 OK", "", &new_database),
-            }
-        }).await;
+        let server = HttpFixture::new(move |_| match count.fetch_add(1, Ordering::SeqCst) {
+            0 => http_response("503 Service Unavailable", "", b"unavailable"),
+            1 => http_response("200 OK", "", &original),
+            _ => http_response("200 OK", "", &new_database),
+        })
+        .await;
         let dir = TestDir::new();
         let app = crate::test_support::app(dir.path(), Default::default());
-        app.save_geo_database(&crate::test_support::country_database()).await.unwrap();
+        app.save_geo_database(&crate::test_support::country_database())
+            .await
+            .unwrap();
         app.refresh_geo_metadata().await;
         app.data.write().await.geoip.url = server.url();
         app.connection.lock().await.connected = true;
@@ -465,7 +507,9 @@ mod tests {
                 while app.geo_status.lock().await.busy {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             let status = app.geo_status().await;
             assert!(status.available);
             assert_eq!(status.pending_apply, step == 2);
@@ -477,8 +521,10 @@ mod tests {
     #[tokio::test]
     async fn cancelled_import_or_download_keeps_the_running_database() {
         let server = crate::test_support::HttpFixture::new(|_| {
-            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: keep-alive\r\n\r\npartial".to_vec()
-        }).await;
+            b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: keep-alive\r\n\r\npartial"
+                .to_vec()
+        })
+        .await;
         let dir = crate::test_support::TestDir::new();
         let app = crate::test_support::app(dir.path(), Default::default());
         let original = crate::test_support::country_database();
@@ -487,7 +533,9 @@ mod tests {
         app.connection.lock().await.connected = true;
         app.scan.lock().await.running = true;
         app.geo_status.lock().await.busy = true;
-        app.finish_geo_update(Ok(GeoUpdate::Cancelled)).await.unwrap();
+        app.finish_geo_update(Ok(GeoUpdate::Cancelled))
+            .await
+            .unwrap();
         let status = app.geo_status().await;
         assert!(!status.busy && !status.pending_apply && status.available);
         assert!(status.error.is_none());
@@ -502,7 +550,9 @@ mod tests {
             while app.geo_status.lock().await.busy {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let status = app.geo_status().await;
         assert!(status.error.is_none() && !status.pending_apply);
         assert_eq!(std::fs::read(path(dir.path())).unwrap(), original);
@@ -563,7 +613,7 @@ mod tests {
                 .values()
                 .any(|reason| reason.contains("等待 GeoIP"))
         );
-        app.prepare_geo_runtime(&state, false).await.unwrap();
+        app.prepare_geo_runtime(false, true).await.unwrap();
         let ports = ProbePorts::allocate().unwrap();
         let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
         let controller = crate::mihomo_api::ControllerInfo {
@@ -589,18 +639,14 @@ mod tests {
         .unwrap();
         config.yaml = ProbeRoute::attach(&config.yaml, &routes).unwrap();
         let proxy_port = ports.proxy_port;
-        let core = crate::local_core::LocalCore::start(
+        let mut core = crate::local_core::LocalCore::start(
             &app.core_path().unwrap(),
             &app.runtime_dir,
             &config.yaml,
         )
         .unwrap();
         core.readiness.wait().await.unwrap();
-        let pid = core.pid();
-        tokio::task::spawn_blocking(move || crate::local_core::ensure_port_ready(pid, proxy_port))
-            .await
-            .unwrap()
-            .unwrap();
+        core.wait_until_ready(proxy_port).unwrap();
         let client = reqwest::Client::builder()
             .no_proxy()
             .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}")).unwrap())

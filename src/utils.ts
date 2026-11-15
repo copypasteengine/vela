@@ -37,13 +37,14 @@ export function latencyTone(value?: number | null): string {
 }
 
 export function formatRate(value?: number | null): string {
-  if (value == null) return "—";
-  if (value < 1024) return `${value} B/s`;
-  if (value < 1024 * 1024) {
-    const kb = value / 1024;
+  if (value == null || !Number.isFinite(value)) return "—";
+  const rate = Math.max(0, value);
+  if (rate < 1024) return `${rate} B/s`;
+  if (rate < 1024 * 1024) {
+    const kb = rate / 1024;
     return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB/s`;
   }
-  return `${(value / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${(rate / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
 export function formatBytes(value?: number | null): string {
@@ -148,11 +149,14 @@ export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {
 }
 
 export function selectedRegion(snapshot: Snapshot) {
-  return snapshot.defaultExitMode === "auto" ? undefined : snapshot.regions.find((region) => region.code === snapshot.selectedRegion);
+  if (snapshot.defaultExitMode === "auto" || !snapshot.selectedRegion) return undefined;
+  const code = snapshot.selectedRegion.toUpperCase();
+  return snapshot.regions.find((region) => region.code.toUpperCase() === code);
 }
 
 export function fastestNodeForRegion(snapshot: Snapshot, code: string): NodeView | undefined {
-  const region = snapshot.regions.find((item) => item.code === code);
+  const normalized = code.toUpperCase();
+  const region = snapshot.regions.find((item) => item.code.toUpperCase() === normalized);
   return snapshot.nodes.find((node) => node.id === region?.fastestNodeId);
 }
 

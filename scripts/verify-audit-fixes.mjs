@@ -19,11 +19,12 @@ const topology = [
   { id: 'b', name: 'B', available: true, dialerProxy: 'A' },
   { id: 'c', name: 'C', available: true, dialerProxy: 'B' },
 ];
-assert.deepEqual(traceProxyChain(topology[2], new Map(topology.map(node => [node.name, node]))).hops.map(node => node.name), ['A', 'B', 'C']);
+assert.deepEqual(traceProxyChain(topology[2], topology).hops.map(node => node.name), ['A', 'B', 'C']);
 assert.deepEqual([...chainDependents('B', topology)], ['B', 'C']);
-assert(traceProxyChain({ ...topology[0], dialerProxy: 'Missing' }, new Map()).error.includes('找不到'));
-assert(traceProxyChain({ ...topology[0], available: false }, new Map()).error.includes('停用'));
-assert(traceProxyChain(topology[2], new Map([...topology.map(node => [node.name, node]), ['A', { ...topology[0], dialerProxy: 'C' }]])).error.includes('循环'));
+assert(traceProxyChain({ ...topology[0], dialerProxy: 'Missing' }, []).error.includes('找不到'));
+assert(traceProxyChain({ ...topology[0], available: false }, topology).error.includes('停用'));
+const cyclic = topology.map(node => node.name === 'A' ? { ...node, dialerProxy: 'C' } : node);
+assert(traceProxyChain(cyclic[2], cyclic).error.includes('循环'));
 
 const root = resolve(import.meta.dirname, "..");
 const evidenceDir = process.env.VELA_AUDIT_EVIDENCE_DIR || join(root, "docs/audit-evidence");

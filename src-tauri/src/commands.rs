@@ -598,12 +598,16 @@ pub async fn open_geo_dir(state: State<'_, AppState>) -> CommandResult<()> {
 }
 #[tauri::command]
 pub async fn discard_restore(state: State<'_, AppState>, token: String) -> CommandResult<()> {
-    let mut pending = state.inner.pending_restore.lock().await;
-    if pending
-        .as_ref()
-        .is_some_and(|p| p.token == token && p.cloud.is_none())
-    {
-        *pending = None;
+    let matched = {
+        let mut pending = state.inner.pending_restore.lock().await;
+        let matched = pending.as_ref().is_some_and(|p| p.token == token);
+        if matched {
+            *pending = None;
+        }
+        matched
+    };
+    if matched {
+        state.inner.discard_cloud_preview(&token).await;
     }
     Ok(())
 }

@@ -39,15 +39,31 @@ const fileName = platform === "darwin"
     ? `mihomo-windows-${assetArch}-${version}.zip`
     : `mihomo-linux-${assetArch}-${version}.gz`;
 const coreUrl = `https://github.com/MetaCubeX/mihomo/releases/download/${version}/${fileName}`;
+// Release asset digests published by GitHub for the default version. Builds
+// with a different MIHOMO_VERSION must provide MIHOMO_SHA256 explicitly.
+const MIHOMO_SHA256 = {
+  "mihomo-darwin-amd64-v1.19.33.gz": "551ae54ef8d77a5e21f7a8185a59b441fb13a0fb0514fcdef5ca2816f6f50015",
+  "mihomo-darwin-arm64-v1.19.33.gz": "060b64b0f2c9a310831db0fe4adb2878de67bfa606c311813c1f13966aa504b6",
+  "mihomo-linux-amd64-v1.19.33.gz": "132f6f3edf9a65e62f04853aed3358472e0b2b7666daa8419edfa2ddf5bb6323",
+  "mihomo-linux-arm64-v1.19.33.gz": "ba408b317080ee265c46cb923a50018c1b82cbd708551cdd46a1e3e307396187",
+  "mihomo-windows-amd64-v1.19.33.zip": "6ab2180875f9f6fff8b19386d760daec257f66b45f72b3afc650634272fa837a",
+  "mihomo-windows-arm64-v1.19.33.zip": "a2a26869a14634c49f3fbcecc593b498ed8591fbdd7616b24475b3d60b148da3",
+};
+const WINTUN_VERSION = "0.14.1";
+const WINTUN_SHA256 = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51";
 const corePath = join(coreDir, isWindows ? "mihomo.exe" : "mihomo");
 
 if (!existsSync(corePath)) {
+  const expected = MIHOMO_SHA256[fileName] ?? process.env.MIHOMO_SHA256;
+  if (!expected) {
+    throw new Error(`No SHA-256 recorded for ${fileName}; set MIHOMO_SHA256 to verify this custom version`);
+  }
   console.log(`Downloading Mihomo ${version} for ${target}...`);
   const workDir = mkdtempSync(join(coreDir, ".download-"));
   const archivePath = join(workDir, fileName);
   const stagedCore = join(workDir, isWindows ? "mihomo.exe" : "mihomo");
   try {
-    await download(coreUrl, archivePath);
+    await download(coreUrl, archivePath, expected);
     if (fileName.endsWith(".gz")) {
       writeFileSync(stagedCore, gunzipSync(readFileSync(archivePath), { maxOutputLength: 256 * 1024 * 1024 }));
     } else {
@@ -74,12 +90,12 @@ chmodSync(join(binDir, isWindows ? "mihomo.exe" : "mihomo"), 0o755);
 if (isWindows) {
   const wintunPath = join(coreDir, "wintun.dll");
   if (!existsSync(wintunPath)) {
-    console.log("Downloading Wintun 0.14.1...");
+    console.log(`Downloading Wintun ${WINTUN_VERSION}...`);
     const workDir = mkdtempSync(join(coreDir, ".wintun-"));
     const archivePath = join(workDir, "wintun.zip");
     const extractDir = join(workDir, "extracted");
     try {
-      await download("https://www.wintun.net/builds/wintun-0.14.1.zip", archivePath);
+      await download(`https://www.wintun.net/builds/wintun-${WINTUN_VERSION}.zip`, archivePath, WINTUN_SHA256);
       mkdirSync(extractDir);
       extractZip(archivePath, extractDir);
       const extracted = findFile(
@@ -139,7 +155,7 @@ function copyRuntimeBinary(source, destination) {
   }
 }
 
-async function download(url, destination) {
+async function download(url, destination, expectedSha256) {
   const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(180_000) });
   if (!response.ok || !response.body) throw new Error(`Download failed ${response.status}: ${url}`);
   try {
@@ -150,7 +166,12 @@ async function download(url, destination) {
   }
   const size = readFileSync(destination).length;
   if (size < 100_000) throw new Error(`Downloaded file is unexpectedly small: ${url}`);
-  console.log(`  ${(size / 1024 / 1024).toFixed(1)} MB  sha256=${createHash("sha256").update(readFileSync(destination)).digest("hex").slice(0, 12)}`);
+  const digest = createHash("sha256").update(readFileSync(destination)).digest("hex");
+  if (digest !== expectedSha256.toLowerCase()) {
+    rmSync(destination, { force: true });
+    throw new Error(`SHA-256 mismatch for ${url}: expected ${expectedSha256}, got ${digest}`);
+  }
+  console.log(`  ${(size / 1024 / 1024).toFixed(1)} MB  sha256=${digest.slice(0, 12)} (verified)`);
 }
 
 function extractZip(archive, destination) {

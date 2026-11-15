@@ -237,14 +237,14 @@ mod windows {
                 let mut routes = std::ptr::null_mut();
                 let mut addresses = std::ptr::null_mut();
                 let mut wake = std::ptr::null_mut();
-                let subscription = PowerSubscription {
+                let subscription = Box::into_raw(Box::new(PowerSubscription {
                     callback: power,
                     context: context.cast(),
-                };
+                }));
                 unsafe {
                     NotifyRouteChange2(0, route, context.cast(), 0, &mut routes);
                     NotifyUnicastIpAddressChange(0, route, context.cast(), 0, &mut addresses);
-                    PowerRegisterSuspendResumeNotification(2, &subscription, &mut wake);
+                    PowerRegisterSuspendResumeNotification(2, subscription, &mut wake);
                 }
                 loop {
                     if unsafe { &*context }
@@ -266,7 +266,11 @@ mod windows {
                     if !wake.is_null() {
                         safe &= PowerUnregisterSuspendResumeNotification(wake) == 0;
                     }
+                    // The subscription lives on the heap because Windows may
+                    // dispatch a power event after unregister failed. Only free
+                    // it together with the context when every unregister worked.
                     if safe {
+                        drop(Box::from_raw(subscription));
                         drop(Box::from_raw(context));
                     } // failed unregister must not leave dangling callback data
                 }

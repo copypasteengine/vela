@@ -235,6 +235,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         runtime_controller: std::sync::Mutex::new(None),
         runtime_readiness: std::sync::Mutex::new(None),
         runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
+        geo_uploaded: std::sync::Mutex::new(None),
         controller_monitor: std::sync::Mutex::new(None),
         telemetry_demand: AtomicU16::new(0),
         telemetry_notify: tokio::sync::Notify::new(),

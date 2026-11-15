@@ -1,8 +1,8 @@
 mod connection;
 mod network;
-mod routing;
 #[cfg(test)]
 mod review_tests;
+mod routing;
 #[cfg(test)]
 use routing::prepare_routing_change;
 
@@ -29,19 +29,18 @@ use crate::nodes::{
 };
 use crate::state::AppInner;
 use crate::subscription::{
-    ParsedSubscription, ParsedSubscriptionRule, parse_share_links,
-    read_subscription_bundle,
+    ParsedSubscription, ParsedSubscriptionRule, parse_share_links, read_subscription_bundle,
 };
 use crate::system_proxy;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use vela_ipc::HelperCommand;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
+use vela_ipc::HelperCommand;
 
 struct ExitCheckContext {
     revision: u64,
@@ -50,7 +49,6 @@ struct ExitCheckContext {
     probe_port: u16,
     expected_country: Option<String>,
 }
-
 
 impl ExitCheckContext {
     fn is_current(&self, revision: u64, connection: &ConnectionState) -> bool {
@@ -75,38 +73,69 @@ fn restricted_connection(chains: &[String], mode: DefaultExitMode) -> bool {
 impl AppInner {
     pub(crate) async fn subscription_proxy_port(&self) -> Option<u16> {
         let connection = self.connection.lock().await;
-        connection.connected.then_some(connection.proxy_port).flatten()
+        connection
+            .connected
+            .then_some(connection.proxy_port)
+            .flatten()
     }
 
     pub async fn network_diagnostics(
         &self,
     ) -> Result<crate::network_diagnostics::NetworkDiagnostics> {
         #[cfg(test)]
-        if let Some(report) = &self.network_fixture { return Ok(report.clone()); }
-        let (pid, tun, port, allow_lan) = self.network_diagnostic_target().await;
-        crate::network_diagnostics::inspect(pid, tun, port, allow_lan).await
+        if let Some(report) = &self.network_fixture {
+            return Ok(report.clone());
+        }
+        let (pid, tun, interfaces, port, allow_lan) = self.network_diagnostic_target().await;
+        crate::network_diagnostics::inspect(pid, tun, &interfaces, port, allow_lan).await
     }
 
-    async fn network_diagnostic_target(&self) -> (Option<u32>, bool, u16, bool) {
-        let data = self.data.read().await;
-        let connection = self.connection.lock().await;
-        let port = if connection.connected {
-            connection.proxy_port.unwrap_or(data.proxy_port)
-        } else {
-            data.proxy_port
+    async fn network_diagnostic_target(&self) -> (Option<u32>, bool, Vec<String>, u16, bool) {
+        let (pid, tun, port, allow_lan) = {
+            let data = self.data.read().await;
+            let connection = self.connection.lock().await;
+            let port = if connection.connected {
+                connection.proxy_port.unwrap_or(data.proxy_port)
+            } else {
+                data.proxy_port
+            };
+            (
+                connection.core_pid,
+                connection.connected && data.connection_mode == ConnectionMode::Tun,
+                port,
+                data.allow_lan,
+            )
         };
-        (connection.core_pid, connection.connected && data.connection_mode == ConnectionMode::Tun, port, data.allow_lan)
+        let interfaces = if tun && pid.is_some() {
+            crate::helper::ping(&self.helper_token)
+                .await
+                .map(|status| status.tun_interfaces)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        (pid, tun, interfaces, port, allow_lan)
     }
 
     pub(crate) async fn validate_imported_nodes(&self, nodes: &[ManagedNode]) -> Result<()> {
         let ids: HashSet<_> = nodes.iter().map(|n| n.id.as_str()).collect();
         let names: HashSet<_> = nodes.iter().map(|n| n.name.as_str()).collect();
-        let sources: HashSet<_> = nodes.iter().filter_map(|n| n.subscription_id.as_deref()).collect();
+        let sources: HashSet<_> = nodes
+            .iter()
+            .filter_map(|n| n.subscription_id.as_deref())
+            .collect();
         let current = self.data.read().await;
-        let mut combined = current.nodes.iter().filter(|node| {
-            !ids.contains(node.id.as_str()) && !names.contains(node.name.as_str())
-                && !node.subscription_id.as_deref().is_some_and(|id| sources.contains(id))
-        })
+        let mut combined = current
+            .nodes
+            .iter()
+            .filter(|node| {
+                !ids.contains(node.id.as_str())
+                    && !names.contains(node.name.as_str())
+                    && !node
+                        .subscription_id
+                        .as_deref()
+                        .is_some_and(|id| sources.contains(id))
+            })
             .cloned()
             .collect::<Vec<_>>();
         combined.extend_from_slice(nodes);
@@ -421,7 +450,7 @@ impl AppInner {
         .map(|exit| exit.node)
     }
 
-    pub async fn refresh_network_exit(&self) -> Result<()> {
+    pub async fn refresh_network_exit(self: &Arc<Self>) -> Result<()> {
         // Serialize probes, but let configuration changes invalidate an in-flight result.
         let _check = self.exit_check_lock.lock().await;
         let context = {
@@ -523,18 +552,18 @@ impl AppInner {
                                 queue.push_front(id);
                             }
                         }
+                        drop(queue);
+                        // Re-check the fallback route instead of leaving the
+                        // overview stuck on the previous exit result.
+                        self.trigger_exit_check();
                         bail!("{reason}");
                     }
                 }
                 connection.exit_geo = Some(actual);
                 connection.exit_error = None;
-                if connection
-                    .warning
-                    .as_deref()
-                    .is_some_and(|warning| {
-                        warning.starts_with("出口信息暂未更新") || warning.starts_with("网络变化后")
-                    })
-                {
+                if connection.warning.as_deref().is_some_and(|warning| {
+                    warning.starts_with("出口信息暂未更新") || warning.starts_with("网络变化后")
+                }) {
                     connection.warning = None;
                 }
                 Ok(())
@@ -552,6 +581,7 @@ impl AppInner {
             .flatten();
         drop(connection);
         if let (Some(geo), Some(name)) = (verified_node, attributed) {
+            let confirmed = geo.clone();
             // Auto permits country changes for the default exit, but old
             // region-constrained streams/groups must be retired first.
             let changed_id = self
@@ -580,9 +610,23 @@ impl AppInner {
             drop(data);
             let _ = self.persist().await;
             if changed_id.is_some() {
-                if let Err(error) = self.reload_runtime_config().await {
-                    self.connection.lock().await.warning =
-                        Some(format!("节点已更新，但代理配置未应用：{error}"));
+                match self.reload_runtime_config().await {
+                    Err(error) => {
+                        self.connection.lock().await.warning =
+                            Some(format!("节点已更新，但代理配置未应用：{error}"));
+                    }
+                    Ok(()) => {
+                        // reload_runtime_config invalidates pending exit data.
+                        // Restore the result just confirmed and refresh it in
+                        // the background so the overview does not regress to
+                        // "waiting for verification".
+                        let mut connection = self.connection.lock().await;
+                        connection.exit_geo = Some(confirmed);
+                        connection.exit_error = None;
+                        connection.exit_checking = false;
+                        drop(connection);
+                        self.trigger_exit_check();
+                    }
                 }
             }
         }
@@ -653,7 +697,8 @@ impl AppInner {
     }
 
     pub async fn install_core_update(self: &Arc<Self>) -> Result<ActionResult> {
-        self.install_core_update_with(core_manager::fetch_latest_release()).await
+        self.install_core_update_with(core_manager::fetch_latest_release())
+            .await
     }
 
     async fn install_core_update_with(
@@ -665,7 +710,9 @@ impl AppInner {
         }
         struct Finish<'a>(&'a std::sync::atomic::AtomicBool);
         impl Drop for Finish<'_> {
-            fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
         }
         let _finish = Finish(&self.core_install_running);
         let revision = self.connect_revision.load(Ordering::SeqCst);
@@ -676,22 +723,24 @@ impl AppInner {
             }
             // Network and executable checks must not hold the configuration
             // lock. Exit/disconnect can cancel this entire preparation phase.
-            let (release, prepared) = self.core_update_stage(revision, async {
-                let release = release.await?;
-                {
-                    let mut core = self.core.write().unwrap();
-                    core.latest_version = Some(release.version.clone());
-                    core.checked_at = Some(Utc::now());
-                    core.error = None;
-                }
-                self.ensure_no_core_downgrade(&release)?;
-                let prepared = core_manager::prepare_release(&self.data_dir, &release).await?;
-                Ok((release, prepared))
-            }).await?;
+            let (release, prepared) = self
+                .core_update_stage(revision, async {
+                    let release = release.await?;
+                    {
+                        let mut core = self.core.write().unwrap();
+                        core.latest_version = Some(release.version.clone());
+                        core.checked_at = Some(Utc::now());
+                        core.error = None;
+                    }
+                    self.ensure_no_core_downgrade(&release)?;
+                    let prepared = core_manager::prepare_release(&self.data_dir, &release).await?;
+                    Ok((release, prepared))
+                })
+                .await?;
             {
-                let _config = self.core_update_stage(revision, async {
-                    Ok(self.config_apply.lock().await)
-                }).await?;
+                let _config = self
+                    .core_update_stage(revision, async { Ok(self.config_apply.lock().await) })
+                    .await?;
                 self.ensure_core_update_current(revision)?;
                 self.ensure_core_replacement_safe().await?;
                 self.ensure_no_core_downgrade(&release)?;
@@ -702,7 +751,10 @@ impl AppInner {
                 core.checked_at = Some(Utc::now());
             }
             self.refresh_helper_status().await;
-            Ok(format!("Mihomo 已更新到 {}，下次连接使用新内核", release.version))
+            Ok(format!(
+                "Mihomo 已更新到 {}，下次连接使用新内核",
+                release.version
+            ))
         }
         .await;
         match result {
@@ -888,16 +940,38 @@ impl AppInner {
         });
     }
 
-    pub async fn add_subscription(self: &Arc<Self>, input: SubscriptionInput) -> Result<ActionResult> {
-        self.import_subscription(input, false).await?.context("导入结果缺失")
+    pub async fn add_subscription(
+        self: &Arc<Self>,
+        input: SubscriptionInput,
+    ) -> Result<ActionResult> {
+        self.import_subscription(input, false)
+            .await?
+            .context("导入结果缺失")
     }
-    pub async fn preview_new_subscription(self: &Arc<Self>, input: SubscriptionInput) -> Result<crate::maintenance::SubscriptionPreview> {
-        let _refresh = self.subscription_refresh.try_lock().context("已有订阅正在处理，请稍候")?;
+    pub async fn preview_new_subscription(
+        self: &Arc<Self>,
+        input: SubscriptionInput,
+    ) -> Result<crate::maintenance::SubscriptionPreview> {
+        let _refresh = self
+            .subscription_refresh
+            .try_lock()
+            .context("已有订阅正在处理，请稍候")?;
         *self.pending_subscription.lock().await = None;
         self.import_subscription(input, true).await?;
-        Ok(self.pending_subscription.lock().await.as_ref().context("预览已失效")?.view.clone())
+        Ok(self
+            .pending_subscription
+            .lock()
+            .await
+            .as_ref()
+            .context("预览已失效")?
+            .view
+            .clone())
     }
-    async fn import_subscription(self: &Arc<Self>, input: SubscriptionInput, preview_only: bool) -> Result<Option<ActionResult>> {
+    async fn import_subscription(
+        self: &Arc<Self>,
+        input: SubscriptionInput,
+        preview_only: bool,
+    ) -> Result<Option<ActionResult>> {
         self.prepare_user_edit().await?;
         let import_rules = input.import_rules.unwrap_or(true);
         let inline = input
@@ -917,22 +991,39 @@ impl AppInner {
             bail!("请填写订阅链接或粘贴订阅内容");
         }
         let mut suggested_name = input.name.filter(|value| !value.trim().is_empty());
-        if preview_only { self.subscription_job.phase("下载订阅"); }
+        if preview_only {
+            self.subscription_job.phase("下载订阅");
+        }
         let (content, usage) = if let Some(content) = inline.clone() {
             (content, None)
         } else {
             let url = url.as_deref().expect("url exists");
-            let fetched = crate::subscription::fetch_subscription_progress(url, None, None, self.subscription_proxy_port().await, preview_only.then_some(&self.subscription_job))
-                .await
-                .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
+            let fetched = crate::subscription::fetch_subscription_progress(
+                url,
+                None,
+                None,
+                self.subscription_proxy_port().await,
+                preview_only.then_some(&self.subscription_job),
+            )
+            .await
+            .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
             if suggested_name.is_none() {
                 suggested_name = Some(fetched.host);
             }
             (fetched.content, fetched.usage)
         };
         let source_id = format!("sub-{}", Uuid::new_v4().simple());
-        if preview_only { self.subscription_job.phase("解析订阅并下载规则与节点资源"); }
-        let parsed = crate::rule_resources::resolve(&content, &source_id, &self.data_dir, self.subscription_proxy_port().await, import_rules).await?;
+        if preview_only {
+            self.subscription_job.phase("解析订阅并下载规则与节点资源");
+        }
+        let parsed = crate::rule_resources::resolve(
+            &content,
+            &source_id,
+            &self.data_dir,
+            self.subscription_proxy_port().await,
+            import_rules,
+        )
+        .await?;
         let (imported_rules, invalid_rules) = if import_rules {
             build_imported_rules(&source_id, &parsed.rules, &HashMap::new())
         } else {
@@ -949,7 +1040,11 @@ impl AppInner {
             auto_update: !is_inline && input.auto_update.unwrap_or(true),
             name: suggested_name.unwrap_or_else(|| "订阅".into()),
             url: if is_inline { None } else { url },
-            content: if is_inline { Some(content.clone()) } else { None },
+            content: if is_inline {
+                Some(content.clone())
+            } else {
+                None
+            },
             created_at: Utc::now(),
             updated_at: Some(Utc::now()),
             node_count,
@@ -975,25 +1070,42 @@ impl AppInner {
             }
             build_subscription_nodes(&source_id, &[], &data.nodes, parsed.proxies)?
         };
-        if preview_only { self.subscription_job.phase("校验节点与前置代理"); }
+        if preview_only {
+            self.subscription_job.phase("校验节点与前置代理");
+        }
         self.validate_imported_nodes(&nodes).await?;
         if preview_only {
             let current = self.data.read().await.clone();
             let baseline = serde_json::to_vec(&current)?;
             self.subscription_job.phase("检查完整配置容量");
             let mut view = crate::maintenance::SubscriptionPreview {
-                token: Uuid::new_v4().to_string(), source_name: source.name.clone(),
-                added: nodes.iter().map(|n| n.name.clone()).collect(), removed: Vec::new(), changed: Vec::new(),
-                rules_before: 0, rules_after: imported_rules.len(), rule_note: source.rule_import_note.clone(),
+                token: Uuid::new_v4().to_string(),
+                source_name: source.name.clone(),
+                added: nodes.iter().map(|n| n.name.clone()).collect(),
+                removed: Vec::new(),
+                changed: Vec::new(),
+                rules_before: 0,
+                rules_after: imported_rules.len(),
+                rule_note: source.rule_import_note.clone(),
                 capacity: None,
-                note: format!("即将导入 {} 个节点、{} 条规则；确认后才保存并检测出口", nodes.len(), imported_rules.len()),
+                note: format!(
+                    "即将导入 {} 个节点、{} 条规则；确认后才保存并检测出口",
+                    nodes.len(),
+                    imported_rules.len()
+                ),
             };
             let next = routing::prepare_routing_change(&current, false, |data| {
                 crate::rule_resources::merge(data, parsed.resources);
-                data.subscriptions.push(source.clone()); data.nodes.extend(nodes); data.rules.extend(imported_rules); Ok(())
+                data.subscriptions.push(source.clone());
+                data.nodes.extend(nodes);
+                data.rules.extend(imported_rules);
+                Ok(())
             })?;
             view.capacity = Some(self.check_capacity(&next).await?);
-            self.store_subscription_preview(crate::maintenance::PendingSubscription::new(view, baseline, next, source)).await;
+            self.store_subscription_preview(crate::maintenance::PendingSubscription::new(
+                view, baseline, next, source,
+            ))
+            .await;
             return Ok(None);
         }
         let node_ids = nodes.iter().map(|node| node.id.clone()).collect::<Vec<_>>();
@@ -1118,9 +1230,13 @@ impl AppInner {
         }
         let mut usage = None;
         let parsed = if enabled {
-            let (parsed, fetched_usage) = read_subscription_bundle(&source, &self.data_dir, self.subscription_proxy_port().await)
-                .await
-                .map_err(|error| anyhow!("启用订阅规则失败：{error}；订阅规则仍保持关闭"))?;
+            let (parsed, fetched_usage) = read_subscription_bundle(
+                &source,
+                &self.data_dir,
+                self.subscription_proxy_port().await,
+            )
+            .await
+            .map_err(|error| anyhow!("启用订阅规则失败：{error}；订阅规则仍保持关闭"))?;
             usage = fetched_usage;
             Some(parsed)
         } else {
@@ -1222,6 +1338,15 @@ impl AppInner {
         if let Some(id) = id.as_ref() {
             node.id = id.clone();
         }
+        // Keep user-selected certificate files inside the app-managed store so
+        // later automatic sync never reads an arbitrary local path.
+        let data_dir = self.data_dir.clone();
+        node.proxy = tokio::task::spawn_blocking(move || {
+            let mut proxy = node.proxy;
+            crate::node_files::adopt(&mut proxy, &data_dir)?;
+            Ok::<_, anyhow::Error>(proxy)
+        })
+        .await??;
         self.validate_imported_nodes(std::slice::from_ref(&node))
             .await?;
         let editing = id.is_some();
@@ -1258,14 +1383,20 @@ impl AppInner {
             Ok(())
         })
         .await?;
-        self.start_scan(Some(vec![node.id])).await?;
+        // The node is already committed and persisted. A network safety check
+        // can still refuse an immediate probe; report that instead of making
+        // the UI believe saving failed and inviting a duplicate add.
+        let scan_note = match self.start_scan(Some(vec![node.id])).await {
+            Ok(()) => String::new(),
+            Err(error) => format!("；暂未开始核验：{error}"),
+        };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(
                 if editing {
-                    "节点已保存，正在重新核验"
+                    format!("节点已保存，正在重新核验{scan_note}")
                 } else {
-                    "节点已添加，正在核验真实出口"
+                    format!("节点已添加，正在核验真实出口{scan_note}")
                 }
                 .into(),
             ),
@@ -1296,6 +1427,15 @@ impl AppInner {
             let data = self.data.read().await;
             build_manual_nodes(parsed, &data.nodes, name_override.as_deref())?
         };
+        let data_dir = self.data_dir.clone();
+        let nodes = tokio::task::spawn_blocking(move || {
+            let mut nodes = nodes;
+            for node in &mut nodes {
+                crate::node_files::adopt(&mut node.proxy, &data_dir)?;
+            }
+            Ok::<_, anyhow::Error>(nodes)
+        })
+        .await??;
         let added = nodes.len();
         if added == 0 {
             bail!("没有添加任何节点");
@@ -1308,10 +1448,15 @@ impl AppInner {
             Ok(())
         })
         .await?;
-        self.start_scan(Some(node_ids)).await?;
+        let scan_note = match self.start_scan(Some(node_ids)).await {
+            Ok(()) => String::new(),
+            Err(error) => format!("；暂未开始核验：{error}"),
+        };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
-            message: Some(format!("已添加 {added} 个节点，正在检测真实出口")),
+            message: Some(format!(
+                "已添加 {added} 个节点，正在检测真实出口{scan_note}"
+            )),
         })
     }
 
@@ -1697,13 +1842,25 @@ impl AppInner {
             );
         }
         rule.validate().map_err(|error| anyhow!(error))?;
-        let resource = if rule.match_type == crate::models::MatchType::GeoSite && !self.data.read().await.rule_resources.contains_key(&crate::rule_resources::key(rule.match_type, &rule.value).unwrap()) {
-            Some(self.load_geosite(&rule.value).await?)
-        } else { None };
+        let resource =
+            if rule.match_type == crate::models::MatchType::GeoSite
+                && !self.data.read().await.rule_resources.contains_key(
+                    &crate::rule_resources::key(rule.match_type, &rule.value).unwrap(),
+                )
+            {
+                Some(self.load_geosite(&rule.value).await?)
+            } else {
+                None
+            };
         self.transact_routing_data(|data| {
             if let Some(key) = crate::rule_resources::key(rule.match_type, &rule.value) {
-                if let Some(resource) = resource { data.rule_resources.insert(key.clone(), resource); }
-                anyhow::ensure!(data.rule_resources.contains_key(&key), "请先导入此规则集资源");
+                if let Some(resource) = resource {
+                    data.rule_resources.insert(key.clone(), resource);
+                }
+                anyhow::ensure!(
+                    data.rule_resources.contains_key(&key),
+                    "请先导入此规则集资源"
+                );
             }
 
             if rule.target.kind == TargetKind::Node {
@@ -1717,7 +1874,8 @@ impl AppInner {
                         && existing.value == rule.value
                         && existing.target.kind == rule.target.kind
                         && existing.target.value == rule.target.value
-                        && (input.no_resolve.is_none() || existing.no_resolve() == rule.no_resolve());
+                        && (input.no_resolve.is_none()
+                            || existing.no_resolve() == rule.no_resolve());
                     if !unchanged {
                         bail!("订阅规则为只读，只能启用或停用");
                     }
@@ -1734,7 +1892,8 @@ impl AppInner {
                     .iter()
                     .position(|rule| rule.subscription_id.is_some())
                     .unwrap_or(data.rules.len());
-                data.rules.insert(if input.insert_first { 0 } else { insert_at }, rule);
+                data.rules
+                    .insert(if input.insert_first { 0 } else { insert_at }, rule);
             }
             Ok(())
         })
@@ -1920,12 +2079,19 @@ impl AppInner {
             .retain(|id| !target_ids.contains(id));
         let inner = Arc::clone(self);
         tokio::spawn(async move {
-            inner.run_scan(target_ids, background, connect_revision).await;
+            inner
+                .run_scan(target_ids, background, connect_revision)
+                .await;
         });
         Ok(true)
     }
 
-    async fn run_scan(self: Arc<Self>, node_ids: Vec<String>, background: bool, connect_revision: u64) {
+    async fn run_scan(
+        self: Arc<Self>,
+        node_ids: Vec<String>,
+        background: bool,
+        connect_revision: u64,
+    ) {
         let routing_before = crate::maintenance::verification_routing_key(&*self.data.read().await);
         let result = self.run_scan_inner(&node_ids, background).await;
         let cancelled = self.scan_cancel.load(Ordering::SeqCst)
@@ -2054,9 +2220,12 @@ impl AppInner {
             &self.runtime_dir,
             network.outbound_interface.as_deref(),
         )?;
-        let live_routes = if self.connection.lock().await.connected {
+        let live_routes = if !state.direct_only && self.connection.lock().await.connected {
             self.runtime_probe_routes.lock().unwrap().clone()
         } else {
+            // Direct-only sessions intentionally run without any outbound
+            // proxies. Reusing their probe groups (which only contain REJECT)
+            // would fail every probe and wipe verified node metadata.
             Vec::new()
         };
         let (probe, routes) = if live_routes.is_empty() {
@@ -2094,6 +2263,9 @@ impl AppInner {
                         result = async { if background { crate::geo::probe_node_incremental(&route, node).await } else { probe_node(&route, node).await } } => result,
                         _ = wait_for_scan_cancel(&self.scan_cancel) => { cancelled = true; break; }
                     };
+                    // A cancellation or shutdown must not persist results from a
+                    // probe whose serving core is about to be torn down.
+                    if self.scan_cancel.load(Ordering::SeqCst) { cancelled = true; break; }
                     let succeeded = result.geo.is_some();
                     self.apply_probe_result(node, result, background).await;
                     let done = {
@@ -2452,6 +2624,7 @@ impl AppInner {
             (state, controller, proxy_port)
         };
         let enable_tun = state.connection_mode == ConnectionMode::Tun;
+        let geo_needed = self.require_geo_ready(&state).await?;
         let mut config = build_runtime_config_with_controller(
             &state,
             proxy_port,
@@ -2465,7 +2638,7 @@ impl AppInner {
         if let Some(readiness) = self.runtime_readiness.lock().unwrap().as_ref() {
             config.yaml = readiness.preserve(&config.yaml)?;
         }
-        self.prepare_geo_runtime(&state, enable_tun).await?;
+        self.prepare_geo_runtime(enable_tun, geo_needed).await?;
         let client = mihomo_api::client()?;
         self.invalidate_exit_check().await;
         let result = mihomo_api::reload_config(&client, &controller, &config.yaml).await;
@@ -2500,9 +2673,11 @@ impl AppInner {
             }
             Err(hot_error) => {
                 let _ = self.disconnect_locked().await;
-                self.connect_locked_at(connect_revision).await.map_err(|reconnect_error| {
-                    anyhow!("配置热更新失败（{hot_error}），自动重连也失败：{reconnect_error}")
-                })?;
+                self.connect_locked_at(connect_revision)
+                    .await
+                    .map_err(|reconnect_error| {
+                        anyhow!("配置热更新失败（{hot_error}），自动重连也失败：{reconnect_error}")
+                    })?;
                 let mut connection = self.connection.lock().await;
                 connection.warning = Some(format!("配置热更新失败，已自动重建连接：{hot_error}"));
                 Ok(())
@@ -2543,7 +2718,8 @@ impl AppInner {
             let mut last_exit_check = Instant::now();
             inner.network_events.take();
             let mut fingerprint = network::fingerprint().await.ok();
-            let mut network = network::NetworkWatch::new(std::time::SystemTime::now(), fingerprint.clone());
+            let mut network =
+                network::NetworkWatch::new(std::time::SystemTime::now(), fingerprint.clone());
             let mut pending_network = None;
             while inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
                 let _ = helper::request_async(
@@ -2651,7 +2827,9 @@ impl AppInner {
                 if signals & crate::network_events::WAKE != 0 {
                     pending_network = Some("系统已从睡眠恢复，正在检查连接");
                 }
-                pending_network = network.observe(std::time::SystemTime::now(), fingerprint.clone()).or(pending_network);
+                pending_network = network
+                    .observe(std::time::SystemTime::now(), fingerprint.clone())
+                    .or(pending_network);
                 if let Some(reason) = pending_network {
                     match inner
                         .recover_network_change(connection_revision, revision, reason)
@@ -2661,7 +2839,10 @@ impl AppInner {
                             // Reloading TUN/DNS can generate our own route events.
                             // Establish the post-recovery baseline before observing again.
                             fingerprint = network::fingerprint().await.ok();
-                            network = network::NetworkWatch::new(std::time::SystemTime::now(), fingerprint.clone());
+                            network = network::NetworkWatch::new(
+                                std::time::SystemTime::now(),
+                                fingerprint.clone(),
+                            );
                             pending_network = None;
                             closed_checks = 0;
                         }
@@ -2672,9 +2853,11 @@ impl AppInner {
                             if inner.ensure_connect_current(connection_revision).is_ok()
                                 && inner.heartbeat_revision.load(Ordering::SeqCst) == revision
                             {
-                                inner.handle_connection_lost(&format!(
-                                    "网络恢复未完成：{error}；请检查网络后手动连接"
-                                )).await;
+                                inner
+                                    .handle_connection_lost(&format!(
+                                        "网络恢复未完成：{error}；请检查网络后手动连接"
+                                    ))
+                                    .await;
                             }
                             break;
                         }
@@ -2687,8 +2870,9 @@ impl AppInner {
                 let system_mode =
                     inner.data.read().await.connection_mode == ConnectionMode::SystemProxy;
                 if proxy_port != 0 && system_mode {
+                    let data_dir = inner.data_dir.clone();
                     let ownership = tokio::task::spawn_blocking(move || {
-                        system_proxy::verify_active(proxy_port)
+                        system_proxy::verify_active(proxy_port, &data_dir)
                     })
                     .await;
                     if inner.heartbeat_revision.load(Ordering::SeqCst) != revision {
@@ -2800,6 +2984,9 @@ fn reconcile_scan_results(data: &mut StoredState) {
     }
     let mut fastest: BTreeMap<String, u32> = BTreeMap::new();
     for node in &data.nodes {
+        if !data.node_available(node) || node.probe_error.is_some() {
+            continue;
+        }
         let Some(geo) = node.geo.as_ref() else {
             continue;
         };
@@ -2885,9 +3072,15 @@ pub(crate) fn build_imported_rules(
         );
         let current_id = stable_id("subrule", &stable_source);
         let id = if parsed_rule.match_type.supports_resolution()
-            && parsed_rule.no_resolve != parsed_rule.match_type.legacy_no_resolve() {
-            stable_id("subrule", &format!("{stable_source}|no-resolve={}", parsed_rule.no_resolve))
-        } else { current_id.clone() };
+            && parsed_rule.no_resolve != parsed_rule.match_type.legacy_no_resolve()
+        {
+            stable_id(
+                "subrule",
+                &format!("{stable_source}|no-resolve={}", parsed_rule.no_resolve),
+            )
+        } else {
+            current_id.clone()
+        };
         let legacy_id = stable_id(
             "subrule",
             &format!(
@@ -2956,7 +3149,12 @@ pub(crate) fn subscription_rule_note(
     let mut lines = vec![summary];
     lines.extend(parsed.diagnostics.iter().cloned());
     let total = parsed.skipped_catch_all + parsed.skipped_unsupported + parsed.duplicate_rules;
-    if total > parsed.diagnostics.len() { lines.push(format!("其余 {} 条省略，仅展示前 200 条详情", total - parsed.diagnostics.len())); }
+    if total > parsed.diagnostics.len() {
+        lines.push(format!(
+            "其余 {} 条省略，仅展示前 200 条详情",
+            total - parsed.diagnostics.len()
+        ));
+    }
     Some(lines.join("\n"))
 }
 
@@ -3010,9 +3208,18 @@ mod tests {
 
     #[test]
     fn process_names_support_windows_paths_without_changing_explicit_names() {
-        assert_eq!(super::process_name("", r"C:\Program Files\Browser\browser.exe").as_deref(), Some("browser.exe"));
-        assert_eq!(super::process_name("", "/usr/bin/curl").as_deref(), Some("curl"));
-        assert_eq!(super::process_name("Browser", "/ignored/path").as_deref(), Some("Browser"));
+        assert_eq!(
+            super::process_name("", r"C:\Program Files\Browser\browser.exe").as_deref(),
+            Some("browser.exe")
+        );
+        assert_eq!(
+            super::process_name("", "/usr/bin/curl").as_deref(),
+            Some("curl")
+        );
+        assert_eq!(
+            super::process_name("Browser", "/ignored/path").as_deref(),
+            Some("Browser")
+        );
     }
     use crate::models::{
         ConnectionState, MatchType, RouteRule, RuleTarget, StoredState, TargetKind,

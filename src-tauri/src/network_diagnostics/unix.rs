@@ -85,7 +85,11 @@ fn mac_virtual_routes(text: &str) -> BTreeSet<String> {
         let parts: Vec<_> = line.split_whitespace().collect();
         // macOS keeps interface-scoped (I) defaults for inactive utun links.
         // They do not capture traffic without an explicit interface scope.
-        if parts.len() >= 4 && broad_route(parts[0]) && parts[2].contains('U') && !parts[2].contains('I') {
+        if parts.len() >= 4
+            && broad_route(parts[0])
+            && parts[2].contains('U')
+            && !parts[2].contains('I')
+        {
             if let Some(name) = parts.iter().skip(3).find(|name| virtual_interface(name)) {
                 interfaces.insert((*name).to_owned());
             }
@@ -111,15 +115,57 @@ fn linux_route(text: &str) -> (Option<String>, Vec<String>) {
 }
 fn linux_virtual_routes(text: &str, active: &HashSet<String>) -> BTreeSet<String> {
     let value: Vec<serde_json::Value> = serde_json::from_str(text).unwrap_or_default();
+    let best_physical_default = value
+        .iter()
+        .filter(|route| {
+            route["dst"].as_str() == Some("default")
+                && route["dev"]
+                    .as_str()
+                    .is_some_and(|name| !virtual_interface(name))
+        })
+        .map(|route| route["metric"].as_u64().unwrap_or(0))
+        .min()
+        .unwrap_or(u64::MAX);
     value
         .iter()
         .filter_map(|route| {
             let name = route["dev"].as_str()?;
             let dest = route["dst"].as_str()?;
-            (active.contains(name) && virtual_interface(name) && broad_route(dest))
+            let main_table = route["table"]
+                .as_u64()
+                .is_none_or(|table| table == 254)
+                && route["table"].as_str().is_none_or(|table| table == "main");
+            let metric = route["metric"].as_u64().unwrap_or(0);
+            // A VPN may install a direct /32 bypass for the public probe
+            // address, so its default route is also evidence it is active.
+            let selected = active.contains(name)
+                || (dest == "default" && main_table && metric <= best_physical_default);
+            (selected && virtual_interface(name) && broad_route(dest))
                 .then(|| name.to_owned())
         })
         .collect()
+}
+
+fn linux_default_interface(text: &str) -> Option<String> {
+    let value: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
+    value
+        .iter()
+        .filter(|route| {
+            let main_table = route["table"]
+                .as_u64()
+                .is_none_or(|table| table == 254)
+                && route["table"].as_str().is_none_or(|table| table == "main");
+            route["dst"].as_str() == Some("default") && main_table
+        })
+        .filter_map(|route| {
+            let name = route["dev"].as_str()?.to_owned();
+            (!virtual_interface(&name)).then(|| {
+                let metric = route["metric"].as_u64().unwrap_or(0);
+                (name, metric)
+            })
+        })
+        .min_by_key(|(_, metric)| *metric)
+        .map(|(name, _)| name)
 }
 pub(super) async fn routing_facts() -> Facts {
     let mut facts = Facts::default();
@@ -178,6 +224,13 @@ pub(super) async fn routing_facts() -> Facts {
                 active.insert(interface);
             }
         }
+        if facts.outbound.is_none() {
+            // The probe address may itself be routed into a VPN/TUN bypass.
+            // Fall back to the physical adapter owning the main default route.
+            facts.outbound = routes4
+                .as_deref()
+                .and_then(linux_default_interface);
+        }
         for routes in [routes4, routes6].into_iter().flatten() {
             facts
                 .routed_virtual
@@ -204,18 +257,6 @@ pub(super) async fn routing_facts() -> Facts {
     facts.fingerprint.sort();
     facts.fingerprint.dedup();
     facts
-}
-fn own_macos_tunnels(text: &str) -> HashSet<String> {
-    let regex = regex::Regex::new(r"com\.apple\.net\.utun_control.*\bunit (\d+)").unwrap();
-    text.lines()
-        .filter_map(|line| {
-            regex
-                .captures(line)
-                .and_then(|c| c[1].parse::<u32>().ok())
-                .and_then(|unit| unit.checked_sub(1))
-                .map(|unit| format!("utun{unit}"))
-        })
-        .collect()
 }
 fn analyze_routes(
     report: &mut NetworkDiagnostics,
@@ -263,6 +304,7 @@ pub async fn inspect(
     report: &mut NetworkDiagnostics,
     own_core: Option<u32>,
     own_tun: bool,
+    own_tun_interfaces: &[String],
     port: u16,
     allow_lan: bool,
 ) {
@@ -277,15 +319,13 @@ pub async fn inspect(
     let mut own_interfaces = HashSet::new();
     if own_tun {
         #[cfg(target_os = "macos")]
-        if let Some(pid) = own_core {
-            if let Some(text) = output("lsof", &["-nP", "-a", "-p", &pid.to_string(), "-Fn"]).await
-            {
-                own_interfaces = own_macos_tunnels(&text);
-            }
+        {
+            own_interfaces.extend(own_tun_interfaces.iter().cloned());
         }
         #[cfg(target_os = "linux")]
         {
             own_interfaces.insert("vela0".into());
+            own_interfaces.extend(own_tun_interfaces.iter().cloned());
         }
     }
     analyze_routes(report, &facts, own_tun, &own_interfaces);
@@ -301,9 +341,15 @@ pub async fn inspect(
                 name = value;
             }
             if let Some(address) = line.strip_prefix('n') {
+                // lsof also reports connected client sockets whose remote
+                // port happens to match (-iUDP matches both ends).
+                if address.contains("->") {
+                    continue;
+                }
                 if allow_lan
                     || address.starts_with('*')
                     || address.starts_with("127.0.0.1:")
+                    || address.starts_with("[::1]:")
                     || address.starts_with("[::]:")
                 {
                     if let Some(pid) = pid.filter(|p| Some(*p) != own_core) {
@@ -318,7 +364,13 @@ pub async fn inspect(
                 }
             }
         }
-    } else if own_core.is_none() && crate::core::runtime_proxy_port(allow_lan, port).is_err() {
+    }
+    // lsof cannot see listeners owned by root or another user. When Vela is
+    // not the listener, prove availability by binding both protocols.
+    if own_core.is_none()
+        && !report.port_conflict
+        && crate::core::runtime_proxy_port(allow_lan, port).is_err()
+    {
         report.port_conflict = true;
         report.issues.push(NetworkIssue {
             level: "error".into(),
@@ -373,7 +425,10 @@ mod tests {
         let idle = "default fe80::%utun0 UGcIg utun0\ndefault fe80::%utun1 UGcIg utun1";
         assert!(mac_virtual_routes(idle).is_empty());
         let active = format!("{idle}\ndefault link#21 UCSg utun6\n128.0/1 link#21 UCS utun6");
-        assert_eq!(mac_virtual_routes(&active), BTreeSet::from(["utun6".into()]));
+        assert_eq!(
+            mac_virtual_routes(&active),
+            BTreeSet::from(["utun6".into()])
+        );
     }
     #[test]
     fn ignores_idle_utun_and_inactive_linux_policy_tables_but_detects_split_default_routes() {
@@ -388,6 +443,12 @@ mod tests {
             linux_virtual_routes(routes, &HashSet::from(["tun0".into()])),
             BTreeSet::from(["tun0".into()])
         );
+        let main_defaults = r#"[{"dst":"default","dev":"tun0","metric":50},{"dst":"default","dev":"eth0","metric":100},{"dst":"1.1.1.1","dev":"eth0","metric":100}]"#;
+        assert_eq!(
+            linux_virtual_routes(main_defaults, &HashSet::from(["eth0".into()])),
+            BTreeSet::from(["tun0".into()])
+        );
+        assert_eq!(linux_default_interface(main_defaults), Some("eth0".into()));
         let facts = Facts {
             inspected: true,
             routed_virtual: BTreeSet::from(["utun3".into()]),
@@ -399,10 +460,6 @@ mod tests {
         let mut foreign = report();
         analyze_routes(&mut foreign, &facts, false, &HashSet::new());
         assert!(foreign.external_tun);
-        assert_eq!(
-            own_macos_tunnels("n[ctl com.apple.net.utun_control id 2 unit 4]"),
-            HashSet::from(["utun3".into()])
-        );
     }
     #[test]
     fn unchanged_interface_ip_does_not_hide_changed_gateway() {

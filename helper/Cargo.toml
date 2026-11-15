@@ -12,5 +12,8 @@ base64 = "0.22"
 sha2 = "0.10"
 maxminddb = "0.26"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-service = "0.8"

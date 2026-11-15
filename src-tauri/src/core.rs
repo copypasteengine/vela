@@ -53,16 +53,29 @@ mod validation_tests {
         drop(excluded);
         let mut first = true;
         let reservation = reserve_port_with(&[excluded_port], |port| {
-            let port = if std::mem::take(&mut first) { excluded_port } else { port };
+            let port = if std::mem::take(&mut first) {
+                excluded_port
+            } else {
+                port
+            };
             std::net::TcpListener::bind(("127.0.0.1", port))
-        }).unwrap();
+        })
+        .unwrap();
         let port = reservation.0.local_addr().unwrap().port();
         assert_ne!(port, excluded_port);
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
         assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_err());
         drop(reservation);
         check_proxy_port("127.0.0.1", port).unwrap();
-        let routes = ProbeRoute::allocate(&crate::mihomo_api::ControllerInfo { port: excluded_port, secret: "fixture".into() }, &[excluded_port], 4).unwrap();
+        let routes = ProbeRoute::allocate(
+            &crate::mihomo_api::ControllerInfo {
+                port: excluded_port,
+                secret: "fixture".into(),
+            },
+            &[excluded_port],
+            4,
+        )
+        .unwrap();
         let ports: std::collections::HashSet<_> = routes.iter().map(|r| r.proxy_port).collect();
         assert_eq!(ports.len(), 4);
         for port in ports {
@@ -483,10 +496,8 @@ impl ProbeCore {
         };
         tokio::fs::write(&config_path, yaml).await?;
         crate::storage::restrict_file(&config_path)?;
-        let log = vela_runtime::logs::RotatingLog::open(
-            &log_path,
-            vela_runtime::logs::PROBE_POLICY,
-        )?;
+        let log =
+            vela_runtime::logs::RotatingLog::open(&log_path, vela_runtime::logs::PROBE_POLICY)?;
         let mut child = crate::process::command(core_path)
             .arg("-d")
             .arg(&work_dir)
@@ -544,7 +555,12 @@ impl ProbeCore {
                 Ok(probe)
             }
             Err(error) => {
-                let logs = tokio::fs::read_to_string(&probe.log_path)
+                // Terminate the child and drain log pumps before reading the
+                // log or removing the work directory (required on Windows,
+                // where open handles otherwise block cleanup).
+                let log_path = probe.log_path.clone();
+                probe.stop().await;
+                let logs = tokio::fs::read_to_string(&log_path)
                     .await
                     .unwrap_or_default();
                 let detail = logs
@@ -570,7 +586,9 @@ impl ProbeCore {
 
     #[cfg(test)]
     pub async fn test_log(&self) -> String {
-        tokio::fs::read_to_string(&self.log_path).await.unwrap_or_default()
+        tokio::fs::read_to_string(&self.log_path)
+            .await
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -921,15 +939,17 @@ impl ProbeRoute {
     /// Serialize all four probe lanes without reserving sockets or running a core.
     pub(crate) fn capacity_config(yaml: &str) -> Result<String> {
         let api = crate::mihomo_api::client()?;
-        let routes = (0..4).map(|i| Self {
-            proxy_port: 65530 + i,
-            controller_port: 47802,
-            secret: String::new(),
-            api: api.clone(),
-            group: format!("PIN-PROBE-{i:032x}"),
-            selected: Default::default(),
-            selection_gate: Default::default(),
-        }).collect::<Vec<_>>();
+        let routes = (0..4)
+            .map(|i| Self {
+                proxy_port: 65530 + i,
+                controller_port: 47802,
+                secret: String::new(),
+                api: api.clone(),
+                group: format!("PIN-PROBE-{i:032x}"),
+                selected: Default::default(),
+                selection_gate: Default::default(),
+            })
+            .collect::<Vec<_>>();
         Self::attach(yaml, &routes)
     }
 

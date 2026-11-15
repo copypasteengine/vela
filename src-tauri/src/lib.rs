@@ -1,18 +1,15 @@
-mod mrs;
-mod capacity;
-mod operations;
 mod app;
 mod backup;
+mod capacity;
 mod commands;
-mod connection_actions;
 mod config;
+mod connection_actions;
 mod core;
 mod core_manager;
+mod core_readiness;
 mod diagnostics;
 mod dns;
-mod tun;
 mod dns_probe;
-mod core_readiness;
 #[cfg(target_os = "macos")]
 mod dock_icon;
 mod geo;
@@ -21,21 +18,23 @@ mod helper;
 mod http;
 mod launch;
 mod local_core;
-mod maintenance;
-mod manual;
 #[cfg(target_os = "macos")]
 mod macos_registration;
+mod maintenance;
+mod manual;
 mod mihomo_api;
 mod models;
+mod mrs;
 mod network_diagnostics;
 mod network_events;
+#[cfg(test)]
+mod network_preferences_tests;
 mod node_files;
 mod nodes;
+mod operations;
 mod process;
 #[cfg(test)]
 mod protocol_tests;
-#[cfg(test)]
-mod network_preferences_tests;
 #[cfg(test)]
 mod reliability_tests;
 #[cfg(test)]
@@ -49,25 +48,29 @@ mod sync;
 mod sync_credentials;
 mod system_proxy;
 mod telemetry;
-mod theme;
 #[cfg(any(test, feature = "tray-smoke"))]
 mod test_support;
+mod theme;
 mod tray;
+mod tun;
 #[cfg(all(test, target_os = "windows"))]
 mod windows_manifest_tests;
 
-use vela_ipc::HelperCommand;
 use state::AppState;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::Manager;
+use vela_ipc::HelperCommand;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "macos")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--register-installation")) {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--register-installation"))
+    {
         // Installer entry point: do not initialize settings, proxy services, or UI.
-        let force = std::env::args_os().nth(2).as_deref() != Some(std::ffi::OsStr::new("--if-needed"));
+        let force =
+            std::env::args_os().nth(2).as_deref() != Some(std::ffi::OsStr::new("--if-needed"));
         match macos_registration::refresh(force) {
             Ok(result) => println!("{result}"),
             Err(error) => {
@@ -93,8 +96,11 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             crate::tray::show_main_window(app);
         }));
-    if shortcuts::platform_available() { builder = builder.plugin(shortcuts::plugin()); }
-    builder.setup(|app| {
+    if shortcuts::platform_available() {
+        builder = builder.plugin(shortcuts::plugin());
+    }
+    builder
+        .setup(|app| {
             #[cfg(feature = "tray-smoke")]
             if let Some(dir) = tray::smoke::directory() {
                 return tray::smoke::setup(app.handle(), &dir).map_err(Into::into);
@@ -199,7 +205,6 @@ pub fn run() {
             commands::sync_recovery_key,
             commands::export_sync_recovery,
             commands::change_sync_key,
-
             commands::get_snapshot,
             commands::get_snapshot_update,
             commands::get_strategy_exits,
@@ -288,12 +293,19 @@ pub fn run() {
                 inner.request_connection_cancel();
                 inner.scan_resume_connection.store(false, Ordering::SeqCst);
                 tauri::async_runtime::spawn(async move {
+                    // Let a cancelled scan observe the stop flag and finish
+                    // before its serving core is shut down. Otherwise probes
+                    // interrupted by exit are persisted as node failures.
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+                    while inner.scan.lock().await.running {
+                        if tokio::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
                     {
                         let _config = inner.config_apply.lock().await;
                         let _ = inner.disconnect_locked().await;
-                    }
-                    while inner.scan.lock().await.running {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     inner.exit_ready.store(true, Ordering::SeqCst);
                     app.exit(code.unwrap_or(0));

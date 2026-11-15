@@ -20,25 +20,43 @@ const empty: LiveState = { traffic: null, connections: null, history: [] };
 function reduce(state: LiveState, update: Update): LiveState {
   if (update.type === "reset") return empty;
   if (update.type === "connections") {
-    if (state.connections && Date.parse(state.connections.updatedAt) >= Date.parse(update.value.updatedAt)) return state;
+    if (
+      state.connections &&
+      Date.parse(state.connections.updatedAt) > Date.parse(update.value.updatedAt)
+    ) {
+      return state;
+    }
     return { ...state, connections: update.value };
   }
   const incoming = update.type === "history" ? update.value : [update.value];
   if (!incoming.length) return state;
-  const points = new Map([...state.history, ...incoming].map(point => [Date.parse(point.updatedAt), point]));
-  const sorted = [...points.values()].sort((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt));
+  const points = new Map(
+    [...state.history, ...incoming].map((point) => [point.updatedAt, point]),
+  );
+  const sorted = [...points.values()].sort(
+    (a, b) => (Date.parse(a.updatedAt) || 0) - (Date.parse(b.updatedAt) || 0),
+  );
   const latest = sorted[sorted.length - 1];
-  const history = sorted.filter(point => Date.parse(latest.updatedAt) - Date.parse(point.updatedAt) < 60000).slice(-60);
+  const history = sorted
+    .filter(
+      (point) =>
+        (Date.parse(latest.updatedAt) || 0) - (Date.parse(point.updatedAt) || 0) < 60000,
+    )
+    .slice(-60);
   return { ...state, traffic: latest, history };
 }
 
 export function useKernelLive(connected: boolean, sessionId?: string | null, page = "overview") {
   const [visible, setVisible] = useState(() => !document.hidden);
   useEffect(() => {
-    const update = () => setVisible(!document.hidden);
-    document.addEventListener("visibilitychange", update);
-    const stop = listen<boolean>("vela://visibility", event => setVisible(event.payload && !document.hidden));
-    return () => { document.removeEventListener("visibilitychange", update); void stop.then(fn => fn()).catch(() => undefined); };
+    const nativeVisible = { current: true };
+    const sync = () => setVisible(nativeVisible.current && !document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    const stop = listen<boolean>("vela://visibility", (event) => {
+      nativeVisible.current = event.payload;
+      sync();
+    });
+    return () => { document.removeEventListener("visibilitychange", sync); void stop.then(fn => fn()).catch(() => undefined); };
   }, []);
   const demand = visible ? (page === "connections" ? 2 : page === "overview" ? 1 : 0) : 0;
   const [state, dispatch] = useReducer(reduce, empty);
@@ -51,8 +69,7 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
     if (!connected || !sessionId) return;
     let active = true;
     const stops: UnlistenFn[] = [];
-    const matches = (id: string | null) =>
-      id != null && Date.parse(id) === Date.parse(sessionId);
+    const matches = (id: string | null) => id != null && id === sessionId;
     const traffic = (value: KernelTraffic) => {
       if (active && matches(value.sessionId)) {
         dispatch({ type: "traffic", value });
@@ -111,21 +128,24 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
       if (!mode || !active) return;
       const initial = await api.kernelStatus();
       if (!active) return;
-      const matches = (id: string | null) => id != null && Date.parse(id) === Date.parse(sessionId!);
+      const matches = (id: string | null) => id != null && id === sessionId;
       const history = (initial.history || []).filter(point => matches(point.sessionId));
       if (history.length) dispatch({ type: "history", value: history });
       if (initial.traffic && matches(initial.traffic.sessionId)) dispatch({ type: "traffic", value: initial.traffic });
       if (initial.connections && matches(initial.connections.sessionId)) dispatch({ type: "connections", value: initial.connections });
       setNow(Date.now());
     }).catch(cause => { if (active) setError(String(cause)); });
-    return () => { active = false; void setDemand(0).catch(() => undefined); };
+    // Navigation between pages only changes the mode; it must not briefly
+    // stop (and restart) the backend telemetry stream.
+    return () => { active = false; };
   }, [connected, sessionId, demand]);
+  useEffect(() => () => { void setDemand(0).catch(() => undefined); }, []);
 
   const sameSession = (id?: string | null) =>
     connected &&
     id != null &&
     sessionId != null &&
-    Date.parse(id) === Date.parse(sessionId);
+    id === sessionId;
   const traffic = sameSession(state.traffic?.sessionId) ? state.traffic : null;
   const connections = sameSession(state.connections?.sessionId)
     ? state.connections

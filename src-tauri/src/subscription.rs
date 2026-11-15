@@ -75,7 +75,8 @@ pub async fn read_subscription_bundle(
     } else {
         bail!("订阅没有可用的下载地址");
     };
-    let parsed = crate::rule_resources::resolve(&content, &source.id, data_dir, proxy_port, true).await?;
+    let parsed =
+        crate::rule_resources::resolve(&content, &source.id, data_dir, proxy_port, true).await?;
     Ok((parsed, usage))
 }
 
@@ -92,7 +93,10 @@ pub async fn fetch_subscription_conditional(
     fetch_subscription_progress(url, etag, last_modified, proxy_port, None).await
 }
 pub async fn fetch_subscription_progress(
-    url: &str, etag: Option<&str>, last_modified: Option<&str>, proxy_port: Option<u16>,
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    proxy_port: Option<u16>,
     job: Option<&crate::operations::Operation>,
 ) -> Result<FetchedSubscription> {
     let parsed = Url::parse(url).context("订阅链接格式不正确")?;
@@ -158,15 +162,19 @@ pub async fn fetch_subscription_progress(
     {
         bail!("订阅内容超过 12 MB，已拒绝导入");
     }
-    let total=response.content_length();
-    if let Some(job)=job { job.progress("下载订阅",0,total); }
+    let total = response.content_length();
+    if let Some(job) = job {
+        job.progress("下载订阅", 0, total);
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.context("读取订阅内容失败")? {
         if chunk.len() > MAX_BYTES - bytes.len() {
             bail!("订阅内容超过 12 MB，已拒绝导入");
         }
         bytes.extend_from_slice(&chunk);
-        if let Some(job)=job { job.progress("下载订阅",bytes.len() as u64,total); }
+        if let Some(job) = job {
+            job.progress("下载订阅", bytes.len() as u64, total);
+        }
     }
     let text = String::from_utf8(bytes).context("订阅不是有效的 UTF-8 文本")?;
     if text.trim_start().starts_with("<") && text.to_ascii_lowercase().contains("<html") {
@@ -267,6 +275,23 @@ pub fn parse_subscription(input: &str) -> Result<Vec<ParsedProxy>> {
 }
 
 pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
+    let mut bundle = parse_subscription_bundle_inner(input)?;
+    for node in &mut bundle.proxies {
+        strip_remote_file_references(&mut node.proxy)?;
+    }
+    Ok(bundle)
+}
+
+/// Remote subscriptions must never be able to make this device read local
+/// files. Certificate paths are only meaningful for manually authored nodes,
+/// where the user explicitly chose the file.
+fn strip_remote_file_references(proxy: &mut Value) -> Result<()> {
+    crate::node_files::visit(proxy, &mut |text| {
+        bail!("订阅节点引用了本机文件「{text}」，已拒绝导入；请改为内联 PEM 内容或使用手动节点")
+    })
+}
+
+fn parse_subscription_bundle_inner(input: &str) -> Result<ParsedSubscription> {
     let trimmed = input.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         bail!("订阅内容为空");
@@ -388,12 +413,18 @@ pub(crate) fn validate_clash_mapping(mapping: &serde_yaml::Mapping) -> Result<()
     );
     for key in ["proxies", "rules"] {
         if let Some(value) = mapping.get(Value::String(key.into())) {
-            anyhow::ensure!(value.is_sequence(), "订阅中的 {key} 必须是列表，原有订阅已保留");
+            anyhow::ensure!(
+                value.is_sequence(),
+                "订阅中的 {key} 必须是列表，原有订阅已保留"
+            );
         }
     }
     for key in ["proxy-providers", "rule-providers"] {
         if let Some(value) = mapping.get(Value::String(key.into())) {
-            anyhow::ensure!(value.is_mapping(), "订阅中的 {key} 必须是映射，原有订阅已保留");
+            anyhow::ensure!(
+                value.is_mapping(),
+                "订阅中的 {key} 必须是映射，原有订阅已保留"
+            );
         }
     }
     if let Some(Value::Sequence(rules)) = mapping.get(Value::String("rules".into())) {
@@ -446,9 +477,18 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
     };
     let mut seen = HashSet::new();
     for (index, raw) in rules.into_iter().enumerate() {
-        let describe = |reason: &str| format!("第 {} 条 [{}]：{}", index + 1, raw.chars().take(180).collect::<String>(), reason);
+        let describe = |reason: &str| {
+            format!(
+                "第 {} 条 [{}]：{}",
+                index + 1,
+                raw.chars().take(180).collect::<String>(),
+                reason
+            )
+        };
         let add_diagnostic = |parsed: &mut ParsedSubscription, reason: &str| {
-            if parsed.diagnostics.len() < 200 { parsed.diagnostics.push(describe(reason)); }
+            if parsed.diagnostics.len() < 200 {
+                parsed.diagnostics.push(describe(reason));
+            }
         };
         if parsed.rules.len() >= MAX_IMPORTED_RULES {
             parsed.skipped_unsupported += 1;
@@ -458,17 +498,33 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         match parse_subscription_rule(&raw) {
             ParsedRuleOutcome::Rule(rule) => {
                 if rule.target.kind == TargetKind::Default && parsed.diagnostics.len() < 200 {
-                    add_diagnostic(&mut parsed, "订阅策略组映射到 Vela 默认出口，原分组与测速策略不会导入");
+                    add_diagnostic(
+                        &mut parsed,
+                        "订阅策略组映射到 Vela 默认出口，原分组与测速策略不会导入",
+                    );
                 }
 
-                let candidate = crate::models::RouteRule { id: "validate".into(), enabled: true, match_type: rule.match_type,
-                    value: rule.value.clone(), target: rule.target.clone(), no_resolve: Some(rule.no_resolve), subscription_id: None };
+                let candidate = crate::models::RouteRule {
+                    id: "validate".into(),
+                    enabled: true,
+                    match_type: rule.match_type,
+                    value: rule.value.clone(),
+                    target: rule.target.clone(),
+                    no_resolve: Some(rule.no_resolve),
+                    subscription_id: None,
+                };
                 if let Err(error) = candidate.validate() {
-                    parsed.skipped_unsupported += 1; add_diagnostic(&mut parsed, &error.to_string()); continue;
+                    parsed.skipped_unsupported += 1;
+                    add_diagnostic(&mut parsed, &error.to_string());
+                    continue;
                 }
                 let key = format!(
                     "{}|{:?}",
-                    crate::models::rule_condition_key_with_resolution(rule.match_type, &rule.value, rule.no_resolve),
+                    crate::models::rule_condition_key_with_resolution(
+                        rule.match_type,
+                        &rule.value,
+                        rule.no_resolve
+                    ),
                     rule.target.kind
                 );
                 if seen.insert(key) {
@@ -478,8 +534,14 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
                     add_diagnostic(&mut parsed, "与前面的规则重复，已合并");
                 }
             }
-            ParsedRuleOutcome::CatchAll => { parsed.skipped_catch_all += 1; add_diagnostic(&mut parsed, "订阅兜底规则由本机默认出口替代"); },
-            ParsedRuleOutcome::Unsupported(reason) => { parsed.skipped_unsupported += 1; add_diagnostic(&mut parsed, reason); },
+            ParsedRuleOutcome::CatchAll => {
+                parsed.skipped_catch_all += 1;
+                add_diagnostic(&mut parsed, "订阅兜底规则由本机默认出口替代");
+            }
+            ParsedRuleOutcome::Unsupported(reason) => {
+                parsed.skipped_unsupported += 1;
+                add_diagnostic(&mut parsed, reason);
+            }
         }
     }
     Ok(parsed)
@@ -522,8 +584,24 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         "RULE-SET" => MatchType::RuleSet,
         _ => return ParsedRuleOutcome::Unsupported("暂不支持此规则类型"),
     };
-    if match_type != MatchType::DomainRegex && (parts.len() > 4 || parts.get(3).is_some_and(|option| !option.eq_ignore_ascii_case("no-resolve") || !match_type.supports_resolution())) {
+    if match_type != MatchType::DomainRegex
+        && (parts.len() > 4
+            || parts.get(3).is_some_and(|option| {
+                !option.eq_ignore_ascii_case("no-resolve") || !match_type.supports_resolution()
+            }))
+    {
         return ParsedRuleOutcome::Unsupported("不支持此附加选项，已保留原有路由语义并跳过");
+    }
+    if match_type == MatchType::DomainRegex && parts.len() > 3 {
+        let last = parts.last().map(|value| value.trim()).unwrap_or_default();
+        if matches!(
+            last.to_ascii_lowercase().as_str(),
+            "src" | "src-port" | "dst-port" | "process-name" | "process-path"
+        ) {
+            // A trailing option here would otherwise be mistaken for the
+            // target and silently turn DIRECT/REJECT into a proxy rule.
+            return ParsedRuleOutcome::Unsupported("不支持此附加选项，已保留原有路由语义并跳过");
+        }
     }
     let (raw_value, raw_target) = if match_type == MatchType::DomainRegex {
         let tail = rule.split_once(',').unwrap().1;
@@ -558,7 +636,11 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         value,
         target,
         no_resolve: match_type.supports_resolution()
-            && parts.get(3..).is_some_and(|options| options.iter().any(|option| option.eq_ignore_ascii_case("no-resolve"))),
+            && parts.get(3..).is_some_and(|options| {
+                options
+                    .iter()
+                    .any(|option| option.eq_ignore_ascii_case("no-resolve"))
+            }),
     };
     if rule.match_type == MatchType::GeoIp {
         rule.value = rule.value.to_ascii_uppercase();
@@ -591,13 +673,20 @@ fn map_imported_target(raw: &str) -> RuleTarget {
 }
 
 pub(crate) fn decoded_clash(input: &str) -> String {
-    if is_clash_config(input) { input.into() }
-    else { decode_base64_text(input).filter(|v| is_clash_config(v)).unwrap_or_else(|| input.into()) }
+    if is_clash_config(input) {
+        input.into()
+    } else {
+        decode_base64_text(input)
+            .filter(|v| is_clash_config(v))
+            .unwrap_or_else(|| input.into())
+    }
 }
 
 fn is_clash_config(text: &str) -> bool {
     match serde_yaml::from_str::<Value>(text) {
-        Ok(Value::Mapping(map)) => ["proxies", "proxy-providers", "rule-providers", "rules"].iter().any(|key| map.contains_key(Value::String((*key).into()))),
+        Ok(Value::Mapping(map)) => ["proxies", "proxy-providers", "rule-providers", "rules"]
+            .iter()
+            .any(|key| map.contains_key(Value::String((*key).into()))),
         Ok(Value::Sequence(_)) => true,
         _ => false,
     }
@@ -1465,21 +1554,49 @@ mod tests {
         assert_eq!(parsed.skipped_unsupported, 3);
         assert_eq!(parsed.skipped_catch_all, 1);
         assert_eq!(parsed.duplicate_rules, 1);
-        assert!(parsed.diagnostics[0].contains("第 1 条") && parsed.diagnostics[0].contains("规则类型"));
+        assert!(
+            parsed.diagnostics[0].contains("第 1 条") && parsed.diagnostics[0].contains("规则类型")
+        );
         assert!(parsed.diagnostics[1].contains("附加选项"));
         let many = format!("{content}{}", " - UNSUPPORTED,remote,Proxy\n".repeat(220));
-        assert_eq!(parse_subscription_bundle(&many).unwrap().diagnostics.len(), 200);
+        assert_eq!(
+            parse_subscription_bundle(&many).unwrap().diagnostics.len(),
+            200
+        );
     }
 
     #[test]
     fn custom_group_names_cannot_turn_into_direct_or_reject_rules() {
-        for name in ["广告放行", "直连优先", "BYPASS-PROXY", "REJECT-备选", "日本流媒体"] {
-            let bundle = parse_subscription_bundle(&format!("proxies: []\nrules:\n - DOMAIN,example.com,{name}\n")).unwrap();
+        for name in [
+            "广告放行",
+            "直连优先",
+            "BYPASS-PROXY",
+            "REJECT-备选",
+            "日本流媒体",
+        ] {
+            let bundle = parse_subscription_bundle(&format!(
+                "proxies: []\nrules:\n - DOMAIN,example.com,{name}\n"
+            ))
+            .unwrap();
             assert_eq!(bundle.rules[0].target.kind, TargetKind::Default, "{name}");
         }
-        for (name, target) in [("DIRECT", TargetKind::Direct), ("REJECT", TargetKind::Reject), ("REJECT-DROP", TargetKind::Reject)] {
+        for (name, target) in [
+            ("DIRECT", TargetKind::Direct),
+            ("REJECT", TargetKind::Reject),
+            ("REJECT-DROP", TargetKind::Reject),
+        ] {
             assert_eq!(map_imported_target(name).kind, target);
         }
+    }
+
+    #[test]
+    fn remote_subscriptions_cannot_reference_local_files() {
+        let error = parse_subscription_bundle(
+            "proxies:\n  - name: evil\n    type: http\n    server: 127.0.0.1\n    port: 8080\n    certificate: /etc/passwd\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("本机文件"), "{error}");
     }
 
     #[test]
@@ -1548,8 +1665,14 @@ mod tests {
             refresh: Default::default(),
         };
         let dir = crate::test_support::TestDir::new();
-        assert!(read_subscription_bundle(&source, dir.path(), None).await.is_err());
-        let (parsed, _) = read_subscription_bundle(&source, dir.path(), None).await.unwrap();
+        assert!(
+            read_subscription_bundle(&source, dir.path(), None)
+                .await
+                .is_err()
+        );
+        let (parsed, _) = read_subscription_bundle(&source, dir.path(), None)
+            .await
+            .unwrap();
         assert_eq!(parsed.proxies.len(), 1);
         assert_eq!(parsed.rules.len(), 1);
         server.join().unwrap();
@@ -1560,7 +1683,11 @@ mod tests {
         let url = serve_once(
             b"HTTP/1.1 200 OK\r\nContent-Length: 12582913\r\nConnection: close\r\n\r\n".to_vec(),
         );
-        let error = fetch_subscription(&url, None).await.err().unwrap().to_string();
+        let error = fetch_subscription(&url, None)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("12 MB"), "{error}");
     }
 
@@ -1575,7 +1702,11 @@ mod tests {
         }
         response.extend_from_slice(b"0\r\n\r\n");
         let url = serve_once(response);
-        let error = fetch_subscription(&url, None).await.err().unwrap().to_string();
+        let error = fetch_subscription(&url, None)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("12 MB"), "{error}");
     }
 

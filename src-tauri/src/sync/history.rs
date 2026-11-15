@@ -382,7 +382,9 @@ impl Store {
 impl AppInner {
     pub(super) async fn update_history_status(&self, provider: Provider, index: &Index) {
         let mut status = self.sync_status.lock().await;
-        if status.provider != Some(provider) { return; }
+        if status.provider != Some(provider) {
+            return;
+        }
         status.version_count = index.versions.len();
         status.history = index.history_summary();
     }
@@ -496,7 +498,11 @@ impl AppInner {
         versions.sort_by(|a, b| b.version.created_at.cmp(&a.version.created_at));
         // Keep the summary and rows from the same provider and index read.
         // Merely viewing another library must not mutate the active sync status.
-        Ok(HistoryView { provider, history: index.history_summary(), items: versions })
+        Ok(HistoryView {
+            provider,
+            history: index.history_summary(),
+            items: versions,
+        })
     }
     pub async fn set_history_retention(
         &self,
@@ -604,7 +610,8 @@ impl AppInner {
                 })
                 .await?;
         }
-        self.update_history_status(provider, &store.index().await?.0).await;
+        self.update_history_status(provider, &store.index().await?.0)
+            .await;
         self.publish_sync().await;
         Ok(())
     }
@@ -630,11 +637,19 @@ impl AppInner {
             ),
             "此版本已自动清理，请选择保留的版本"
         );
+        let reviewed_parents = index
+            .heads()
+            .iter()
+            .map(|version| version.id.clone())
+            .collect::<Vec<_>>();
         self.sync_status.lock().await.heads = index.heads();
         self.sync_status.lock().await.provider = Some(provider);
         self.update_history_status(provider, &index).await;
         let hash = backup::config_hash(&*self.data.read().await, &self.runtime_dir);
-        if self.stage_cloud(&store, provider, version, &hash).await? {
+        if self
+            .stage_cloud(&store, provider, version, &hash, reviewed_parents)
+            .await?
+        {
             if let Some(pending) = self.pending_restore.lock().await.as_mut() {
                 if let Some(cloud) = pending.cloud.as_mut() {
                     cloud.restore_history = true;
@@ -680,25 +695,38 @@ mod tests {
     #[tokio::test]
     async fn viewing_and_editing_other_library_keeps_provider_summary_and_rows_together() {
         let dir = TestDir::new();
-        let library = dir.path().join(format!("library-v2-{}", uuid::Uuid::new_v4()));
+        let library = dir
+            .path()
+            .join(format!("library-v2-{}", uuid::Uuid::new_v4()));
         let store = Store::Icloud(library.join("Vela-configuration"));
         store.initialize_v2().await.unwrap();
         for version in chain(3).versions {
-            store.commit(version, b"history-fixture".to_vec()).await.unwrap();
+            store
+                .commit(version, b"history-fixture".to_vec())
+                .await
+                .unwrap();
         }
         let app = crate::test_support::app(dir.path(), Default::default());
-        app.sync_settings.lock().await.preferences.icloud_dir = Some(library.to_string_lossy().into());
+        app.sync_settings.lock().await.preferences.icloud_dir =
+            Some(library.to_string_lossy().into());
         {
             let mut status = app.sync_status.lock().await;
             status.provider = Some(Provider::Webdav);
             status.version_count = 9;
-            status.history = Some(HistorySummary { keep: 100, available: 9, protected: 0, pending_cleanup: 0 });
+            status.history = Some(HistorySummary {
+                keep: 100,
+                available: 9,
+                protected: 0,
+                pending_cleanup: 0,
+            });
         }
         let first = app.cloud_history(Provider::Icloud).await.unwrap();
         assert_eq!(first.provider, Provider::Icloud);
         assert_eq!(first.items.len(), 3);
         assert_eq!(first.history.unwrap().keep, 50);
-        app.set_history_retention(Provider::Icloud, 20).await.unwrap();
+        app.set_history_retention(Provider::Icloud, 20)
+            .await
+            .unwrap();
         let updated = app.cloud_history(Provider::Icloud).await.unwrap();
         assert_eq!(updated.history.unwrap().keep, 20);
         assert_eq!(updated.items.len(), 3);
@@ -824,7 +852,8 @@ mod tests {
     // iCloud Drive client exists. Shared history and WebDAV tests run everywhere.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[tokio::test]
-    async fn icloud_cleanup_waits_locally_protection_survives_retirement_and_offline_edits_conflict() {
+    async fn icloud_cleanup_waits_locally_protection_survives_retirement_and_offline_edits_conflict()
+     {
         let dir = TestDir::new();
         let library = dir
             .path()

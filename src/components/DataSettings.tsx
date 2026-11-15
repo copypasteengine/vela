@@ -46,6 +46,21 @@ export default function DataSettings({ platform, busy, connected, onAction, onTo
   const [includeDevice, setIncludeDevice] = useState(false);
   const [includeFiles, setIncludeFiles] = useState(true);
   const [preview, setPreview] = useState<RestorePreview | null>(null);
+  const previewToken = useRef<string | null>(null);
+  useEffect(() => {
+    previewToken.current = preview?.token ?? null;
+  }, [preview]);
+  useEffect(
+    () => () => {
+      // Settings unmounts when the user switches tabs. Release any pending
+      // restore preview so cloud sync and key rotation are not blocked.
+      if (previewToken.current) {
+        void api.discardRestore(previewToken.current).catch(() => undefined);
+        previewToken.current = null;
+      }
+    },
+    [],
+  );
   const [snapshots, setSnapshots] = useState<SnapshotView[] | null>(null);
   const [confirmLocal, setConfirmLocal] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState<SyncProvider | null>(null);

@@ -626,15 +626,18 @@ pub fn is_newer_version(current: Option<&str>, latest: &str) -> bool {
 }
 
 fn version_numbers(value: &str) -> Option<Vec<u64>> {
-    let start = value.find(|character: char| character.is_ascii_digit())?;
-    let numbers = value[start..]
-        .split(|character: char| !character.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .take(3)
+    // Only accept a dotted version token. Starting at the first digit would
+    // pick up architecture/build digits such as x86_64 or arm64.
+    static VERSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bv?(\d+(?:\.\d+){1,2})").expect("valid version pattern")
+    });
+    let version = VERSION.captures(value)?.get(1)?.as_str();
+    version
+        .split('.')
         .map(str::parse::<u64>)
         .collect::<std::result::Result<Vec<_>, _>>()
-        .ok()?;
-    (!numbers.is_empty()).then_some(numbers)
+        .ok()
+        .filter(|numbers| !numbers.is_empty())
 }
 
 #[cfg(test)]
@@ -649,13 +652,18 @@ mod tests {
         let digest = format!("sha256:{:x}", Sha256::digest(&archive));
         let server = crate::test_support::HttpFixture::new(move |_| {
             crate::test_support::http_response("200 OK", "", &archive)
-        }).await;
+        })
+        .await;
         let dir = crate::test_support::TestDir::new();
-        let destination = super::ensure_user_core_dir(dir.path()).unwrap().join(super::binary_name());
+        let destination = super::ensure_user_core_dir(dir.path())
+            .unwrap()
+            .join(super::binary_name());
         std::fs::write(&destination, b"original core").unwrap();
         let release = super::CoreRelease {
-            version: "v999.0.0".into(), asset_name: "mihomo.gz".into(),
-            download_url: server.url(), digest: Some(digest),
+            version: "v999.0.0".into(),
+            asset_name: "mihomo.gz".into(),
+            download_url: server.url(),
+            digest: Some(digest),
         };
         let prepared = super::prepare_release(dir.path(), &release).await.unwrap();
         let staging = prepared.temporary.clone();
@@ -670,7 +678,11 @@ mod tests {
         assert!(!staging.exists());
         assert_eq!(resolution.path.as_deref(), Some(destination.as_path()));
         assert!(resolution.version.unwrap().contains("v999.0.0"));
-        assert_eq!(std::fs::read(destination.with_file_name(format!("{}.backup", super::binary_name()))).unwrap(), b"original core");
+        assert_eq!(
+            std::fs::read(destination.with_file_name(format!("{}.backup", super::binary_name())))
+                .unwrap(),
+            b"original core"
+        );
     }
 
     #[test]
@@ -734,8 +746,7 @@ mod tests {
     #[cfg(unix)]
     fn unrelated_executable_is_not_accepted_as_a_mihomo_core() {
         use std::os::unix::fs::PermissionsExt;
-        let path =
-            std::env::temp_dir().join(format!("vela-invalid-core-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("vela-invalid-core-{}", uuid::Uuid::new_v4()));
         std::fs::write(&path, "#!/bin/sh\necho 'unrelated-tool version 7.0'\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         let result = super::inspect_core(&path);

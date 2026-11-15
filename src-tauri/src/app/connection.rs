@@ -99,7 +99,10 @@ impl AppInner {
         }
         let state = self.effective_routing_state(&*self.data.read().await);
         validate_for_connect(&state)?;
-        self.require_geo_ready(&state).await?;
+        let geo_needed = self.require_geo_ready(&state).await?;
+        // A new connection may target a freshly reinstalled helper, so upload
+        // the database once even when an earlier session already sent it.
+        *self.geo_uploaded.lock().unwrap() = None;
         let core_path = self
             .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
@@ -113,7 +116,7 @@ impl AppInner {
         network.ensure_connect_safe()?;
         let proxy_port = crate::core::runtime_proxy_port(state.allow_lan, state.proxy_port)?;
         if !enable_tun {
-            self.prepare_geo_runtime(&state, false).await?;
+            self.prepare_geo_runtime(false, geo_needed).await?;
         }
         let mut config = build_runtime_config(&state, proxy_port, enable_tun, &self.runtime_dir)?;
         let controller = ControllerInfo {
@@ -143,7 +146,7 @@ impl AppInner {
                 connection.helper_outdated = false;
                 connection.helper_version = Some(helper_status.version.clone());
             }
-            self.prepare_geo_runtime(&state, true).await?;
+            self.prepare_geo_runtime(true, geo_needed).await?;
             self.ensure_connect_current(revision)?;
             // A helper Start request can outlive a dropped IPC future. Await
             // its acknowledgement before cleanup so cancellation cannot race
@@ -170,15 +173,28 @@ impl AppInner {
             let core = LocalCore::start(&core_path, &self.runtime_dir, &config.yaml)?;
             let readiness = core.readiness.clone();
             let pid = core.pid();
-            *self.local_core.lock().unwrap() = Some(core);
             self.connection.lock().await.core_pid = Some(pid);
-            self.connect_stage(revision, async {
-                tokio::task::spawn_blocking(move || local_core::ensure_port_ready(pid, proxy_port))
-                    .await
-                    .map_err(|error| anyhow!("等待本地内核失败：{error}"))?
+            let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(core)));
+            let waiter = slot.clone();
+            self.connect_stage(revision, async move {
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = waiter.lock().unwrap();
+                    guard
+                        .as_mut()
+                        .ok_or_else(|| anyhow!("本地内核已停止"))?
+                        .wait_until_ready(proxy_port)
+                })
+                .await
+                .map_err(|error| anyhow!("等待本地内核失败：{error}"))?
             })
             .await?;
             self.connect_stage(revision, readiness.wait()).await?;
+            let core = slot
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| anyhow!("本地内核已停止"))?;
+            *self.local_core.lock().unwrap() = Some(core);
             *self.runtime_readiness.lock().unwrap() = Some(readiness);
         }
         self.ensure_connect_current(revision)?;

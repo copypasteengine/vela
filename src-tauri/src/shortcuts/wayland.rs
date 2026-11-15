@@ -96,12 +96,79 @@ fn update_assigned(
         .collect();
     status.active_count = status.assigned.len();
 }
-fn assigned_keys(shortcuts: &[ashpd::desktop::global_shortcuts::Shortcut]) -> HashMap<String, Option<Shortcut>> {
-    shortcuts.iter().map(|shortcut| {
-        // The portal may replace the preferred trigger. Never record the old
-        // preference as if it were the physical combination the user pressed.
-        (shortcut.id().to_string(), shortcut.trigger_description().parse().ok())
-    }).collect()
+fn assigned_keys(
+    shortcuts: &[ashpd::desktop::global_shortcuts::Shortcut],
+) -> HashMap<String, Option<Shortcut>> {
+    shortcuts
+        .iter()
+        .map(|shortcut| {
+            // The portal may replace the preferred trigger. Never record the old
+            // preference as if it were the physical combination the user pressed.
+            let description = shortcut.trigger_description();
+            let parsed = description
+                .parse()
+                .ok()
+                .or_else(|| portal_trigger(description));
+            (shortcut.id().to_string(), parsed)
+        })
+        .collect()
+}
+
+/// The portal describes triggers in XDG/XKB syntax (CTRL+SHIFT+v, LOGO+Up,
+/// Prior). Convert the common forms to the accelerator syntax used by the
+/// recording UI so an already-registered shortcut can be re-recorded.
+fn portal_trigger(description: &str) -> Option<Shortcut> {
+    let mut parts = Vec::new();
+    for part in description
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let upper = part.to_ascii_uppercase();
+        let key = match upper.as_str() {
+            "CTRL" | "CONTROL" => "Ctrl",
+            "SHIFT" => "Shift",
+            "ALT" | "MOD1" => "Alt",
+            "LOGO" | "SUPER" | "WIN" => "Super",
+            "RETURN" => "Enter",
+            "ESCAPE" => "Escape",
+            "BACKSPACE" => "Backspace",
+            "DELETE" => "Delete",
+            "INSERT" => "Insert",
+            "HOME" => "Home",
+            "END" => "End",
+            "PRIOR" => "PageUp",
+            "NEXT" => "PageDown",
+            "UP" => "ArrowUp",
+            "DOWN" => "ArrowDown",
+            "LEFT" => "ArrowLeft",
+            "RIGHT" => "ArrowRight",
+            "SPACE" => "Space",
+            "GRAVE" => "Backquote",
+            "MINUS" => "Minus",
+            "EQUAL" => "Equal",
+            "BRACKETLEFT" => "BracketLeft",
+            "BRACKETRIGHT" => "BracketRight",
+            "BACKSLASH" => "Backslash",
+            "SEMICOLON" => "Semicolon",
+            "APOSTROPHE" => "Quote",
+            "COMMA" => "Comma",
+            "PERIOD" => "Period",
+            "SLASH" => "Slash",
+            other => other,
+        };
+        let key = if key.len() == 1 {
+            key.to_ascii_uppercase()
+        } else {
+            key.to_string()
+        };
+        parts.push(key);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        parts.join("+").parse().ok()
+    }
 }
 async fn persist(app: &AppHandle, preferences: &Preferences) -> Result<()> {
     let path = app

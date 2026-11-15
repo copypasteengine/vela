@@ -1,12 +1,12 @@
 use anyhow::{Context, Result, anyhow, bail};
-use vela_ipc::{
-    HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
-};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
+use vela_ipc::{
+    HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
+};
 
 pub fn helper_request(
     token: &str,
@@ -23,7 +23,13 @@ pub fn helper_request(
         command,
     };
     let payload = serde_json::to_vec(&request)?;
-    anyhow::ensure!(payload.len() <= vela_ipc::MAX_HELPER_REQUEST_BYTES, "运行配置超过 TUN 助手的 8 MB 限制，请减少大型规则集或节点配置");
+    anyhow::ensure!(
+        payload.len() <= vela_ipc::MAX_HELPER_REQUEST_BYTES,
+        "运行配置超过 TUN 助手的 8 MB 限制，请减少大型规则集或节点配置"
+    );
+    anyhow::ensure!(token.len() <= 256, "特权助手凭据无效");
+    stream.write_all(&(token.len() as u16).to_be_bytes())?;
+    stream.write_all(token.as_bytes())?;
     stream.write_all(&payload)?;
     stream.flush()?;
     stream.shutdown(Shutdown::Write)?;
@@ -184,7 +190,40 @@ pub fn find_core_in_resources(resource_dir: &Path) -> Result<PathBuf> {
 
 struct TemporaryScript(PathBuf);
 impl Drop for TemporaryScript {
-    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn private_token_file(token: &str) -> Result<(PathBuf, TemporaryScript)> {
+    let path =
+        std::env::temp_dir().join(format!("vela-token-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).context("无法创建安装凭据文件")?;
+    use std::io::Write as _;
+    file.write_all(token.as_bytes())?;
+    file.sync_all()?;
+    Ok((path.clone(), TemporaryScript(path)))
+}
+
+async fn write_private_script(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).await?;
+    use tokio::io::AsyncWriteExt as _;
+    file.write_all(bytes).await?;
+    file.sync_all().await?;
+    Ok(())
 }
 
 fn sh_quote(value: &str) -> String {
@@ -197,23 +236,17 @@ fn applescript_string(value: &str) -> String {
 
 #[cfg(target_os = "macos")]
 async fn run_macos_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
-    let script_path = std::env::temp_dir().join(format!(
-        "vela-install-{}.sh",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let (token_path, _token_file) = private_token_file(token)?;
+    let script_path =
+        std::env::temp_dir().join(format!("vela-install-{}.sh", uuid::Uuid::new_v4().simple()));
     let script = format!(
-        "#!/bin/sh\nset -e\nexec {} --install --core {} --token {}\n",
+        "#!/bin/sh\nset -e\nexec {} --install --core {} --token-file {}\n",
         sh_quote(&helper.to_string_lossy()),
         sh_quote(&core.to_string_lossy()),
-        sh_quote(token)
+        sh_quote(&token_path.to_string_lossy())
     );
     let _script = TemporaryScript(script_path.clone());
-    tokio::fs::write(&script_path, script).await?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        tokio::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700)).await?;
-    }
+    write_private_script(&script_path, script.as_bytes()).await?;
     let shell_command = format!("/bin/sh {}", sh_quote(&script_path.to_string_lossy()));
     let apple_script = format!(
         "do shell script {} with administrator privileges",
@@ -252,7 +285,7 @@ async fn run_macos_uninstall(helper: &Path) -> Result<()> {
         uuid::Uuid::new_v4().simple()
     ));
     let _script = TemporaryScript(script_path.clone());
-    tokio::fs::write(&script_path, script).await?;
+    write_private_script(&script_path, script.as_bytes()).await?;
     let shell_command = format!("/bin/sh {}", sh_quote(&script_path.to_string_lossy()));
     let apple_script = format!(
         "do shell script {} with administrator privileges",
@@ -287,15 +320,16 @@ fn windows_script_bytes(script: &str) -> Vec<u8> {
 
 #[cfg(target_os = "windows")]
 async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
+    let (token_path, _token_file) = private_token_file(token)?;
     let script_path = std::env::temp_dir().join(format!(
         "vela-install-{}.ps1",
         uuid::Uuid::new_v4().simple()
     ));
     let script = format!(
-        "$p = Start-Process -FilePath {} -ArgumentList @('--install','--core',{},'--token',{}) -Verb RunAs -Wait -PassThru\nif ($p.ExitCode -ne 0) {{ exit $p.ExitCode }}\n",
+        "$p = Start-Process -FilePath {} -ArgumentList @('--install','--core',{},'--token-file',{}) -Verb RunAs -Wait -PassThru\nif ($p.ExitCode -ne 0) {{ exit $p.ExitCode }}\n",
         ps_quote(&helper.to_string_lossy()),
         ps_quote(&format!("\"{}\"", core.display())),
-        ps_quote(token)
+        ps_quote(&token_path.to_string_lossy())
     );
     let _script = TemporaryScript(script_path.clone());
     tokio::fs::write(&script_path, windows_script_bytes(&script)).await?;
@@ -354,8 +388,14 @@ async fn run_windows_uninstall(helper: &Path) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 async fn run_linux_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
+    let (token_path, _token_file) = private_token_file(token)?;
     let core = core.to_string_lossy().into_owned();
-    run_linux_authorized(helper, &["--install", "--core", &core, "--token", token]).await
+    let token_path = token_path.to_string_lossy().into_owned();
+    run_linux_authorized(
+        helper,
+        &["--install", "--core", &core, "--token-file", &token_path],
+    )
+    .await
 }
 
 #[cfg(target_os = "linux")]

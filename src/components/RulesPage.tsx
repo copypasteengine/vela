@@ -709,7 +709,7 @@ export function RuleModal({
   const regions = useMemo(() => snapshot.regions, [snapshot.regions]);
   const verifiedNodes = useMemo(
     () => snapshot.nodes.filter((node) => node.geo && (node.available || node.id === existing?.target.value)),
-    [snapshot.nodes],
+    [snapshot.nodes, existing?.target.value],
   );
   const [matchType, setMatchType] = useState<MatchType>(
     seed?.matchType ?? "domainSuffix",

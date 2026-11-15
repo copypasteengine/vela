@@ -118,9 +118,11 @@ impl AppInner {
                 inner.data.read().await.connection_mode == ConnectionMode::SystemProxy;
             if system_mode {
                 let port = inner.runtime_proxy_port.load(Ordering::SeqCst);
-                let ownership =
-                    tokio::task::spawn_blocking(move || system_proxy::verify_active(port))
-                        .await??;
+                let data_dir = inner.data_dir.clone();
+                let ownership = tokio::task::spawn_blocking(move || {
+                    system_proxy::verify_active(port, &data_dir)
+                })
+                .await??;
                 if let Some(change) = ownership {
                     bail!("{change}；已取消自动恢复，保留当前系统代理设置");
                 }
@@ -294,11 +296,14 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let dir = crate::test_support::TestDir::new();
-        let app = crate::test_support::app(dir.path(), StoredState {
-            direct_only: true,
-            connection_mode: ConnectionMode::Tun,
-            ..Default::default()
-        });
+        let app = crate::test_support::app(
+            dir.path(),
+            StoredState {
+                direct_only: true,
+                connection_mode: ConnectionMode::Tun,
+                ..Default::default()
+            },
+        );
         app.connection.lock().await.connected = true;
         app.core_install_running.store(true, Ordering::SeqCst);
         *app.runtime_controller.lock().unwrap() = Some(mihomo_api::ControllerInfo {
@@ -319,8 +324,17 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_millis(500), recovery).await;
         fixture.abort();
         let _ = fixture.await;
-        began.expect("download deferred the controller reload").unwrap();
-        assert!(result.unwrap().unwrap().unwrap_err().to_string().contains("取消"));
+        began
+            .expect("download deferred the controller reload")
+            .unwrap();
+        assert!(
+            result
+                .unwrap()
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("取消")
+        );
         assert!(app.core_install_running.load(Ordering::SeqCst));
         assert!(app.config_apply.try_lock().is_ok());
         assert!(app.local_core.lock().unwrap().is_none());

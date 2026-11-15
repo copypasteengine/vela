@@ -569,7 +569,7 @@ mod tests {
         use super::{
             ControllerEvent, ControllerInfo, stream_connections, stream_memory, stream_traffic,
         };
-        use crate::local_core::{LocalCore, ensure_port_ready};
+        use crate::local_core::LocalCore;
         use std::path::PathBuf;
         use std::time::Duration;
 
@@ -586,8 +586,8 @@ mod tests {
         let config = format!(
             "mixed-port: 0\nexternal-controller: 127.0.0.1:{port}\nsecret: test-stream-auth\nmode: rule\nlog-level: silent\ndns:\n  enable: false\nrules:\n  - MATCH,DIRECT\n"
         );
-        let core = LocalCore::start(&binary, &directory, &config).unwrap();
-        ensure_port_ready(core.pid(), port).unwrap();
+        let mut core = LocalCore::start(&binary, &directory, &config).unwrap();
+        core.wait_until_ready(port).unwrap();
         let controller = ControllerInfo {
             port,
             secret: "test-stream-auth".into(),

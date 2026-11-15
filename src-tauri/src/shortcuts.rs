@@ -12,6 +12,14 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+struct ApplyingGuard<'a>(&'a AtomicBool);
+
+impl Drop for ApplyingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Show,
@@ -75,7 +83,9 @@ fn recorded_combination(shortcut: Shortcut) -> String {
         (Modifiers::SHIFT, "Shift"),
         (Modifiers::SUPER, "Super"),
     ] {
-        if shortcut.mods.contains(modifier) { parts.push(name.to_string()); }
+        if shortcut.mods.contains(modifier) {
+            parts.push(name.to_string());
+        }
     }
     parts.push(shortcut.key.to_string());
     parts.join("+")
@@ -87,47 +97,79 @@ fn recorded_combination(shortcut: Shortcut) -> String {
 fn record_registered(app: &AppHandle, shortcut: Option<Shortcut>) -> bool {
     let service = app.state::<Shortcuts>();
     let recording = service.recording.lock().unwrap().clone();
-    let Some(recording) = recording else { return false; };
-    let focused = app.get_webview_window(&recording.window)
+    let Some(recording) = recording else {
+        return false;
+    };
+    let focused = app
+        .get_webview_window(&recording.window)
         .is_some_and(|window| window.is_focused().unwrap_or(false));
     if !focused {
         end_recording(&mut service.recording.lock().unwrap(), &recording.token);
         return false;
     }
-    let _ = app.emit_to(recording.window, "vela://shortcut-recorded", RecordedShortcut {
-        token: recording.token,
-        shortcut: shortcut.map(recorded_combination),
-        error: shortcut.is_none().then(|| "桌面系统未提供可识别的按键，请换一组组合键；保存时也可在系统授权窗口调整".into()),
-    });
+    let _ = app.emit_to(
+        recording.window,
+        "vela://shortcut-recorded",
+        RecordedShortcut {
+            token: recording.token,
+            shortcut: shortcut.map(recorded_combination),
+            error: shortcut.is_none().then(|| {
+                "桌面系统未提供可识别的按键，请换一组组合键；保存时也可在系统授权窗口调整".into()
+            }),
+        },
+    );
     true
 }
 
 fn end_recording(recording: &mut Option<Recording>, token: &str) {
-    if recording.as_ref().is_some_and(|current| current.token == token) {
+    if recording
+        .as_ref()
+        .is_some_and(|current| current.token == token)
+    {
         *recording = None;
     }
 }
 
 #[tauri::command]
-pub fn begin_shortcut_recording(app: AppHandle, window: tauri::WebviewWindow, token: String) -> Result<(), String> {
+pub fn begin_shortcut_recording(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    token: String,
+) -> Result<(), String> {
     if window.label() != "main" || !window.is_focused().unwrap_or(false) {
         return Err("请在 Vela 窗口中录入快捷键".into());
     }
-    if token.is_empty() || token.len() > 64 { return Err("快捷键录入会话无效".into()); }
-    *app.state::<Shortcuts>().recording.lock().unwrap() = Some(Recording { token, window: window.label().into() });
+    if token.is_empty() || token.len() > 64 {
+        return Err("快捷键录入会话无效".into());
+    }
+    *app.state::<Shortcuts>().recording.lock().unwrap() = Some(Recording {
+        token,
+        window: window.label().into(),
+    });
     Ok(())
 }
 
 #[tauri::command]
 pub fn end_shortcut_recording(app: AppHandle, token: String) {
-    end_recording(&mut app.state::<Shortcuts>().recording.lock().unwrap(), &token);
+    end_recording(
+        &mut app.state::<Shortcuts>().recording.lock().unwrap(),
+        &token,
+    );
 }
 
 pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    if matches!(event, tauri::WindowEvent::Focused(false) | tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+    if matches!(
+        event,
+        tauri::WindowEvent::Focused(false)
+            | tauri::WindowEvent::CloseRequested { .. }
+            | tauri::WindowEvent::Destroyed
+    ) {
         if let Some(service) = window.app_handle().try_state::<Shortcuts>() {
             let mut recording = service.recording.lock().unwrap();
-            if recording.as_ref().is_some_and(|current| current.window == window.label()) {
+            if recording
+                .as_ref()
+                .is_some_and(|current| current.window == window.label())
+            {
                 *recording = None;
             }
         }
@@ -274,7 +316,9 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 .find(|b| b.shortcut.id() == id)
                 .map(|b| b.action);
             if let Some(action) = action {
-                if record_registered(app, Some(*shortcut)) { return; }
+                if record_registered(app, Some(*shortcut)) {
+                    return;
+                }
                 crate::tray::handle_shortcut(app, action);
             }
         })
@@ -315,7 +359,11 @@ pub fn setup(app: &AppHandle) {
                 preferences: preferences.clone(),
                 available,
                 active_count: 0,
-                backend: if cfg!(target_os = "linux") && !platform_available() { "desktop-portal".into() } else { "native".into() },
+                backend: if cfg!(target_os = "linux") && !platform_available() {
+                    "desktop-portal".into()
+                } else {
+                    "native".into()
+                },
                 assigned: Vec::new(),
                 error,
             },
@@ -348,7 +396,9 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
     let _operation = service.operation.lock().await;
     let desired = parse(&preferences)?;
     #[cfg(target_os = "linux")]
-    if wayland::is_session() { return wayland::apply(&app, preferences, desired, save).await; }
+    if wayland::is_session() {
+        return wayland::apply(&app, preferences, desired, save).await;
+    }
     if !service.current.lock().unwrap().status.available {
         if !save {
             return Ok(service.current.lock().unwrap().status.clone());
@@ -359,6 +409,9 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
         );
     }
     service.applying.store(true, Ordering::SeqCst);
+    // Reset the flag even if this future is cancelled while the blocking task
+    // still runs; otherwise every later shortcut event would be ignored.
+    let _applying = ApplyingGuard(&service.applying);
     service.pressed.lock().unwrap().clear();
     let worker_app = app.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
@@ -393,7 +446,6 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
         result
     })
     .await;
-    service.applying.store(false, Ordering::SeqCst);
     result??;
     Ok(service.current.lock().unwrap().status.clone())
 }
@@ -427,7 +479,13 @@ mod tests {
     }
     #[test]
     fn recording_emits_combinations_that_preserve_registered_keys() {
-        for value in ["Ctrl+Shift+KeyK", "Super+Alt+ArrowUp", "Alt+Digit7", "Ctrl+Backquote", "Ctrl+Alt+Shift+Super+F24"] {
+        for value in [
+            "Ctrl+Shift+KeyK",
+            "Super+Alt+ArrowUp",
+            "Alt+Digit7",
+            "Ctrl+Backquote",
+            "Ctrl+Alt+Shift+Super+F24",
+        ] {
             let shortcut = bindings(value)[0].shortcut;
             let recorded = recorded_combination(shortcut);
             let parsed = bindings(&recorded)[0].shortcut;
@@ -436,7 +494,10 @@ mod tests {
     }
     #[test]
     fn late_recorder_cleanup_cannot_end_the_new_capture() {
-        let mut recording = Some(Recording { token: "new".into(), window: "main".into() });
+        let mut recording = Some(Recording {
+            token: "new".into(),
+            window: "main".into(),
+        });
         end_recording(&mut recording, "old");
         assert_eq!(recording.as_ref().unwrap().token, "new");
         end_recording(&mut recording, "new");

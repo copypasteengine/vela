@@ -1,7 +1,15 @@
 import type { NodeView } from "./types";
 
 // Return hops in traffic order, including any existing chain on the entry node.
-export function traceProxyChain(node: NodeView | undefined, byName: Map<string, NodeView>) {
+// Node names are the wire format for dialer-proxy, so a duplicate name makes
+// the chain ambiguous rather than silently resolving to one of the nodes.
+export function traceProxyChain(node: NodeView | undefined, nodes: NodeView[]) {
+  const byName = new Map<string, NodeView>();
+  const duplicates = new Set<string>();
+  for (const item of nodes) {
+    if (byName.has(item.name)) duplicates.add(item.name);
+    else byName.set(item.name, item);
+  }
   const hops: NodeView[] = [];
   const visited = new Set<string>();
   let current = node;
@@ -11,6 +19,9 @@ export function traceProxyChain(node: NodeView | undefined, byName: Map<string, 
     if (!current.available) return { hops: [], error: `「${current.name}」的来源已停用，请先启用来源。` };
     hops.unshift(current);
     if (!current.dialerProxy) break;
+    if (duplicates.has(current.dialerProxy)) {
+      return { hops: [], error: `存在多个同名节点「${current.dialerProxy}」，无法确定前置线路，请先重命名。` };
+    }
     const next = byName.get(current.dialerProxy);
     if (!next) return { hops: [], error: `找不到前置节点「${current.dialerProxy}」，请重新选择入口。` };
     current = next;

@@ -4,7 +4,7 @@ pub const MAX_HELPER_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 
 pub const HELPER_LABEL: &str = "app.vela.helper";
 pub const HELPER_ADDRESS: &str = "127.0.0.1:47832";
-pub const HELPER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-ipc3");
+pub const HELPER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-ipc4");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelperRequest {
@@ -81,5 +81,7 @@ pub struct HelperStatus {
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tun_interfaces: Vec<String>,
     pub version: String,
 }

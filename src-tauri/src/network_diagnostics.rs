@@ -62,6 +62,7 @@ impl NetworkDiagnostics {
 pub async fn inspect(
     own_core_pid: Option<u32>,
     own_tun_running: bool,
+    own_tun_interfaces: &[String],
     proxy_port: u16,
     allow_lan: bool,
 ) -> Result<NetworkDiagnostics> {
@@ -78,12 +79,21 @@ pub async fn inspect(
         &mut report,
         own_core_pid,
         own_tun_running,
+        own_tun_interfaces,
         proxy_port,
         allow_lan,
     )
     .await?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    unix::inspect(&mut report, own_core_pid, own_tun_running, proxy_port, allow_lan).await;
+    unix::inspect(
+        &mut report,
+        own_core_pid,
+        own_tun_running,
+        own_tun_interfaces,
+        proxy_port,
+        allow_lan,
+    )
+    .await;
     let proxy_vars = [
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -109,7 +119,11 @@ pub async fn inspect(
 
 pub(crate) async fn fingerprint() -> Result<Vec<String>> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    { Ok(unix::routing_facts().await.fingerprint) }
+    {
+        Ok(unix::routing_facts().await.fingerprint)
+    }
     #[cfg(target_os = "windows")]
-    { windows::fingerprint().await }
+    {
+        windows::fingerprint().await
+    }
 }

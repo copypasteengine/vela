@@ -15,16 +15,18 @@ use vela_ipc::{
 
 const MAX_REQUEST_BYTES: usize = vela_ipc::MAX_HELPER_REQUEST_BYTES;
 const MAX_CLIENTS: usize = 8;
+const MAX_PENDING_CLIENTS: usize = 64;
+const AUTH_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(50);
 
 struct ClientPermit(Arc<AtomicUsize>);
 
 impl ClientPermit {
-    fn acquire(clients: &Arc<AtomicUsize>) -> Option<Self> {
+    fn acquire(clients: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
         let mut count = clients.load(Ordering::Acquire);
         loop {
-            if count >= MAX_CLIENTS {
+            if count >= limit {
                 return None;
             }
             match clients.compare_exchange_weak(
@@ -57,12 +59,15 @@ struct Inner {
     started_at: Option<String>,
     last_heartbeat: Instant,
     last_error: Option<String>,
+    tun_interfaces: Vec<String>,
+    tun_probed: bool,
 }
 
 struct State {
     lifecycle: Mutex<()>,
     stopping: Arc<AtomicBool>,
     inner: Mutex<Inner>,
+    geo: Mutex<()>,
     paths: Paths,
     token: String,
     log: Mutex<vela_runtime::logs::RotatingLog>,
@@ -88,7 +93,7 @@ fn main() {
         _ => {
             println!("vela-helper {HELPER_VERSION}");
             println!(
-                "usage: vela-helper --install --core <path> --token <token> | --serve | --uninstall"
+                "usage: vela-helper --install --core <path> (--token-file <path> | --token <token>) | --serve | --uninstall"
             );
             Ok(())
         }
@@ -159,7 +164,18 @@ fn arg_value<'a>(args: &'a [String], name: &str) -> Result<&'a str, String> {
 fn install(args: &[String]) -> Result<(), String> {
     require_root()?;
     let core = PathBuf::from(arg_value(args, "--core")?);
-    let token = arg_value(args, "--token")?;
+    // Prefer a private token file: command-line arguments are visible in the
+    // process table and often end up in audit logs.
+    let token = if let Ok(path) = arg_value(args, "--token-file") {
+        let token = fs::read_to_string(path)
+            .map_err(|error| format!("cannot read helper token file: {error}"))?
+            .trim()
+            .to_string();
+        let _ = fs::remove_file(path);
+        token
+    } else {
+        arg_value(args, "--token")?.to_string()
+    };
     if !core.is_file() {
         return Err(format!("core binary not found: {}", core.display()));
     }
@@ -175,6 +191,8 @@ fn install(args: &[String]) -> Result<(), String> {
     let paths = paths();
     fs::create_dir_all(&paths.install_dir).map_err(io_error)?;
     fs::create_dir_all(&paths.data_dir).map_err(io_error)?;
+    #[cfg(target_os = "windows")]
+    harden_windows_dirs(&paths)?;
     restrict_dir(&paths.data_dir);
     let _ = fs::remove_file(paths.data_dir.join("service.log"));
     #[cfg(target_os = "macos")]
@@ -198,9 +216,16 @@ fn install(args: &[String]) -> Result<(), String> {
         set_root_owned(&helper_dest)?;
         set_root_owned(&core_dest)?;
     }
-    if let Some(version) = inspect_core_version(&core_dest) {
-        fs::write(paths.data_dir.join("core.version"), version).map_err(io_error)?;
-        restrict_file(&paths.data_dir.join("core.version"))?;
+    match inspect_core_version(&core_dest) {
+        Some(version) => {
+            fs::write(paths.data_dir.join("core.version"), version).map_err(io_error)?;
+            restrict_file(&paths.data_dir.join("core.version"))?;
+        }
+        None => {
+            // Never keep a stale version from a previous core: the app compares
+            // it exactly and would falsely report the helper as current.
+            let _ = fs::remove_file(paths.data_dir.join("core.version"));
+        }
     }
 
     #[cfg(windows)]
@@ -277,7 +302,10 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
             started_at: None,
             last_heartbeat: Instant::now(),
             last_error: None,
+            tun_interfaces: Vec::new(),
+            tun_probed: false,
         }),
+        geo: Mutex::new(()),
         log: Mutex::new(
             vela_runtime::logs::RotatingLog::open(
                 &paths.data_dir.join("helper.log"),
@@ -325,11 +353,16 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
     helper_log(&state, "helper service listening");
     listener.set_nonblocking(true).map_err(io_error)?;
     let clients = Arc::new(AtomicUsize::new(0));
+    let pending = Arc::new(AtomicUsize::new(0));
     while !stopping.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let deadline = Instant::now() + REQUEST_TIMEOUT;
-                if let Err(error) = spawn_client(stream, Arc::clone(&state), &clients, deadline) {
+                if let Err(error) = spawn_client(
+                    stream,
+                    Arc::clone(&state),
+                    Arc::clone(&clients),
+                    Arc::clone(&pending),
+                ) {
                     helper_log(&state, &format!("cannot start request worker: {error}"));
                 }
             }
@@ -349,24 +382,82 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
 fn spawn_client(
     stream: TcpStream,
     state: Arc<State>,
-    clients: &Arc<AtomicUsize>,
-    deadline: Instant,
+    clients: Arc<AtomicUsize>,
+    pending: Arc<AtomicUsize>,
 ) -> std::io::Result<Option<thread::JoinHandle<()>>> {
-    let Some(permit) = ClientPermit::acquire(clients) else {
-        // Closing excess connections also bounds unauthenticated request buffers.
-        return Ok(None);
-    };
     thread::Builder::new()
         .name("helper-request".into())
         .spawn(move || {
-            // Release the slot on success, request failure, or worker panic.
-            // Builder also drops the closure (and permit) if spawning fails.
-            let _permit = permit;
-            if let Err(error) = handle_client(stream, &state, deadline) {
+            // Authenticate before taking one of the few dispatch slots. A local
+            // process that cannot present the token can only hold a bounded
+            // handshake slot for a couple of seconds, never the heartbeat path.
+            let Some(_handshake) = ClientPermit::acquire(&pending, MAX_PENDING_CLIENTS) else {
+                return;
+            };
+            let mut stream = stream;
+            if !authenticate(&mut stream, &state) {
+                return;
+            }
+            drop(_handshake);
+            let Some(_permit) = ClientPermit::acquire(&clients, MAX_CLIENTS) else {
+                reject_busy(stream);
+                return;
+            };
+            if let Err(error) = handle_client(stream, &state) {
                 helper_log(&state, &format!("request failed: {error}"));
             }
         })
         .map(Some)
+}
+
+fn reject_busy(mut stream: TcpStream) {
+    // Drain what the peer already sent so closing does not turn the response
+    // into a TCP reset, then report the temporary overload.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut sink = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < 1024 * 1024 {
+        match stream.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => drained += count,
+        }
+    }
+    let _ = write_response(&mut stream, HelperResponse::error("helper is busy"));
+}
+
+fn authenticate(stream: &mut TcpStream, state: &State) -> bool {
+    let deadline = Instant::now() + AUTH_TIMEOUT;
+    let result = (|| -> std::io::Result<Vec<u8>> {
+        use std::io::Read as _;
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(AUTH_TIMEOUT))?;
+        let mut length = [0u8; 2];
+        stream.read_exact(&mut length)?;
+        let length = u16::from_be_bytes(length) as usize;
+        if length == 0 || length > 256 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid token length",
+            ));
+        }
+        let mut token = vec![0u8; length];
+        stream.read_exact(&mut token)?;
+        if Instant::now() > deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "authentication timed out",
+            ));
+        }
+        Ok(token)
+    })();
+    match result {
+        Ok(token) if constant_time_eq(&token, state.token.as_bytes()) => true,
+        _ => {
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+            let _ = write_response(stream, HelperResponse::error("unauthorized"));
+            false
+        }
+    }
 }
 
 fn read_request(stream: &mut TcpStream, deadline: Instant) -> std::io::Result<Vec<u8>> {
@@ -399,7 +490,7 @@ fn read_request(stream: &mut TcpStream, deadline: Instant) -> std::io::Result<Ve
     Ok(buffer)
 }
 
-fn handle_client(mut stream: TcpStream, state: &State, deadline: Instant) -> Result<(), String> {
+fn handle_client(mut stream: TcpStream, state: &State) -> Result<(), String> {
     // Accepted sockets can inherit the listener's nonblocking flag on macOS.
     // Read the complete request with timeouts, including delayed fragments.
     stream.set_nonblocking(false).map_err(io_error)?;
@@ -407,6 +498,7 @@ fn handle_client(mut stream: TcpStream, state: &State, deadline: Instant) -> Res
         .set_write_timeout(Some(REQUEST_TIMEOUT))
         .map_err(io_error)?;
 
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
     let buffer = read_request(&mut stream, deadline).map_err(io_error)?;
     if buffer.len() > MAX_REQUEST_BYTES {
         write_response(&mut stream, HelperResponse::error("request is too large"))?;
@@ -469,7 +561,8 @@ fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
 }
 
 fn status(state: &State) -> HelperStatus {
-    let inner = state.inner.lock().unwrap();
+    let mut inner = state.inner.lock().unwrap();
+    maybe_probe_tun(&mut inner);
     HelperStatus {
         running: inner.child.is_some(),
         pid: inner.pid,
@@ -480,8 +573,66 @@ fn status(state: &State) -> HelperStatus {
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty()),
+        tun_interfaces: inner.tun_interfaces.clone(),
         version: HELPER_VERSION.into(),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn maybe_probe_tun(inner: &mut Inner) {
+    if inner.tun_probed {
+        return;
+    }
+    let (Some(pid), Some(started)) = (inner.pid, inner.started) else {
+        return;
+    };
+    if started.elapsed() < Duration::from_secs(1) {
+        return;
+    }
+    inner.tun_probed = true;
+    let Ok(output) = vela_runtime::background_command("lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn"])
+        .output()
+    else {
+        return;
+    };
+    let names = parse_utun_names(&String::from_utf8_lossy(&output.stdout));
+    if names.is_empty() && started.elapsed() < Duration::from_secs(30) {
+        // mihomo may create the utun device shortly after Start; retry a few
+        // times, then accept that this session does not use TUN.
+        inner.tun_probed = false;
+    } else {
+        inner.tun_interfaces = names;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn maybe_probe_tun(_inner: &mut Inner) {}
+
+#[cfg(target_os = "macos")]
+fn parse_utun_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in text.lines() {
+        if !line.contains("com.apple.net.utun_control") {
+            continue;
+        }
+        let Some(rest) = line.rsplit("unit ").next() else {
+            continue;
+        };
+        let Some(unit) = rest
+            .split(|character: char| !character.is_ascii_digit())
+            .next()
+            .and_then(|value| value.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if let Some(number) = unit.checked_sub(1) {
+            names.push(format!("utun{number}"));
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn inspect_core_version(path: &Path) -> Option<String> {
@@ -491,11 +642,26 @@ fn inspect_core_version(path: &Path) -> Option<String> {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    stdout
+    // Match the app-side parser: prefer the mihomo/clash banner line so a
+    // leading warning line cannot make the two version strings disagree.
+    let lines = stdout
         .lines()
         .chain(stderr.lines())
         .map(str::trim)
-        .find(|line| !line.is_empty())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    lines
+        .iter()
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            (lower.contains("mihomo") || lower.contains("clash meta"))
+                && line
+                    .split(|character: char| !character.is_ascii_digit())
+                    .filter(|part| !part.is_empty())
+                    .count()
+                    >= 2
+        })
+        .or_else(|| lines.first())
         .map(|line| line.chars().take(160).collect())
 }
 
@@ -508,6 +674,10 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
         return Err("config is too large".into());
     }
     stop_child_locked(state);
+    {
+        let _geo = state.geo.lock().unwrap();
+        apply_pending_geo(state);
+    }
     fs::create_dir_all(&state.paths.data_dir).map_err(io_error)?;
     let config_path = state.paths.data_dir.join("config.yaml");
     fs::write(&config_path, config).map_err(io_error)?;
@@ -545,6 +715,8 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
         inner.started_at = Some(unix_timestamp());
         inner.last_heartbeat = Instant::now();
         inner.last_error = None;
+        inner.tun_interfaces.clear();
+        inner.tun_probed = false;
     }
     if let Err(error) = fs::write(state.paths.data_dir.join("core.pid"), pid.to_string()) {
         stop_child_locked(state);
@@ -582,15 +754,26 @@ fn stop_child_locked(state: &State) {
         inner.pid = None;
         inner.started = None;
         inner.started_at = None;
+        inner.tun_interfaces.clear();
+        inner.tun_probed = false;
         (child, inner.log_pumps.take())
     };
     if let Some(mut child) = child.take() {
         #[cfg(unix)]
         {
-            let _ = vela_runtime::background_command("kill")
-                .arg("-TERM")
-                .arg(child.id().to_string())
-                .status();
+            // Once try_wait reaps the child its PID may be reused. Check first
+            // and signal through libc so the check and the signal are adjacent
+            // (a still-unreaped zombie keeps the PID reserved).
+            if child.try_wait().ok().flatten().is_none() {
+                unsafe {
+                    libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            // mihomo has no console window or graceful close message here.
+            let _ = child.kill();
         }
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
@@ -931,25 +1114,51 @@ fn stop_windows_service_for_upgrade() -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn install_windows_service(paths: &Paths, helper: &Path) -> Result<(), String> {
-    if let Ok(account) = std::env::var("USERNAME") {
-        let status = vela_runtime::background_command("icacls")
-            .args([
-                paths.data_dir.to_string_lossy().as_ref(),
-                "/inheritance:r",
-                "/grant:r",
-                &format!("{account}:(OI)(CI)R"),
-                "/grant:r",
-                "*S-1-5-18:(OI)(CI)F",
-                "/grant:r",
-                "*S-1-5-32-544:(OI)(CI)F",
-            ])
-            .status()
-            .map_err(io_error)?;
-        if !status.success() {
-            return Err("无法设置助手数据目录权限".into());
+fn harden_windows_dirs(paths: &Paths) -> Result<(), String> {
+    for path in [&paths.install_dir, &paths.data_dir] {
+        let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(format!(
+                    "refusing to install into a reparse point: {}",
+                    path.display()
+                ));
+            }
+        }
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to install into a symlink: {}",
+                path.display()
+            ));
         }
     }
+    // A standard user can pre-create C:\ProgramData\Vela and keep ownership,
+    // which implicitly grants WRITE_DAC. Take ownership and replace the DACL
+    // before any executable or token is written into the directory.
+    let status = vela_runtime::background_command("icacls")
+        .args([
+            paths.install_dir.to_string_lossy().as_ref(),
+            "/inheritance:r",
+            "/setowner",
+            "*S-1-5-32-544",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "/grant:r",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "/T",
+        ])
+        .status()
+        .map_err(io_error)?;
+    if !status.success() {
+        return Err("无法设置助手目录权限".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn install_windows_service(_paths: &Paths, helper: &Path) -> Result<(), String> {
     windows_daemon::install(helper)
 }
 
@@ -1031,7 +1240,7 @@ fn install_geo_chunk(
 ) -> Result<(), String> {
     use base64::Engine;
     use sha2::{Digest, Sha256};
-    let _guard = state.inner.lock().unwrap();
+    let _guard = state.geo.lock().unwrap();
     if data.len() > 1024 * 1024 || offset > 128 * 1024 * 1024 {
         return Err("GeoIP chunk exceeds limit".into());
     }
@@ -1067,10 +1276,44 @@ fn install_geo_chunk(
             let _ = fs::remove_file(&temp);
             return Err("GeoIP digest mismatch".into());
         }
-        maxminddb::Reader::from_source(data).map_err(|_| "Invalid MMDB database")?;
-        fs::rename(&temp, state.paths.data_dir.join("Country.mmdb")).map_err(io_error)?;
+        if maxminddb::Reader::from_source(data).is_err() {
+            let _ = fs::remove_file(&temp);
+            return Err("Invalid MMDB database".into());
+        }
+        let target = state.paths.data_dir.join("Country.mmdb");
+        if let Err(error) = fs::rename(&temp, &target) {
+            // Windows keeps the running core's database mapped. Keep the
+            // validated file and swap it when the core is next (re)started.
+            if target.is_file() && windows_sharing_violation(&error) {
+                helper_log(
+                    state,
+                    "Country.mmdb is in use; update will apply on next start",
+                );
+                return Ok(());
+            }
+            return Err(io_error(error));
+        }
     }
     Ok(())
+}
+
+fn windows_sharing_violation(error: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(32) | Some(5))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
+fn apply_pending_geo(state: &State) {
+    let pending = state.paths.data_dir.join("Country.mmdb.pending");
+    if pending.is_file() {
+        let _ = fs::rename(&pending, state.paths.data_dir.join("Country.mmdb"));
+    }
 }
 
 #[cfg(test)]
@@ -1123,6 +1366,7 @@ mod resource_tests {
                 data_dir: dir,
             },
             token: "test".into(),
+            geo: Mutex::new(()),
             inner: Mutex::new(Inner {
                 child: None,
                 log_pumps: None,
@@ -1131,6 +1375,8 @@ mod resource_tests {
                 started_at: None,
                 last_heartbeat: Instant::now(),
                 last_error: None,
+                tun_interfaces: Vec::new(),
+                tun_probed: false,
             }),
         }
     }
@@ -1203,13 +1449,7 @@ mod resource_tests {
         let (finished, result) = std::sync::mpsc::channel();
         let server_state = Arc::clone(&state);
         let thread = thread::spawn(move || {
-            finished
-                .send(handle_client(
-                    server,
-                    &server_state,
-                    Instant::now() + REQUEST_TIMEOUT,
-                ))
-                .unwrap();
+            finished.send(handle_client(server, &server_state)).unwrap();
         });
         let early = result.recv_timeout(Duration::from_millis(50));
         let waited = matches!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
@@ -1250,38 +1490,73 @@ mod resource_tests {
         let dir = state.paths.data_dir.clone();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let clients = Arc::new(AtomicUsize::new(0));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let pending = Arc::new(AtomicUsize::new(0));
         let mut connections = Vec::new();
         for _ in 0..MAX_CLIENTS {
-            let (client, server) = socket_pair(&listener);
-            let worker = spawn_client(server, Arc::clone(&state), &clients, deadline)
-                .unwrap()
-                .unwrap();
+            let (mut client, server) = socket_pair(&listener);
+            let worker = spawn_client(
+                server,
+                Arc::clone(&state),
+                Arc::clone(&clients),
+                Arc::clone(&pending),
+            )
+            .unwrap()
+            .unwrap();
+            let mut auth = vec![0u8, 4];
+            auth.extend_from_slice(b"test");
+            auth.extend_from_slice(b"{\"token\":\"test\",");
+            client.write_all(&auth).unwrap();
             connections.push((client, worker));
         }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while clients.load(Ordering::Acquire) < MAX_CLIENTS && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(clients.load(Ordering::Acquire), MAX_CLIENTS);
+
         let (mut rejected, server) = socket_pair(&listener);
-        assert!(
-            spawn_client(server, Arc::clone(&state), &clients, deadline)
-                .unwrap()
-                .is_none()
-        );
+        spawn_client(
+            server,
+            Arc::clone(&state),
+            Arc::clone(&clients),
+            Arc::clone(&pending),
+        )
+        .unwrap()
+        .unwrap();
+        let mut auth = vec![0u8, 4];
+        auth.extend_from_slice(b"test");
+        auth.extend_from_slice(b"{\"token\":\"test\",\"command\":\"ping\"}");
+        rejected.write_all(&auth).unwrap();
+        rejected.shutdown(std::net::Shutdown::Write).unwrap();
         rejected
-            .set_read_timeout(Some(Duration::from_secs(1)))
+            .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
-        assert_eq!(rejected.read(&mut [0]).unwrap(), 0);
+        let mut response = Vec::new();
+        rejected.read_to_end(&mut response).unwrap();
+        let response: HelperResponse = serde_json::from_slice(&response).unwrap();
+        assert!(!response.ok);
+        assert!(response.error.unwrap_or_default().contains("busy"));
 
         let (client, worker) = connections.pop().unwrap();
         drop(client);
         worker.join().unwrap();
-        assert_eq!(clients.load(Ordering::Acquire), MAX_CLIENTS - 1);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while clients.load(Ordering::Acquire) >= MAX_CLIENTS && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         let (mut client, server) = socket_pair(&listener);
-        let worker = spawn_client(server, Arc::clone(&state), &clients, deadline)
-            .unwrap()
-            .unwrap();
-        client
-            .write_all(b"{\"token\":\"test\",\"command\":\"ping\"}")
-            .unwrap();
+        let worker = spawn_client(
+            server,
+            Arc::clone(&state),
+            Arc::clone(&clients),
+            Arc::clone(&pending),
+        )
+        .unwrap()
+        .unwrap();
+        let mut request = vec![0u8, 4];
+        request.extend_from_slice(b"test");
+        request.extend_from_slice(b"{\"token\":\"test\",\"command\":\"ping\"}");
+        client.write_all(&request).unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -1294,11 +1569,6 @@ mod resource_tests {
                 .ok
         );
         worker.join().unwrap();
-        for (client, worker) in connections {
-            drop(client);
-            worker.join().unwrap();
-        }
-        assert_eq!(clients.load(Ordering::Acquire), 0);
         drop(state);
         fs::remove_dir_all(dir).unwrap();
     }

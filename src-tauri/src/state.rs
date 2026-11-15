@@ -20,7 +20,9 @@ pub struct AppState {
 }
 
 fn lan_endpoint(data: &StoredState, connection: &ConnectionState) -> Option<String> {
-    if !data.allow_lan { return None; }
+    if !data.allow_lan {
+        return None;
+    }
     let port = if connection.connected {
         connection.proxy_port.unwrap_or(data.proxy_port)
     } else {
@@ -66,6 +68,7 @@ pub struct AppInner {
     pub runtime_controller: std::sync::Mutex<Option<ControllerInfo>>,
     pub runtime_readiness: std::sync::Mutex<Option<crate::core_readiness::CoreReadiness>>,
     pub runtime_probe_routes: std::sync::Mutex<Vec<crate::core::ProbeRoute>>,
+    pub geo_uploaded: std::sync::Mutex<Option<String>>,
     pub controller_monitor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub telemetry_demand: AtomicU16,
     pub telemetry_notify: tokio::sync::Notify,
@@ -156,7 +159,8 @@ impl AppState {
         let core_user_dir = core_manager::user_core_dir(&data_dir);
         Ok(Self {
             inner: Arc::new(AppInner {
-                #[cfg(test)] network_fixture: None,
+                #[cfg(test)]
+                network_fixture: None,
                 network_events: Default::default(),
                 app_handle: Some(app.clone()),
                 subscription_job: Default::default(),
@@ -184,8 +188,8 @@ impl AppState {
                 geo_status: Mutex::new(Default::default()),
                 geo_cancel: AtomicBool::new(false),
                 pending_restore: Mutex::new(None),
-        pending_connection_close: Mutex::new(HashMap::new()),
-        pending_subscription: Mutex::new(None),
+                pending_connection_close: Mutex::new(HashMap::new()),
+                pending_subscription: Mutex::new(None),
                 sync_settings: Mutex::new(sync_settings),
                 sync_status: Mutex::new(Default::default()),
                 sync_operation: Mutex::new(()),
@@ -194,6 +198,7 @@ impl AppState {
                 runtime_controller: std::sync::Mutex::new(None),
                 runtime_readiness: std::sync::Mutex::new(None),
                 runtime_probe_routes: std::sync::Mutex::new(Vec::new()),
+                geo_uploaded: std::sync::Mutex::new(None),
                 controller_monitor: std::sync::Mutex::new(None),
                 telemetry_demand: AtomicU16::new(0),
                 telemetry_notify: tokio::sync::Notify::new(),
@@ -250,7 +255,10 @@ impl AppInner {
         self.emit("vela://state", revision);
     }
 
-    pub async fn snapshot_update(&self, catalogue_revision: Option<u64>) -> crate::models::SnapshotUpdate {
+    pub async fn snapshot_update(
+        &self,
+        catalogue_revision: Option<u64>,
+    ) -> crate::models::SnapshotUpdate {
         use crate::models::{LiveSnapshot, SnapshotUpdate};
         if catalogue_revision != Some(self.tray_revision.load(Ordering::SeqCst)) {
             return SnapshotUpdate::Full(self.snapshot().await);
@@ -262,10 +270,13 @@ impl AppInner {
         let pending_verifications = self.verification_queue.lock().await.len();
         let live = LiveSnapshot {
             revision: self.snapshot_revision.fetch_add(1, Ordering::SeqCst) + 1,
-            scan: scan.clone(), connection: connection.clone(),
+            scan: scan.clone(),
+            connection: connection.clone(),
             direct_exit: self.direct_exit.lock().unwrap().clone(),
             pending_verifications,
-            core_available: core.available, core_version: core.version.clone(), core,
+            core_available: core.available,
+            core_version: core.version.clone(),
+            core,
             lan_endpoint: lan_endpoint(&data, &connection),
         };
         SnapshotUpdate::Live(live)
@@ -384,7 +395,11 @@ impl AppInner {
                         .map(|value| (*value).to_string()),
                     geo: node.geo.clone(),
                     // Also hide stale latencies persisted by earlier versions.
-                    latency_ms: node.probe_error.is_none().then_some(node.latency_ms).flatten(),
+                    latency_ms: node
+                        .probe_error
+                        .is_none()
+                        .then_some(node.latency_ms)
+                        .flatten(),
                     checked_at: node.checked_at,
                     probe_error: node.probe_error.clone(),
                     selected: data.default_exit_mode == crate::models::DefaultExitMode::Region
@@ -602,10 +617,15 @@ mod tests {
             let expected = crate::core::lan_ipv4().map(|ip| format!("{ip}:{expected_port}"));
             let snapshot = app.snapshot().await;
             assert_eq!(snapshot.lan_endpoint, expected);
-            let crate::models::SnapshotUpdate::Live(live) = app.snapshot_update(Some(snapshot.catalogue_revision)).await else {
+            let crate::models::SnapshotUpdate::Live(live) =
+                app.snapshot_update(Some(snapshot.catalogue_revision)).await
+            else {
                 panic!("unchanged settings should produce a live update");
             };
-            assert_eq!(live.lan_endpoint, expected, "live refresh must not clear the disconnected LAN address");
+            assert_eq!(
+                live.lan_endpoint, expected,
+                "live refresh must not clear the disconnected LAN address"
+            );
         }
         app.data.write().await.allow_lan = false;
         assert!(app.snapshot().await.lan_endpoint.is_none());

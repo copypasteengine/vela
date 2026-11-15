@@ -7,8 +7,14 @@ const scrollPositions = new Map<string, number>();
 
 export function usePageScroll(key: string, ready: boolean) {
   const ref = useRef<HTMLDivElement>(null);
+  const restored = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (ready && ref.current) ref.current.scrollTop = scrollPositions.get(key) || 0;
+    // Restore once per page entry. A later ready toggle (refresh/query) must
+    // not overwrite where the user has scrolled in the meantime.
+    if (ready && ref.current && restored.current !== key) {
+      restored.current = key;
+      ref.current.scrollTop = scrollPositions.get(key) || 0;
+    }
   }, [key, ready]);
   return { ref, onScroll: (event: UIEvent<HTMLDivElement>) => {
     scrollPositions.set(key, event.currentTarget.scrollTop);

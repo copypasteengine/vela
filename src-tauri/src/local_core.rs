@@ -63,6 +63,24 @@ impl LocalCore {
         self.pid
     }
 
+    /// Wait for the listener while reaping the child, so a crash is reported
+    /// immediately instead of being masked by the zombie's live PID.
+    pub fn wait_until_ready(&mut self, port: u16) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                bail!("Mihomo 启动后立即退出（{status}），请查看运行日志");
+            }
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(anyhow!("Mihomo 启动超时"));
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+
     pub fn stop(mut self) -> Result<()> {
         terminate(&mut self.child, self.pid)?;
         if let Some(pumps) = self.log_pumps.take() {
@@ -122,7 +140,7 @@ fn terminate(child: &mut Child, pid: u32) -> Result<()> {
     #[cfg(windows)]
     {
         let _ = vela_runtime::background_command("taskkill")
-            .args(["/PID", &pid.to_string(), "/T"])
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
             .status();
     }
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -170,43 +188,6 @@ fn process_matches(pid: u32, config_path: &Path) -> bool {
     {
         let _ = (pid, config_path);
         false
-    }
-}
-
-pub fn ensure_port_ready(pid: u32, port: u16) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(12);
-    loop {
-        if !process_exists(pid) {
-            bail!("Mihomo 启动后立即退出，请查看运行日志");
-        }
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(anyhow!("Mihomo 启动超时"));
-        }
-        std::thread::sleep(Duration::from_millis(120));
-    }
-}
-
-fn process_exists(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        vela_runtime::background_command("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        vela_runtime::process_exists(pid)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        true
     }
 }
 

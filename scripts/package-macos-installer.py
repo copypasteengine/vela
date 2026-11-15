@@ -50,7 +50,14 @@ def main():
             "--install-location", "/Applications", "--identifier", "app.vela.client.installer",
             "--version", args.version, "--scripts", scripts, "--ownership", "recommended", component)
         requirements = work / "requirements.plist"
-        requirements.write_bytes(plistlib.dumps({"arch": ["arm64"], "os": ["12.0"]}))
+        lipo = subprocess.run(
+            ["lipo", "-archs", str(args.app / "Contents/MacOS/vela")],
+            capture_output=True, text=True, check=True, timeout=60,
+        )
+        archs = [arch for arch in lipo.stdout.split() if arch in {"arm64", "x86_64"}]
+        if not archs:
+            raise RuntimeError("无法确定应用架构")
+        requirements.write_bytes(plistlib.dumps({"arch": archs, "os": ["12.0"]}))
         distribution = work / "Distribution.xml"
         run("productbuild", "--synthesize", "--product", requirements, "--package", component, distribution)
         tree = ET.parse(distribution)

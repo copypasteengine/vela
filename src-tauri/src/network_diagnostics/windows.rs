@@ -69,6 +69,7 @@ pub async fn inspect(
     report: &mut NetworkDiagnostics,
     own_core_pid: Option<u32>,
     own_tun_running: bool,
+    _own_tun_interfaces: &[String],
     proxy_port: u16,
     allow_lan: bool,
 ) -> Result<()> {
@@ -246,21 +247,25 @@ fn analyze(
             });
         }
     }
-    report.outbound_interface = facts
-        .adapters
-        .iter()
-        .filter(|adapter| adapter.physical)
-        .filter_map(|adapter| {
-            facts
-                .routes
-                .iter()
-                .filter(|route| route.interface_index == adapter.index)
-                .map(|route| route.metric)
-                .min()
-                .map(|metric| (adapter, metric))
-        })
-        .min_by_key(|(_, metric)| *metric)
-        .map(|(adapter, _)| adapter.name.clone());
+    report.outbound_interface = ["0.0.0.0/0", "::/0"].into_iter().find_map(|prefix| {
+        facts
+            .adapters
+            .iter()
+            .filter(|adapter| adapter.physical)
+            .filter_map(|adapter| {
+                facts
+                    .routes
+                    .iter()
+                    .filter(|route| {
+                        route.interface_index == adapter.index && route.prefix == prefix
+                    })
+                    .map(|route| route.metric)
+                    .min()
+                    .map(|metric| (adapter, metric))
+            })
+            .min_by_key(|(_, metric)| *metric)
+            .map(|(adapter, _)| adapter.name.clone())
+    });
     if facts.proxy_enabled {
         report.issues.push(NetworkIssue {
             level: "info".into(),
@@ -437,7 +442,7 @@ mod tests {
 }
 
 pub(super) async fn fingerprint() -> Result<Vec<String>> {
-    let script = "$ErrorActionPreference='Stop'; $r=@(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1') } | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.DestinationPrefix,$_.NextHop,$_.InterfaceIndex,$_.RouteMetric }); $d=@(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object { '{0}|{1}' -f $_.InterfaceIndex,($_.ServerAddresses -join ',') }); ConvertTo-Json -InputObject @($r+$d) -Compress";
+    let script = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $r=@(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1','0.0.0.0/2','64.0.0.0/2','128.0.0.0/2','192.0.0.0/2','2000::/3','::/1','8000::/1') } | ForEach-Object { $i=Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily $_.AddressFamily -ErrorAction SilentlyContinue; '{0}|{1}|{2}|{3}|{4}' -f $_.DestinationPrefix,$_.NextHop,$_.InterfaceIndex,$_.RouteMetric,$i.InterfaceMetric }); $d=@(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object { '{0}|{1}' -f $_.InterfaceIndex,($_.ServerAddresses -join ',') }); ConvertTo-Json -InputObject @($r+$d) -Compress";
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         crate::process::command("powershell.exe")

@@ -7,7 +7,7 @@ use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Utc};
@@ -127,6 +127,7 @@ pub fn config_hash(data: &StoredState, file_base: &Path) -> String {
         let _ = visit_files(
             &mut node.proxy,
             true,
+            true,
             &mut BTreeMap::new(),
             &mut Vec::new(),
             file_base,
@@ -148,10 +149,14 @@ fn normalize_hash_files(value: &mut serde_yaml::Value) {
             }
         }
         serde_yaml::Value::Mapping(map) => {
-            for value in map.values_mut() { normalize_hash_files(value); }
+            for value in map.values_mut() {
+                normalize_hash_files(value);
+            }
         }
         serde_yaml::Value::Sequence(items) => {
-            for value in items { normalize_hash_files(value); }
+            for value in items {
+                normalize_hash_files(value);
+            }
         }
         _ => {}
     }
@@ -169,6 +174,29 @@ pub fn archive(
     parents: Vec<String>,
     file_base: &Path,
 ) -> Result<Archive> {
+    archive_with_policy(data, device, files, parents, file_base, true)
+}
+
+/// Cloud sync must not read arbitrary local paths that a crafted restore could
+/// have planted; only app-managed attachment files are uploaded.
+pub fn archive_for_sync(
+    data: &StoredState,
+    device: bool,
+    files: bool,
+    parents: Vec<String>,
+    file_base: &Path,
+) -> Result<Archive> {
+    archive_with_policy(data, device, files, parents, file_base, false)
+}
+
+fn archive_with_policy(
+    data: &StoredState,
+    device: bool,
+    files: bool,
+    parents: Vec<String>,
+    file_base: &Path,
+    allow_external: bool,
+) -> Result<Archive> {
     let mut config = portable_config(data, device);
     let mut attachments = BTreeMap::new();
     let mut warnings = Vec::new();
@@ -176,6 +204,7 @@ pub fn archive(
         visit_files(
             &mut node.proxy,
             files,
+            allow_external,
             &mut attachments,
             &mut warnings,
             file_base,
@@ -193,9 +222,30 @@ pub fn archive(
         warnings,
     })
 }
+fn managed_attachment(text: &str, file_base: &Path) -> bool {
+    let Ok(path) = crate::node_files::resolve(text, file_base) else {
+        return false;
+    };
+    let data_dir = file_base.parent().unwrap_or(file_base);
+    let Ok(root) = data_dir.join("attachments").canonicalize() else {
+        return false;
+    };
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    path.starts_with(&root)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+}
+
 fn visit_files(
     value: &mut serde_yaml::Value,
     include: bool,
+    allow_external: bool,
     attachments: &mut BTreeMap<String, String>,
     warnings: &mut Vec<String>,
     file_base: &Path,
@@ -203,6 +253,10 @@ fn visit_files(
     crate::node_files::visit(value, &mut |text| {
         if !include {
             warnings.push(format!("外部文件未包含，恢复后请重新指定：{text}"));
+            return Ok(());
+        }
+        if !allow_external && !managed_attachment(text, file_base) {
+            warnings.push(format!("外部文件不在应用附件目录中，未纳入云同步：{text}"));
             return Ok(());
         }
         let bytes = match crate::node_files::read(text, file_base) {
@@ -264,8 +318,7 @@ pub fn encrypt(archive: &Archive, password: &str) -> Result<Vec<u8>> {
 }
 pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
     ensure!(bytes.len() <= MAX_ARCHIVE, "配置包超过大小限制");
-    let envelope: Envelope =
-        serde_json::from_slice(bytes).context("不是有效的 Vela 加密备份")?;
+    let envelope: Envelope = serde_json::from_slice(bytes).context("不是有效的 Vela 加密备份")?;
     let aad = match (envelope.format.as_str(), envelope.version) {
         ("Vela", 1) => AAD,
         ("PinRoute", 1) => LEGACY_AAD,
@@ -296,8 +349,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
 }
 pub fn decode(bytes: &[u8], password: Option<&str>) -> Result<(Archive, bool)> {
     ensure!(bytes.len() <= MAX_ARCHIVE, "配置包超过大小限制");
-    let value: serde_json::Value =
-        serde_json::from_slice(bytes).context("不是有效的 Vela 备份")?;
+    let value: serde_json::Value = serde_json::from_slice(bytes).context("不是有效的 Vela 备份")?;
     if value.get("version").and_then(serde_json::Value::as_u64) == Some(0)
         && value.get("archive").is_some()
     {
@@ -379,6 +431,9 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
                 && proxy["port"].as_u64() == Some(node.port as u64),
             "节点摘要与实际连接参数不一致"
         );
+        if node.subscription_id.is_some() && crate::node_files::contains_reference(proxy) {
+            bail!("备份中的订阅节点不能引用本机文件：{}", node.name);
+        }
         let mut copy = node.proxy.clone();
         rewrite_files(
             &mut copy,
@@ -449,7 +504,11 @@ fn rewrite_files(
         serde_yaml::Value::String(text) => {
             if let Some(id) = crate::node_files::attachment_id(text) {
                 ensure!(files.contains_key(id), "备份缺少引用附件");
-                *text = data_dir.join("attachments").join(id).to_string_lossy().into();
+                *text = data_dir
+                    .join("attachments")
+                    .join(id)
+                    .to_string_lossy()
+                    .into();
             }
         }
         serde_yaml::Value::Mapping(map) => {
@@ -553,11 +612,16 @@ impl AppInner {
         }
         let token = uuid::Uuid::new_v4().to_string();
         let mut candidate = archive.config.clone();
-        if !archive.device_preferences { candidate.connection_mode = data.connection_mode; }
+        if !archive.device_preferences {
+            candidate.connection_mode = data.connection_mode;
+        }
         for node in &mut candidate.nodes {
-            crate::node_files::visit(&mut node.proxy, &mut |text| {
+            crate::node_files::visit_all(&mut node.proxy, &mut |text| {
                 if let Some(id) = crate::node_files::attachment_id(text) {
-                    *text = String::from_utf8(STANDARD.decode(archive.attachments.get(id).context("备份附件缺失")?)?).context("备份附件不是有效文本")?;
+                    *text = String::from_utf8(
+                        STANDARD.decode(archive.attachments.get(id).context("备份附件缺失")?)?,
+                    )
+                    .context("备份附件不是有效文本")?;
                 }
                 Ok(())
             })?;
@@ -567,7 +631,14 @@ impl AppInner {
         capacity.validate(candidate.connection_mode)?;
         let mut warnings = archive.warnings.clone();
         warnings.extend(capacity.warnings);
-        warnings.push(format!("完整备份 {:.2} / 12 MiB；当前 TUN 请求 {} / 8 MiB", capacity.backup_bytes as f64 / 1048576.0, capacity.tun_bytes.map(|n| format!("{:.2}",n as f64/1048576.0)).unwrap_or_else(|| "待连接校验".into())));
+        warnings.push(format!(
+            "完整备份 {:.2} / 12 MiB；当前 TUN 请求 {} / 8 MiB",
+            capacity.backup_bytes as f64 / 1048576.0,
+            capacity
+                .tun_bytes
+                .map(|n| format!("{:.2}", n as f64 / 1048576.0))
+                .unwrap_or_else(|| "待连接校验".into())
+        ));
         warnings.push("恢复后不会自动连接；节点将在本机重新核验。".into());
         let preview = RestorePreview {
             token: token.clone(),
@@ -709,9 +780,10 @@ impl AppInner {
             self.snapshots().await?.iter().any(|s| s.name == name),
             "快照不存在"
         );
-        let config: StoredState = serde_json::from_slice(
+        let mut config: StoredState = serde_json::from_slice(
             &tokio::fs::read(self.data_dir.join("snapshots").join(name)).await?,
         )?;
+        config.normalize();
         ensure!(
             config.version <= DATA_VERSION,
             "快照由更新版本创建，请更新 Vela"
@@ -735,25 +807,54 @@ mod tests {
         let bytes = include_bytes!("../test-data/legacy-pinroute.prbackup");
         let archived = decrypt(bytes, "legacy-fixture-password").unwrap();
         let dir = TestDir::new();
-        assert_eq!(config_hash(&archived.config, dir.path()), archived.content_hash);
-        assert!(archived.config.nodes[0].proxy["certificate"].as_str().unwrap().starts_with("$pinroute-file:"));
+        assert_eq!(
+            config_hash(&archived.config, dir.path()),
+            archived.content_hash
+        );
+        assert!(
+            archived.config.nodes[0].proxy["certificate"]
+                .as_str()
+                .unwrap()
+                .starts_with("$pinroute-file:")
+        );
         let mut restored = archived.config.clone();
         std::fs::create_dir(dir.path().join("attachments")).unwrap();
         for (id, value) in &archived.attachments {
-            std::fs::write(dir.path().join("attachments").join(id), STANDARD.decode(value).unwrap()).unwrap();
+            std::fs::write(
+                dir.path().join("attachments").join(id),
+                STANDARD.decode(value).unwrap(),
+            )
+            .unwrap();
         }
-        rewrite_files(&mut restored.nodes[0].proxy, dir.path(), &archived.attachments).unwrap();
+        rewrite_files(
+            &mut restored.nodes[0].proxy,
+            dir.path(),
+            &archived.attachments,
+        )
+        .unwrap();
         assert_eq!(config_hash(&restored, dir.path()), archived.content_hash);
         let next = archive(&restored, false, true, vec![], dir.path()).unwrap();
         assert_eq!(next.content_hash, archived.content_hash);
-        assert!(next.config.nodes[0].proxy["certificate"].as_str().unwrap().starts_with("$vela-file:"));
+        assert!(
+            next.config.nodes[0].proxy["certificate"]
+                .as_str()
+                .unwrap()
+                .starts_with("$vela-file:")
+        );
         let encoded = encrypt(&next, "next-fixture-password").unwrap();
         let mut envelope: Envelope = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(envelope.format, "Vela");
         let decoded = decrypt(&encoded, "next-fixture-password").unwrap();
         assert_eq!(decoded.attachments, archived.attachments);
         envelope.format = "PinRoute".into();
-        assert!(decrypt(&serde_json::to_vec(&envelope).unwrap(), "next-fixture-password").is_err(), "format identity must be authenticated");
+        assert!(
+            decrypt(
+                &serde_json::to_vec(&envelope).unwrap(),
+                "next-fixture-password"
+            )
+            .is_err(),
+            "format identity must be authenticated"
+        );
     }
 
     #[test]
@@ -761,7 +862,10 @@ mod tests {
         let config = config();
         let archive = archive(&config, false, true, vec![], Path::new(".")).unwrap();
         let bytes = encrypt(&archive, "test-password").unwrap();
-        assert_eq!(serde_json::from_slice::<Envelope>(&bytes).unwrap().format, "Vela");
+        assert_eq!(
+            serde_json::from_slice::<Envelope>(&bytes).unwrap().format,
+            "Vela"
+        );
         assert!(!String::from_utf8_lossy(&bytes).contains("test-secret"));
         let decoded = decrypt(&bytes, "test-password").unwrap();
         assert_eq!(decoded.config.nodes[0].proxy, archive.config.nodes[0].proxy);

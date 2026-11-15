@@ -87,7 +87,7 @@ async fn network_diagnostics_checks_active_port_until_reconnected() {
             connection.connected = connected;
             connection.proxy_port = port;
         }
-        assert_eq!(app.network_diagnostic_target().await.2, expected);
+        assert_eq!(app.network_diagnostic_target().await.3, expected);
     }
 }
 

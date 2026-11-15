@@ -7,15 +7,16 @@ const PROXY_HOST: &str = "127.0.0.1";
 const PROXY_SCHEMA: &str = "org.gnome.system.proxy";
 
 const MANAGED_KEYS: [(&str, &str); 9] = [
-    (PROXY_SCHEMA, "mode"),
-    (PROXY_SCHEMA, "use-same-proxy"),
-    ("org.gnome.system.proxy.http", "enabled"),
     ("org.gnome.system.proxy.http", "host"),
     ("org.gnome.system.proxy.http", "port"),
     ("org.gnome.system.proxy.https", "host"),
     ("org.gnome.system.proxy.https", "port"),
     ("org.gnome.system.proxy.socks", "host"),
     ("org.gnome.system.proxy.socks", "port"),
+    ("org.gnome.system.proxy.http", "enabled"),
+    (PROXY_SCHEMA, "use-same-proxy"),
+    // Enable the global manual mode only after endpoints are in place.
+    (PROXY_SCHEMA, "mode"),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,21 +179,30 @@ fn verify_enabled(port: u16) -> Result<()> {
 }
 
 pub fn active_change(port: u16) -> Result<Option<String>> {
-    let settings = MANAGED_KEYS.iter().map(|(schema, key)| {
-        Ok(SettingValue { schema: (*schema).into(), key: (*key).into(), value: gsettings(&["get", schema, key])?.trim().into() })
-    }).collect::<Result<Vec<_>>>()?;
+    let settings = MANAGED_KEYS
+        .iter()
+        .map(|(schema, key)| {
+            Ok(SettingValue {
+                schema: (*schema).into(),
+                key: (*key).into(),
+                value: gsettings(&["get", schema, key])?.trim().into(),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     Ok(settings_change(&settings, port))
 }
 
 fn settings_change(settings: &[SettingValue], port: u16) -> Option<String> {
     for (schema, key) in MANAGED_KEYS {
-        if !settings.iter().any(|v| v.schema == schema && v.key == key && v.value == expected_value(key, port)) {
+        if !settings
+            .iter()
+            .any(|v| v.schema == schema && v.key == key && v.value == expected_value(key, port))
+        {
             return Some(format!("Linux 系统代理已改变：{schema}.{key}"));
         }
     }
     None
 }
-
 
 fn restore_plan(backup: &LinuxProxyBackup, current: &[SettingValue]) -> Vec<SettingValue> {
     let get = |values: &[SettingValue], schema: &str, key: &str| {
@@ -254,7 +264,24 @@ fn restore_owned_values(backup: &LinuxProxyBackup) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     let settings = restore_plan(backup, &current);
-    for setting in &settings {
+    if settings
+        .iter()
+        .any(|setting| setting.schema == PROXY_SCHEMA && setting.key == "mode")
+    {
+        // Disable manual mode before changing endpoints; enabling it again is
+        // the last step below so stale hosts are never briefly active.
+        set_value(PROXY_SCHEMA, "mode", "'none'")?;
+    }
+    let mut ordered = settings
+        .iter()
+        .filter(|setting| setting.schema != PROXY_SCHEMA)
+        .collect::<Vec<_>>();
+    ordered.extend(
+        settings
+            .iter()
+            .filter(|setting| setting.schema == PROXY_SCHEMA),
+    );
+    for setting in ordered {
         set_value(&setting.schema, &setting.key, &setting.value)?;
     }
     for setting in &settings {
@@ -276,9 +303,14 @@ mod tests {
 
     #[test]
     fn detects_each_changed_proxy_key_and_missing_values() {
-        let original = MANAGED_KEYS.iter().map(|(schema, key)| SettingValue {
-            schema: (*schema).into(), key: (*key).into(), value: expected_value(key, 7890),
-        }).collect::<Vec<_>>();
+        let original = MANAGED_KEYS
+            .iter()
+            .map(|(schema, key)| SettingValue {
+                schema: (*schema).into(),
+                key: (*key).into(),
+                value: expected_value(key, 7890),
+            })
+            .collect::<Vec<_>>();
         assert_eq!(settings_change(&original, 7890), None);
         for index in 0..original.len() {
             let mut current = original.clone();
@@ -348,9 +380,8 @@ fn gsettings(args: &[&str]) -> Result<String> {
     }
     let mut command = vela_runtime::background_command("gsettings");
     command.args(args);
-    let output =
-        vela_runtime::probe::command_output(command, std::time::Duration::from_secs(8))
-            .with_context(|| format!("无法执行 gsettings {}", args.join(" ")))?;
+    let output = vela_runtime::probe::command_output(command, std::time::Duration::from_secs(8))
+        .with_context(|| format!("无法执行 gsettings {}", args.join(" ")))?;
     if !output.status.success() {
         let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
