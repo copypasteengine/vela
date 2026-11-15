@@ -166,11 +166,8 @@ fn write_backup(data_dir: &Path, backup: &WindowsProxyBackup) -> Result<()> {
 }
 
 fn query_settings() -> Result<ProxySettings> {
-    // reg.exe writes the active console code page. Switch that console to
-    // UTF-8 first so a non-ASCII AutoConfigURL round-trips unchanged.
-    let command = format!("chcp 65001>nul & reg query {SETTINGS_KEY}");
-    let output = vela_runtime::background_command("cmd")
-        .args(["/D", "/C", &command])
+    let output = vela_runtime::background_command("reg")
+        .args(["query", SETTINGS_KEY])
         .output()
         .context("无法读取 Windows 系统代理设置")?;
     // Read the key once. A failed registry command is not an absent value and
