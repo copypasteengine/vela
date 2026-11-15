@@ -128,7 +128,7 @@ impl AppInner {
         }
         next.block_unavailable_regions = connected;
         self.check_capacity(&next).await?;
-        let geo_needed = self.require_geo_ready(&next).await?;
+        self.require_geo_ready(&next).await?;
         // Metadata and fresh verification timestamps do not require a core reload.
         if crate::backup::full_config_hash(&previous) == crate::backup::full_config_hash(&next)
             && crate::nodes::verification_signatures(&previous.nodes)
@@ -156,7 +156,7 @@ impl AppInner {
                 crate::core::check_lan_expansion(port)?;
             }
             let tun = next.connection_mode == ConnectionMode::Tun;
-            self.prepare_geo_runtime(tun, geo_needed).await?;
+            self.prepare_geo_runtime(&next, tun).await?;
             let mut candidate = build_runtime_config_with_controller(
                 &next,
                 port,

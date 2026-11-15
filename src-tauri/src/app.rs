@@ -2624,7 +2624,7 @@ impl AppInner {
             (state, controller, proxy_port)
         };
         let enable_tun = state.connection_mode == ConnectionMode::Tun;
-        let geo_needed = self.require_geo_ready(&state).await?;
+        self.require_geo_ready(&state).await?;
         let mut config = build_runtime_config_with_controller(
             &state,
             proxy_port,
@@ -2638,7 +2638,7 @@ impl AppInner {
         if let Some(readiness) = self.runtime_readiness.lock().unwrap().as_ref() {
             config.yaml = readiness.preserve(&config.yaml)?;
         }
-        self.prepare_geo_runtime(enable_tun, geo_needed).await?;
+        self.prepare_geo_runtime(&state, enable_tun).await?;
         let client = mihomo_api::client()?;
         self.invalidate_exit_check().await;
         let result = mihomo_api::reload_config(&client, &controller, &config.yaml).await;

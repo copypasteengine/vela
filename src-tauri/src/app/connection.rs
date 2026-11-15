@@ -99,7 +99,7 @@ impl AppInner {
         }
         let state = self.effective_routing_state(&*self.data.read().await);
         validate_for_connect(&state)?;
-        let geo_needed = self.require_geo_ready(&state).await?;
+        self.require_geo_ready(&state).await?;
         // A new connection may target a freshly reinstalled helper, so upload
         // the database once even when an earlier session already sent it.
         *self.geo_uploaded.lock().unwrap() = None;
@@ -116,7 +116,7 @@ impl AppInner {
         network.ensure_connect_safe()?;
         let proxy_port = crate::core::runtime_proxy_port(state.allow_lan, state.proxy_port)?;
         if !enable_tun {
-            self.prepare_geo_runtime(false, geo_needed).await?;
+            self.prepare_geo_runtime(&state, false).await?;
         }
         let mut config = build_runtime_config(&state, proxy_port, enable_tun, &self.runtime_dir)?;
         let controller = ControllerInfo {
@@ -146,7 +146,7 @@ impl AppInner {
                 connection.helper_outdated = false;
                 connection.helper_version = Some(helper_status.version.clone());
             }
-            self.prepare_geo_runtime(true, geo_needed).await?;
+            self.prepare_geo_runtime(&state, true).await?;
             self.ensure_connect_current(revision)?;
             // A helper Start request can outlive a dropped IPC future. Await
             // its acknowledgement before cleanup so cancellation cannot race

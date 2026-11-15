@@ -178,21 +178,28 @@ impl AppInner {
         })
     }
     pub async fn require_geo_ready(&self, data: &crate::models::StoredState) -> Result<bool> {
-        let paused = self.runtime_rule_pause_reasons(data);
-        let needed = data.rules.iter().any(|r| {
-            !paused.contains_key(&r.id)
-                && (r.match_type == MatchType::GeoIp
-                    || crate::rule_resources::key(r.match_type, &r.value)
-                        .and_then(|key| data.rule_resources.get(&key))
-                        .is_some_and(|r| r.needs_geoip()))
-        });
+        let needed = self.geo_required(data);
         if needed {
             inspect(&tokio::fs::read(path(&self.data_dir)).await?)?;
         }
         Ok(needed)
     }
-    pub async fn prepare_geo_runtime(&self, tun: bool, needed: bool) -> Result<()> {
-        if !needed {
+    fn geo_required(&self, data: &crate::models::StoredState) -> bool {
+        let paused = self.runtime_rule_pause_reasons(data);
+        data.rules.iter().any(|r| {
+            !paused.contains_key(&r.id)
+                && (r.match_type == MatchType::GeoIp
+                    || crate::rule_resources::key(r.match_type, &r.value)
+                        .and_then(|key| data.rule_resources.get(&key))
+                        .is_some_and(|r| r.needs_geoip()))
+        })
+    }
+    pub async fn prepare_geo_runtime(
+        &self,
+        data: &crate::models::StoredState,
+        tun: bool,
+    ) -> Result<()> {
+        if !self.geo_required(data) {
             return Ok(());
         }
         let bytes = tokio::fs::read(path(&self.data_dir)).await?;
@@ -613,7 +620,7 @@ mod tests {
                 .values()
                 .any(|reason| reason.contains("等待 GeoIP"))
         );
-        app.prepare_geo_runtime(false, true).await.unwrap();
+        app.prepare_geo_runtime(&state, false).await.unwrap();
         let ports = ProbePorts::allocate().unwrap();
         let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
         let controller = crate::mihomo_api::ControllerInfo {

@@ -432,7 +432,7 @@ mod tests {
     #[tokio::test]
     async fn reads_windows_network_facts_without_changing_system_settings() {
         let mut report = report();
-        inspect(&mut report, None, false, 7890, false)
+        inspect(&mut report, None, false, &[], 7890, false)
             .await
             .unwrap();
         // A successful parse verifies PowerShell's empty/single/multiple arrays
