@@ -262,6 +262,8 @@ try {
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
+  await evaluate(`document.querySelector('[aria-controls="settings-group-resources"]').click()`);
+  await until(`document.querySelector('[aria-label="自动刷新订阅"]')?.getClientRects().length > 0`);
   await until(`document.querySelector('[aria-label="自动刷新订阅"]') && document.body.textContent.includes('缺少数据库时')`);
   await evaluate(`document.querySelector('[aria-label="自动刷新订阅"]').click()`);
   await until(`document.querySelector('[aria-label="自动刷新订阅"]').getAttribute('aria-checked') === 'false'`);
@@ -605,20 +607,22 @@ try {
   await writeFile(join(evidenceDir, "webdav-connection-test.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   // The default history policy needs no setup, and important versions are extra copies.
   await evaluate(`[...document.querySelectorAll('.sync-settings button')].find(el => el.textContent === '云端历史').click()`);
-  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('自动保留最近 50 份')`);
-  await until(`document.querySelector('[role="dialog"] .snapshot-row button') && !document.querySelector('[role="dialog"] .snapshot-row button').disabled`);
+  await until(`[...document.querySelectorAll('[role="dialog"] .cloud-history-stats div')].some(el => el.textContent.includes('自动保留') && el.textContent.includes('50 次'))`);
+  await until(`document.querySelector('[role="dialog"] .cloud-version-actions button') && !document.querySelector('[role="dialog"] .cloud-version-actions button').disabled`);
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '设为重要').click()`);
-  await until(`document.querySelector('[role="dialog"] .snapshot-row')?.textContent.includes('重要版本')`);
+  await until(`document.querySelector('[role="dialog"] .cloud-version')?.textContent.includes('重要')`);
   assert.equal((await invoke('get_sync_status')).history.protected, 1);
   await evaluate(`document.querySelector('[role="dialog"] details summary').click()`);
   await choose('云端历史保留方式', '最近 20 次 · 少占空间');
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '保存').click()`);
-  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('自动保留最近 20 份')`);
+  await until(`[...document.querySelectorAll('[role="dialog"] .cloud-history-stats div')].some(el => el.textContent.includes('自动保留') && el.textContent.includes('20 次'))`);
   assert.equal((await invoke('get_sync_status')).history.keep, 20);
   await writeFile(join(evidenceDir, "cloud-history.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`document.querySelector('[role="dialog"] [aria-label="关闭"]').click()`);
   await until(`!document.querySelector('[role="dialog"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
+  await evaluate(`if (!document.querySelector('.dns-service form')?.getClientRects().length) document.querySelector('[aria-controls="settings-group-devices"]').click()`);
+  await until(`document.querySelector('.dns-service form')?.getClientRects().length > 0`);
   await until(`document.querySelector('.tun-settings form')`);
   await choose('连接遇到的问题', '同时使用其他 VPN 时卡住');
   await evaluate(`document.querySelector('.tun-addresses summary').click()`);
@@ -665,15 +669,15 @@ try {
   assert.deepEqual(dns.upstreams, ['https://cloudflare-dns.com/dns-query']);
   await click('.dns-policies', '添加网站');
   await fill('网站 1', 'https://corp.example/path');
-  await choose('网站 1查询方式', '填写指定的 DNS 地址');
-  await fill('网站 1的 DNS 地址 1', 'bad resolver');
+  await choose('网站 1 查询方式', '填写指定的 DNS 地址');
+  await fill('网站 1 的 DNS 地址 1', 'bad resolver');
   await evaluate(`document.querySelector('.dns-policies button[type="submit"]').click()`);
-  await until(`document.querySelector('[aria-label="网站 1的 DNS 地址 1"]').getAttribute('aria-invalid') === 'true'`);
+  await until(`document.querySelector('[aria-label="网站 1 的 DNS 地址 1"]').getAttribute('aria-invalid') === 'true'`);
   // Validation renders before focusInvalid moves focus on the next animation frame.
-  await until(`document.activeElement.getAttribute('aria-label') === '网站 1的 DNS 地址 1'`);
-  assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), '网站 1的 DNS 地址 1');
+  await until(`document.activeElement.getAttribute('aria-label') === '网站 1 的 DNS 地址 1'`);
+  assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), '网站 1 的 DNS 地址 1');
   assert.deepEqual((await invoke('get_snapshot')).dns, dns);
-  await fill('网站 1的 DNS 地址 1', '127.0.0.1:1');
+  await fill('网站 1 的 DNS 地址 1', '127.0.0.1:1');
   await click('.dns-exceptions', '添加例外网站'); await fill('例外网站 1', 'device.example');
   await click('.dns-hosts', '添加设备网址'); await fill('设备网址 1', 'nas.corp.example'); await fill('设备 1 的 IP 1', '192.0.2.10');
   await click('.dns-hosts', '添加设备 1 的 IP'); await fill('设备 1 的 IP 2', 'fd00::10');

@@ -145,6 +145,7 @@ export default function SubscriptionsPage({
         <button
           className="button subtle"
           type="button"
+          aria-label="手动添加节点"
           onClick={() => setManualModal(true)}
           disabled={controlsDisabled}
           title={foregroundScan ? "节点检测完成后再修改节点" : undefined}
