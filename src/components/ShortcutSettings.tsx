@@ -105,7 +105,7 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
     {status && !status.available && <p className="form-note">当前桌面会话不支持全局快捷键。请安装匹配桌面的 GlobalShortcuts 门户，或使用 X11；仍可通过托盘操作。</p>}
     {error && <div role="alert" className="form-error">{error}</div>}
     {message && <p role="status" className="settings-explanation">{message}</p>}
-    {labels.map(([key, label]) => {
+    {labels.map(([key, label], index) => {
       const record = (event: KeyboardEvent<HTMLInputElement>) => {
         if (event.key === "Tab" || recording !== key) return;
         event.preventDefault(); event.stopPropagation();
@@ -119,8 +119,10 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
         acceptCombination(capture.current.token, value);
       };
       const display = draft[key].replaceAll("CmdOrCtrl", platform.startsWith("macos") ? "⌘" : "Ctrl").replaceAll("Super", platform.startsWith("macos") ? "⌘" : "Win").replace(/Key([A-Z])/g, "$1").replace(/Digit([0-9])/g, "$1").replaceAll("+", " + ");
-      return <div className="field shortcut-field" key={key}>
-        <label className="field-label" htmlFor={`shortcut-${key}`}>{label}</label>
+      return <div className={`shortcut-row${index === 0 ? " first" : ""}`} key={key}>
+        <div className="shortcut-copy">
+          <label className="field-label" htmlFor={`shortcut-${key}`}>{label}</label>
+        </div>
         <div className="shortcut-recorder">
           <input id={`shortcut-${key}`} aria-label={`设置${label}快捷键`} readOnly value={recording === key ? "" : display} placeholder={recording === key ? recordingReady ? "请按下组合键…" : "正在准备录入…" : "未设置"} disabled={busy || !status?.available || !listenerReady} onFocus={() => beginRecording(key)} onClick={() => beginRecording(key)} onBlur={finishRecording} onKeyDown={record} />
           {draft[key] && recording !== key && <button type="button" className="shortcut-clear icon-button small" aria-label={`清除${label}快捷键`} title="清除快捷键" disabled={busy || !status?.available} onMouseDown={event => event.preventDefault()} onClick={() => { setDraft(current => ({ ...current, [key]: "" })); setError(null); setMessage(null); }}><X size={14} aria-hidden="true" /></button>}

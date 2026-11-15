@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { parseDocument, stringify } from "yaml";
 import { api } from "../api";
@@ -49,6 +49,7 @@ export default function NodeEditor({ nodeId, busy, onClose, onSave, onLinks }: {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [generation, setGeneration] = useState(0);
   const errorId = useId();
+  const errorRef = useRef<HTMLDivElement>(null);
   const protocol = String(config.type);
   const fields = PROTOCOL_FIELDS[protocol]?.fields ?? [];
   const groups = useMemo(() => Array.from(new Set(fields.map((field) => field.group))), [fields]);
@@ -64,6 +65,10 @@ export default function NodeEditor({ nodeId, busy, onClose, onSave, onLinks }: {
     }).catch((e) => { if (active) { setError(String(e)); setLoadFailed(true); } }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [nodeId]);
+  useEffect(() => {
+    if (!error) return;
+    errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
   const switchMode = (next: typeof mode) => {
     if (next === mode) return;
     try {
@@ -98,12 +103,13 @@ export default function NodeEditor({ nodeId, busy, onClose, onSave, onLinks }: {
         <button type="button" className={cx(mode === "form" && "active")} onClick={() => switchMode("form")}>手动填写</button>
         <button type="button" className={cx(mode === "yaml" && "active")} onClick={() => switchMode("yaml")}>高级配置（YAML）</button>
         {!nodeId && onLinks && <button type="button" className={cx(mode === "links" && "active")} onClick={() => switchMode("links")}>分享链接</button>}
-      </div><span>{PROTOCOL_FIELDS[protocol]?.label || protocol}</span></div>
-      {error && <div className="form-error" id={errorId} role="alert">{error}</div>}
-      {mode === "links" ? <label className="field"><span>分享链接</span><textarea autoFocus rows={10} value={links} onChange={(e) => setLinks(e.target.value)} placeholder="每行一个链接，任何未识别行都会显示行号" /></label> : mode === "yaml" ? <label className="field"><span>完整单节点配置</span><textarea className="code-editor" rows={18} spellCheck={false} value={yaml} onChange={(e) => setYaml(e.target.value)} /><small>此视图包含节点凭据。只接受单节点对象，已有高级字段会完整保留。</small></label> : <>
-        <div className="field editor-protocol"><span>协议</span><Select value={protocol} ariaLabel="节点协议" options={Object.entries(PROTOCOL_FIELDS).map(([value, item]) => ({ value, label: item.label }))} onChange={(next) => {
-          setDrafts((current) => ({ ...current, [protocol]: config })); setConfig(drafts[next] ?? initialConfig(next)); setFieldErrors({}); setError(null); setGeneration((n) => n + 1);
-        }} /></div>
+      </div>
+      {mode === "form" && <div className="editor-protocol"><span>协议</span><Select value={protocol} ariaLabel="节点协议" options={Object.entries(PROTOCOL_FIELDS).map(([value, item]) => ({ value, label: item.label }))} onChange={(next) => {
+        setDrafts((current) => ({ ...current, [protocol]: config })); setConfig(drafts[next] ?? initialConfig(next)); setFieldErrors({}); setError(null); setGeneration((n) => n + 1);
+      }} /></div>}
+      </div>
+      {error && <div className="form-error" id={errorId} role="alert" ref={errorRef} tabIndex={-1}>{error}</div>}
+      {mode === "links" ? <label className="field"><span>分享链接</span><textarea autoFocus rows={10} value={links} onChange={(e) => setLinks(e.target.value)} placeholder="每行一个链接，任何未识别行都会显示行号" /></label> : mode === "yaml" ? <label className="field yaml-field"><span>完整单节点配置<em>{yaml ? yaml.split("\n").length : 0} 行</em></span><textarea className="code-editor" rows={18} spellCheck={false} autoCapitalize="off" autoCorrect="off" value={yaml} onChange={(e) => setYaml(e.target.value)} /><small>此视图包含节点凭据。只接受单节点对象，已有高级字段会完整保留。</small></label> : <>
         {groups.map((group) => {
           const groupFields = fields.filter((field) => field.group === group);
           const configured = groupFields.filter((field) => getField(config, field.path) !== undefined).length;
@@ -141,7 +147,7 @@ function ParameterField({ field, value, onChange, onError }: { field: NodeField;
     } catch (e) { const message = e instanceof Error ? e.message : String(e); setError(message); onError(message); }
   };
   return <div className={cx("field", (field.type === "object" || field.type === "list") && "full")}>
-    <label htmlFor={id}>{field.label}<span className="parameter-key">{field.path}</span></label>
+    <label htmlFor={id}>{field.label}{field.path !== field.label && <span className="parameter-key">{field.path}</span>}</label>
     {field.type === "bool" ? <Select value={value === undefined ? "default" : value ? "true" : "false"} ariaLabel={field.label} options={[{ value: "default", label: "未配置 · 内核默认" }, { value: "true", label: "开启" }, { value: "false", label: "关闭" }]} onChange={(v) => onChange(v === "default" ? undefined : v === "true")} /> : field.choices ? <Select value={String(value ?? "")} ariaLabel={field.label} options={[{ value: "", label: "未配置 · 内核默认" }, ...Array.from(new Set([...field.choices, ...(value ? [String(value)] : [])])).map((v) => ({ value: v, label: v }))]} onChange={(v) => onChange(v || undefined)} /> : field.type === "object" || field.type === "list" ? <textarea id={id} rows={field.type === "object" ? 4 : 2} value={raw} onChange={(e) => update(e.target.value)} spellCheck={false} placeholder={field.type === "list" ? "每行一项或用逗号分隔；留空使用默认" : "YAML 结构；留空不配置"} aria-invalid={Boolean(error)} /> : <div className="parameter-input"><input id={id} type={field.secret && !revealed ? "password" : "text"} inputMode={field.type === "number" ? "numeric" : undefined} autoComplete="off" value={raw} onChange={(e) => update(e.target.value)} placeholder={field.path === "server" ? "example.com 或 IP" : "未配置"} aria-invalid={Boolean(error)} />{field.secret && <button className="icon-button small" type="button" aria-label={revealed ? "隐藏参数" : "显示参数"} onClick={() => setRevealed((v) => !v)}>{revealed ? <EyeOff size={14} /> : <Eye size={14} />}</button>}</div>}
     {error ? <small className="field-error" role="alert">{error}</small> : help && <small>{help}</small>}
   </div>;

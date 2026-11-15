@@ -715,9 +715,9 @@ button:disabled {
 }
 
 .route-mode.fixed {
-  border-color: rgba(255, 173, 104, 0.3);
-  background: rgba(255, 173, 104, 0.08);
-  color: var(--orange);
+  border-color: var(--acid-line);
+  background: var(--acid-soft);
+  color: var(--acid);
 }
 
 .route-mode.direct {
@@ -2341,6 +2341,17 @@ button.node-book-empty {
 
 .node-book-empty span {
   font-size: 12px;
+}
+
+.node-empty-cta {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 8px;
+  gap: 3px;
+  color: var(--acid);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 500;
 }
 
 /* Rules */
@@ -5709,6 +5720,9 @@ button.node-book-empty {
 
 .operation-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 14px; margin: 0 0 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .operation-progress > p { grid-column: 1 / -1; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.operation-status { display: flex; align-items: center; gap: 6px; }
+.operation-status > span { min-width: 0; overflow-wrap: anywhere; }
+.operation-status > svg { flex-shrink: 0; color: var(--acid); }
 .operation-progress progress { width: 100%; height: 7px; accent-color: var(--acid); border-radius: 5px; }
 .rule-resource-list details { margin-top: 10px; font-size: 12px; }
 .rule-resource-list details ul { padding-left: 18px; margin: 10px 0; max-height: 200px; overflow-y: auto; }

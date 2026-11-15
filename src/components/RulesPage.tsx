@@ -275,7 +275,7 @@ export default function RulesPage({
             <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
             <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
           </div></div>
-          <p>{directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "从上到下匹配；默认代理地区在底栏选择"}</p>
+          <p>{directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "按顺序匹配，命中第一条后停止；默认出口在底栏设置"}</p>
         </div>
 
         <section className="rule-stream">
@@ -288,7 +288,7 @@ export default function RulesPage({
                   : `${snapshot.ruleCount} 条规则`}
               </strong>
             </div>
-            <span>本地优先 · 订阅按添加顺序；同条件首条生效，刷新不改变优先级</span>
+            <span>本地规则优先；同条件仅首条生效，订阅刷新不改变优先级</span>
           </header>
 
           <div className="rule-filter-bar">
@@ -573,6 +573,7 @@ function RuleRow({
   const broken = brokenRegion || brokenNode;
   const code =
     rule.target.kind === "region" ? rule.target.value?.toUpperCase() || "" : "";
+  const target = targetLabel(rule.target, snapshot);
 
   return (
     <div
@@ -590,7 +591,7 @@ function RuleRow({
             </em>
           )}
         </span>
-        <strong>{rule.value}</strong>
+        <strong title={rule.value}>{rule.value}</strong>
       </div>
       <div className="rule-connector" aria-hidden="true">
         <span />
@@ -599,7 +600,7 @@ function RuleRow({
       <div className="rule-target">
         {code && <span className="target-flag">{countryMark(code)}</span>}
         <div>
-          <strong>{targetLabel(rule.target, snapshot)}</strong>
+          <strong title={target}>{target}</strong>
           <small
             className={cx("rule-runtime", runtime?.error && "has-error")}
             title={rule.pauseReason || runtimeTitle(runtime)}
@@ -628,46 +629,54 @@ function RuleRow({
         />
       </div>
       <div className="rule-actions">
-        <button
-          className="icon-button small"
-          type="button"
-          disabled={imported || !rule.canMoveUp || controlsDisabled}
-          onClick={() => onMove(-1)}
-          aria-label={imported ? "订阅规则不能移动" : "上移规则"}
-          title={imported ? "订阅规则保持订阅顺序" : undefined}
-        >
-          <ArrowUp size={14} />
-        </button>
-        <button
-          className="icon-button small"
-          type="button"
-          disabled={imported || !rule.canMoveDown || controlsDisabled}
-          onClick={() => onMove(1)}
-          aria-label={imported ? "订阅规则不能移动" : "下移规则"}
-          title={imported ? "订阅规则保持订阅顺序" : undefined}
-        >
-          <ArrowDown size={14} />
-        </button>
-        <button
-          className="icon-button small"
-          type="button"
-          onClick={onEdit}
-          aria-label={imported ? "订阅规则只读" : "编辑规则"}
-          title={imported ? "订阅规则随订阅更新，可停用但不能编辑" : undefined}
-          disabled={imported || controlsDisabled}
-        >
-          <Pencil size={14} />
-        </button>
-        <button
-          className="icon-button small danger-hover"
-          type="button"
-          onClick={onDelete}
-          aria-label={imported ? "订阅规则不能单独删除" : "删除规则"}
-          title={imported ? "删除订阅会一并移除其规则" : undefined}
-          disabled={imported || controlsDisabled}
-        >
-          <Trash2 size={14} />
-        </button>
+        {imported ? (
+          <span
+            className="rule-readonly"
+            title="订阅规则随订阅更新，可停用但不能移动、编辑或单独删除"
+          >
+            <LockKeyhole size={12} aria-hidden="true" />
+            随订阅
+          </span>
+        ) : (
+          <>
+            <button
+              className="icon-button small"
+              type="button"
+              disabled={!rule.canMoveUp || controlsDisabled}
+              onClick={() => onMove(-1)}
+              aria-label="上移规则"
+            >
+              <ArrowUp size={14} />
+            </button>
+            <button
+              className="icon-button small"
+              type="button"
+              disabled={!rule.canMoveDown || controlsDisabled}
+              onClick={() => onMove(1)}
+              aria-label="下移规则"
+            >
+              <ArrowDown size={14} />
+            </button>
+            <button
+              className="icon-button small"
+              type="button"
+              onClick={onEdit}
+              aria-label="编辑规则"
+              disabled={controlsDisabled}
+            >
+              <Pencil size={14} />
+            </button>
+            <button
+              className="icon-button small danger-hover"
+              type="button"
+              onClick={onDelete}
+              aria-label="删除规则"
+              disabled={controlsDisabled}
+            >
+              <Trash2 size={14} />
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -1034,10 +1043,10 @@ function ruleRuntimeCaption(
   if (!rule.enabled) return "已停用 · 不参与当前分流";
   if (routingSuspended) return "当前模式未启用规则";
   if (rule.target.kind === "direct") {
-    return connected ? "直连 · 不使用代理节点" : "直连 · 内核未运行";
+    return connected ? "不经过代理节点" : "连接后生效";
   }
   if (rule.target.kind === "reject") {
-    return connected ? "拒绝 · 内核直接阻断" : "拒绝 · 内核未运行";
+    return connected ? "内核直接阻断" : "连接后生效";
   }
   if (!connected) return "未连接 · 暂无内核出口";
   if (strategyError) return "内核策略读取失败";
@@ -1045,7 +1054,7 @@ function ruleRuntimeCaption(
   if (runtime.error) return runtime.error;
   if (!runtime.activeNode) return "内核尚未选出节点";
   if (rule.target.kind === "node") {
-    return `指定节点 · ${runtime.activeNode}`;
+    return "固定使用此节点";
   }
   return runtime.activeNode;
 }

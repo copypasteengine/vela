@@ -46,6 +46,12 @@ struct Envelope {
     nonce: String,
     ciphertext: String,
 }
+#[derive(Serialize, Deserialize)]
+struct PlainEnvelope {
+    format: String,
+    version: u32,
+    archive: Archive,
+}
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePreview {
@@ -288,6 +294,37 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Archive> {
     validate_archive(&archive)?;
     Ok(archive)
 }
+pub fn decode(bytes: &[u8], password: Option<&str>) -> Result<(Archive, bool)> {
+    ensure!(bytes.len() <= MAX_ARCHIVE, "配置包超过大小限制");
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).context("不是有效的 Vela 备份")?;
+    if value.get("version").and_then(serde_json::Value::as_u64) == Some(0)
+        && value.get("archive").is_some()
+    {
+        let envelope: PlainEnvelope =
+            serde_json::from_value(value).context("未加密备份格式损坏")?;
+        ensure!(
+            envelope.format == "Vela",
+            "未加密备份格式不兼容，请更新 Vela"
+        );
+        validate_archive(&envelope.archive)?;
+        return Ok((envelope.archive, true));
+    }
+    let password = password
+        .filter(|value| !value.is_empty())
+        .context("这是加密备份，请输入备份密码或恢复密钥")?;
+    Ok((decrypt(bytes, password)?, false))
+}
+pub fn encrypt_plain(archive: &Archive) -> Result<Vec<u8>> {
+    validate_archive(archive)?;
+    let bytes = serde_json::to_vec(&PlainEnvelope {
+        format: "Vela".into(),
+        version: 0,
+        archive: archive.clone(),
+    })?;
+    ensure!(bytes.len() <= MAX_ARCHIVE / 2, "配置包超过 12 MB");
+    Ok(bytes)
+}
 pub fn validate_archive(archive: &Archive) -> Result<()> {
     archive.config.dns.validate()?;
     archive.config.tun.clone().normalized()?;
@@ -433,20 +470,27 @@ impl AppInner {
     pub async fn export_backup(
         &self,
         password: String,
+        encrypted: bool,
         device: bool,
         files: bool,
     ) -> Result<Option<String>> {
         let data = self.data.read().await.clone();
         let file_base = self.runtime_dir.clone();
         let bytes = tokio::task::spawn_blocking(move || {
-            encrypt(
-                &archive(&data, device, files, Vec::new(), &file_base)?,
-                &Zeroizing::new(password),
-            )
+            let archive = archive(&data, device, files, Vec::new(), &file_base)?;
+            if encrypted {
+                encrypt(&archive, &Zeroizing::new(password))
+            } else {
+                encrypt_plain(&archive)
+            }
         })
         .await??;
         let file = rfd::AsyncFileDialog::new()
-            .set_title("导出加密配置备份")
+            .set_title(if encrypted {
+                "导出加密配置备份"
+            } else {
+                "导出未加密配置备份"
+            })
             .set_file_name(format!(
                 "Vela-{}.{EXTENSION}",
                 Utc::now().format("%Y%m%d-%H%M")
@@ -460,7 +504,7 @@ impl AppInner {
         storage::atomic_write(file.path(), &bytes).await?;
         Ok(Some(file.path().to_string_lossy().into()))
     }
-    pub async fn preview_backup(&self, password: String) -> Result<Option<RestorePreview>> {
+    pub async fn preview_backup(&self, password: Option<String>) -> Result<Option<RestorePreview>> {
         let file = rfd::AsyncFileDialog::new()
             .set_title("导入 Vela 配置")
             .add_filter("Vela 配置（含旧版备份）", &[EXTENSION, LEGACY_EXTENSION])
@@ -474,9 +518,16 @@ impl AppInner {
             "配置包超过大小限制"
         );
         let bytes = tokio::fs::read(file.path()).await?;
-        let archive =
-            tokio::task::spawn_blocking(move || decrypt(&bytes, &Zeroizing::new(password)))
-                .await??;
+        let password = password.unwrap_or_default();
+        let (mut archive, plain) = tokio::task::spawn_blocking(move || {
+            decode(&bytes, Some(Zeroizing::new(password).as_str()))
+        })
+        .await??;
+        if plain {
+            archive
+                .warnings
+                .push("这是未加密备份：订阅地址、节点密码等敏感信息以明文保存。".into());
+        }
         self.stage_restore(archive, "本地备份".into())
             .await
             .map(Some)
@@ -726,6 +777,30 @@ mod tests {
         envelope.ciphertext = STANDARD.encode(ciphertext);
         assert!(decrypt(&serde_json::to_vec(&envelope).unwrap(), "test-password").is_err());
         assert!(encrypt(&archive, "short").is_err());
+    }
+
+    #[test]
+    fn plain_backup_needs_no_password_and_encrypted_backup_still_does() {
+        let archive = archive(&config(), false, true, vec![], Path::new(".")).unwrap();
+        let plain = encrypt_plain(&archive).unwrap();
+        assert!(String::from_utf8_lossy(&plain).contains("\"version\":0"));
+        let (decoded, was_plain) = decode(&plain, None).unwrap();
+        assert!(was_plain);
+        assert_eq!(decoded.revision, archive.revision);
+        let (decoded, was_plain) = decode(&plain, Some("ignored")).unwrap();
+        assert!(was_plain);
+        assert_eq!(decoded.revision, archive.revision);
+
+        let encrypted = encrypt(&archive, "test-password").unwrap();
+        assert!(
+            decode(&encrypted, None)
+                .unwrap_err()
+                .to_string()
+                .contains("请输入备份密码")
+        );
+        let (decoded, was_plain) = decode(&encrypted, Some("test-password")).unwrap();
+        assert!(!was_plain);
+        assert_eq!(decoded.revision, archive.revision);
     }
 
     #[test]

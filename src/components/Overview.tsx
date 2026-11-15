@@ -104,7 +104,7 @@ export default function Overview({
       : exitError
         ? "检测失败，可刷新重试"
         : network
-          ? `核验于${formatRelative(network.checkedAt)}`
+          ? `核验于 ${formatRelative(network.checkedAt)}`
           : connected
             ? "等待核验"
             : "尚未检测";
@@ -422,6 +422,23 @@ function FirstFlight({
         >
           先使用全部直连
         </button>
+        <ol className="welcome-steps">
+          <li>
+            <span className="welcome-step-number">01</span>
+            <strong>导入订阅</strong>
+            <small>支持 Clash/Mihomo、Base64 与分享链接</small>
+          </li>
+          <li>
+            <span className="welcome-step-number">02</span>
+            <strong>核验出口</strong>
+            <small>确认线路的真实归属地</small>
+          </li>
+          <li>
+            <span className="welcome-step-number">03</span>
+            <strong>选择地区</strong>
+            <small>从底栏选择默认代理出口</small>
+          </li>
+        </ol>
       </section>
     </div>
   );
@@ -437,6 +454,7 @@ const TrafficChart = memo(function TrafficChart({
   fresh: boolean;
 }) {
   const id = useId().replaceAll(":", "");
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const width = 600,
     height = 100;
   const peak = Math.max(
@@ -446,20 +464,69 @@ const TrafficChart = memo(function TrafficChart({
   const end = history.length
     ? Date.parse(history[history.length - 1].updatedAt)
     : 0;
+  const xFor = (point: KernelTraffic) =>
+    Math.max(
+      0,
+      ((Date.parse(point.updatedAt) - end + 59000) / 59000) * width,
+    );
+  const yFor = (value: number) =>
+    height - 6 - (value / peak) * (height - 16);
   const line = (key: "downloadBps" | "uploadBps") =>
     history
       .map((point, index) => {
-        const x = Math.max(
-          0,
-          ((Date.parse(point.updatedAt) - end + 59000) / 59000) * width,
-        );
-        const y = height - 6 - (point[key] / peak) * (height - 16);
+        const x = xFor(point);
+        const y = yFor(point[key]);
         const gap = index > 0 && Date.parse(point.updatedAt) - Date.parse(history[index - 1].updatedAt) > 4000;
         return `${index && !gap ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
+  const interactive = fresh && connected && history.length > 1;
+  const hover = interactive && hoverIndex != null ? history[hoverIndex] : null;
+  const hoverX = hover ? xFor(hover) : null;
+  const hoveredSeconds = hover
+    ? Math.max(0, Math.round((end - Date.parse(hover.updatedAt)) / 1000))
+    : null;
   return (
-    <div className={cx("overview-chart", !fresh && "inactive")}>
+    <div
+      className={cx("overview-chart", !fresh && "inactive", interactive && "interactive")}
+      role="group"
+      tabIndex={interactive ? 0 : -1}
+      aria-label="实时流量曲线，可悬停或用左右方向键查看采样点"
+      onPointerMove={(event) => {
+        if (!interactive) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (!rect.width) return;
+        const targetX = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * width;
+        let next = 0;
+        let distance = Number.POSITIVE_INFINITY;
+        history.forEach((point, index) => {
+          const current = Math.abs(xFor(point) - targetX);
+          if (current < distance) {
+            distance = current;
+            next = index;
+          }
+        });
+        setHoverIndex(next);
+      }}
+      onPointerLeave={() => setHoverIndex(null)}
+      onFocus={(event) => {
+        if (interactive && event.currentTarget.matches(":focus-visible")) setHoverIndex(history.length - 1);
+      }}
+      onBlur={() => setHoverIndex(null)}
+      onKeyDown={(event) => {
+        if (!interactive) return;
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          event.preventDefault();
+          setHoverIndex((current) => {
+            const base = current ?? history.length - 1;
+            return Math.max(0, Math.min(history.length - 1, base + (event.key === "ArrowLeft" ? -1 : 1)));
+          });
+        } else if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          setHoverIndex(event.key === "Home" ? 0 : history.length - 1);
+        }
+      }}
+    >
       <svg
         viewBox={`0 0 ${width} ${height}`}
         preserveAspectRatio="none"
@@ -492,9 +559,28 @@ const TrafficChart = memo(function TrafficChart({
             <path d={line("uploadBps")} className="chart-upload" />
           </>
         )}
+        {hover && hoverX != null && (
+          <>
+            <line x1={hoverX} y1="0" x2={hoverX} y2={height} className="chart-hover-line" />
+            <circle cx={hoverX} cy={yFor(hover.downloadBps)} r="3" className="chart-hover-dot download" />
+            <circle cx={hoverX} cy={yFor(hover.uploadBps)} r="3" className="chart-hover-dot upload" />
+          </>
+        )}
       </svg>
-      {fresh && history.length > 1 && (
-        <small className="overview-chart-scale">{formatRate(peak)}</small>
+      {fresh && history.length > 1 && !hover && (
+        <small className="overview-chart-scale">
+          峰值 {formatRate(peak)}
+        </small>
+      )}
+      {hover && hoverX != null && (
+        <span
+          className="overview-chart-tooltip"
+          style={{ left: `${Math.min(88, Math.max(12, (hoverX / width) * 100))}%` }}
+        >
+          <small>{hoveredSeconds === 0 ? "现在" : `${hoveredSeconds} 秒前`}</small>
+          <strong>↓ {formatRate(hover.downloadBps)}</strong>
+          <i>↑ {formatRate(hover.uploadBps)}</i>
+        </span>
       )}
       {(!fresh || history.length < 2) && (
         <span className="overview-chart-empty">

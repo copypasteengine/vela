@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs><mask id="passage"><rect width="1024" height="1024" fill="white"/>
+<path d="M260 764L764 260" stroke="black" stroke-width="64"/>
+</mask></defs>
+<path d="M512 212C552 398 626 472 812 512C626 552 552 626 512 812C472 626 398 552 212 512C398 472 472 398 512 212Z" fill="#202020" mask="url(#passage)"/>
+</svg>

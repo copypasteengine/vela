@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="200" y1="80" x2="700" y2="950" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#252525"/>
+      <stop offset=".55" stop-color="#171717"/>
+      <stop offset="1" stop-color="#0C0C0C"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="440" y1="220" x2="620" y2="760" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F1D69F"/>
+      <stop offset=".55" stop-color="#DEB875"/>
+      <stop offset="1" stop-color="#C39753"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="330" y1="64" x2="620" y2="960" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity=".15"/>
+      <stop offset=".55" stop-color="#FFFFFF" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#000000" stop-opacity=".2"/>
+    </linearGradient>
+    <filter id="depth" x="-30%" y="-25%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity=".28"/>
+    </filter>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="212" fill="url(#tile)"/>
+  <rect x="65.5" y="65.5" width="893" height="893" rx="210.5" fill="none" stroke="url(#edge)" stroke-width="3"/>
+  <g transform="translate(512 512) scale(1.08) translate(-512 -512)" filter="url(#depth)">
+    <path d="M282 724C355 708 395 652 431 592C458 546 477 501 501 474"
+      fill="none" stroke="url(#gold)" stroke-width="70" stroke-linecap="round"/>
+    <path fill="url(#gold)" fill-rule="evenodd"
+      d="M592 230C497 230 420 306 420 400C420 504 498 587 592 690C686 587 764 504 764 400C764 306 687 230 592 230Z
+         M660 397A68 68 0 1 0 524 397A68 68 0 1 0 660 397Z"/>
+  </g>
+</svg>

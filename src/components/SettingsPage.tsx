@@ -15,6 +15,7 @@ import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useState } from "react";
 import {
   Check,
+  ChevronDown,
   Copy,
   Cpu,
   Download,
@@ -79,6 +80,11 @@ export default function SettingsPage({
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
   const [section, setSection] = usePageState("settings.section", "general");
+  const [networkGroups, setNetworkGroups] = useState({
+    connection: true,
+    devices: false,
+    resources: false,
+  });
   const [portDraft, setPortDraft] = useState(String(snapshot.proxyPort));
   const [portError, setPortError] = useState<string | null>(null);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -228,7 +234,9 @@ export default function SettingsPage({
         </div>
       )}
 
-      <div className="settings-tabs segmented" role="group" aria-label="设置分类">{[{ id: "general", name: "通用" }, { id: "network", name: "网络与资源" }, { id: "data", name: "数据与同步" }, { id: "diagnostics", name: "诊断" }].map((item) => <button type="button" key={item.id} aria-pressed={section === item.id} className={cx(section === item.id && "active")} onClick={() => setSection(item.id)}>{item.name}</button>)}</div>
+      <div className="settings-tabs-bar">
+        <div className="settings-tabs segmented" role="group" aria-label="设置分类">{[{ id: "general", name: "通用" }, { id: "network", name: "网络与资源" }, { id: "data", name: "数据与同步" }, { id: "diagnostics", name: "诊断" }].map((item) => <button type="button" key={item.id} aria-pressed={section === item.id} className={cx(section === item.id && "active")} onClick={(event) => { setSection(item.id); event.currentTarget.closest<HTMLElement>(".page-scroll")?.scrollTo({ top: 0 }); }}>{item.name}</button>)}</div>
+      </div>
       {section === "general" && <ShortcutSettings platform={snapshot.platform} />}
       <section className="launch-strip" hidden={section !== "general"}>
         <div className="launch-strip-copy">
@@ -277,8 +285,16 @@ export default function SettingsPage({
       </section>
 
       <div className="settings-board">
-        {section === "network" && <div className="settings-group-heading"><h2>连接与访问</h2><p>连接支持、基础网络和 TUN 兼容性。</p></div>}
         {section === "data" && <DataSettings platform={snapshot.platform} busy={controlsDisabled} connected={connected} onAction={onAction} onToast={onToast} onRestored={() => setLaunchRevision(revision => revision + 1)} />}
+        {section === "network" && <SettingsGroupHeading
+          title="连接与访问"
+          description="连接支持、基础网络和 TUN 兼容性。"
+          summary={`${snapshot.connectionMode === "tun" ? "TUN" : "系统代理"}${snapshot.allowLan ? " · 局域网共享" : ""}`}
+          open={networkGroups.connection}
+          controls="settings-group-connection"
+          onToggle={() => setNetworkGroups((current) => ({ ...current, connection: !current.connection }))}
+        />}
+        <div id="settings-group-connection" className="settings-group-content" hidden={section !== "network" || !networkGroups.connection}>
         <section className="setting-section" hidden={section !== "network"}>
           <div className="settings-card-head">
             <span
@@ -480,8 +496,17 @@ export default function SettingsPage({
             </div>
           )}
         </section>
+        </div>
 
-        {section === "network" && <div className="settings-group-heading"><h2>网站与设备</h2><p>每项单独保存，只需配置用得到的部分。</p></div>}
+        {section === "network" && <SettingsGroupHeading
+          title="网站与设备"
+          description="每项单独保存，只需配置用得到的部分。"
+          summary={`${snapshot.dnsEnhanced ? "智能 DNS" : "系统 DNS"} · 4 项`}
+          open={networkGroups.devices}
+          controls="settings-group-devices"
+          onToggle={() => setNetworkGroups((current) => ({ ...current, devices: !current.devices }))}
+        />}
+        <div id="settings-group-devices" className="settings-group-content" hidden={section !== "network" || !networkGroups.devices}>
         {(["service", "policies", "hosts", "exceptions"] as const).map(kind => <DnsSettings key={kind} section={kind} hidden={section !== "network"} preferences={snapshot.dns} enhanced={snapshot.dnsEnhanced} busy={controlsDisabled} onAction={onAction} />)}
         <section className="setting-section terminal-settings" hidden={section !== "network"}>
           <TerminalProxySettings
@@ -490,8 +515,17 @@ export default function SettingsPage({
             onToast={onToast}
           />
         </section>
+        </div>
+        {section === "network" && <SettingsGroupHeading
+          title="更新与资源"
+          description="订阅更新、规则资料与连接组件。"
+          summary={`${snapshot.maintenance.subscriptionsEnabled ? "自动刷新" : "手动刷新"} · ${snapshot.coreAvailable ? "内核就绪" : "内核缺失"}`}
+          open={networkGroups.resources}
+          controls="settings-group-resources"
+          onToggle={() => setNetworkGroups((current) => ({ ...current, resources: !current.resources }))}
+        />}
+        <div id="settings-group-resources" className="settings-group-content" hidden={section !== "network" || !networkGroups.resources}>
         {section === "network" && <>
-          <div className="settings-group-heading"><h2>更新与资源</h2><p>订阅更新、规则资料与连接组件。</p></div>
           <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />
           <RuleResourceSettings onResourceRules={onResourceRules} revision={snapshot.catalogueRevision} busy={resourceBusy} onAction={onAction} />
           <GeoSettings busy={resourceBusy} onAction={onAction} onToast={onToast} />
@@ -653,6 +687,7 @@ export default function SettingsPage({
               </button>
             </div>
         </section>
+        </div>
 
 
 
@@ -740,6 +775,41 @@ export default function SettingsPage({
           }}
         />
       )}
+    </div>
+  );
+}
+
+function SettingsGroupHeading({
+  title,
+  description,
+  summary,
+  open,
+  controls,
+  onToggle,
+}: {
+  title: string;
+  description: string;
+  summary: string;
+  open: boolean;
+  controls: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="settings-group-heading">
+      <div>
+        <h2>{title}</h2>
+        <p>{description}</p>
+      </div>
+      <button
+        className="settings-group-toggle"
+        type="button"
+        aria-expanded={open}
+        aria-controls={controls}
+        onClick={onToggle}
+      >
+        <span>{summary}</span>
+        <ChevronDown className="settings-group-chevron" size={15} aria-hidden="true" />
+      </button>
     </div>
   );
 }

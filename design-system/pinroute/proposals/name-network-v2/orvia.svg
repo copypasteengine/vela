@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="tile" x1="220" y1="64" x2="700" y2="960" gradientUnits="userSpaceOnUse"><stop stop-color="#252525"/><stop offset=".6" stop-color="#151515"/><stop offset="1" stop-color="#0B0B0B"/></linearGradient>
+<linearGradient id="edge" x1="300" y1="64" x2="600" y2="960" gradientUnits="userSpaceOnUse"><stop stop-color="white" stop-opacity=".16"/><stop offset=".65" stop-color="white" stop-opacity=".035"/><stop offset="1" stop-color="black" stop-opacity=".25"/></linearGradient>
+<linearGradient id="gold" x1="300" y1="240" x2="714" y2="790" gradientUnits="userSpaceOnUse"><stop stop-color="#F1D69F"/><stop offset=".5" stop-color="#DBB573"/><stop offset="1" stop-color="#B58643"/></linearGradient>
+<linearGradient id="light" x1="270" y1="240" x2="720" y2="680" gradientUnits="userSpaceOnUse"><stop stop-color="#FAE6BC"/><stop offset="1" stop-color="#DEB776"/></linearGradient>
+<linearGradient id="shade" x1="680" y1="250" x2="340" y2="800" gradientUnits="userSpaceOnUse"><stop stop-color="#B68D50"/><stop offset="1" stop-color="#805E30"/></linearGradient>
+<linearGradient id="active" x1="240" y1="760" x2="780" y2="270" gradientUnits="userSpaceOnUse"><stop stop-color="#BC914F"/><stop offset=".6" stop-color="#E4C183"/><stop offset="1" stop-color="#FAE6BC"/></linearGradient>
+</defs>
+<rect x="64" y="64" width="896" height="896" rx="212" fill="url(#tile)"/>
+<rect x="65.5" y="65.5" width="893" height="893" rx="210.5" fill="none" stroke="url(#edge)" stroke-width="3"/>
+<path d="M752.633 452.003 A248 248 0 1 1 460.438 269.419" fill="none" stroke="url(#shade)" stroke-width="94" stroke-linecap="round"/>
+<path d="M398 522L500 628L762 328" fill="none" stroke="url(#active)" stroke-width="90" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="762" cy="328" r="64" fill="url(#light)"/>
+
+</svg>

@@ -63,6 +63,8 @@ export default function App() {
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [permissionPrompt, setPermissionPrompt] = useState(false);
   const pageScrollRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const lastPage = useRef<Page>(page);
   const scrollPositions = useRef<Partial<Record<Page, number>>>({});
   const scanWasRunning = useRef(false);
   const actionInFlight = useRef<string | null>(null);
@@ -79,6 +81,15 @@ export default function App() {
 
   useLayoutEffect(() => {
     pageScrollRef.current?.scrollTo({ top: scrollPositions.current[page] || 0 });
+  }, [page]);
+
+  useEffect(() => {
+    if (lastPage.current === page) return;
+    lastPage.current = page;
+    const frame = requestAnimationFrame(() => {
+      mainRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [page]);
 
   useEffect(() => {
@@ -586,10 +597,12 @@ export default function App() {
       </header>
 
       <main
+        ref={mainRef}
         className="app-main"
         data-page={page}
         id="main-content"
         tabIndex={-1}
+        aria-label="页面内容"
       >
         {!overviewShowsNotice && (connectionError || startupError) && (
           <div className="app-banner error">

@@ -255,6 +255,10 @@ export default function NodesPage({
             <Server size={26} />
             <strong>还没有线路</strong>
             <span>导入订阅，或者手动添加第一个节点。</span>
+            <em className="node-empty-cta" aria-hidden="true">
+              导入订阅
+              <ChevronRight size={13} aria-hidden="true" />
+            </em>
           </button>
         ) : grouped.length === 0 ? (
           <div className="node-book-empty">
@@ -385,7 +389,6 @@ function NodeRow({
         <strong title={node.name}>{node.name}</strong>
         <span>
           {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
-          {node.manual && <em>手动</em>}
           {!node.available && <em>来源已停用</em>}
         </span>
         {node.dialerProxy && <span className="node-chain-summary" title={`经 ${node.dialerProxy} → ${node.name}`}><Link2 size={12} aria-hidden="true" />经 {node.dialerProxy}</span>}

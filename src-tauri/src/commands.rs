@@ -512,20 +512,21 @@ pub async fn import_geo(state: State<'_, AppState>) -> CommandResult<crate::geod
 #[tauri::command]
 pub async fn export_backup(
     state: State<'_, AppState>,
-    password: String,
+    password: Option<String>,
+    encrypted: bool,
     include_device: bool,
     include_files: bool,
 ) -> CommandResult<Option<String>> {
     state
         .inner
-        .export_backup(password, include_device, include_files)
+        .export_backup(password.unwrap_or_default(), encrypted, include_device, include_files)
         .await
         .map_err(err)
 }
 #[tauri::command]
 pub async fn preview_backup(
     state: State<'_, AppState>,
-    password: String,
+    password: Option<String>,
 ) -> CommandResult<Option<crate::backup::RestorePreview>> {
     state.inner.preview_backup(password).await.map_err(err)
 }

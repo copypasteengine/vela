@@ -9,15 +9,16 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Check, ChevronRight, Globe2, Search, X } from "lucide-react";
+import { Check, ChevronRight, Globe2, Pin, Search, X } from "lucide-react";
 import type { RegionView } from "../types";
-import { countryMark, countryName, cx, latencyLabel } from "../utils";
+import { countryMark, countryName, cx, latencyLabel, latencyTone } from "../utils";
 import { REGION_COORDINATES } from "../data/regionCoordinates";
 import { WORLD_LAND_PATH } from "../data/worldLand";
 import { REGION_LAND_PATHS } from "../data/regionShapes";
 import { Spinner } from "./ui";
 
 const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
+const ROW_HEIGHT = 52;
 
 function RegionPanel({
   regions,
@@ -77,9 +78,9 @@ function RegionPanel({
   const chosen = regions.find((region) => region.code === selected);
   const preview = active ?? chosen;
   const virtual = filtered.length > 80;
-  const first = virtual ? Math.max(0, Math.floor(scrollTop / 57) * 2 - 8) : 0;
+  const first = virtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) * 2 - 8) : 0;
   const last = virtual
-    ? Math.min(filtered.length, Math.ceil((scrollTop + listHeight) / 57) * 2 + 8)
+    ? Math.min(filtered.length, Math.ceil((scrollTop + listHeight) / ROW_HEIGHT) * 2 + 8)
     : filtered.length;
   const visibleIndexes = Array.from(
     { length: Math.max(0, last - first) },
@@ -258,7 +259,7 @@ function RegionPanel({
         {filtered.length ? (
           <div
             className={virtual ? "region-virtual-options" : "region-options-grid"}
-            style={virtual ? { height: Math.ceil(filtered.length / 2) * 57 - 3 } : undefined}
+            style={virtual ? { height: Math.ceil(filtered.length / 2) * ROW_HEIGHT - 2 } : undefined}
             role="presentation"
           >
             {visibleIndexes.map((index) => {
@@ -274,7 +275,7 @@ function RegionPanel({
                   disabled={busy || pending !== null}
                   onPreview={setActiveCode}
                   onSelect={select}
-                  top={virtual ? Math.floor(index / 2) * 57 : undefined}
+                  top={virtual ? Math.floor(index / 2) * ROW_HEIGHT : undefined}
                   position={index + 1}
                   total={filtered.length}
                 />
@@ -359,12 +360,11 @@ const RegionOption = memo(function RegionOption({
           {countryName(region.code)}
         </strong>
         <small title={region.pinnedNodeName || undefined}>
-          {region.nodeCount} 个节点
-          {region.pinnedNodeName ? " · 固定线路" : " · 自动选择"}
+          {region.nodeCount} 个节点 · {region.pinnedNodeName ? <><Pin size={10} aria-hidden="true" />固定线路</> : "自动选择"}
         </small>
       </span>
       <span
-        className="region-list-latency"
+        className={cx("region-list-latency", latencyTone(region.bestLatencyMs))}
         title="最近检测的延迟，不代表当前连接时延"
       >
         {latencyLabel(region.bestLatencyMs)}
@@ -393,9 +393,9 @@ function revealOption(
   // Scroll only this list. scrollIntoView also scrolls overflow:hidden ancestors,
   // which displaces the map and header while the toolbar is still unfolding.
   const top = virtual
-    ? Math.floor(index / 2) * 57
+    ? Math.floor(index / 2) * ROW_HEIGHT
     : option!.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
-  const height = virtual ? 54 : option!.getBoundingClientRect().height;
+  const height = virtual ? ROW_HEIGHT : option!.getBoundingClientRect().height;
   if (top < list.scrollTop) list.scrollTop = top;
   else if (top + height > list.scrollTop + list.clientHeight)
     list.scrollTop = top + height - list.clientHeight;

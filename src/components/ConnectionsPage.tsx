@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleSlash2,
+  Copy,
   RadioTower,
   Search,
   ShieldCheck,
@@ -22,7 +23,7 @@ import type {
   LiveConnectionView,
   Snapshot,
 } from "../types";
-import { countryMark, countryName, cx, formatRelative } from "../utils";
+import { countryMark, countryName, cx, formatBytes, formatRelative } from "../utils";
 
 type ConnectionFilter = "all" | "proxy" | "direct";
 
@@ -220,9 +221,15 @@ export default function ConnectionsPage({
       {connected && <div className="connection-batch-toolbar">
         <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={!live.connectionsFresh || batchBusy || !rendered.length}
           onChange={event => setSelected(current => event.target.checked ? [...new Set([...current, ...rendered.map(item => item.id)])].slice(0, 1000) : current.filter(id => !rendered.some(item => item.id === id)))} />选中本页</label>
-        <span>已选 {selected.length} 条（最多 1000 条）</span>
-        <button className="button subtle tiny" disabled={!selected.length || batchBusy} onClick={() => setSelected([])}>清除选择</button>
-        <button className="button subtle tiny" disabled={!selected.length || batchBusy || !live.connectionsFresh} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
+        <span title="单次最多批量结束 1000 条连接">已选 {selected.length} 条</span>
+        {selected.length > 0 ? (
+          <>
+            <button className="button subtle tiny" disabled={batchBusy} onClick={() => setSelected([])}>清除选择</button>
+            <button className="button subtle tiny destructive" disabled={batchBusy || !live.connectionsFresh} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
+          </>
+        ) : (
+          <span className="connection-selection-hint">勾选后可批量结束连接</span>
+        )}
       </div>}
       {closeError && <div className="connection-warning" role="alert">{closeError}</div>}
       {!connected ? (
@@ -289,6 +296,7 @@ export default function ConnectionsPage({
                         current === connection.id ? null : connection.id,
                       )
                     }
+                    onToast={onToast}
                   />
                 ))}
               </div>
@@ -341,7 +349,7 @@ function ConnectionRow({
   expanded,
   onToggle,
   closing,
-  onClose, selected, selectDisabled, actionsDisabled, onSelect, onCreateRule, onCloseGroup,
+  onClose, selected, selectDisabled, actionsDisabled, onSelect, onCreateRule, onCloseGroup, onToast,
 }: {
   selected: boolean; selectDisabled: boolean; actionsDisabled: boolean;
   onSelect: () => void;
@@ -353,6 +361,7 @@ function ConnectionRow({
   onToggle: () => void;
   closing: boolean;
   onClose: () => void;
+  onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const sourceName = connection.process || inboundLabel(connection.inbound);
   const exit = exitDescription(connection, snapshot.directExit);
@@ -423,7 +432,7 @@ function ConnectionRow({
         <div className="connection-detail">
           <div className="connection-chain">
             <span>内核代理链</span>
-            <strong>
+            <strong title={connection.chains.length ? connection.chains.join(" → ") : undefined}>
               {connection.chains.length
                 ? connection.chains.join(" → ")
                 : "未提供"}
@@ -457,21 +466,18 @@ function ConnectionRow({
                   : exit.detail
               }
             />
-            <DetailFact
-              label="进程路径"
-              value={connection.processPath || "—"}
-            />
           </div>
+          <ConnectionPath path={connection.processPath} onToast={onToast} />
           <div className="connection-detail-note">
-            <button className="button subtle tiny" type="button" disabled={closing} onClick={onClose}>{closing ? "正在结束…" : "结束此连接"}</button>
+            <button className="button subtle tiny destructive" type="button" disabled={closing} onClick={onClose}>{closing ? "正在结束…" : "结束此连接"}</button>
             <span>应用可能自动重连，新请求将按当前路由建立。</span>
           </div>
           <div className="connection-detail-actions">
             {connection.host && !connection.host.includes(":") && !/^\d+\.\d+\.\d+\.\d+$/.test(connection.host) && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule("domain", connection.host)}>按域名创建规则</button>}
             {connection.destinationIp && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule(connection.destinationIp.includes(":") ? "ipCidr6" : "ipCidr", `${connection.destinationIp}/${connection.destinationIp.includes(":") ? 128 : 32}`)}>按 IP 创建规则</button>}
             {(connection.processPath || connection.process) && <><button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule(connection.processPath ? "processPath" : "processName", connection.processPath || connection.process!)}>按进程创建规则</button>
-              <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: connection.processPath ? "processPath" : "processName", value: connection.processPath || connection.process!})}>结束此进程的连接</button></>}
-            {connection.exitNode && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: "node", value: connection.exitNode!})}>结束此节点的连接</button>}
+              <button className="button subtle tiny destructive" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: connection.processPath ? "processPath" : "processName", value: connection.processPath || connection.process!})}>结束此进程的连接</button></>}
+            {connection.exitNode && <button className="button subtle tiny destructive" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: "node", value: connection.exitNode!})}>结束此节点的连接</button>}
           </div>
           <div className="connection-detail-note">
             <ShieldCheck size={14} />
@@ -489,6 +495,39 @@ function DetailFact({ label, value }: { label: string; value: string }) {
       <small>{label}</small>
       <strong title={value}>{value}</strong>
     </span>
+  );
+}
+
+function ConnectionPath({
+  path,
+  onToast,
+}: {
+  path?: string | null;
+  onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+}) {
+  if (!path) return null;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(path);
+      onToast("进程路径已复制");
+    } catch {
+      onToast("复制失败", "error");
+    }
+  };
+  return (
+    <div className="connection-path">
+      <span>进程路径</span>
+      <code title={path}>{path}</code>
+      <button
+        type="button"
+        className="icon-button small"
+        onClick={() => void copy()}
+        aria-label="复制进程路径"
+        title="复制完整路径"
+      >
+        <Copy size={13} />
+      </button>
+    </div>
   );
 }
 
@@ -582,13 +621,4 @@ function inboundLabel(inbound: string) {
   if (value.includes("socks")) return "SOCKS 入站";
   if (value.includes("http")) return "HTTP 入站";
   return "未知来源";
-}
-
-function formatBytes(value: number) {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) {
-    return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }

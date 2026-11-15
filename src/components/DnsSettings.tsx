@@ -114,8 +114,8 @@ export default function DnsSettings({ section, preferences, enhanced, busy, onAc
         {!draft.policies.length && <p className="settings-explanation">只添加需要单独查询的网站。例如连接其他 VPN 后才可访问的内网站点，可先选“跟随系统或其他 VPN”。</p>}
         {draft.policies.map((row, i) => <div className="settings-form-row" key={i}>
           <DomainEntry label={`网站 ${i + 1}`} value={row.domain} onChange={domain => updateMapping("policies", i, { domain })} disabled={blocked} error={errors[`policies-${i}`]} onRemove={() => change({ policies: draft.policies.filter((_, n) => n !== i) })} />
-          <div className="field"><span>通过哪里查询</span><Select ariaLabel={`网站 ${i + 1}查询方式`} value={row.addresses.length === 1 && row.addresses[0] === "system" ? "system" : "custom"} disabled={blocked} options={[{ value: "system", label: "跟随系统或其他 VPN" }, { value: "custom", label: "填写指定的 DNS 地址" }]} onChange={v => updateMapping("policies", i, { addresses: v === "system" ? ["system"] : [""] })} /></div>
-          {!(row.addresses.length === 1 && row.addresses[0] === "system") && list(`网站 ${i + 1}的 DNS 地址`, row.addresses, `policies-${i}-addresses`, addresses => updateMapping("policies", i, { addresses }), "例如 192.168.1.53")}
+          <div className="field"><span>通过哪里查询</span><Select ariaLabel={`网站 ${i + 1} 查询方式`} value={row.addresses.length === 1 && row.addresses[0] === "system" ? "system" : "custom"} disabled={blocked} options={[{ value: "system", label: "跟随系统或其他 VPN" }, { value: "custom", label: "填写指定的 DNS 地址" }]} onChange={v => updateMapping("policies", i, { addresses: v === "system" ? ["system"] : [""] })} /></div>
+          {!(row.addresses.length === 1 && row.addresses[0] === "system") && list(`网站 ${i + 1} 的 DNS 地址`, row.addresses, `policies-${i}-addresses`, addresses => updateMapping("policies", i, { addresses }), "例如 192.168.1.53")}
         </div>)}
         <button type="button" className="button subtle small" disabled={blocked || draft.policies.length >= 64} onClick={() => change({ policies: [...draft.policies, { domain: "+.", addresses: ["system"] }] })}>添加网站</button>
       </>}

@@ -39,7 +39,7 @@ export function DomainEntry({ label, value, onChange, disabled, error, scope = t
   const host = value.slice(prefix.length);
   return <div className="domain-entry">
     <div className="field"><label className="field-label" htmlFor={`${id}-input`}>{label}</label><div className="settings-input-row"><input id={`${id}-input`} aria-label={label} value={host} disabled={disabled} placeholder="例如 home.example，也可以粘贴网址" spellCheck={false} aria-invalid={Boolean(error)} aria-describedby={error ? id : undefined} onChange={e => onChange(prefix + e.target.value)} onBlur={() => onChange(prefix + website(host))} />{onRemove && <button type="button" className="icon-button settings-remove" aria-label={`移除${label}`} title="移除这个条目" disabled={disabled} onClick={onRemove}><X size={15} aria-hidden="true" /></button>}</div>{error && <small className="field-error" id={id}>{error}</small>}</div>
-    {scope && <div className="field"><span>包含哪些网站</span><Select ariaLabel={`${label}匹配范围`} value={prefix} disabled={disabled} onChange={next => onChange(next + host)} options={[{ value: "+.", label: "这个域名及所有子域名" }, { value: "", label: "仅这个域名" }, { value: "*.", label: "仅一级子域名" }]} /></div>}
+    {scope && <div className="field"><span>包含哪些网站</span><Select ariaLabel={`${label} 匹配范围`} value={prefix} disabled={disabled} onChange={next => onChange(next + host)} options={[{ value: "+.", label: "这个域名及所有子域名" }, { value: "", label: "仅这个域名" }, { value: "*.", label: "仅一级子域名" }]} /></div>}
   </div>;
 }
 export function focusInvalid(form: HTMLFormElement | null) {

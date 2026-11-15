@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs>
+<linearGradient id="tile" x1="220" y1="64" x2="700" y2="960" gradientUnits="userSpaceOnUse"><stop stop-color="#252525"/><stop offset=".6" stop-color="#151515"/><stop offset="1" stop-color="#0B0B0B"/></linearGradient>
+<linearGradient id="edge" x1="300" y1="64" x2="600" y2="960" gradientUnits="userSpaceOnUse"><stop stop-color="white" stop-opacity=".16"/><stop offset=".65" stop-color="white" stop-opacity=".035"/><stop offset="1" stop-color="black" stop-opacity=".25"/></linearGradient>
+<linearGradient id="gold" x1="330" y1="230" x2="680" y2="800" gradientUnits="userSpaceOnUse"><stop stop-color="#F1D69F"/><stop offset=".5" stop-color="#DBB573"/><stop offset="1" stop-color="#B58643"/></linearGradient>
+<linearGradient id="light" x1="270" y1="240" x2="720" y2="680" gradientUnits="userSpaceOnUse"><stop stop-color="#FAE6BC"/><stop offset="1" stop-color="#D2A15B"/></linearGradient>
+<linearGradient id="shade" x1="600" y1="320" x2="450" y2="780" gradientUnits="userSpaceOnUse"><stop stop-color="#C49A57"/><stop offset="1" stop-color="#8C632E"/></linearGradient>
+<linearGradient id="luma" x1="368" y1="238" x2="682" y2="796" gradientUnits="userSpaceOnUse"><stop stop-color="#FAE6BC"/><stop offset=".55" stop-color="#E3C185"/><stop offset="1" stop-color="#BE934F"/></linearGradient>
+</defs>
+<rect x="64" y="64" width="896" height="896" rx="212" fill="url(#tile)"/>
+<rect x="65.5" y="65.5" width="893" height="893" rx="210.5" fill="none" stroke="url(#edge)" stroke-width="3"/>
+<g transform="translate(512 512) scale(.98) translate(-512 -512)">
+<path fill="url(#gold)" fill-rule="evenodd" d="M490 238Q512 194 534 238L794 786H656L608 682H416L368 786H230Z M512 376C526 448 550 478 606 500C550 522 526 552 512 624C498 552 474 522 418 500C474 478 498 448 512 376Z"/>
+</g>
+</svg>

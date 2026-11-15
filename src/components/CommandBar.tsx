@@ -163,7 +163,7 @@ export default function CommandBar({
                 : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口"
             : region
               ? regionPinned
-                ? `${region.pinnedNodeName || "当前线路"} · 固定线路`
+                ? `${region.pinnedNodeName || "当前线路"}`
                 : `${region.nodeCount} 个节点自动比速`
               : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口";
   const routeState = disconnecting

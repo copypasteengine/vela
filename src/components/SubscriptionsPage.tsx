@@ -6,6 +6,9 @@ import PageHeader from "./PageHeader";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Pencil,
   Link2,
   Plus,
@@ -32,6 +35,7 @@ import {
   countryMark,
   formatRelative,
   locationLine,
+  protocolLabel,
 } from "../utils";
 import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
 
@@ -139,14 +143,14 @@ export default function SubscriptionsPage({
     <div className="page subscriptions-page">
       <PageHeader title="订阅" description="管理订阅来源和手动添加的节点。">
         <button
-          className="icon-button"
+          className="button subtle"
           type="button"
           onClick={() => setManualModal(true)}
           disabled={controlsDisabled}
           title={foregroundScan ? "节点检测完成后再修改节点" : undefined}
-          aria-label="手动添加节点"
         >
           <Server size={16} />
+          手动节点
         </button>
         <button
           className="button primary"
@@ -171,12 +175,8 @@ export default function SubscriptionsPage({
         </div>
       )}
 
-      {refreshPreview && <Modal title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={closeRefresh} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) closeRefresh(); }}>确认更新</button></>}>
-        <table className="restore-comparison"><thead><tr><th>变更</th><th>数量</th></tr></thead><tbody>{[["新增节点", refreshPreview.added.length], ["参数变化", refreshPreview.changed.length], ["移除节点", refreshPreview.removed.length]].map(([name, count]) => <tr key={name}><td>{name}</td><td>{count}</td></tr>)}<tr><td>订阅规则</td><td>{refreshPreview.rulesBefore} → {refreshPreview.rulesAfter}</td></tr></tbody></table>
-        {refreshPreview.capacity && <CapacitySummary capacity={refreshPreview.capacity} />}
-        {([["新增", refreshPreview.added], ["参数变化", refreshPreview.changed], ["移除", refreshPreview.removed]] as const).filter(([, names]) => names.length).map(([label, names]) => <details key={label}><summary>{label}节点（{names.length}）</summary><p className="settings-explanation">{names.slice(0, 100).join("、")}{names.length > 100 ? "…仅展示前 100 个" : ""}</p></details>)}
-        <p className="settings-explanation">仅开启自动更新的订阅会按计划更新。预览期间若配置发生变化，需重新刷新。</p>
-        {refreshPreview.ruleNote && <details><summary>规则导入详情</summary><pre className="log-view">{refreshPreview.ruleNote}</pre></details>}
+      {refreshPreview && <Modal className="subscription-preview" title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={closeRefresh} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) closeRefresh(); }}>确认更新</button></>}>
+        <SubscriptionRefreshPreview preview={refreshPreview} />
         {refreshError && <p className="form-error" role="alert">{refreshError}</p>}
       </Modal>}
       <div className="sources-layout">
@@ -216,15 +216,11 @@ export default function SubscriptionsPage({
                   </div>
                   <div className="source-main">
                     <div className="source-title-line">
-                      <strong>{source.name}</strong>
+                      <strong title={source.name}>{source.name}</strong>
                       <span className="source-node-count">
                         {source.nodeCount} 节点
+                        {source.importRules ? ` · ${source.ruleCount} 规则` : ""}
                       </span>
-                      {source.importRules && (
-                        <span className="source-node-count">
-                          {source.ruleCount} 规则
-                        </span>
-                      )}
                       {source.lastError && (
                         <span className="error-badge">
                           <TriangleAlert size={12} />
@@ -232,17 +228,17 @@ export default function SubscriptionsPage({
                         </span>
                       )}
                     </div>
+                    <div className="source-meta">
+                      <span>更新于 {formatRelative(source.updatedAt)}</span>
+                      {source.checkedAt && <span>检查于 {formatRelative(source.checkedAt)}</span>}
+                      <span>创建于 {dateTime(source.createdAt)}</span>
+                    </div>
                     <span
                       className="source-url"
                       title={source.url || "本地粘贴的订阅内容"}
                     >
                       {source.url || "本地粘贴的订阅内容"}
                     </span>
-                    <div className="source-meta">
-                      <span>更新于 {formatRelative(source.updatedAt)}</span>
-                      {source.checkedAt && <span>检查于 {formatRelative(source.checkedAt)}</span>}
-                      <span>创建于 {dateTime(source.createdAt)}</span>
-                    </div>
                     {source.traffic && (
                       <SubscriptionTrafficMeter traffic={source.traffic} />
                     )}
@@ -251,24 +247,31 @@ export default function SubscriptionsPage({
                     )}
                     {source.refreshNote && <p className="source-rule-note">{source.refreshNote}</p>}
                     <div className="source-rule-switch"><span>参与出口</span><Switch checked={source.enabled} onChange={(enabled) => { if (enabled) void onSetSubscriptionEnabled(source.id, true); else { setPauseError(null); setPausingSource(source); } }} disabled={controlsDisabled} label={`${source.name} 参与出口`} /><small>{source.enabled ? "节点按地区共同参与自动选择" : "来源已停用，保留节点与规则"}</small></div>
-                    <div className="source-rule-switch">
-                      <span>自动更新</span>
-                      <Switch checked={source.autoUpdate} onChange={(enabled) => void onSetSubscriptionAutoUpdate(source.id, enabled)}
-                        disabled={controlsDisabled || !source.url} label={`${source.name} 自动更新`} />
-                      <small>{!source.url ? "粘贴内容无更新地址，仅支持手动维护" : !source.autoUpdate ? "仅手动刷新；不支持自动更新的订阅请关闭" : !snapshot.maintenance.subscriptionsEnabled ? "已开启，等待全局订阅自动更新开启" : !source.enabled ? "已开启，来源停用期间暂停更新" : `每 ${snapshot.maintenance.subscriptionHours} 小时自动检查更新`}</small>
-                    </div>
-                    <div className="source-rule-switch">
-                      <span>订阅规则</span>
-                      <Switch
-                        checked={source.importRules}
-                        onChange={(enabled) =>
-                          onSetSubscriptionRuleImport(source.id, enabled)
-                        }
-                        disabled={controlsDisabled}
-                        label={`${source.name} 订阅规则导入`}
-                      />
-                      <small>{source.importRules ? "更新订阅时同步导入规则" : "关闭时只更新节点，不导入规则"}</small>
-                    </div>
+                    <details className="source-advanced">
+                      <summary>
+                        <span>来源设置</span>
+                        <small>{!source.url ? "仅手动" : !source.autoUpdate ? "手动更新" : !source.enabled ? "自动更新暂停" : !snapshot.maintenance.subscriptionsEnabled ? "自动更新待启用" : "自动更新开"} · {source.importRules ? "导入规则" : "仅节点"}</small>
+                        <ChevronDown className="source-advanced-chevron" size={14} aria-hidden="true" />
+                      </summary>
+                      <div className="source-rule-switch">
+                        <span>自动更新</span>
+                        <Switch checked={source.autoUpdate} onChange={(enabled) => void onSetSubscriptionAutoUpdate(source.id, enabled)}
+                          disabled={controlsDisabled || !source.url} label={`${source.name} 自动更新`} />
+                        <small>{!source.url ? "粘贴内容无更新地址，仅支持手动维护" : !source.autoUpdate ? "仅手动刷新；不支持自动更新的订阅请关闭" : !snapshot.maintenance.subscriptionsEnabled ? "已开启，等待全局订阅自动更新开启" : !source.enabled ? "已开启，来源停用期间暂停更新" : `每 ${snapshot.maintenance.subscriptionHours} 小时自动检查更新`}</small>
+                      </div>
+                      <div className="source-rule-switch">
+                        <span>订阅规则</span>
+                        <Switch
+                          checked={source.importRules}
+                          onChange={(enabled) =>
+                            onSetSubscriptionRuleImport(source.id, enabled)
+                          }
+                          disabled={controlsDisabled}
+                          label={`${source.name} 订阅规则导入`}
+                        />
+                        <small>{source.importRules ? "更新订阅时同步导入规则" : "关闭时只更新节点，不导入规则"}</small>
+                      </div>
+                    </details>
                     {source.lastError && (
                       <p className="source-error">{source.lastError}</p>
                     )}
@@ -339,9 +342,9 @@ export default function SubscriptionsPage({
                     )}
                   </div>
                   <div className="manual-name">
-                    <strong>{node.name}</strong>
+                    <strong title={node.name}>{node.name}</strong>
                     <span>
-                      {node.protocol.toUpperCase()} · {node.server}:{node.port}
+                      {protocolLabel(node.protocol)} · {node.server}:{node.port}
                     </span>
                   </div>
                   <div className="manual-location">
@@ -548,7 +551,8 @@ function SubscriptionModal({
   return (
     <Modal
       title={preview ? "订阅导入预览" : "添加订阅"}
-      description="订阅会保存在本机，节点密码不会发送到任何第三方服务。"
+      description={preview ? `${preview.sourceName || "订阅"} · 确认后导入到本机。` : "订阅会保存在本机，节点密码不会发送到任何第三方服务。"}
+      className={preview ? "subscription-preview" : undefined}
       onClose={() => { if (busy) return; clear(); onClose(); }}
       footer={
         <>
@@ -570,11 +574,33 @@ function SubscriptionModal({
     >
       {operationId && <OperationProgress kind="subscription" id={operationId} />}
       {preview ? <div className="subscription-import-preview">
-        <p>{preview.note}</p>
+        <div className="preview-summary import-summary">
+          <div className="preview-stat success">
+            <span>新增节点</span>
+            <strong>+{preview.added.length}</strong>
+          </div>
+          <div className="preview-stat info">
+            <span>订阅规则</span>
+            <strong>{preview.rulesBefore}<i>→</i>{preview.rulesAfter}</strong>
+          </div>
+        </div>
+        {preview.note && <p className="preview-note">{preview.note}</p>}
         {preview.capacity && <CapacitySummary capacity={preview.capacity} />}
-        <details><summary>节点列表（{preview.added.length}）</summary><p className="settings-explanation">{preview.added.slice(0, 100).join("、")}{preview.added.length > 100 ? "…仅展示前 100 个" : ""}</p></details>
-        {preview.ruleNote && <details><summary>规则与资源导入详情</summary><pre className="log-view">{preview.ruleNote}</pre></details>}
-        <p className="settings-explanation">预览有效期为 5 分钟。配置变化后需返回重新预览。</p>
+        <div className="preview-changes">
+          <details className="preview-change">
+            <summary>
+              <span>节点列表</span>
+              <em>{preview.added.length}</em>
+              <ChevronRight size={14} aria-hidden="true" />
+            </summary>
+            <ul>
+              {preview.added.slice(0, 100).map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}
+            </ul>
+            {preview.added.length > 100 && <p>仅展示前 100 个节点</p>}
+          </details>
+          {preview.ruleNote && <RuleImportLog note={preview.ruleNote} label="规则与资源导入详情" />}
+        </div>
+        <p className="preview-note">预览有效期为 5 分钟。配置变化后需返回重新预览。</p>
         {error && <p className="form-error" role="alert">{error}</p>}
       </div> : <fieldset className="form-grid subscription-input" disabled={busy}>
         <div className="field full">
@@ -689,6 +715,116 @@ function SubscriptionModal({
   );
 }
 
+function RuleImportLog({ note, label }: { note: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  const lines = note.split("\n").length;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(note);
+      setCopied(true);
+      if (copyTimer.current) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setCopied(false);
+    }
+  };
+  useEffect(() => () => {
+    if (copyTimer.current) window.clearTimeout(copyTimer.current);
+  }, []);
+  return (
+    <details className="preview-change">
+      <summary>
+        <span>{label}</span>
+        <em>{lines} 行</em>
+        <ChevronRight size={14} aria-hidden="true" />
+      </summary>
+      <div className="preview-log-tools">
+        <span>导入日志</span>
+        <button className="text-button" type="button" onClick={() => void copy()}>
+          {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+          {copied ? "已复制" : "复制日志"}
+        </button>
+      </div>
+      <pre className="log-view">{note}</pre>
+    </details>
+  );
+}
+
+function SubscriptionRefreshPreview({ preview }: { preview: SubscriptionPreview }) {
+  const groups = [
+    { key: "added", label: "新增节点", names: preview.added, tone: "success", sign: "+" },
+    { key: "changed", label: "参数变化", names: preview.changed, tone: "warning", sign: "" },
+    { key: "removed", label: "移除节点", names: preview.removed, tone: "danger", sign: "−" },
+  ] as const;
+  const hasChanges = groups.some((group) => group.names.length) || Boolean(preview.ruleNote);
+  return <>
+    <div className="preview-summary">
+      {groups.map((group) => (
+        <div className={cx("preview-stat", group.names.length > 0 && group.tone)} key={group.key}>
+          <span>{group.label}</span>
+          <strong>{group.names.length ? `${group.sign}${group.names.length}` : "0"}</strong>
+        </div>
+      ))}
+      <div className="preview-stat info">
+        <span>订阅规则</span>
+        <strong>{preview.rulesBefore}<i>→</i>{preview.rulesAfter}</strong>
+      </div>
+    </div>
+    {preview.capacity && <CapacitySummary capacity={preview.capacity} />}
+    {hasChanges && <div className="preview-changes">
+      {groups.filter((group) => group.names.length).map((group) => (
+        <details className="preview-change" key={group.key}>
+          <summary>
+            <span>{group.label}</span>
+            <em>{group.names.length}</em>
+            <ChevronRight size={14} aria-hidden="true" />
+          </summary>
+          <ul>
+            {group.names.slice(0, 100).map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}
+          </ul>
+          {group.names.length > 100 && <p>仅展示前 100 个节点</p>}
+        </details>
+      ))}
+      {preview.ruleNote && <RuleImportLog note={preview.ruleNote} label="规则导入详情" />}
+    </div>}
+    <p className="preview-note">仅开启自动更新的订阅会按计划更新。预览期间若配置发生变化，需重新刷新。</p>
+  </>;
+}
+
 function CapacitySummary({ capacity }: { capacity: ConfigurationCapacity }) {
-  return <div className="settings-explanation"><p>完整备份 {formatBytes(capacity.backupBytes)} / {formatBytes(capacity.backupLimit)}；当前 TUN 请求 {capacity.tunBytes == null ? "待连接校验" : formatBytes(capacity.tunBytes)} / {formatBytes(capacity.tunLimit)}</p>{capacity.warnings.map(warning => <p key={warning}>{warning}</p>)}</div>;
+  const rows = [
+    { label: "完整备份", used: capacity.backupBytes, limit: capacity.backupLimit },
+    { label: "TUN 请求", used: capacity.tunBytes, limit: capacity.tunLimit },
+  ];
+  return (
+    <div className="capacity-summary">
+      {rows.map((row) => {
+        const ratio = row.used == null || !row.limit ? 0 : row.used / row.limit;
+        const tone = ratio >= 0.9 ? "critical" : ratio >= 0.7 ? "warning" : "healthy";
+        return (
+          <div className={cx("capacity-row", row.used == null && "pending")} key={row.label}>
+            <div className="capacity-line">
+              <span>{row.label}</span>
+              <strong>
+                {row.used == null ? "连接后校验" : formatBytes(row.used)}
+                <small> / {formatBytes(row.limit)}</small>
+              </strong>
+            </div>
+            {row.used != null && (
+              <div className="capacity-track" aria-hidden="true">
+                <span className={tone} style={{ width: `${Math.min(100, Math.round(ratio * 100))}%` }} />
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {capacity.warnings.map((warning) => (
+        <p className="capacity-warning" key={warning}>
+          <TriangleAlert size={13} aria-hidden="true" />
+          <span>{warning}</span>
+        </p>
+      ))}
+    </div>
+  );
 }
