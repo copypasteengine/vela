@@ -110,6 +110,18 @@ jobs:
       - name: Verify application icons
         run: npm run icons:verify
 
+      - name: Verify real Windows helper install and upgrade
+        if: runner.os == 'Windows'
+        run: python scripts/verify-windows-helper.py --bin src-tauri/resources/bin --out "$RUNNER_TEMP/vela-helper-install"
+
+      - name: Upload Windows helper installation evidence
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-helper-install-evidence
+          path: ${{ runner.temp }}/vela-helper-install
+          if-no-files-found: ignore
+
       - name: Verify release notes and publication script
         if: runner.os == 'Linux'
         run: node scripts/verify-release.mjs

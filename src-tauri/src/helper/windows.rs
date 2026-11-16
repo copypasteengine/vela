@@ -106,7 +106,7 @@ pub(super) async fn run_authorized(helper: &Path, arguments: &[OsString]) -> Res
                 Err(std::io::Error::last_os_error()).context("无法读取 TUN 助手退出状态")
             } else if code != 0 {
                 Err(anyhow::anyhow!(
-                    "TUN 助手安装或卸载失败（退出码 {code}），请在设置 → 诊断查看助手日志"
+                    "TUN 助手安装或卸载失败（退出码 {code}）。请以管理员身份查看 %ProgramData%\\Vela\\helper.log 中的安装错误"
                 ))
             } else {
                 Ok(())

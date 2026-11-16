@@ -2603,6 +2603,8 @@ impl AppInner {
                 // alongside any local logs instead of rejecting the whole read.
                 logs.push("— TUN 助手 —".into());
                 logs.push(format!("助手日志暂不可用：{error}"));
+                #[cfg(target_os = "windows")]
+                logs.push("助手服务未启动时，请以管理员身份查看 %ProgramData%\\Vela\\helper.log 中的安装错误。".into());
             }
         }
         Ok(logs)
