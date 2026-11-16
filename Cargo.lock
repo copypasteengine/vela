@@ -5283,6 +5283,7 @@ dependencies = [
  "vela-ipc",
  "vela-runtime",
  "windows-service",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

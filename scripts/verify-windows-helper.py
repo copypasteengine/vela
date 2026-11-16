@@ -81,9 +81,14 @@ def main():
     finally:
         try:
             if program_data.exists():
+                permissions = subprocess.run(['icacls.exe', str(program_data), '/T'], capture_output=True)
+                (args.out / 'permissions.txt').write_bytes(permissions.stdout + permissions.stderr)
                 log = program_data / 'helper.log'
                 if log.exists():
-                    (args.out / 'helper.log').write_bytes(log.read_bytes())
+                    try:
+                        (args.out / 'helper.log').write_bytes(log.read_bytes())
+                    except OSError as error:
+                        (args.out / 'helper-log-unavailable.txt').write_text(str(error))
             if attempted:
                 command('uninstall', ['--uninstall'])
                 removed = subprocess.run(['sc.exe', 'query', 'VelaHelper'], capture_output=True)

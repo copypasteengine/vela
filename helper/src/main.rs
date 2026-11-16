@@ -50,6 +50,8 @@ impl Drop for ClientPermit {
 
 #[cfg(windows)]
 mod windows_daemon;
+#[cfg(windows)]
+mod windows_permissions;
 
 struct Inner {
     child: Option<Child>,
@@ -1136,37 +1138,9 @@ fn harden_windows_dirs(paths: &Paths) -> Result<(), String> {
             ));
         }
     }
-    // A standard user can pre-create C:\ProgramData\Vela and keep ownership,
-    // which implicitly grants WRITE_DAC. Take ownership and replace the DACL
-    // before any executable or token is written into the directory.
-    // icacls /setowner and /grant are different command forms. Combining
-    // them in one invocation makes Windows reject the permission operation.
-    for (stage, arguments) in [
-        ("设置助手目录所有者", vec!["/setowner", "*S-1-5-32-544", "/T"]),
-        (
-            "设置助手目录访问权限",
-            vec![
-                "/inheritance:r",
-                "/grant:r",
-                "*S-1-5-18:(OI)(CI)F",
-                "*S-1-5-32-544:(OI)(CI)F",
-                "/T",
-            ],
-        ),
-    ] {
-        let output = vela_runtime::background_command("icacls.exe")
-            .arg(&paths.install_dir)
-            .args(arguments)
-            .output()
-            .map_err(|error| format!("{stage}失败：{error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "{stage}失败（退出码 {:?}）：{} {}",
-                output.status.code(),
-                String::from_utf8_lossy(&output.stdout).trim(),
-                String::from_utf8_lossy(&output.stderr).trim(),
-            ));
-        }
+    windows_permissions::harden(&paths.install_dir)?;
+    if paths.data_dir != paths.install_dir {
+        windows_permissions::harden(&paths.data_dir)?;
     }
     Ok(())
 }
