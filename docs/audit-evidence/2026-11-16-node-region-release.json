@@ -1,0 +1,15 @@
+{
+  "version": "0.1.86",
+  "commit": "b3c7511f7ff8189831c417d6fd5ceb5ff1f5adf3",
+  "workflow": "https://github.com/copypasteengine/vela/actions/runs/43834468934",
+  "conclusion": "success",
+  "release": "https://github.com/copypasteengine/vela/releases/tag/v0.1.86",
+  "repositoryVisibility": "PRIVATE",
+  "buildIdentitiesVerified": [
+    "linux-x64",
+    "macos-aarch64",
+    "windows-x64"
+  ],
+  "windowsInstallerSha256": "d8c4552a594e64030457f5a5209ec1f075cb09814805e8d2e950123921c21044",
+  "windowsDesktopRegionInteraction": "pending"
+}

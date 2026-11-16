@@ -32,3 +32,9 @@
 本轮证据为原生操作结果与 Accessibility 布局坐标，未取得可供人工视觉审查的客户端截图。设计稿 PNG 仍仅是设计渲染。中文输入法组词期间的键盘保护已实现，未实际切换输入法验证。Windows 原生交互待用户在 Windows 电脑验证。
 
 发布版本与工作流结果以 GitHub Releases 为准。
+
+## 发布结果
+
+已提交并推送 `b3c7511f7ff8189831c417d6fd5ceb5ff1f5adf3`，自动发布 [v0.1.86](https://github.com/copypasteengine/vela/releases/tag/v0.1.86)。[工作流 43834468934](https://github.com/copypasteengine/vela/actions/runs/43834468934) 全部通过：三平台构建、Windows/Linux 原生交互、Windows 助手安装重装卸载、macOS 安装重装及既有回归门禁。
+
+已核对版本标签和三平台构建身份均指向上述提交，下载 Windows 安装包并核验独立 SHA-256 与汇总清单一致。发布后恢复仓库为 PRIVATE。精简记录见 [发布核验](audit-evidence/2026-11-16-node-region-release.json)。本次 CI 不替代 Windows 桌面上的地区筛选交互验收。
