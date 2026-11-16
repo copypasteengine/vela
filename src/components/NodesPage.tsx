@@ -15,6 +15,7 @@ import {
   protocolLabel,
 } from "../utils";
 import { Spinner } from "./ui";
+import NodeRegionFilter from "./NodeRegionFilter";
 import type { SaveProxyChain } from "./ProxyChainDialog";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
@@ -185,8 +186,9 @@ export default function NodesPage({
       {!scanning && maintenanceMessage(snapshot) && <div className="maintenance-note" role="status"><RefreshCw size={14} aria-hidden="true" /><span>{maintenanceMessage(snapshot)}</span></div>}
 
       <section className="node-toolbar">
-        <label className="node-search">
-          <Search size={16} />
+        <div className="node-search">
+          <NodeRegionFilter nodes={snapshot.nodes} value={filter} onChange={chooseFilter} />
+          <Search size={16} aria-hidden="true" />
           <input
             value={query}
             onChange={(event) => { setQuery(event.target.value); setPages({}); }}
@@ -202,47 +204,10 @@ export default function NodesPage({
               <X size={14} />
             </button>
           )}
-        </label>
+        </div>
         <span className="node-filter-count">
           {filtered.length} / {snapshot.nodes.length} 个节点
         </span>
-        <div
-          className="filter-chips node-filters"
-          role="group"
-          aria-label="按地区筛选"
-        >
-          <button
-            type="button"
-            aria-pressed={filter === "all"}
-            className={cx("filter-chip", filter === "all" && "active")}
-            onClick={() => chooseFilter("all")}
-          >
-            全部<span>{snapshot.nodes.length}</span>
-          </button>
-          {regions.map((region) => (
-            <button
-              type="button"
-              key={region.code}
-              aria-pressed={filter === region.code}
-              className={cx("filter-chip", filter === region.code && "active")}
-              onClick={() => chooseFilter(region.code)}
-            >
-              {countryName(region.code)}
-              <span>{region.nodeCount}</span>
-            </button>
-          ))}
-          {snapshot.nodes.some((node) => !node.geo) && (
-            <button
-              type="button"
-              aria-pressed={filter === "unscanned"}
-              className={cx("filter-chip", filter === "unscanned" && "active")}
-              onClick={() => chooseFilter("unscanned")}
-            >
-              未识别
-              <span>{snapshot.nodes.filter((node) => !node.geo).length}</span>
-            </button>
-          )}
-        </div>
       </section>
 
       <div className="node-book">
@@ -265,6 +230,10 @@ export default function NodesPage({
             <Search size={24} />
             <strong>没有匹配的节点</strong>
             <span>换个关键词或地区试试。</span>
+            <div className="node-empty-actions">
+              {query && <button className="button subtle" onClick={() => { setQuery(""); setPages({}); }}>清空关键词</button>}
+              {filter !== "all" && <button className="button subtle" onClick={() => chooseFilter("all")}>查看全部地区</button>}
+            </div>
           </div>
         ) : (
           grouped.map((group) => {
