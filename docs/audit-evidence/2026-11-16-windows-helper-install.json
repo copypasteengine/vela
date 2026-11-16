@@ -1,0 +1,13 @@
+{
+  "result": "PASS",
+  "checks": [
+    "fresh-install: real service installation and authenticated ping passed",
+    "reinstall: real service installation and authenticated ping passed",
+    "uninstall: service and installed files removed"
+  ],
+  "scope": "Real elevated Windows service lifecycle; no UAC dialog or TUN route takeover coverage",
+  "workflow": "https://github.com/copypasteengine/vela/actions/runs/43817939903",
+  "commit": "4982e4b192c2ef306ae908b1f1eb26b40a38b33f",
+  "platform": "Windows Server 2022 x64 (GitHub-hosted runner)",
+  "permissions": "C:\\ProgramData\\Vela NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n                    BUILTIN\\Administrators:(OI)(CI)(F)\n\nC:\\ProgramData\\Vela\\core.version NT AUTHORITY\\SYSTEM:(F)\n                                 BUILTIN\\Administrators:(F)\n\nC:\\ProgramData\\Vela\\helper.log NT AUTHORITY\\SYSTEM:(F)\n                               BUILTIN\\Administrators:(F)\n\nC:\\ProgramData\\Vela\\helper.token NT AUTHORITY\\SYSTEM:(F)\n                                 BUILTIN\\Administrators:(F)\n\nC:\\ProgramData\\Vela\\mihomo.exe NT AUTHORITY\\SYSTEM:(F)\n                               BUILTIN\\Administrators:(F)\n\nC:\\ProgramData\\Vela\\vela-helper.exe NT AUTHORITY\\SYSTEM:(F)\n                                    BUILTIN\\Administrators:(F)\n\nC:\\ProgramData\\Vela\\wintun.dll NT AUTHORITY\\SYSTEM:(F)\n                               BUILTIN\\Administrators:(F)\n\nSuccessfully processed 7 files; Failed processing 0 files\n"
+}
