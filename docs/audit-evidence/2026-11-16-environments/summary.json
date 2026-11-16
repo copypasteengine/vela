@@ -1,0 +1,39 @@
+{
+  "platform": "macOS arm64",
+  "environmentTests": {
+    "passed": 9,
+    "failed": 0
+  },
+  "velaTests": {
+    "passed": 284,
+    "ignored": 24,
+    "failed": 0
+  },
+  "nativeChecks": [
+    "window loaded",
+    "start environment",
+    "open PTY terminal",
+    "switch to overview",
+    "stop environment",
+    "GUI crash closes gateway"
+  ],
+  "browserChecks": [
+    "dedicated route",
+    "Asia/Shanghai timezone",
+    "zh-CN language"
+  ],
+  "completeVm": "not available",
+  "fingerprintEngine": "not integrated",
+  "remoteEnvironment": "not integrated",
+  "resourceMeasurement": {
+    "scope": "desktop main process only, debug build, short sample",
+    "rssMiBApprox": 89,
+    "excludes": [
+      "WebKit subprocesses",
+      "gateway supervisor",
+      "Mihomo",
+      "Chrome",
+      "terminal children"
+    ]
+  }
+}

@@ -9,41 +9,8 @@ use uuid::Uuid;
 pub fn validate_dependencies<'a>(
     nodes: impl IntoIterator<Item = &'a ManagedNode>,
 ) -> anyhow::Result<()> {
-    let mut by_name = HashMap::new();
-    for node in nodes {
-        anyhow::ensure!(
-            by_name.insert(node.name.as_str(), node).is_none(),
-            "节点名称重复：{}；请重试导入或调整节点名称",
-            node.name
-        );
-    }
-    let nodes = by_name;
-    let mut complete = HashSet::new();
-    for name in nodes.keys() {
-        let mut visited = HashSet::new();
-        let mut current = *name;
-        while let Some(node) = nodes.get(current) {
-            if complete.contains(current) { break; }
-            anyhow::ensure!(visited.insert(current), "前置代理存在循环：{name}");
-            let Some(target) = node.proxy["dialer-proxy"]
-                .as_str()
-                .filter(|v| !v.is_empty())
-            else {
-                break;
-            };
-            if target == "DIRECT" {
-                break;
-            }
-            anyhow::ensure!(
-                nodes.contains_key(target),
-                "节点「{}」的前置代理「{target}」不存在或来源已停用",
-                node.name
-            );
-            current = target;
-        }
-        complete.extend(visited);
-    }
-    Ok(())
+    vela_runtime::routes::validate(nodes.into_iter().map(|node| (node.name.as_str(), node.proxy["dialer-proxy"].as_str())))
+        .map_err(anyhow::Error::msg)
 }
 
 pub fn probe_nodes(

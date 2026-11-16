@@ -1,3 +1,4 @@
+pub mod routes;
 pub mod logs;
 pub mod probe;
 

@@ -3,7 +3,7 @@ name: Application regression
 on:
   pull_request:
     branches: [main]
-    paths-ignore: ['docs/**', 'README*']
+    paths-ignore: ['docs/**', 'README*', 'apps/environments/**', 'crates/environment/**', '.github/workflows/environments.yml']
   workflow_dispatch:
 
 permissions:

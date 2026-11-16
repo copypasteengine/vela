@@ -87,6 +87,9 @@ if (!existsSync(corePath)) {
 copyRuntimeBinary(corePath, join(binDir, isWindows ? "mihomo.exe" : "mihomo"));
 chmodSync(join(binDir, isWindows ? "mihomo.exe" : "mihomo"), 0o755);
 
+// The companion bundles only Mihomo, never the system TUN helper.
+if (process.argv.includes("--core-only")) process.exit(0);
+
 if (isWindows) {
   const wintunPath = join(coreDir, "wintun.dll");
   if (!existsSync(wintunPath)) {

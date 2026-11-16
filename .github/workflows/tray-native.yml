@@ -3,10 +3,10 @@ name: Native tray interaction
 on:
   push:
     branches: [tray-native-validation]
-    paths-ignore: ['docs/**', 'README*']
+    paths-ignore: ['docs/**', 'README*', 'apps/environments/**', 'crates/environment/**', '.github/workflows/environments.yml']
   pull_request:
     branches: [main]
-    paths-ignore: ['docs/**', 'README*']
+    paths-ignore: ['docs/**', 'README*', 'apps/environments/**', 'crates/environment/**', '.github/workflows/environments.yml']
   workflow_dispatch:
   workflow_call:
 

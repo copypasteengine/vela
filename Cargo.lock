@@ -5263,12 +5263,27 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "uuid",
+ "vela-backup-codec",
  "vela-ipc",
  "vela-runtime",
  "windows-sys 0.61.2",
  "zeroize",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "vela-backup-codec"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "argon2",
+ "base64 0.22.1",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]

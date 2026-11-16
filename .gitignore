@@ -21,3 +21,7 @@ coverage/
 *.log
 __pycache__/
 native-tray-evidence/
+
+apps/environments/src-tauri/gen/
+apps/environments/src-tauri/target/
+crates/environment/target/

@@ -1,0 +1,59 @@
+{
+  "$schema": "../../../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "Vela Environments",
+  "version": "0.1.0",
+  "identifier": "app.vela.environments",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1431",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build && node ../../scripts/prepare-sidecars.mjs --core-only"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Vela Environments",
+        "width": 1180,
+        "height": 800,
+        "minWidth": 820,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "deb",
+      "appimage"
+    ],
+    "category": "DeveloperTool",
+    "icon": [
+      "../../../src-tauri/icons/32x32.png",
+      "../../../src-tauri/icons/128x128.png",
+      "../../../src-tauri/icons/128x128@2x.png",
+      "../../../src-tauri/icons/icon.icns",
+      "../../../src-tauri/icons/icon.ico"
+    ],
+    "shortDescription": "独立浏览器与终端工作环境",
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "publisher": "Vela",
+    "resources": {
+      "../../../src-tauri/resources/bin/mihomo*": "bin/",
+      "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md"
+    }
+  }
+}

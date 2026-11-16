@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-    paths-ignore: ['docs/**', 'README*', 'CHANGELOG.md']
+    paths-ignore: ['docs/**', 'README*', 'CHANGELOG.md', 'apps/environments/**', 'crates/environment/**', '.github/workflows/environments.yml']
   workflow_dispatch:
 
 permissions:

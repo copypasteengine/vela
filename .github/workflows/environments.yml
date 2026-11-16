@@ -1,0 +1,92 @@
+name: Vela Environments
+on:
+  pull_request:
+    paths: ['apps/environments/**', 'crates/environment/**', 'crates/backup-codec/**', 'crates/runtime/**', 'scripts/prepare-sidecars.mjs', '.github/workflows/environments.yml', 'Cargo.lock']
+  push:
+    tags: ['environments-v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            artifact: macos-arm64
+            bundles: app,dmg
+          - os: windows-2022
+            artifact: windows-x64
+            bundles: nsis
+          - os: ubuntu-22.04
+            artifact: linux-x64
+            bundles: deb,appimage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/environments/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/environments/src-tauri -> target
+      - name: Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev patchelf xvfb
+      - name: Set companion release version
+        if: startsWith(github.ref, 'refs/tags/environments-v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node apps/environments/scripts/set-version.mjs "$RELEASE_TAG"
+      - run: npm ci --prefix apps/environments --no-audit --no-fund
+      - run: node scripts/prepare-sidecars.mjs --core-only
+      - run: cargo test --locked -p vela-backup-codec -p vela-runtime
+      - run: cargo test --manifest-path crates/environment/Cargo.toml --locked
+      - name: Real gateway regression
+        run: |
+          export VELA_ENV_TEST_CORE="$(node -e 'console.log(require("path").resolve("src-tauri/resources/bin/"+(process.platform==="win32"?"mihomo.exe":"mihomo")))')"
+          cargo test --manifest-path crates/environment/Cargo.toml --locked real_gateways -- --ignored
+      - name: Build standalone installer
+        working-directory: apps/environments
+        run: npm run tauri:build -- --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vela-environments-${{ matrix.artifact }}
+          path: |
+            apps/environments/src-tauri/target/release/bundle/**/*.dmg
+            apps/environments/src-tauri/target/release/bundle/**/*.exe
+            apps/environments/src-tauri/target/release/bundle/**/*.deb
+            apps/environments/src-tauri/target/release/bundle/**/*.AppImage
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/environments-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: vela-environments-*
+          path: artifacts
+      - name: Publish separate prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          find artifacts -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          gh release create "$RELEASE_TAG" --verify-tag --prerelease --title "Vela Environments $RELEASE_TAG" --notes '独立环境工作区预览版。本机模式可用；完整虚拟环境和设备模拟尚未验收。与 Vela 代理客户端独立安装。' SHA256SUMS.txt
+          find artifacts -type f -print0 | xargs -0 -I '{}' gh release upload "$RELEASE_TAG" '{}'
