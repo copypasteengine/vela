@@ -127,3 +127,8 @@ pub(crate) async fn fingerprint() -> Result<Vec<String>> {
         windows::fingerprint().await
     }
 }
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn inspect_windows_routes(own_tun_running: bool) -> Result<NetworkDiagnostics> {
+    windows::inspect_routes(own_tun_running).await
+}

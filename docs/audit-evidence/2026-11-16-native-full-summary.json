@@ -1,0 +1,285 @@
+{
+  "date": "2026-11-16",
+  "platform": "macOS arm64",
+  "method": "Actual desktop app through native Accessibility and OS keyboard input; no browser simulation",
+  "suites": {
+    "production": {
+      "result": "PASS",
+      "checks": [
+        {
+          "check": "Fresh production startup: real AppState, empty data, bundled core ready",
+          "result": "PASS",
+          "seconds": 0.75
+        },
+        {
+          "check": "Navigate actual native page: 概览",
+          "result": "PASS",
+          "seconds": 1.39
+        },
+        {
+          "check": "Navigate actual native page: 连接",
+          "result": "PASS",
+          "seconds": 1.41
+        },
+        {
+          "check": "Navigate actual native page: 节点",
+          "result": "PASS",
+          "seconds": 1.4
+        },
+        {
+          "check": "Navigate actual native page: 规则",
+          "result": "PASS",
+          "seconds": 1.39
+        },
+        {
+          "check": "Navigate actual native page: 订阅",
+          "result": "PASS",
+          "seconds": 1.4
+        },
+        {
+          "check": "Navigate actual native page: 设置",
+          "result": "PASS",
+          "seconds": 1.37
+        },
+        {
+          "check": "Rule validation, URL normalization, search, toggle, edit and confirmed/cancelled delete",
+          "result": "PASS",
+          "seconds": 15.64
+        },
+        {
+          "check": "Manual node invalid-link validation, YAML save/edit and honest failed verification",
+          "result": "PASS",
+          "seconds": 15.8
+        },
+        {
+          "check": "Real HTTP subscription: preview, confirm, auto-update, pause/resume and cancel/apply refresh",
+          "result": "PASS",
+          "seconds": 12.59
+        },
+        {
+          "check": "Real network diagnosis/retry and backend log filtering",
+          "result": "PASS",
+          "seconds": 6.11
+        },
+        {
+          "check": "Production auto snapshots and restore-preview cancellation",
+          "result": "PASS",
+          "seconds": 4.57
+        },
+        {
+          "check": "Encrypted backup: native export, wrong-password rejection and actual restore",
+          "result": "PASS",
+          "seconds": 32.32
+        },
+        {
+          "check": "Native close/hide, real single-instance reopen, quit/restart and data persistence",
+          "result": "PASS",
+          "seconds": 5.53
+        },
+        {
+          "check": "Confirmed/cancelled subscription deletion and manual-node deletion",
+          "result": "PASS",
+          "seconds": 4.79
+        },
+        {
+          "check": "Host OS proxy preserved",
+          "result": "PASS"
+        }
+      ],
+      "evidence": "/tmp/vela-native-full-20261116/production-verified/report.json"
+    },
+    "settings": {
+      "result": "PASS",
+      "checks": [
+        {
+          "check": "Client updater removed from native settings",
+          "value": true
+        },
+        {
+          "check": "Single-field shortcut recording and actual OS registration",
+          "value": true
+        },
+        {
+          "check": "One recorder per shortcut; Escape preserves the original combination",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 内网地址 1",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 内网地址 1",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 内网地址 2",
+          "value": true
+        },
+        {
+          "check": "TUN scenario and addresses persist without exposing single-host CIDR",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 加密查询地址 1",
+          "value": true
+        },
+        {
+          "check": "DNS invalid input retained with inline error",
+          "value": true
+        },
+        {
+          "check": "Independent saves and settings tabs preserve other unsaved drafts",
+          "value": true
+        },
+        {
+          "check": "Restoring recommended service preserves websites, devices and exceptions",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 网站 1",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 设备网址 1",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 设备 1 的 IP 1",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 设备 1 的 IP 2",
+          "value": true
+        },
+        {
+          "check": "Input and removal button aligned: 例外网站 1",
+          "value": true
+        },
+        {
+          "check": "Native DNS save, page re-entry and real backend host lookup",
+          "value": true
+        },
+        {
+          "check": "All six terminal groups copy while disconnected",
+          "value": true
+        },
+        {
+          "check": "All terminal groups use the actual LAN IP and saved custom port before connecting",
+          "value": true
+        },
+        {
+          "check": "Single sync timing setting",
+          "value": true
+        },
+        {
+          "check": "traffic-before-navigation",
+          "value": 9
+        },
+        {
+          "check": "traffic-return-连接",
+          "value": 11
+        },
+        {
+          "check": "traffic-return-节点",
+          "value": 13
+        },
+        {
+          "check": "traffic-return-规则",
+          "value": 14
+        },
+        {
+          "check": "traffic-return-订阅",
+          "value": 16
+        },
+        {
+          "check": "traffic-return-设置",
+          "value": 18
+        },
+        {
+          "check": "traffic-after-away",
+          "value": 25
+        },
+        {
+          "check": "traffic-before-hide",
+          "value": 30
+        },
+        {
+          "check": "traffic-after-show",
+          "value": 35
+        },
+        {
+          "check": "Real loopback proxy transfer bytes",
+          "value": 74448896
+        },
+        {
+          "check": "traffic-after-disconnect",
+          "value": 0
+        },
+        {
+          "check": "Disconnect clears session history; temporary shortcut unregistered",
+          "value": true
+        }
+      ],
+      "evidence": "/tmp/vela-native-full-20261116/settings-functional-3/native-settings-ewt3efpv/report.json"
+    },
+    "connections": {
+      "result": "PASS",
+      "checks": [
+        "Real TCP stream appears in native connection list; search filters and detail expansion work",
+        "Create rule from actual connection pre-fills destination; cancelling does not save",
+        "End this connection terminates the actual TCP stream",
+        "Batch close cancellation leaves both actual streams alive",
+        "Confirmed batch close terminates both actual TCP streams",
+        "Native disconnect stops the real Mihomo runtime"
+      ],
+      "evidence": "/tmp/vela-native-full-20261116/connections-final/report.json"
+    },
+    "review": {
+      "result": "PASS",
+      "checks": [
+        "Registered shortcut is recorded without executing its action",
+        "Escape preserves draft and restores the original global action",
+        "Leaving settings while recording restores the global action",
+        "Restored silent-start state refreshes without leaving SettingsPage",
+        "Pending history disables provider switching and returns matching WebDAV summary"
+      ],
+      "evidence": "/tmp/vela-native-full-20261116/review-final/native-review-hkmao90o/report.json"
+    }
+  },
+  "rustTestsPassed": 321,
+  "networkWarningTargetedTest": "PASS",
+  "stability": {
+    "schema": 1,
+    "platform": "darwin",
+    "started": "2026-11-16T05:46:52.014021+00:00",
+    "requestedHours": 0.08333333333333333,
+    "roots": [
+      6937
+    ],
+    "scope": "Explicit PIDs and descendants. Detached helper/WebView services require separate --pid. No automatic network or UI scenarios.",
+    "diskSemantics": "Windows transfer bytes include non-disk I/O; macOS/Linux report physical disk I/O.",
+    "samples": 147,
+    "gaps": 0,
+    "complete": true,
+    "reason": "requested_duration_completed",
+    "elapsedSeconds": 300.01623654109426,
+    "wallSeconds": 300.015408039093,
+    "phases": {
+      "unspecified": 147
+    },
+    "diskReadDelta": 0,
+    "diskWriteDelta": 0,
+    "cpuMedian": 0.008167191219575331,
+    "cpuP95": 0.020851956700908947,
+    "rssPeak": 211992576,
+    "rssFirst": 211877888,
+    "rssLast": 211992576
+  },
+  "limits": [
+    "Windows native/UAC/TUN and long-running failure not tested on Windows",
+    "No system proxy or TUN takeover; existing VPN preserved",
+    "No real cloud or complete WebDAV sync roundtrip",
+    "Screenshots unavailable; native AX/action/log/network evidence retained",
+    "Five-minute sample does not establish long-term stability"
+  ]
+}

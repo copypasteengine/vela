@@ -65,6 +65,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--driver', type=Path, default=Path('/tmp/vela-native-chain-driver'))
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/vela', help='Use a fixed native binary built with tray-smoke and tauri/custom-protocol')
     args = parser.parse_args()
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -295,7 +296,7 @@ def main():
 
     outcome = 'FAIL'
     with (output / 'app.log').open('w') as log:
-        app = subprocess.Popen([str(ROOT / 'target/debug/vela')], env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(data), VELA_NATIVE_UI='1'), stdout=log, stderr=log)
+        app = subprocess.Popen([str(args.binary)], env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(data), VELA_NATIVE_UI='1'), stdout=log, stderr=log)
         try:
             wait(lambda: (read('native-state.json') or {}).get('visible'), timeout=45)
             press('节点')

@@ -23,13 +23,18 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--driver', type=Path, help='Reuse a compiled native Accessibility driver')
+    parser.add_argument('--allow-missing-screenshots', action='store_true', help='Record screenshot capture failures and continue native functional checks')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/vela', help='Use a fixed native binary built with tray-smoke and tauri/custom-protocol')
     args = parser.parse_args()
     if sys.platform != 'darwin':
         parser.error('This native Accessibility driver requires macOS')
     args.out.mkdir(parents=True, exist_ok=True)
     data = Path(tempfile.mkdtemp(prefix='native-settings-', dir=args.out.resolve()))
-    driver = data / 'accessibility'
-    subprocess.run(['swiftc', '-module-cache-path', str(data / 'swift-cache'), str(ROOT / 'scripts/native-accessibility.swift'), '-o', str(driver)], check=True)
+    driver = args.driver or data / 'accessibility'
+    if not args.driver:
+        subprocess.run(['swiftc', '-module-cache-path', str(data / 'swift-cache'), str(ROOT / 'scripts/native-accessibility.swift'), '-o', str(driver)], check=True)
+    missing_screenshots = []
     checks = []
     app = None
     sequence = 0
@@ -73,6 +78,12 @@ def main():
         return result.stdout
 
     def press(label):
+        # WKWebView may omit controls outside the current scroll viewport.
+        # Reach them with actual Page Down / Page Up events before pressing.
+        for key in ['121'] * 10 + ['116'] * 10:
+            if any(label in (r['title'], r['description']) for r in rows()):
+                break
+            ax('key', key)
         ax('press', label)
 
     def fill(label, value):
@@ -95,7 +106,13 @@ def main():
 
     def screenshot(name):
         window = ax('window').strip().splitlines()[0]
-        subprocess.run(['screencapture', '-x', '-l', window, str(data / (name + '.png'))], check=True)
+        capture = subprocess.run(['screencapture', '-x', '-l', window, str(data / f'{name}.png')], capture_output=True, text=True)
+        if capture.returncode:
+            missing_screenshots.append(dict(name=name, error=capture.stderr.strip()))
+            (data / f'{name}-accessibility.json').write_text(json.dumps(rows(), ensure_ascii=False, indent=2))
+            if not args.allow_missing_screenshots:
+                raise RuntimeError(capture.stderr.strip())
+            print('SCREENSHOT UNAVAILABLE:', name, capture.stderr.strip(), flush=True)
 
     def aligned(label):
         ax('scroll', label)
@@ -113,7 +130,7 @@ def main():
         return count
 
     with (data / 'app.log').open('w', encoding='utf-8') as log:
-        app = subprocess.Popen([str(ROOT / 'target/debug/vela')], env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(data), VELA_NATIVE_UI='1'), stdout=log, stderr=log)
+        app = subprocess.Popen([str(args.binary)], env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(data), VELA_NATIVE_UI='1'), stdout=log, stderr=log)
         outcome = 'FAIL'
         try:
             wait(lambda: (read('native-state.json') or {}).get('visible'))
@@ -162,6 +179,7 @@ def main():
             wait(lambda: 'tun' not in read('state.json'))
 
             # Invalid service drafts and unsaved device drafts must survive saving another card.
+            press('智能 DNS · 4 项')
             select('网站查询方式', '使用自己提供的查询服务')
             fill('加密查询地址 1', 'http://bad.example/query')
             press('保存解析服务')
@@ -188,7 +206,7 @@ def main():
             wait(lambda: (read('state.json') or {}).get('dns', {}).get('hosts'))
             press('添加例外网站')
             fill('例外网站 1', 'games.example')
-            select('例外网站 1匹配范围', '仅一级子域名')
+            select('例外网站 1 匹配范围', '仅一级子域名')
             press('保存解析例外')
             wait(lambda: (read('state.json') or {}).get('dns', {}).get('fakeIpFilter'))
             dns = read('state.json')['dns']
@@ -205,6 +223,7 @@ def main():
             press('概览')
             press('设置')
             press('网络与资源')
+            press('智能 DNS · 4 项')
             assert any(r['title'] == '网站 1' and r['value'] == 'home.example' for r in rows())
             assert not any('公司' in str(r) for r in rows())
             for label in ['网站 1', '设备网址 1', '设备 1 的 IP 1', '设备 1 的 IP 2', '例外网站 1']:
@@ -347,6 +366,11 @@ def main():
             record('Disconnect clears session history; temporary shortcut unregistered')
             outcome = 'PASS'
         finally:
+            if outcome != 'PASS' and app.poll() is None:
+                try:
+                    evidence('failure')
+                except Exception:
+                    pass
             stop.set()
             if traffic_thread:
                 traffic_thread.join(timeout=5)
@@ -360,7 +384,7 @@ def main():
                 except Exception:
                     app.terminate()
                     app.wait(timeout=8)
-            report = dict(result=outcome, checks=checks, data=str(data), scope='Actual macOS Vela WKWebView and real Mihomo; isolated data and loopback traffic. No OS proxy, VPN, sleep or personal cloud changes.')
+            report = dict(result=outcome, checks=checks, missingScreenshots=missing_screenshots, data=str(data), scope='Actual macOS Vela WKWebView and real Mihomo; isolated data and loopback traffic. No OS proxy, VPN, sleep or personal cloud changes.')
             (data / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
             print('Native report:', data / 'report.json', flush=True)
 

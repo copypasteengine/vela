@@ -717,6 +717,18 @@ pub struct ConnectionState {
     pub routing_warning: Option<String>,
 }
 
+impl ConnectionState {
+    pub(crate) fn clear_network_check_warning(&mut self) {
+        if self
+            .warning
+            .as_deref()
+            .is_some_and(|warning| warning.starts_with("网络冲突检查未完成："))
+        {
+            self.warning = None;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeView {

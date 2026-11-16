@@ -87,7 +87,10 @@ impl AppInner {
             return Ok(report.clone());
         }
         let (pid, tun, interfaces, port, allow_lan) = self.network_diagnostic_target().await;
-        crate::network_diagnostics::inspect(pid, tun, &interfaces, port, allow_lan).await
+        let report =
+            crate::network_diagnostics::inspect(pid, tun, &interfaces, port, allow_lan).await?;
+        self.connection.lock().await.clear_network_check_warning();
+        Ok(report)
     }
 
     async fn network_diagnostic_target(&self) -> (Option<u32>, bool, Vec<String>, u16, bool) {
@@ -2594,8 +2597,13 @@ impl AppInner {
                     logs.extend(helper_logs);
                 }
             }
-            Err(error) if logs.is_empty() => return Err(error),
-            Err(_) => {}
+            Err(error) => {
+                // Reading local diagnostics must also work before the optional
+                // TUN helper is installed. Keep the unavailable source visible
+                // alongside any local logs instead of rejecting the whole read.
+                logs.push("— TUN 助手 —".into());
+                logs.push(format!("助手日志暂不可用：{error}"));
+            }
         }
         Ok(logs)
     }
@@ -2755,7 +2763,12 @@ impl AppInner {
                 }
                 #[cfg(target_os = "windows")]
                 if tick % 6 == 0 {
-                    match inner.network_diagnostics().await {
+                    let own_tun = {
+                        let data = inner.data.read().await;
+                        let connection = inner.connection.lock().await;
+                        connection.connected && data.connection_mode == ConnectionMode::Tun
+                    };
+                    match crate::network_diagnostics::inspect_windows_routes(own_tun).await {
                         Ok(network) if network.external_tun => {
                             let _config = inner.config_apply.lock().await;
                             if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
@@ -2771,8 +2784,14 @@ impl AppInner {
                         Err(error)
                             if inner.heartbeat_revision.load(Ordering::SeqCst) == revision =>
                         {
+                            inner.record_network_event(&format!(
+                                "Windows 后台路由检查失败：{error:#}"
+                            ));
                             inner.connection.lock().await.warning =
-                                Some(format!("网络冲突检查未完成：{error}"));
+                                Some(format!("网络冲突检查未完成：{error:#}"));
+                        }
+                        Ok(_) if inner.heartbeat_revision.load(Ordering::SeqCst) == revision => {
+                            inner.connection.lock().await.clear_network_check_warning();
                         }
                         _ => {}
                     }
@@ -3226,6 +3245,20 @@ mod tests {
     };
     use crate::subscription::ParsedSubscriptionRule;
     use std::collections::HashMap;
+
+    #[test]
+    fn successful_network_check_clears_only_its_own_warning() {
+        let mut connection = ConnectionState::default();
+        connection.warning = Some("网络冲突检查未完成：Windows 网络冲突检查超时".into());
+        connection.clear_network_check_warning();
+        assert!(connection.warning.is_none());
+        connection.warning = Some("配置热更新失败，已自动重建连接".into());
+        connection.clear_network_check_warning();
+        assert_eq!(
+            connection.warning.as_deref(),
+            Some("配置热更新失败，已自动重建连接")
+        );
+    }
 
     #[test]
     fn switching_or_unknown_routes_cannot_quarantine_multiple_nodes() {

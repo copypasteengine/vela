@@ -19,11 +19,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--driver', type=Path, help='Reuse a compiled native Accessibility driver')
+    parser.add_argument('--allow-missing-screenshots', action='store_true', help='Record screenshot capture failures and continue native functional checks')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/vela', help='Use a fixed native binary built with tray-smoke and tauri/custom-protocol')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     data = Path(tempfile.mkdtemp(prefix='native-review-', dir=args.out.resolve()))
-    driver = data / 'accessibility'
-    subprocess.run(['swiftc', '-module-cache-path', str(data / 'swift-cache'), str(ROOT / 'scripts/native-accessibility.swift'), '-o', str(driver)], check=True)
+    driver = args.driver or data / 'accessibility'
+    if not args.driver:
+        subprocess.run(['swiftc', '-module-cache-path', str(data / 'swift-cache'), str(ROOT / 'scripts/native-accessibility.swift'), '-o', str(driver)], check=True)
+    missing_screenshots = []
     delayed = threading.Event()
     request_started = threading.Event()
     release_request = threading.Event()
@@ -100,7 +105,13 @@ def main():
     def evidence(name):
         (data / f'{name}.json').write_text(json.dumps(rows(), ensure_ascii=False, indent=2))
         window = ax('window').strip().splitlines()[0]
-        subprocess.run(['screencapture', '-x', '-l', window, str(data / f'{name}.png')], check=True)
+        capture = subprocess.run(['screencapture', '-x', '-l', window, str(data / f'{name}.png')], capture_output=True, text=True)
+        if capture.returncode:
+            missing_screenshots.append(dict(name=name, error=capture.stderr.strip()))
+            (data / f'{name}-accessibility.json').write_text(json.dumps(rows(), ensure_ascii=False, indent=2))
+            if not args.allow_missing_screenshots:
+                raise RuntimeError(capture.stderr.strip())
+            print('SCREENSHOT UNAVAILABLE:', name, capture.stderr.strip(), flush=True)
 
     def passed(name):
         checks.append(name)
@@ -120,7 +131,7 @@ def main():
 
     outcome = 'FAIL'
     with (data / 'app.log').open('w') as log:
-        app = subprocess.Popen([str(ROOT / 'target/debug/vela')], env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(data), VELA_NATIVE_UI='1'), stdout=log, stderr=log)
+        app = subprocess.Popen([str(args.binary)], env=dict(os.environ, VELA_TRAY_SMOKE_DIR=str(data), VELA_NATIVE_UI='1'), stdout=log, stderr=log)
         try:
             wait(lambda: (read('native-state.json') or {}).get('visible'))
             ax('key', '53')  # Activate the native window before inspecting it.
@@ -201,7 +212,9 @@ def main():
                 assert not provider['enabled'], f'provider switch active while loading: {label}'
             release_request.set()
             wait(lambda: any('WebDAV ·' in row['value'] for row in rows()))
-            assert any('自动保留最近 100 份' in str(row) for row in rows())
+            history_rows = rows()
+            assert any(row['value'] == '100' for row in history_rows)
+            assert any('保留设置 最近 100 次' in row['title'] for row in history_rows)
             evidence('provider-bound-cloud-history')
             passed('Pending history disables provider switching and returns matching WebDAV summary')
             outcome = 'PASS'
@@ -229,7 +242,7 @@ def main():
             # Only this run's dedicated test credential service is touched.
             for account in ['webdav-password', 'encryption-password']:
                 subprocess.run(['security', 'delete-generic-password', '-s', f'app.vela.native-test.{data.name}', '-a', account], capture_output=True)
-            report = dict(status=outcome, checks=checks, data=str(data), native=True)
+            report = dict(status=outcome, checks=checks, missingScreenshots=missing_screenshots, data=str(data), native=True)
             (data / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
             print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
 

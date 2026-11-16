@@ -2,6 +2,10 @@ use super::{NetworkDiagnostics, NetworkIssue};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+#[cfg(target_os = "windows")]
+#[path = "windows_native.rs"]
+mod native;
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct WindowsNetwork {
@@ -60,8 +64,8 @@ $adapters = @(Get-NetAdapter -IncludeHidden | Where-Object { $_.Status -eq 'Up' 
 })
 $settings = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
 $processes = @(Get-Process | ForEach-Object { @{ name = [string]$_.ProcessName; pid = [long]$_.Id } })
-$tcpOwners = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
-$udpOwners = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
+$tcpOwners = @(Get-NetTCPConnection -State Listen -LocalPort $velaPort -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
+$udpOwners = @(Get-NetUDPEndpoint -LocalPort $velaPort -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -eq $velaPort -and (($_.LocalAddress -in @('0.0.0.0','127.0.0.1','::')) -or ($velaAllowLan -and $_.LocalAddress -notlike '*:*')) } | ForEach-Object { [long]$_.OwningProcess })
 @{ processes = $processes; adapters = $adapters; routes = $routes; proxyEnabled = [bool]$settings.ProxyEnable; proxyServer = [string]$settings.ProxyServer; pacEnabled = -not [string]::IsNullOrWhiteSpace($settings.AutoConfigURL); autoDetect = [bool]$settings.AutoDetect; portOwners = @($tcpOwners + $udpOwners | Select-Object -Unique); proxyPort = $velaPort } | ConvertTo-Json -Depth 5 -Compress
 "#;
 
@@ -77,7 +81,7 @@ pub async fn inspect(
     let script =
         format!("$velaPort = {proxy_port}\n$velaAllowLan = {allow_lan}\n{SNAPSHOT_SCRIPT}");
     let output = tokio::time::timeout(
-        std::time::Duration::from_secs(12),
+        std::time::Duration::from_secs(30),
         crate::process::command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .kill_on_drop(true)
@@ -441,53 +445,51 @@ mod tests {
     }
 }
 
-pub(super) async fn fingerprint() -> Result<Vec<String>> {
-    let script = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $r=@(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0','::/0','0.0.0.0/1','128.0.0.0/1','0.0.0.0/2','64.0.0.0/2','128.0.0.0/2','192.0.0.0/2','2000::/3','::/1','8000::/1') } | ForEach-Object { $i=Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily $_.AddressFamily -ErrorAction SilentlyContinue; '{0}|{1}|{2}|{3}|{4}' -f $_.DestinationPrefix,$_.NextHop,$_.InterfaceIndex,$_.RouteMetric,$i.InterfaceMetric }); $d=@(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses.Count -gt 0 } | ForEach-Object { '{0}|{1}' -f $_.InterfaceIndex,($_.ServerAddresses -join ',') }); ConvertTo-Json -InputObject @($r+$d) -Compress";
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        crate::process::command("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .kill_on_drop(true)
-            .output(),
-    )
+// A timed-out native call cannot be forcibly terminated. Keep its permit in
+// the worker so a stuck driver cannot accumulate more workers every minute.
+#[cfg(target_os = "windows")]
+static NATIVE_QUERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+#[cfg(target_os = "windows")]
+async fn native_query<T: Send + 'static>(
+    collect: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async move {
+        let permit = NATIVE_QUERY
+            .acquire()
+            .await
+            .context("无法调度 Windows 原生网络检查")?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            collect()
+        })
+        .await
+        .context("Windows 原生网络检查任务失败")?
+    })
     .await
-    .context("读取 Windows 路由与 DNS 状态超时")?
-    .context("无法读取 Windows 路由与 DNS 状态")?;
-    parse_fingerprint(output.status.success(), &output.stdout)
+    .context("Windows 原生网络信息读取超时")?
 }
 
-fn parse_fingerprint(success: bool, output: &[u8]) -> Result<Vec<String>> {
-    anyhow::ensure!(success, "读取 Windows 路由与 DNS 状态失败");
-    serde_json::from_slice(output).context("Windows 路由与 DNS 状态格式无效")
+// Heartbeat checks only need route takeover detection. Avoid invoking the
+// full process/port/registry diagnostic on an otherwise idle connection.
+#[cfg(target_os = "windows")]
+pub(super) async fn inspect_routes(own_tun_running: bool) -> Result<NetworkDiagnostics> {
+    let facts = native_query(native::routing_snapshot).await?.facts;
+    let mut report = NetworkDiagnostics {
+        checked_at: chrono::Utc::now(),
+        platform: "windows".into(),
+        issues: Vec::new(),
+        outbound_interface: None,
+        external_tun: false,
+        port_conflict: false,
+    };
+    analyze(&mut report, facts, None, own_tun_running);
+    Ok(report)
 }
 
-#[cfg(test)]
-mod fingerprint_tests {
-    use super::*;
-
-    #[test]
-    fn unavailable_routing_facts_are_not_treated_as_a_network_change() {
-        assert!(parse_fingerprint(false, b"[]").is_err());
-        for invalid in [
-            b"".as_slice(),
-            b"null",
-            b"\"one-route\"",
-            b"invalid",
-            b"[42]",
-        ] {
-            assert!(parse_fingerprint(true, invalid).is_err());
-        }
-        assert_eq!(
-            parse_fingerprint(true, b"[]").unwrap(),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            parse_fingerprint(true, br#"["one-route"]"#).unwrap(),
-            ["one-route"]
-        );
-        assert_eq!(
-            parse_fingerprint(true, br#"["route","dns"]"#).unwrap(),
-            ["route", "dns"]
-        );
-    }
+#[cfg(target_os = "windows")]
+pub(super) async fn fingerprint() -> Result<Vec<String>> {
+    native_query(native::fingerprint)
+        .await
+        .context("无法读取 Windows 路由与 DNS 状态")
 }
