@@ -79,6 +79,18 @@ fn mac_route(text: &str) -> (Option<String>, Vec<String>) {
     }
     (interface, facts)
 }
+fn mac_default_interface(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let parts: Vec<_> = line.split_whitespace().collect();
+        if parts.len() >= 4 && parts[0] == "default" && parts[2].contains('U') {
+            let name = parts[3];
+            if !virtual_interface(name) && !name.starts_with("lo") {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    None
+}
 fn mac_virtual_routes(text: &str) -> BTreeSet<String> {
     let mut interfaces = BTreeSet::new();
     for line in text.lines() {
@@ -188,6 +200,9 @@ pub(super) async fn routing_facts() -> Facts {
             facts.inspected = true;
         }
         if let Some(routes) = routes {
+            if facts.outbound.is_none() {
+                facts.outbound = mac_default_interface(&routes);
+            }
             facts.routed_virtual = mac_virtual_routes(&routes);
         }
         if let Some(dns) = dns {

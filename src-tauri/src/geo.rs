@@ -78,12 +78,17 @@ struct Provider {
     parse: fn(&Value, &'static str) -> Result<GeoInfo>,
 }
 
-fn providers() -> [Provider; 3] {
+fn providers() -> [Provider; 5] {
     [
         Provider {
             name: "ip.sb",
             url: "https://api.ip.sb/geoip",
             parse: parse_ipsb,
+        },
+        Provider {
+            name: "geojs.io",
+            url: "https://get.geojs.io/v1/ip/geo.json",
+            parse: parse_geojs,
         },
         Provider {
             name: "ipinfo.io",
@@ -94,6 +99,11 @@ fn providers() -> [Provider; 3] {
             name: "ipwho.is",
             url: "https://ipwho.is/",
             parse: parse_ipwho,
+        },
+        Provider {
+            name: "country.is",
+            url: "https://api.country.is/",
+            parse: parse_countryis,
         },
     ]
 }
@@ -262,6 +272,45 @@ mod incremental_tests {
         );
         core.stop().await;
     }
+
+    #[test]
+    fn fallback_providers_parse_geojs_and_countryis_responses() {
+        let geojs = parse_geojs(
+            &serde_json::json!({
+                "ip": "190.103.177.131",
+                "country_code": "ar",
+                "country": "Argentina",
+                "city": "Córdoba",
+                "region": "Cordoba",
+                "asn": 263812,
+                "organization": "AS263812 SONDATECH S.A.S.",
+                "organization_name": "SONDATECH S.A.S."
+            }),
+            "geojs.io",
+        )
+        .unwrap();
+        assert_eq!(geojs.ip, "190.103.177.131");
+        assert_eq!(geojs.country_code, "AR");
+        assert_eq!(geojs.country, "Argentina");
+        assert_eq!(geojs.city.as_deref(), Some("Córdoba"));
+        assert_eq!(geojs.region.as_deref(), Some("Cordoba"));
+        assert_eq!(geojs.asn, Some(263812));
+        assert_eq!(geojs.organization.as_deref(), Some("SONDATECH S.A.S."));
+        assert_eq!(geojs.source, "geojs.io");
+
+        let countryis = parse_countryis(
+            &serde_json::json!({
+                "ip": "45.142.247.98",
+                "country": "de"
+            }),
+            "country.is",
+        )
+        .unwrap();
+        assert_eq!(countryis.ip, "45.142.247.98");
+        assert_eq!(countryis.country_code, "DE");
+        assert_eq!(countryis.country, "DE");
+        assert_eq!(countryis.source, "country.is");
+    }
 }
 
 async fn query_provider(client: &reqwest::Client, provider: &Provider) -> Result<GeoInfo> {
@@ -361,6 +410,50 @@ fn parse_ipsb(value: &Value, source: &'static str) -> Result<GeoInfo> {
         region,
         asn,
         organization,
+        source,
+    )
+}
+
+fn parse_geojs(value: &Value, source: &'static str) -> Result<GeoInfo> {
+    let ip = string_field(value, "ip").ok_or_else(|| anyhow!("geojs.io 缺少 IP"))?;
+    let country_code = string_field(value, "country_code")
+        .ok_or_else(|| anyhow!("geojs.io 缺少国家代码"))?
+        .to_ascii_uppercase();
+    let country = string_field(value, "country").unwrap_or_else(|| country_code.clone());
+    let city = string_field(value, "city");
+    let region = string_field(value, "region");
+    let asn = value.get("asn").and_then(parse_asn);
+    let organization = string_field(value, "organization_name")
+        .filter(|value| !value.eq_ignore_ascii_case("unknown"))
+        .or_else(|| {
+            string_field(value, "organization")
+                .filter(|value| !value.eq_ignore_ascii_case("unknown"))
+        });
+    geo_from(
+        ip,
+        country_code,
+        country,
+        city,
+        region,
+        asn,
+        organization,
+        source,
+    )
+}
+
+fn parse_countryis(value: &Value, source: &'static str) -> Result<GeoInfo> {
+    let ip = string_field(value, "ip").ok_or_else(|| anyhow!("country.is 缺少 IP"))?;
+    let country_code = string_field(value, "country")
+        .ok_or_else(|| anyhow!("country.is 缺少国家代码"))?
+        .to_ascii_uppercase();
+    geo_from(
+        ip,
+        country_code.clone(),
+        country_code,
+        None,
+        None,
+        None,
+        None,
         source,
     )
 }

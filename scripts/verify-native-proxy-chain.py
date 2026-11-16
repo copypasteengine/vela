@@ -99,7 +99,14 @@ def main():
             record(service='binary-target', size=size, sha256=hashlib.sha256(payload).hexdigest())
 
     target_port = start(BinaryService)
-    public_targets = {'api.ip.sb', 'ipinfo.io', 'ipwho.is', 'www.gstatic.com'}
+    public_targets = {
+        'api.country.is',
+        'api.ip.sb',
+        'get.geojs.io',
+        'ipinfo.io',
+        'ipwho.is',
+        'www.gstatic.com',
+    }
 
     class SocksExit(socketserver.BaseRequestHandler):
         def handle(self):
