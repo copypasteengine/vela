@@ -2654,3 +2654,13 @@ button.node-book-empty:hover {
 .node-region-no-match { padding: 8px; color: var(--muted); font-size: 12px; }
 .node-empty-actions { display: flex; justify-content: center; gap: 8px; }
 .node-region-option.selected { background: var(--acid-soft); }
+
+/* Keep node exit addresses visible, including full IPv6 addresses. */
+.node-place > .node-exit-ip {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-overflow: clip;
+  user-select: text;
+  font-variant-numeric: tabular-nums;
+}

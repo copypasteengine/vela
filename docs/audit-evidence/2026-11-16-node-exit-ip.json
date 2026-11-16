@@ -1,0 +1,16 @@
+{
+  "result": "PASS",
+  "checks": [
+    "IPv4 exit IP directly visible under location",
+    "Full IPv6 exit IP available in native text",
+    "Latest failed probe labels preserved historical IP",
+    "Unverified node explicitly waits for IP verification",
+    "Search by IPv4 exit address",
+    "Case-insensitive IPv6 search",
+    "IPv6 wraps within minimum native window without truncation",
+    "Light theme retains exit and historical IP displays",
+    "Inspecting IPs does not change exit or routing"
+  ],
+  "fixtureOnly": true,
+  "browserUsed": false
+}

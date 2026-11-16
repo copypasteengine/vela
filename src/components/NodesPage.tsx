@@ -86,6 +86,7 @@ export default function NodesPage({
       return [
         node.name,
         node.server,
+        node.geo?.ip,
         node.geo?.city,
         node.geo?.country,
         node.geo?.countryCode,
@@ -192,7 +193,7 @@ export default function NodesPage({
           <input
             value={query}
             onChange={(event) => { setQuery(event.target.value); setPages({}); }}
-            placeholder="搜索名称、城市或服务器"
+            placeholder="搜索名称、IP 或服务器"
             aria-label="搜索节点"
           />
           {query && (
@@ -285,7 +286,7 @@ export default function NodesPage({
                 </header>
 
                 {open && <div className="node-rows" id={`node-group-${group.code}`}>
-                  <div className="node-column-head" aria-hidden="true"><span>节点 / 来源</span><span>真实归属地</span><span className="node-network-column">网络</span><span>延迟 / 核验</span><span>操作</span></div>
+                  <div className="node-column-head" aria-hidden="true"><span>节点 / 来源</span><span>真实归属地 / 出口 IP</span><span className="node-network-column">网络</span><span>延迟 / 核验</span><span>操作</span></div>
                   {group.nodes.slice(nodePage * 100, (nodePage + 1) * 100).map((node) => (
                     <NodeRow
                       key={node.id}
@@ -348,6 +349,7 @@ function NodeRow({
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onVerifyNodes: (nodeIds: string[]) => void;
 }) {
+  const exitIp = node.geo?.ip?.trim();
   const pinningRegion =
     busy === `pin:${regionCode}:${node.regionPinned ? "auto" : node.id}`;
 
@@ -366,6 +368,13 @@ function NodeRow({
         <strong title={node.geo ? locationLine(node) : undefined}>
           {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}` : node.probeError ? "核验失败" : "等待检测"}
         </strong>
+        <span className="node-exit-ip" title={exitIp && node.geo
+          ? `最近成功核验的出口 IP：${exitIp}；核验于 ${formatRelative(node.geo.checkedAt)}。点击核验可更新。`
+          : "通过此节点核验出口后显示 IP"}>
+          {exitIp
+            ? `${node.probeError || verifying ? "上次出口 IP" : "出口 IP"}：${exitIp}`
+            : `出口 IP：${verifying ? "核验中…" : node.probeError ? "未获取" : "待核验"}`}
+        </span>
         {(!node.geo || node.probeError) && <span title={node.probeError || undefined}>
           {node.probeError || "尚未核验真实归属地"}
         </span>}
