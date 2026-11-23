@@ -654,19 +654,20 @@ impl AppInner {
         if self.scan.lock().await.running {
             return;
         }
-        let active = self
-            .kernel_status
-            .lock()
-            .unwrap()
-            .connections
-            .as_ref()
-            .map(|s| {
-                s.connections
-                    .iter()
-                    .filter_map(|c| c.exit_node.clone())
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default();
+        let active = {
+            use crate::sync_util::MutexExt;
+            self.kernel_status
+                .lock_recover()
+                .connections
+                .as_ref()
+                .map(|s| {
+                    s.connections
+                        .iter()
+                        .filter_map(|c| c.exit_node.clone())
+                        .collect::<HashSet<_>>()
+                })
+                .unwrap_or_default()
+        };
         {
             let data = self.data.read().await;
             if !data.maintenance.verification_enabled {

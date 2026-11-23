@@ -1,3 +1,4 @@
+use crate::sync_util::MutexExt;
 use anyhow::{Context, Result, anyhow, bail};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
@@ -398,8 +399,7 @@ impl Drop for ValidationFile {
 pub async fn validate_config(core_path: &Path, runtime_dir: &Path, yaml: &str) -> Result<()> {
     tokio::fs::create_dir_all(runtime_dir).await?;
     let file = ValidationFile(runtime_dir.join(format!("validate-{}.yaml", uuid::Uuid::new_v4())));
-    tokio::fs::write(&file.0, yaml).await?;
-    crate::storage::restrict_file(&file.0)?;
+    crate::storage::write_private_async(&file.0, yaml.as_bytes()).await?;
     let output = tokio::time::timeout(
         Duration::from_secs(15),
         crate::process::command(core_path)
@@ -494,8 +494,7 @@ impl ProbeCore {
             work_dir: work_dir.clone(),
             keep: false,
         };
-        tokio::fs::write(&config_path, yaml).await?;
-        crate::storage::restrict_file(&config_path)?;
+        crate::storage::write_private_async(&config_path, yaml.as_bytes()).await?;
         let log =
             vela_runtime::logs::RotatingLog::open(&log_path, vela_runtime::logs::PROBE_POLICY)?;
         let mut child = crate::process::command(core_path)
@@ -601,6 +600,7 @@ impl ProbeCore {
             group: "GLOBAL".into(),
             selected: Default::default(),
             selection_gate: Default::default(),
+            client_cache: Default::default(),
         }
     }
     #[cfg(test)]
@@ -867,6 +867,7 @@ pub struct ProbeRoute {
     group: String,
     selected: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     selection_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+    client_cache: std::sync::Arc<std::sync::OnceLock<reqwest::Client>>,
 }
 impl ProbeRoute {
     pub fn allocate(
@@ -877,7 +878,7 @@ impl ProbeRoute {
         let mut reservations = Vec::new();
         let mut routes = Vec::new();
         let selection_gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
-        for _ in 0..concurrency.clamp(1, 4) {
+        for _ in 0..concurrency.clamp(1, 8) {
             let socket = reserve_port_with(excluded, |port| {
                 std::net::TcpListener::bind(("127.0.0.1", port))
             })?;
@@ -889,13 +890,14 @@ impl ProbeRoute {
                 group: format!("PIN-PROBE-{}", uuid::Uuid::new_v4().simple()),
                 selected: Default::default(),
                 selection_gate: selection_gate.clone(),
+                client_cache: Default::default(),
             });
             reservations.push(socket);
         }
         Ok(routes)
     }
-    pub fn attach(yaml: &str, routes: &[Self]) -> Result<String> {
-        let mut document: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+
+    pub fn attach_value(document: &mut serde_yaml::Value, routes: &[Self]) -> Result<()> {
         let mut names = document["proxies"]
             .as_sequence()
             .context("探测配置缺少节点")?
@@ -915,7 +917,7 @@ impl ProbeRoute {
             .unwrap_or_default();
         for route in routes {
             let mut lane_names = names.clone();
-            if let Some(selected) = route.selected.lock().unwrap().as_deref() {
+            if let Some(selected) = route.selected.lock_recover().as_deref() {
                 if let Some(index) = lane_names
                     .iter()
                     .position(|name| name.as_str() == Some(selected))
@@ -933,6 +935,12 @@ impl ProbeRoute {
         document["listeners"] = serde_yaml::Value::Sequence(listeners);
         // Explicit listener proxies bypass user routing, including direct rules.
         // The ordinary mixed port retains its original mode and rules.
+        Ok(())
+    }
+
+    pub fn attach(yaml: &str, routes: &[Self]) -> Result<String> {
+        let mut document: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+        Self::attach_value(&mut document, routes)?;
         Ok(serde_yaml::to_string(&document)?)
     }
 
@@ -948,6 +956,7 @@ impl ProbeRoute {
                 group: format!("PIN-PROBE-{i:032x}"),
                 selected: Default::default(),
                 selection_gate: Default::default(),
+                client_cache: Default::default(),
             })
             .collect::<Vec<_>>();
         Self::attach(yaml, &routes)
@@ -958,13 +967,19 @@ impl ProbeRoute {
     }
 
     pub fn proxied_client(&self) -> Result<reqwest::Client> {
+        if let Some(client) = self.client_cache.get() {
+            return Ok(client.clone());
+        }
         let proxy = reqwest::Proxy::all(self.proxy_url())?;
-        Ok(reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .no_proxy()
             .proxy(proxy)
-            .timeout(Duration::from_secs(18))
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(10))
             .user_agent("Vela/0.1")
-            .build()?)
+            .build()?;
+        let _ = self.client_cache.set(client.clone());
+        Ok(self.client_cache.get().cloned().unwrap_or(client))
     }
 
     pub async fn select_global(&self, node_name: &str) -> Result<()> {
@@ -988,7 +1003,7 @@ impl ProbeRoute {
                 response.text().await.unwrap_or_default()
             );
         }
-        *self.selected.lock().unwrap() = Some(node_name.to_owned());
+        *self.selected.lock_recover() = Some(node_name.to_owned());
         Ok(())
     }
 

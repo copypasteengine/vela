@@ -2,6 +2,7 @@ use crate::{
     mihomo_api::{self, ControllerInfo},
     models::{ActionResult, LiveConnectionView, StoredState},
     state::AppInner,
+    sync_util::MutexExt,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
@@ -96,8 +97,7 @@ impl AppInner {
             "连接会话已变化，请重新预览"
         );
         self.runtime_controller
-            .lock()
-            .unwrap()
+            .lock_recover()
             .clone()
             .context("内核控制器未就绪")
     }

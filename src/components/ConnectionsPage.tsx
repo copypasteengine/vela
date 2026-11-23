@@ -1,7 +1,8 @@
 import { RuleModal } from "./RulesPage";
-import { ConfirmDialog } from "./ui";
+import { ConfirmDialog, Select } from "./ui";
 import { interactionState } from "../experience";
 import { api } from "../api";
+import { useKernelLiveContext } from "../context/KernelLiveContext";
 import { usePageState, usePageScroll } from "../usePageState";
 import { useEffect, useMemo, useState } from "react";
 import PageHeader from "./PageHeader";
@@ -11,21 +12,27 @@ import {
   ChevronRight,
   CircleSlash2,
   Copy,
+  Pause,
+  Play,
   RadioTower,
   Search,
   ShieldCheck,
   Waypoints,
 } from "lucide-react";
-import type { KernelLive } from "../useKernelLive";
 import type {
-  ActionErrorHandler, RuleInput, ClosePreview, CloseScope,
+  ActionErrorHandler,
+  ClosePreview,
+  CloseScope,
   ConnectionExitKind,
+  ConnectionsSnapshot,
   LiveConnectionView,
+  RuleInput,
   Snapshot,
 } from "../types";
 import { countryMark, countryName, cx, formatBytes, formatRelative } from "../utils";
 
 type ConnectionFilter = "all" | "proxy" | "direct";
+type ConnectionSort = "recent" | "traffic" | "host";
 
 const MAX_RENDERED = 200;
 
@@ -49,18 +56,22 @@ const ruleLabels: Record<string, string> = {
 
 export default function ConnectionsPage({
   snapshot,
-  live, busy, onSaveRule, onToast,
+  busy,
+  onSaveRule,
+  onToast,
 }: {
   snapshot: Snapshot;
-  live: KernelLive;
   busy: string | null;
   onSaveRule: (id: string | null, input: RuleInput, onError?: ActionErrorHandler) => Promise<boolean>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
+  const live = useKernelLiveContext();
   const [ruleDraft, setRuleDraft] = useState<RuleInput | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [preview, setPreview] = useState<ClosePreview | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [frozenConnections, setFrozenConnections] = useState<ConnectionsSnapshot | null>(null);
   const { routingBusy } = interactionState(snapshot, busy);
   const createRule = (matchType: RuleInput["matchType"], value: string) => setRuleDraft({ matchType, value, noResolve: false, enabled: true, insertFirst: true, target: { kind: "default", value: null } });
   const prepareClose = async (scope: CloseScope) => {
@@ -81,21 +92,28 @@ export default function ConnectionsPage({
     } catch (error) { setCloseError(String(error)); setPreview(null); }
     finally { setBatchBusy(false); }
   };
-  useEffect(() => { setPreview(null); setSelected([]); setCloseError(null); }, [snapshot.connection.startedAt]);
-  const data = live.connections;
   const connected = snapshot.connection.connected;
+  useEffect(() => {
+    setPreview(null);
+    setSelected([]);
+    setCloseError(null);
+    setPaused(false);
+    setFrozenConnections(null);
+  }, [snapshot.connection.startedAt, connected]);
+  const data = paused ? frozenConnections : live.connections;
   const error =
     live.error ||
-    (connected && data && !live.connectionsFresh
+    (connected && data && !paused && !live.connectionsFresh
       ? "连接推送暂时中断，正在重连"
       : null);
   const [query, setQuery] = usePageState("connections.query", "");
   const [filter, setFilter] = usePageState<ConnectionFilter>("connections.filter", "all");
+  const [sortBy, setSortBy] = usePageState<ConnectionSort>("connections.sortBy", "recent");
   const listScroll = usePageScroll("connections.list", connected);
   const [closing, setClosing] = useState<string | null>(null);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const pageContext = JSON.stringify([query, filter, snapshot.connection.startedAt]);
+  const pageContext = JSON.stringify([query, filter, sortBy, snapshot.connection.startedAt]);
   const [pagination, setPagination] = usePageState("connections.pagination", { context: pageContext, page: 0 });
   const page = pagination.context === pageContext ? pagination.page : 0;
   useEffect(() => {
@@ -108,12 +126,34 @@ export default function ConnectionsPage({
   const connections = useMemo(
     () =>
       [...(data?.connections || [])].sort((left, right) => {
+        if (sortBy === "traffic") {
+          return (
+            right.upload +
+            right.download -
+            (left.upload + left.download)
+          );
+        }
+        if (sortBy === "host") {
+          return (left.host || left.destinationIp || "").localeCompare(
+            right.host || right.destinationIp || "",
+            "zh-CN",
+          );
+        }
         const leftStart = left.startedAt ? Date.parse(left.startedAt) : 0;
         const rightStart = right.startedAt ? Date.parse(right.startedAt) : 0;
         return rightStart - leftStart;
       }),
-    [data?.connections],
+    [data?.connections, sortBy],
   );
+  const togglePaused = () => {
+    if (paused) {
+      setPaused(false);
+      setFrozenConnections(null);
+    } else {
+      setFrozenConnections(live.connections);
+      setPaused(true);
+    }
+  };
   const proxyCount = connections.filter(
     (item) => item.exitKind === "proxy",
   ).length;
@@ -203,6 +243,29 @@ export default function ConnectionsPage({
           />
         </div>
 
+        <div className="connection-toolbar-actions">
+          <Select
+            ariaLabel="连接排序"
+            value={sortBy}
+            onChange={(value) => setSortBy(value as ConnectionSort)}
+            options={[
+              { value: "recent", label: "最新连接" },
+              { value: "traffic", label: "流量降序" },
+              { value: "host", label: "按目标主机" },
+            ]}
+          />
+          {connected && (
+            <button
+              type="button"
+              className="button subtle tiny"
+              onClick={togglePaused}
+            >
+              {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+              {paused ? "恢复推送" : "暂停画面"}
+            </button>
+          )}
+        </div>
+
         <div className="connection-session">
           <span>会话流量</span>
           <strong>
@@ -219,16 +282,26 @@ export default function ConnectionsPage({
       )}
 
       {connected && <div className="connection-batch-toolbar">
-        <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={!live.connectionsFresh || batchBusy || !rendered.length}
+        <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={(!paused && !live.connectionsFresh) || batchBusy || !rendered.length}
           onChange={event => setSelected(current => event.target.checked ? [...new Set([...current, ...rendered.map(item => item.id)])].slice(0, 1000) : current.filter(id => !rendered.some(item => item.id === id)))} />选中本页</label>
         <span title="单次最多批量结束 1000 条连接">已选 {selected.length} 条</span>
         {selected.length > 0 ? (
           <>
             <button className="button subtle tiny" disabled={batchBusy} onClick={() => setSelected([])}>清除选择</button>
-            <button className="button subtle tiny destructive" disabled={batchBusy || !live.connectionsFresh} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
+            <button className="button subtle tiny destructive" disabled={batchBusy || (!paused && !live.connectionsFresh)} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
           </>
         ) : (
           <span className="connection-selection-hint">勾选后可批量结束连接</span>
+        )}
+        {connections.length > 0 && (
+          <button
+            type="button"
+            className="button subtle tiny destructive"
+            disabled={batchBusy || (!paused && !live.connectionsFresh)}
+            onClick={() => void prepareClose({ kind: "selected", value: connections.slice(0, 1000).map((item) => item.id) })}
+          >
+            结束全部
+          </button>
         )}
       </div>}
       {closeError && <div className="connection-warning" role="alert">{closeError}</div>}
@@ -275,7 +348,7 @@ export default function ConnectionsPage({
                     key={connection.id}
                     connection={connection}
                     selected={selected.includes(connection.id)}
-                    selectDisabled={batchBusy || !live.connectionsFresh}
+                    selectDisabled={batchBusy || (!paused && !live.connectionsFresh)}
                     actionsDisabled={routingBusy || batchBusy}
                     onSelect={() => setSelected(current => current.includes(connection.id) ? current.filter(id => id !== connection.id) : [...current, connection.id].slice(0, 1000))}
                     onCreateRule={createRule}

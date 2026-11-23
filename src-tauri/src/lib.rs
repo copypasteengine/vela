@@ -46,6 +46,7 @@ mod storage;
 mod subscription;
 mod sync;
 mod sync_credentials;
+mod sync_util;
 mod system_proxy;
 mod telemetry;
 #[cfg(any(test, feature = "tray-smoke"))]
@@ -263,6 +264,9 @@ pub fn run() {
             commands::refresh_network_exit,
             commands::start_scan,
             commands::cancel_scan,
+            commands::test_node_delays,
+            commands::set_log_demand,
+            commands::get_kernel_logs,
             commands::connect,
             commands::disconnect,
             commands::check_helper,
@@ -312,9 +316,10 @@ pub fn run() {
                 });
             }
             tauri::RunEvent::Exit => {
+                use crate::sync_util::MutexExt;
                 let state = app_handle.state::<AppState>();
                 let _ = crate::system_proxy::restore(&state.inner.data_dir);
-                if let Some(core) = state.inner.local_core.lock().unwrap().take() {
+                if let Some(core) = state.inner.local_core.lock_recover().take() {
                     let _ = core.stop();
                 }
                 let _ = crate::helper::helper_request(

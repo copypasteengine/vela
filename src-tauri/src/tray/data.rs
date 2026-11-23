@@ -1,6 +1,7 @@
 use crate::{
     models::{AppSnapshot, StrategyExitView},
     state::AppInner,
+    sync_util::MutexExt,
 };
 use std::sync::atomic::Ordering;
 
@@ -27,7 +28,7 @@ impl SnapshotCache {
         } else {
             self.snapshot.scan = inner.scan.lock().await.clone();
             self.snapshot.connection = inner.connection.lock().await.clone();
-            self.snapshot.direct_exit = inner.direct_exit.lock().unwrap().clone();
+            self.snapshot.direct_exit = inner.direct_exit.lock_recover().clone();
             self.snapshot.pending_verifications = inner.verification_queue.lock().await.len();
         }
         (&self.snapshot, changed)

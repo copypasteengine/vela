@@ -2,33 +2,23 @@ use crate::core_manager::{self, CoreResolution};
 use crate::local_core::LocalCore;
 use crate::mihomo_api::ControllerInfo;
 use crate::models::{
-    AppSnapshot, ConnectionState, CoreStatus, GeoInfo, KernelStatus, NodeView, RegionView,
-    ScanState, StoredState, SubscriptionTrafficView, SubscriptionView,
+    AppSnapshot, ConnectionState, CoreStatus, GeoInfo, KernelLogEntry, KernelStatus, NodeView,
+    RegionView, ScanState, StoredState, SubscriptionTrafficView, SubscriptionView,
 };
 use crate::storage;
+use crate::sync_util::{MutexExt, RwLockExt};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Mutex, RwLock};
 
 pub struct AppState {
     pub inner: Arc<AppInner>,
-}
-
-fn lan_endpoint(data: &StoredState, connection: &ConnectionState) -> Option<String> {
-    if !data.allow_lan {
-        return None;
-    }
-    let port = if connection.connected {
-        connection.proxy_port.unwrap_or(data.proxy_port)
-    } else {
-        data.proxy_port
-    };
-    crate::core::lan_ipv4().map(|address| format!("{address}:{port}"))
 }
 
 pub struct AppInner {
@@ -87,6 +77,11 @@ pub struct AppInner {
     pub scan_resume_connection: AtomicBool,
     pub runtime_proxy_port: AtomicU16,
     pub runtime_exit_probe_port: AtomicU16,
+    pub log_demand: AtomicBool,
+    pub log_notify: tokio::sync::Notify,
+    pub kernel_logs: std::sync::Mutex<VecDeque<KernelLogEntry>>,
+    pub lan_ip_cache: std::sync::Mutex<Option<(Instant, Option<String>)>>,
+    pub cached_rules_revision: std::sync::Mutex<Option<(u64, String)>>,
 }
 
 pub struct CoreRuntime {
@@ -224,6 +219,11 @@ impl AppState {
                 scan_resume_connection: AtomicBool::new(false),
                 runtime_proxy_port: AtomicU16::new(0),
                 runtime_exit_probe_port: AtomicU16::new(0),
+                log_demand: AtomicBool::new(false),
+                log_notify: tokio::sync::Notify::new(),
+                kernel_logs: std::sync::Mutex::new(VecDeque::new()),
+                lan_ip_cache: std::sync::Mutex::new(None),
+                cached_rules_revision: std::sync::Mutex::new(None),
             }),
         })
     }
@@ -249,7 +249,67 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
 }
 
 impl AppInner {
+    pub(crate) fn cached_lan_ipv4(&self) -> Option<String> {
+        const TTL: Duration = Duration::from_secs(5);
+        if let Some((captured_at, value)) = self.lan_ip_cache.lock_recover().as_ref() {
+            if captured_at.elapsed() < TTL {
+                return value.clone();
+            }
+        }
+        let fresh = crate::core::lan_ipv4();
+        *self.lan_ip_cache.lock_recover() = Some((Instant::now(), fresh.clone()));
+        fresh
+    }
+
+    pub(crate) fn invalidate_lan_ipv4_cache(&self) {
+        *self.lan_ip_cache.lock_recover() = None;
+    }
+
+    fn lan_endpoint(
+        &self,
+        data: &StoredState,
+        connection: &ConnectionState,
+    ) -> Option<String> {
+        if !data.allow_lan {
+            return None;
+        }
+        let port = if connection.connected {
+            connection.proxy_port.unwrap_or(data.proxy_port)
+        } else {
+            data.proxy_port
+        };
+        self.cached_lan_ipv4()
+            .map(|address| format!("{address}:{port}"))
+    }
+
+    pub(crate) fn set_log_demand(&self, enabled: bool) {
+        if self.log_demand.swap(enabled, Ordering::SeqCst) != enabled {
+            self.log_notify.notify_one();
+        }
+    }
+
+    pub(crate) fn kernel_logs(&self) -> Vec<KernelLogEntry> {
+        self.kernel_logs.lock_recover().iter().cloned().collect()
+    }
+
+    fn cached_rules_revision(
+        &self,
+        catalogue_revision: u64,
+        data: &StoredState,
+        paused: &HashMap<String, String>,
+    ) -> String {
+        if let Some((rev, cached)) = self.cached_rules_revision.lock_recover().as_ref() {
+            if *rev == catalogue_revision {
+                return cached.clone();
+            }
+        }
+        let computed = rules_revision(data, paused);
+        *self.cached_rules_revision.lock_recover() = Some((catalogue_revision, computed.clone()));
+        computed
+    }
+
     pub(crate) fn invalidate_catalogue(&self) {
+        *self.cached_rules_revision.lock_recover() = None;
         let revision = self.tray_revision.fetch_add(1, Ordering::SeqCst) + 1;
         self.tray_notify.notify_one();
         self.emit("vela://state", revision);
@@ -272,12 +332,12 @@ impl AppInner {
             revision: self.snapshot_revision.fetch_add(1, Ordering::SeqCst) + 1,
             scan: scan.clone(),
             connection: connection.clone(),
-            direct_exit: self.direct_exit.lock().unwrap().clone(),
+            direct_exit: self.direct_exit.lock_recover().clone(),
             pending_verifications,
             core_available: core.available,
             core_version: core.version.clone(),
             core,
-            lan_endpoint: lan_endpoint(&data, &connection),
+            lan_endpoint: self.lan_endpoint(&data, &connection),
         };
         SnapshotUpdate::Live(live)
     }
@@ -303,22 +363,22 @@ impl AppInner {
         // then have a consistent order even when their IPC replies are delayed.
         let scan = self.scan.lock().await;
         let connection = self.connection.lock().await;
-        let direct_exit = self.direct_exit.lock().unwrap().clone();
+        let direct_exit = self.direct_exit.lock_recover().clone();
         let mut snapshot = self.snapshot_from(&data, scan.clone(), connection.clone(), direct_exit);
         snapshot.pending_verifications = self.verification_queue.lock().await.len();
         snapshot
     }
 
     pub fn core_path(&self) -> Option<PathBuf> {
-        self.core.read().unwrap().path.clone()
+        self.core.read_recover().path.clone()
     }
 
     pub fn core_version(&self) -> Option<String> {
-        self.core.read().unwrap().version.clone()
+        self.core.read_recover().version.clone()
     }
 
     pub fn update_core_resolution(&self, resolution: CoreResolution) {
-        let mut core = self.core.write().unwrap();
+        let mut core = self.core.write_recover();
         core.path = resolution.path;
         core.version = resolution.version;
         core.source = resolution.source;
@@ -328,7 +388,7 @@ impl AppInner {
     }
 
     fn core_status(&self, data: &StoredState) -> CoreStatus {
-        let core = self.core.read().unwrap();
+        let core = self.core.read_recover();
         let current = core.version.as_deref();
         CoreStatus {
             available: core.path.as_ref().is_some_and(|path| path.is_file()),
@@ -359,7 +419,7 @@ impl AppInner {
         connection: ConnectionState,
         direct_exit: Option<GeoInfo>,
     ) -> AppSnapshot {
-        let lan_endpoint = lan_endpoint(data, &connection);
+        let lan_endpoint = self.lan_endpoint(data, &connection);
         let subscription_names: HashMap<&str, &str> = data
             .subscriptions
             .iter()
@@ -518,11 +578,12 @@ impl AppInner {
             .filter(|rule| rule.subscription_id.is_some())
             .count();
         let core = self.core_status(data);
+        let catalogue_revision = self.tray_revision.load(Ordering::SeqCst);
         AppSnapshot {
-            catalogue_revision: self.tray_revision.load(Ordering::SeqCst),
+            catalogue_revision,
             pending_verifications: 0,
             revision: self.snapshot_revision.fetch_add(1, Ordering::SeqCst) + 1,
-            rules_revision: rules_revision(data, &paused),
+            rules_revision: self.cached_rules_revision(catalogue_revision, data, &paused),
             version: env!("CARGO_PKG_VERSION").to_string(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             data_dir: self.data_dir.to_string_lossy().to_string(),

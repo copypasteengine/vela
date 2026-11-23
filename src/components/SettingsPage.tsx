@@ -80,7 +80,7 @@ export default function SettingsPage({
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
   const [section, setSection] = usePageState("settings.section", "general");
-  const [networkGroups, setNetworkGroups] = useState({
+  const [networkGroups, setNetworkGroups] = usePageState("settings.networkGroups", {
     connection: true,
     devices: false,
     resources: false,
@@ -727,7 +727,13 @@ export default function SettingsPage({
 
         {section === "diagnostics" && <NetworkDiagnosticsCard session={snapshot.connection.startedAt} />}
 
-        {section === "diagnostics" && <DiagnosticsLogs onLoadLogs={onLoadLogs} onToast={onToast} />}
+        {section === "diagnostics" && (
+          <DiagnosticsLogs
+            connected={connected}
+            onLoadLogs={onLoadLogs}
+            onToast={onToast}
+          />
+        )}
       </div>
 
       <div className="about-line">

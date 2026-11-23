@@ -1,24 +1,30 @@
 use super::*;
+use crate::sync_util::MutexExt;
 use std::{net::UdpSocket, time::SystemTime};
 
 /// Observe local addresses and the OS-selected source address without sending
 /// traffic. Two equal samples debounce address churn during a network switch.
 pub(super) async fn fingerprint() -> Result<Vec<String>> {
-    let mut addresses = if_addrs::get_if_addrs()?
-        .into_iter()
-        .filter(|interface| !interface.is_loopback())
-        .map(|interface| format!("{}:{}", interface.name, interface.ip()))
-        .collect::<Vec<_>>();
-    for (bind, target) in [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")] {
-        if let Ok(socket) = UdpSocket::bind(bind) {
-            // UDP connect only selects a route; no datagram is sent.
-            if socket.connect(target).is_ok() {
-                if let Ok(local) = socket.local_addr() {
-                    addresses.push(format!("outbound:{}", local.ip()));
+    let mut addresses = tokio::task::spawn_blocking(|| -> Result<Vec<String>> {
+        let mut collected = if_addrs::get_if_addrs()?
+            .into_iter()
+            .filter(|interface| !interface.is_loopback())
+            .map(|interface| format!("{}:{}", interface.name, interface.ip()))
+            .collect::<Vec<_>>();
+        for (bind, target) in [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")] {
+            if let Ok(socket) = UdpSocket::bind(bind) {
+                // UDP connect only selects a route; no datagram is sent.
+                if socket.connect(target).is_ok() {
+                    if let Ok(local) = socket.local_addr() {
+                        collected.push(format!("outbound:{}", local.ip()));
+                    }
                 }
             }
         }
-    }
+        Ok(collected)
+    })
+    .await
+    .map_err(|error| anyhow!("采集本地网络指纹失败：{error}"))??;
     // Missing diagnostics are an unknown sample, never an empty routing table.
     // Otherwise a slow Windows query can trigger a needless full core reload.
     addresses.extend(crate::network_diagnostics::fingerprint().await?);
@@ -128,6 +134,7 @@ impl AppInner {
                 }
             }
             inner.network_diagnostics().await?.ensure_connect_safe()?;
+            inner.invalidate_lan_ipv4_cache();
             inner.ensure_connect_current(expected_revision)?;
             inner.connection.lock().await.warning = Some(format!("网络恢复：{reason}"));
             inner.record_network_event(reason);
@@ -164,7 +171,11 @@ impl AppInner {
             result = async {
                 self.reload_runtime_config().await?;
                 self.ensure_connect_current(revision)?;
-                let readiness = self.runtime_readiness.lock().unwrap().clone().context("本地转发检查尚未就绪")?;
+                let readiness = self
+                    .runtime_readiness
+                    .lock_recover()
+                    .clone()
+                    .context("本地转发检查尚未就绪")?;
                 readiness.wait().await
             } => result,
         }

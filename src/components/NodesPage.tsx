@@ -2,7 +2,20 @@ import { interactionState, maintenanceMessage } from "../experience";
 import { usePageState } from "../usePageState";
 import PageHeader from "./PageHeader";
 import { lazy, Suspense, useMemo, useState } from "react";
-import { ChevronRight, Link2, Pencil, Pin, RefreshCw, Search, Server, X } from "lucide-react";
+import {
+  ArrowRightCircle,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Gauge,
+  Link2,
+  Pencil,
+  Pin,
+  RefreshCw,
+  Search,
+  Server,
+  X,
+} from "lucide-react";
 import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
 import {
   countryName,
@@ -14,12 +27,14 @@ import {
   locationLine,
   protocolLabel,
 } from "../utils";
-import { Spinner } from "./ui";
+import { Select, Spinner } from "./ui";
 import NodeRegionFilter from "./NodeRegionFilter";
 import type { SaveProxyChain } from "./ProxyChainDialog";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
 const ProxyChainDialog = lazy(() => import("./ProxyChainDialog"));
+
+type NodeSortMode = "latency" | "name" | "default";
 
 export default function NodesPage({
   snapshot,
@@ -27,25 +42,30 @@ export default function NodesPage({
   onSetRegionPin,
   onScan,
   onVerifyNodes,
+  onTestNodeDelays,
   onCancelScan,
   onNavigateSubscriptions,
   onSaveNodeConfig,
   onSaveChain,
   onUseChain,
+  onUseNodeExit,
 }: {
   snapshot: Snapshot;
   busy: string | null;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onScan: () => void;
   onVerifyNodes: (nodeIds: string[]) => void;
+  onTestNodeDelays: (nodeIds?: string[]) => Promise<boolean>;
   onCancelScan: () => void;
   onNavigateSubscriptions: () => void;
   onSaveNodeConfig: (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => Promise<boolean>;
   onSaveChain: SaveProxyChain;
   onUseChain: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
+  onUseNodeExit: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
   const [query, setQuery] = usePageState("nodes.query", "");
   const [filter, setFilter] = usePageState<string>("nodes.filter", "all");
+  const [sortBy, setSortBy] = usePageState<NodeSortMode>("nodes.sortBy", "latency");
   const [expanded, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
   const [pages, setPages] = usePageState<Record<string, number>>("nodes.pages", {});
   const chooseFilter = (code: string) => {
@@ -56,7 +76,9 @@ export default function NodesPage({
   const [editor, setEditor] = useState<string | null>(null);
   const [chainDialog, setChainDialog] = useState<{ node?: NodeView } | null>(null);
   const scanning = snapshot.scan.running;
+  const testingDelays = busy === "delay-test";
   const { routingBusy: controlsDisabled, backgroundScan } = interactionState(snapshot, busy);
+  const hasAvailableNodes = snapshot.nodes.some((node) => node.available);
   const regions = useMemo(
     () =>
       [...snapshot.regions].sort(
@@ -122,14 +144,37 @@ export default function NodesPage({
       .map(([code, nodes]) => ({
         code,
         region: regions.find((region) => region.code === code),
-        nodes: nodes.sort(
-          (left, right) =>
-            (left.latencyMs ?? Number.MAX_SAFE_INTEGER) -
-              (right.latencyMs ?? Number.MAX_SAFE_INTEGER) ||
-            left.name.localeCompare(right.name, "zh-CN"),
-        ),
+        nodes:
+          sortBy === "default"
+            ? [...nodes]
+            : [...nodes].sort((left, right) => {
+                if (sortBy === "name") {
+                  return left.name.localeCompare(right.name, "zh-CN");
+                }
+                const leftLatency =
+                  left.probeError ? Number.MAX_SAFE_INTEGER : (left.latencyMs ?? Number.MAX_SAFE_INTEGER);
+                const rightLatency =
+                  right.probeError ? Number.MAX_SAFE_INTEGER : (right.latencyMs ?? Number.MAX_SAFE_INTEGER);
+                return (
+                  leftLatency - rightLatency ||
+                  left.name.localeCompare(right.name, "zh-CN")
+                );
+              }),
       }));
-  }, [filtered, regions]);
+  }, [filtered, regions, sortBy]);
+
+  const allExpanded =
+    grouped.length > 0 && grouped.every((group) => Boolean(expanded[group.code]));
+  const toggleAllGroups = () => {
+    if (!grouped.length) return;
+    if (allExpanded) {
+      setExpanded({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const group of grouped) next[group.code] = true;
+    setExpanded(next);
+  };
 
   return (
     <div className="page nodes-page">
@@ -137,6 +182,16 @@ export default function NodesPage({
         title="节点"
         description="管理线路、核验真实归属地与固定地区节点。"
       >
+        <button
+          className="button subtle"
+          type="button"
+          disabled={controlsDisabled || scanning || !hasAvailableNodes}
+          onClick={() => void onTestNodeDelays()}
+          title="使用内核测速接口快速刷新延迟"
+        >
+          {testingDelays ? <Spinner size={15} /> : <Gauge size={16} aria-hidden="true" />}
+          {testingDelays ? "测速中…" : "快速测速"}
+        </button>
         <button className="button subtle" type="button" disabled={controlsDisabled || snapshot.nodes.filter(node => node.available).length < 2} onClick={() => setChainDialog({})}>
           <Link2 size={16} aria-hidden="true" />链式代理
         </button>
@@ -206,9 +261,34 @@ export default function NodesPage({
             </button>
           )}
         </div>
-        <span className="node-filter-count">
-          {filtered.length} / {snapshot.nodes.length} 个节点
-        </span>
+        <div className="node-toolbar-controls">
+          <Select
+            ariaLabel="节点排序"
+            value={sortBy}
+            onChange={(value) => {
+              setSortBy(value as NodeSortMode);
+              setPages({});
+            }}
+            options={[
+              { value: "latency", label: "延迟优先" },
+              { value: "name", label: "按名称" },
+              { value: "default", label: "默认顺序" },
+            ]}
+          />
+          {grouped.length > 0 && (
+            <button
+              type="button"
+              className="button subtle small"
+              onClick={toggleAllGroups}
+            >
+              {allExpanded ? <ChevronsDownUp size={14} aria-hidden="true" /> : <ChevronsUpDown size={14} aria-hidden="true" />}
+              {allExpanded ? "全部折叠" : "全部展开"}
+            </button>
+          )}
+          <span className="node-filter-count">
+            {filtered.length} / {snapshot.nodes.length} 个节点
+          </span>
+        </div>
       </section>
 
       <div className="node-book">
@@ -269,6 +349,20 @@ export default function NodesPage({
                     <button
                       type="button"
                       className="icon-button small region-icon-button"
+                      disabled={controlsDisabled || scanning || !group.nodes.some((node) => node.available)}
+                      onClick={() =>
+                        void onTestNodeDelays(
+                          group.nodes.filter((node) => node.available).map((node) => node.id),
+                        )
+                      }
+                      title={`快速测速 ${label} 地区节点`}
+                      aria-label={`测速 ${label} 地区节点`}
+                    >
+                      <Gauge size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button small region-icon-button"
                       disabled={controlsDisabled || !group.nodes.some((node) => node.available)}
                       onClick={() =>
                         onVerifyNodes(group.nodes.filter((node) => node.available).map((node) => node.id))
@@ -300,6 +394,7 @@ export default function NodesPage({
                       onEdit={() => setEditor(node.id)}
                       onChain={() => setChainDialog({ node })}
                       onSetRegionPin={onSetRegionPin}
+                      onUseNodeExit={onUseNodeExit}
                       onVerifyNodes={onVerifyNodes}
                     />
                   ))}
@@ -337,6 +432,7 @@ function NodeRow({
   onEdit,
   onChain,
   onSetRegionPin,
+  onUseNodeExit,
   onVerifyNodes,
 }: {
   node: NodeView;
@@ -347,6 +443,7 @@ function NodeRow({
   onEdit: () => void;
   onChain: () => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
+  onUseNodeExit: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onVerifyNodes: (nodeIds: string[]) => void;
 }) {
   const exitIp = node.geo?.ip?.trim();
@@ -389,6 +486,18 @@ function NodeRow({
         <span>{node.probeError ? "最近尝试：" : ""}{formatRelative(node.checkedAt)}</span>
       </div>
       <div className="node-mode">
+        {node.available && node.geo && !node.probeError && (
+          <button
+            type="button"
+            className={cx("node-icon-action", node.selected && "active")}
+            disabled={disabled || node.selected}
+            onClick={() => void onUseNodeExit(node.id)}
+            title={node.selected ? "当前已是默认出口" : "设为默认出口"}
+            aria-label={`将 ${node.name} 设为默认出口`}
+          >
+            <ArrowRightCircle size={14} aria-hidden="true" />
+          </button>
+        )}
         <button type="button" className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")} disabled={disabled || !node.available} onClick={onChain}
           title={node.manual && node.dialerProxy ? "编辑链式代理" : "创建链式代理"} aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}>
           <Link2 size={14} aria-hidden="true" />

@@ -20,8 +20,7 @@ impl LocalCore {
         let (readiness, yaml) = crate::core_readiness::CoreReadiness::attach(yaml)?;
         std::fs::create_dir_all(runtime_dir)?;
         let config_path = runtime_dir.join(CONFIG_FILE);
-        std::fs::write(&config_path, yaml)?;
-        crate::storage::restrict_file(&config_path)?;
+        crate::storage::write_private_sync(&config_path, yaml.as_bytes())?;
         let log = vela_runtime::logs::RotatingLog::open(
             &runtime_dir.join(LOG_FILE),
             vela_runtime::logs::DEFAULT_POLICY,
@@ -40,10 +39,7 @@ impl LocalCore {
         let log_pumps = vela_runtime::logs::capture_child(&mut child, log);
         let pid = child.id();
         let pid_path = runtime_dir.join(PID_FILE);
-        if let Err(error) = std::fs::write(&pid_path, pid.to_string())
-            .map_err(anyhow::Error::from)
-            .and_then(|_| crate::storage::restrict_file(&pid_path))
-        {
+        if let Err(error) = crate::storage::write_private_sync(&pid_path, pid.to_string().as_bytes()) {
             let _ = child.kill();
             let _ = child.wait();
             log_pumps.finish();
@@ -113,11 +109,10 @@ pub fn cleanup_stale(runtime_dir: &Path) {
     };
     if process_matches(pid, &runtime_dir.join(CONFIG_FILE)) {
         #[cfg(unix)]
-        {
-            let _ = vela_runtime::background_command("kill")
-                .arg("-TERM")
-                .arg(pid.to_string())
-                .status();
+        if let Some(raw_pid) = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0) {
+            unsafe {
+                libc::kill(raw_pid, libc::SIGTERM);
+            }
         }
         #[cfg(windows)]
         {
@@ -131,11 +126,10 @@ pub fn cleanup_stale(runtime_dir: &Path) {
 
 fn terminate(child: &mut Child, pid: u32) -> Result<()> {
     #[cfg(unix)]
-    {
-        let _ = vela_runtime::background_command("kill")
-            .arg("-TERM")
-            .arg(pid.to_string())
-            .status();
+    if let Some(raw_pid) = libc::pid_t::try_from(pid).ok().filter(|&p| p > 0) {
+        unsafe {
+            libc::kill(raw_pid, libc::SIGTERM);
+        }
     }
     #[cfg(windows)]
     {

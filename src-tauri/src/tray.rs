@@ -12,6 +12,7 @@ mod tests;
 use crate::{
     models::{DefaultExitMode, RegionPinInput, SelectRegionInput},
     state::{AppInner, AppState},
+    sync_util::MutexExt,
 };
 use anyhow::Result;
 use model::{Action, Page};
@@ -56,11 +57,11 @@ pub(crate) struct TrayNotice {
 // hidden windows, so navigation or an error cannot be lost before JS listens.
 #[tauri::command]
 pub(crate) fn take_tray_notice(app: AppHandle) -> Option<TrayNotice> {
-    app.state::<TrayState>().notice.lock().unwrap().take()
+    app.state::<TrayState>().notice.lock_recover().take()
 }
 fn notice(app: &AppHandle, page: Option<Page>, message: Option<String>, error: bool) {
     let state = app.state::<TrayState>();
-    let mut pending = state.notice.lock().unwrap();
+    let mut pending = state.notice.lock_recover();
     let id = state.next_notice.fetch_add(1, Ordering::SeqCst);
     let previous = pending.take();
     let previous_page = previous.as_ref().and_then(|notice| notice.page);
@@ -132,7 +133,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
         if native_inner.shutting_down.load(Ordering::SeqCst) {
             return false;
         }
-        let Some(next) = native_pending.lock().unwrap().take() else {
+        let Some(next) = native_pending.lock_recover().take() else {
             return true;
         };
         if next.icon != icon
@@ -144,7 +145,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
         }
         match native_menu.update(&native_app, &next.entries, !platform::tracking_on_main()) {
             Ok(()) => {
-                *native_app.state::<TrayState>().bindings.lock().unwrap() = native_menu.bindings()
+                *native_app.state::<TrayState>().bindings.lock_recover() = native_menu.bindings()
             }
             Err(error) => eprintln!("更新托盘菜单失败：{error}"),
         }
@@ -169,7 +170,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
             let state = app.state::<TrayState>();
             let (snapshot, changed) = cache.refresh(&inner).await;
             let (feedback, failed) = {
-                let mut value = state.feedback.lock().unwrap();
+                let mut value = state.feedback.lock_recover();
                 if value
                     .as_ref()
                     .is_some_and(|v| v.until.is_some_and(|until| until <= Instant::now()))
@@ -184,7 +185,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                     value.as_ref().is_some_and(|v| v.error),
                 )
             };
-            let busy = state.operations.lock().unwrap().busy();
+            let busy = state.operations.lock_recover().busy();
             let key = (
                 busy,
                 snapshot.scan.running,
@@ -202,7 +203,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                 catalogue_at = Instant::now();
                 previous_key = Some(key);
             }
-            let route = state.route.lock().unwrap().clone();
+            let route = state.route.lock_recover().clone();
             let active = route.current(snapshot, inner.exit_check_revision.load(Ordering::SeqCst));
             model::update_live(
                 &mut entries,
@@ -212,7 +213,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                 active,
                 chrono::Utc::now(),
             );
-            *pending.lock().unwrap() = Some(Presentation {
+            *pending.lock_recover() = Some(Presentation {
                 entries: entries.clone(),
                 icon: icons::status(snapshot, busy, failed, active),
                 tooltip: model::tooltip(snapshot, active),
@@ -228,7 +229,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
 
 fn handle_event(app: &AppHandle, id: &str) {
     let state = app.state::<TrayState>();
-    let binding = state.bindings.lock().unwrap().get(id).cloned();
+    let binding = state.bindings.lock_recover().get(id).cloned();
     let Some(binding) = binding else {
         return;
     };
@@ -243,7 +244,7 @@ fn handle_event(app: &AppHandle, id: &str) {
     match binding.action {
         Action::Show(page) => {
             show_main_window(app);
-            let feedback = state.feedback.lock().unwrap();
+            let feedback = state.feedback.lock_recover();
             let detail = feedback.as_ref().filter(|_| id == "status");
             notice(
                 app,
@@ -260,19 +261,19 @@ fn handle_event(app: &AppHandle, id: &str) {
 }
 fn queue_action(app: &AppHandle, action: Action) {
     let state = app.state::<TrayState>();
-    let operation = state.operations.lock().unwrap().begin(&action);
+    let operation = state.operations.lock_recover().begin(&action);
     let Some(id) = operation else {
         notice(app, None, Some("正在执行上一项操作，请稍候".into()), false);
         return;
     };
-    *state.feedback.lock().unwrap() = None;
+    *state.feedback.lock_recover() = None;
     state.wake.notify_one();
     let inner = app.state::<AppState>().inner.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = execute(&inner, action).await;
         let state = app.state::<TrayState>();
-        if state.operations.lock().unwrap().finish(id) { feedback(&app, result); }
+        if state.operations.lock_recover().finish(id) { feedback(&app, result); }
         state.wake.notify_one();
     });
 }
@@ -348,7 +349,7 @@ fn feedback(app: &AppHandle, result: Result<String>) {
         Err(error) => (format!("操作失败：{error}"), true),
     };
     let state = app.state::<TrayState>();
-    *state.feedback.lock().unwrap() = Some(Feedback {
+    *state.feedback.lock_recover() = Some(Feedback {
         message: message.clone(),
         error,
         until: (!error).then(|| Instant::now() + Duration::from_secs(5)),
@@ -366,7 +367,7 @@ fn start_route_updates(app: AppHandle) {
             }
             let connection = inner.connection.lock().await.clone();
             let revision = inner.exit_check_revision.load(Ordering::SeqCst);
-            let controller = inner.runtime_controller.lock().unwrap().clone();
+            let controller = inner.runtime_controller.lock_recover().clone();
             let mut route = data::ActiveRoute::default();
             if connection.connected {
                 if let Some(controller) = &controller {
@@ -410,10 +411,10 @@ fn start_route_updates(app: AppHandle) {
                     }
                 }
             }
-            if inner.runtime_controller.lock().unwrap().as_ref() == controller.as_ref()
+            if inner.runtime_controller.lock_recover().as_ref() == controller.as_ref()
                 && inner.exit_check_revision.load(Ordering::SeqCst) == revision
             {
-                *app.state::<TrayState>().route.lock().unwrap() = route;
+                *app.state::<TrayState>().route.lock_recover() = route;
                 app.state::<TrayState>().wake.notify_one();
             }
             tokio::time::sleep(Duration::from_secs(3)).await;

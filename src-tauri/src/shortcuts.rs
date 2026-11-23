@@ -1,5 +1,6 @@
 #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
 mod wayland;
+use crate::sync_util::MutexExt;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -96,7 +97,7 @@ fn recorded_combination(shortcut: Shortcut) -> String {
 // Keep the OS registrations intact so recording never loses a key to another app.
 fn record_registered(app: &AppHandle, shortcut: Option<Shortcut>) -> bool {
     let service = app.state::<Shortcuts>();
-    let recording = service.recording.lock().unwrap().clone();
+    let recording = service.recording.lock_recover().clone();
     let Some(recording) = recording else {
         return false;
     };
@@ -104,7 +105,7 @@ fn record_registered(app: &AppHandle, shortcut: Option<Shortcut>) -> bool {
         .get_webview_window(&recording.window)
         .is_some_and(|window| window.is_focused().unwrap_or(false));
     if !focused {
-        end_recording(&mut service.recording.lock().unwrap(), &recording.token);
+        end_recording(&mut service.recording.lock_recover(), &recording.token);
         return false;
     }
     let _ = app.emit_to(
@@ -142,7 +143,7 @@ pub fn begin_shortcut_recording(
     if token.is_empty() || token.len() > 64 {
         return Err("快捷键录入会话无效".into());
     }
-    *app.state::<Shortcuts>().recording.lock().unwrap() = Some(Recording {
+    *app.state::<Shortcuts>().recording.lock_recover() = Some(Recording {
         token,
         window: window.label().into(),
     });
@@ -152,7 +153,7 @@ pub fn begin_shortcut_recording(
 #[tauri::command]
 pub fn end_shortcut_recording(app: AppHandle, token: String) {
     end_recording(
-        &mut app.state::<Shortcuts>().recording.lock().unwrap(),
+        &mut app.state::<Shortcuts>().recording.lock_recover(),
         &token,
     );
 }
@@ -165,7 +166,7 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             | tauri::WindowEvent::Destroyed
     ) {
         if let Some(service) = window.app_handle().try_state::<Shortcuts>() {
-            let mut recording = service.recording.lock().unwrap();
+            let mut recording = service.recording.lock_recover();
             if recording
                 .as_ref()
                 .is_some_and(|current| current.window == window.label())
@@ -299,18 +300,17 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 );
             }
             if event.state == ShortcutState::Released {
-                service.pressed.lock().unwrap().remove(&id);
+                service.pressed.lock_recover().remove(&id);
                 return;
             }
             if service.applying.load(Ordering::SeqCst)
-                || !service.pressed.lock().unwrap().insert(id)
+                || !service.pressed.lock_recover().insert(id)
             {
                 return;
             }
             let action = service
                 .current
-                .lock()
-                .unwrap()
+                .lock_recover()
                 .bindings
                 .iter()
                 .find(|b| b.shortcut.id() == id)
@@ -380,8 +380,7 @@ pub fn setup(app: &AppHandle) {
 pub fn get_shortcuts(app: AppHandle) -> Status {
     app.state::<Shortcuts>()
         .current
-        .lock()
-        .unwrap()
+        .lock_recover()
         .status
         .clone()
 }
@@ -399,9 +398,9 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
     if wayland::is_session() {
         return wayland::apply(&app, preferences, desired, save).await;
     }
-    if !service.current.lock().unwrap().status.available {
+    if !service.current.lock_recover().status.available {
         if !save {
-            return Ok(service.current.lock().unwrap().status.clone());
+            return Ok(service.current.lock_recover().status.clone());
         }
         ensure!(
             desired.is_empty(),
@@ -412,11 +411,11 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
     // Reset the flag even if this future is cancelled while the blocking task
     // still runs; otherwise every later shortcut event would be ignored.
     let _applying = ApplyingGuard(&service.applying);
-    service.pressed.lock().unwrap().clear();
+    service.pressed.lock_recover().clear();
     let worker_app = app.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<()> {
         let service = worker_app.state::<Shortcuts>();
-        let mut active = service.current.lock().unwrap().bindings.clone();
+        let mut active = service.current.lock_recover().bindings.clone();
         let result = replace(&mut Native(&worker_app), &mut active, &desired, || {
             if save {
                 let path = worker_app
@@ -432,7 +431,7 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
             }
             Ok(())
         });
-        let mut current = service.current.lock().unwrap();
+        let mut current = service.current.lock_recover();
         current.bindings = active;
         current.status.active_count = current.bindings.len();
         if result.is_ok() {
@@ -447,7 +446,7 @@ async fn apply(app: AppHandle, preferences: Preferences, save: bool) -> Result<S
     })
     .await;
     result??;
-    Ok(service.current.lock().unwrap().status.clone())
+    Ok(service.current.lock_recover().status.clone())
 }
 #[cfg(test)]
 mod tests {

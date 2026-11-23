@@ -223,14 +223,14 @@ impl AppInner {
             }
         }
         if tun {
+            use crate::sync_util::MutexExt;
             use base64::Engine;
             use sha2::{Digest, Sha256};
             use vela_ipc::HelperCommand;
             let digest = format!("{:x}", Sha256::digest(&bytes));
             if self
                 .geo_uploaded
-                .lock()
-                .unwrap()
+                .lock_recover()
                 .as_deref()
                 .is_some_and(|uploaded| uploaded == digest)
             {
@@ -249,7 +249,7 @@ impl AppInner {
                 )
                 .await?;
             }
-            *self.geo_uploaded.lock().unwrap() = Some(digest);
+            *self.geo_uploaded.lock_recover() = Some(digest);
         }
         Ok(())
     }

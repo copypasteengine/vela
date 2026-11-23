@@ -81,7 +81,18 @@ pub fn set_telemetry_demand(state: State<'_, AppState>, mode: u16) -> CommandRes
 
 #[tauri::command]
 pub fn get_kernel_status(state: State<'_, AppState>) -> crate::models::KernelStatus {
-    state.inner.kernel_status.lock().unwrap().clone()
+    use crate::sync_util::MutexExt;
+    state.inner.kernel_status.lock_recover().clone()
+}
+
+#[tauri::command]
+pub fn set_log_demand(state: State<'_, AppState>, enabled: bool) {
+    state.inner.set_log_demand(enabled);
+}
+
+#[tauri::command]
+pub fn get_kernel_logs(state: State<'_, AppState>) -> Vec<crate::models::KernelLogEntry> {
+    state.inner.kernel_logs()
 }
 
 #[tauri::command]
@@ -403,6 +414,14 @@ pub async fn start_scan(
 ) -> CommandResult<AppSnapshot> {
     state.inner.start_scan(node_ids).await.map_err(err)?;
     Ok(state.inner.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn test_node_delays(
+    state: State<'_, AppState>,
+    node_ids: Option<Vec<String>>,
+) -> CommandResult<ActionResult> {
+    state.inner.test_node_delays(node_ids).await.map_err(err)
 }
 
 #[tauri::command]

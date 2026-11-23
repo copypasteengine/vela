@@ -112,14 +112,25 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
       }
     };
     void start();
-    // Only advances freshness labels; no requests are made on this timer.
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => {
       active = false;
-      window.clearInterval(timer);
       stops.forEach((stop) => stop());
     };
   }, [connected, sessionId]);
+
+  const needsFreshnessTicker =
+    visible &&
+    connected &&
+    Boolean(sessionId) &&
+    (page === "overview" || page === "connections");
+
+  useEffect(() => {
+    if (!needsFreshnessTicker) return;
+    setNow(Date.now());
+    // Only advances freshness labels on active telemetry pages while visible.
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [needsFreshnessTicker]);
 
   useEffect(() => {
     let active = true;

@@ -29,6 +29,14 @@ pub struct MemorySample {
     pub inuse: u64,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct LogSample {
+    #[serde(rename = "type", default)]
+    pub level: String,
+    #[serde(default)]
+    pub payload: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionsResponse {
@@ -44,6 +52,7 @@ pub enum ControllerEvent {
     Traffic(TrafficSample),
     Memory(MemorySample),
     Connections(ConnectionsResponse),
+    Log(LogSample),
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -232,6 +241,43 @@ pub async fn proxy_paths(
     }).await.context("读取内核出口状态超时")?
 }
 
+#[derive(Debug, Deserialize)]
+struct DelayResponse {
+    delay: u32,
+}
+
+pub async fn proxy_delay(
+    client: &reqwest::Client,
+    controller: &ControllerInfo,
+    node_name: &str,
+    timeout_ms: u32,
+) -> Result<u32> {
+    let encoded =
+        percent_encoding::utf8_percent_encode(node_name, percent_encoding::NON_ALPHANUMERIC);
+    let target = percent_encoding::utf8_percent_encode(
+        "https://www.gstatic.com/generate_204",
+        percent_encoding::NON_ALPHANUMERIC,
+    );
+    let response = client
+        .get(format!(
+            "http://127.0.0.1:{}/proxies/{encoded}/delay?timeout={timeout_ms}&url={target}",
+            controller.port
+        ))
+        .bearer_auth(&controller.secret)
+        .timeout(Duration::from_millis(u64::from(timeout_ms) + 2000))
+        .send()
+        .await
+        .context("节点测速请求失败")?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let message = response.text().await.unwrap_or_default();
+        bail!("节点测速返回 HTTP {status}：{message}");
+    }
+    let payload: DelayResponse = response.json().await.context("节点测速响应无效")?;
+    anyhow::ensure!(payload.delay > 0, "节点测速返回无效延迟");
+    Ok(payload.delay)
+}
+
 pub async fn connections(client: &reqwest::Client, controller: &ControllerInfo) -> Result<ConnectionsResponse> {
     client.get(format!("http://127.0.0.1:{}/connections", controller.port))
         .bearer_auth(&controller.secret).send().await.context("读取活动连接失败")?
@@ -374,26 +420,66 @@ pub async fn stream_connections(
     stream_connections_interval(controller, sender, 1000).await
 }
 
-pub async fn stream_connections_interval(controller: ControllerInfo, sender: Sender<ControllerEvent>, interval_ms: u16) -> Result<()> {
+async fn connect_ws(
+    url: String,
+    secret: &str,
+    label: &str,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 
-    let mut request = format!(
-        "ws://127.0.0.1:{}/connections?interval={interval_ms}",
-        controller.port
-    )
-    .into_client_request()?;
+    let mut request = url.into_client_request()?;
     request.headers_mut().insert(
         AUTHORIZATION,
-        HeaderValue::from_str(&format!("Bearer {}", controller.secret))?,
+        HeaderValue::from_str(&format!("Bearer {secret}"))?,
     );
-    let (mut socket, _) = tokio::time::timeout(
+    let (socket, _) = tokio::time::timeout(
         Duration::from_secs(3),
         tokio_tungstenite::connect_async(request),
     )
     .await
-    .context("连接内核连接推送超时")?
-    .context("无法连接内核连接推送")?;
+    .with_context(|| format!("连接内核{label}超时"))?
+    .with_context(|| format!("无法连接内核{label}"))?;
+    Ok(socket)
+}
+
+pub async fn stream_logs(
+    controller: ControllerInfo,
+    level: &str,
+    sender: Sender<ControllerEvent>,
+) -> Result<()> {
+    let encoded_level =
+        percent_encoding::utf8_percent_encode(level, percent_encoding::NON_ALPHANUMERIC);
+    let url = format!(
+        "ws://127.0.0.1:{}/logs?level={encoded_level}",
+        controller.port
+    );
+    let mut socket = connect_ws(url, &controller.secret, "日志推送").await?;
+    while let Some(message) = socket.next().await {
+        let message = message.context("读取内核日志推送失败")?;
+        if message.is_close() {
+            break;
+        }
+        if !message.is_text() && !message.is_binary() {
+            continue;
+        }
+        let sample: LogSample =
+            serde_json::from_slice(&message.into_data()).context("解析内核日志推送失败")?;
+        if sender.send(ControllerEvent::Log(sample)).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub async fn stream_connections_interval(controller: ControllerInfo, sender: Sender<ControllerEvent>, interval_ms: u16) -> Result<()> {
+    let url = format!(
+        "ws://127.0.0.1:{}/connections?interval={interval_ms}",
+        controller.port
+    );
+    let mut socket = connect_ws(url, &controller.secret, "连接推送").await?;
     while let Some(message) = tokio::time::timeout(Duration::from_secs(4), socket.next())
         .await
         .context("内核连接推送超时")?
@@ -617,6 +703,7 @@ mod tests {
                             assert!(snapshot.connections.is_empty());
                             connection_count += 1;
                         }
+                        ControllerEvent::Log(_) => {}
                     },
                 }
                 if traffic_count >= 2 && memory_count >= 2 && connection_count >= 2 { break; }

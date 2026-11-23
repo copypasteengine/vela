@@ -873,6 +873,14 @@ pub struct KernelStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct KernelLogEntry {
+    pub timestamp: DateTime<Utc>,
+    pub level: String,
+    pub payload: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CoreStatus {
     pub available: bool,
     pub version: Option<String>,

@@ -23,6 +23,19 @@ pub async fn probe_node(probe: &ProbeRoute, node: &ManagedNode) -> ProbeResult {
     probe_with_providers(probe, node, &providers()).await
 }
 
+enum ProviderError {
+    Transport(String),
+    Protocol(String),
+}
+
+impl ProviderError {
+    fn message(&self) -> &str {
+        match self {
+            Self::Transport(msg) | Self::Protocol(msg) => msg,
+        }
+    }
+}
+
 async fn probe_with_providers(
     probe: &ProbeRoute,
     node: &ManagedNode,
@@ -48,20 +61,46 @@ async fn probe_with_providers(
     let mut ordered = providers.iter().collect::<Vec<_>>();
     let previous_source = node.geo.as_ref().map(|g| g.source.as_str());
     ordered.sort_by_key(|provider| previous_source != Some(provider.name));
-    let lookup = async {
-        let started = Instant::now();
-        let mut errors = Vec::new();
-        for provider in ordered {
-            match query_provider(&client, provider).await {
-                Ok(geo) => return (Some(geo), errors, started.elapsed()),
-                Err(error) => errors.push(error.to_string()),
+    let started = Instant::now();
+    let Some((first_provider, rest)) = ordered.split_first() else {
+        return ProbeResult {
+            geo: None,
+            latency_ms: None,
+            error: Some("缺少归属地检测服务".into()),
+        };
+    };
+    // Run core delay check alongside the first GeoIP provider so a dead proxy
+    // can be detected immediately without waiting through 5 sequential timeouts.
+    let (latency, first_result) = tokio::join!(
+        probe.delay(&node.name),
+        query_provider_detailed(&client, first_provider)
+    );
+    let mut errors = Vec::new();
+    let geo = match first_result {
+        Ok(geo) => Some(geo),
+        Err(err) => {
+            errors.push(err.message().to_string());
+            let dead_node = latency.is_err()
+                && first_provider.url.starts_with("https://")
+                && matches!(err, ProviderError::Transport(_));
+            if dead_node {
+                None
+            } else {
+                let mut found = None;
+                for provider in rest {
+                    match query_provider_detailed(&client, provider).await {
+                        Ok(geo) => {
+                            found = Some(geo);
+                            break;
+                        }
+                        Err(err) => errors.push(err.message().to_string()),
+                    }
+                }
+                found
             }
         }
-        (None, errors, started.elapsed())
     };
-    // Each lane stays pinned to its node. Core delay and geographic lookup are
-    // independent requests and need not wait for each other.
-    let (latency, (geo, errors, elapsed)) = tokio::join!(probe.delay(&node.name), lookup);
+    let elapsed = started.elapsed();
     let error = geo.is_none().then(|| errors.join("; "));
     ProbeResult {
         geo,
@@ -313,20 +352,36 @@ mod incremental_tests {
     }
 }
 
-async fn query_provider(client: &reqwest::Client, provider: &Provider) -> Result<GeoInfo> {
+async fn query_provider_detailed(
+    client: &reqwest::Client,
+    provider: &Provider,
+) -> std::result::Result<GeoInfo, ProviderError> {
     let response = client
         .get(provider.url)
-        .timeout(Duration::from_secs(14))
+        .timeout(Duration::from_secs(7))
         .send()
         .await
-        .map_err(|error| anyhow!("{} 请求失败：{error}", provider.name))?;
+        .map_err(|error| ProviderError::Transport(format!("{} 请求失败：{error}", provider.name)))?;
     if !response.status().is_success() {
-        bail!("{} 返回 HTTP {}", provider.name, response.status());
+        return Err(ProviderError::Protocol(format!(
+            "{} 返回 HTTP {}",
+            provider.name,
+            response.status()
+        )));
     }
-    let bytes = crate::http::limited_body(response, 1024 * 1024).await?;
-    let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| anyhow!("{} 返回无效 JSON：{error}", provider.name))?;
-    (provider.parse)(&value, provider.name)
+    let bytes = crate::http::limited_body(response, 1024 * 1024)
+        .await
+        .map_err(|error| ProviderError::Transport(error.to_string()))?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        ProviderError::Protocol(format!("{} 返回无效 JSON：{error}", provider.name))
+    })?;
+    (provider.parse)(&value, provider.name).map_err(|error| ProviderError::Protocol(error.to_string()))
+}
+
+async fn query_provider(client: &reqwest::Client, provider: &Provider) -> Result<GeoInfo> {
+    query_provider_detailed(client, provider)
+        .await
+        .map_err(|err| anyhow!("{}", err.message()))
 }
 
 fn parse_ipwho(value: &Value, source: &'static str) -> Result<GeoInfo> {

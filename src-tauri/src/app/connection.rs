@@ -1,4 +1,5 @@
 use super::*;
+use crate::sync_util::MutexExt;
 
 impl AppInner {
     pub fn request_connection_cancel(&self) {
@@ -91,7 +92,7 @@ impl AppInner {
         if self.scan.lock().await.running {
             bail!("节点检测进行中，请等待检测完成后再连接");
         }
-        let stale_core = self.local_core.lock().unwrap().take();
+        let stale_core = self.local_core.lock_recover().take();
         if let Some(core) = stale_core {
             tokio::task::spawn_blocking(move || core.stop())
                 .await
@@ -102,7 +103,7 @@ impl AppInner {
         self.require_geo_ready(&state).await?;
         // A new connection may target a freshly reinstalled helper, so upload
         // the database once even when an earlier session already sent it.
-        *self.geo_uploaded.lock().unwrap() = None;
+        *self.geo_uploaded.lock_recover() = None;
         let core_path = self
             .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
@@ -118,22 +119,24 @@ impl AppInner {
         if !enable_tun {
             self.prepare_geo_runtime(&state, false).await?;
         }
-        let mut config = build_runtime_config(&state, proxy_port, enable_tun, &self.runtime_dir)?;
+        let (mut doc, controller_port, controller_secret, exit_probe_port) =
+            crate::config::build_runtime_document(&state, proxy_port, enable_tun, &self.runtime_dir)?;
         let controller = ControllerInfo {
-            port: config.controller_port,
-            secret: config.controller_secret.clone(),
+            port: controller_port,
+            secret: controller_secret,
         };
         let probe_routes = crate::core::ProbeRoute::allocate(
             &controller,
-            &[proxy_port, controller.port, config.exit_probe_port],
+            &[proxy_port, controller.port, exit_probe_port],
             4,
         )?;
-        config.yaml = crate::core::ProbeRoute::attach(&config.yaml, &probe_routes)?;
-        *self.runtime_probe_routes.lock().unwrap() = probe_routes;
+        crate::core::ProbeRoute::attach_value(&mut doc, &probe_routes)?;
+        *self.runtime_probe_routes.lock_recover() = probe_routes;
         self.ensure_connect_current(revision)?;
         system_proxy::restore(&self.data_dir)?;
         if enable_tun {
-            let (readiness, yaml) = crate::core_readiness::CoreReadiness::attach(&config.yaml)?;
+            let readiness = crate::core_readiness::CoreReadiness::attach_value(&mut doc)?;
+            let yaml = serde_yaml::to_string(&doc)?;
             let helper_status = self
                 .connect_stage(
                     revision,
@@ -168,9 +171,10 @@ impl AppInner {
             self.connect_stage(revision, self.wait_for_core(proxy_port))
                 .await?;
             self.connect_stage(revision, readiness.wait()).await?;
-            *self.runtime_readiness.lock().unwrap() = Some(readiness);
+            *self.runtime_readiness.lock_recover() = Some(readiness);
         } else {
-            let core = LocalCore::start(&core_path, &self.runtime_dir, &config.yaml)?;
+            let yaml = serde_yaml::to_string(&doc)?;
+            let core = LocalCore::start(&core_path, &self.runtime_dir, &yaml)?;
             let readiness = core.readiness.clone();
             let pid = core.pid();
             self.connection.lock().await.core_pid = Some(pid);
@@ -178,7 +182,7 @@ impl AppInner {
             let waiter = slot.clone();
             self.connect_stage(revision, async move {
                 tokio::task::spawn_blocking(move || {
-                    let mut guard = waiter.lock().unwrap();
+                    let mut guard = waiter.lock_recover();
                     guard
                         .as_mut()
                         .ok_or_else(|| anyhow!("本地内核已停止"))?
@@ -190,18 +194,17 @@ impl AppInner {
             .await?;
             self.connect_stage(revision, readiness.wait()).await?;
             let core = slot
-                .lock()
-                .unwrap()
+                .lock_recover()
                 .take()
                 .ok_or_else(|| anyhow!("本地内核已停止"))?;
-            *self.local_core.lock().unwrap() = Some(core);
-            *self.runtime_readiness.lock().unwrap() = Some(readiness);
+            *self.local_core.lock_recover() = Some(core);
+            *self.runtime_readiness.lock_recover() = Some(readiness);
         }
         self.ensure_connect_current(revision)?;
         self.runtime_proxy_port.store(proxy_port, Ordering::SeqCst);
         self.runtime_exit_probe_port
-            .store(config.exit_probe_port, Ordering::SeqCst);
-        *self.runtime_controller.lock().unwrap() = Some(controller.clone());
+            .store(exit_probe_port, Ordering::SeqCst);
+        *self.runtime_controller.lock_recover() = Some(controller.clone());
         let proxy_services = if enable_tun {
             0
         } else {
@@ -292,7 +295,13 @@ impl AppInner {
                     );
                 }
             }
-            if std::net::TcpStream::connect(("127.0.0.1", proxy_port)).is_ok() {
+            if tokio::time::timeout(
+                Duration::from_millis(250),
+                tokio::net::TcpStream::connect(("127.0.0.1", proxy_port)),
+            )
+            .await
+            .is_ok_and(|result| result.is_ok())
+            {
                 return Ok(());
             }
             if Instant::now() > deadline {
@@ -374,20 +383,21 @@ impl AppInner {
     pub(super) async fn cleanup_runtime(&self) -> Result<()> {
         self.invalidate_exit_check().await;
         self.heartbeat_revision.fetch_add(1, Ordering::SeqCst);
-        self.runtime_controller.lock().unwrap().take();
-        self.runtime_readiness.lock().unwrap().take();
-        self.runtime_probe_routes.lock().unwrap().clear();
-        if let Some(monitor) = self.controller_monitor.lock().unwrap().take() {
+        self.runtime_controller.lock_recover().take();
+        self.runtime_readiness.lock_recover().take();
+        self.runtime_probe_routes.lock_recover().clear();
+        if let Some(monitor) = self.controller_monitor.lock_recover().take() {
             monitor.abort();
         }
-        *self.kernel_status.lock().unwrap() = crate::models::KernelStatus::default();
+        *self.kernel_status.lock_recover() = crate::models::KernelStatus::default();
+        self.kernel_logs.lock_recover().clear();
         let proxy_port = self.runtime_proxy_port.swap(0, Ordering::SeqCst);
         self.runtime_exit_probe_port.store(0, Ordering::SeqCst);
         let mut errors = Vec::new();
         if let Err(error) = system_proxy::restore(&self.data_dir) {
             errors.push(format!("恢复系统代理失败：{error}"));
         }
-        let local_core = self.local_core.lock().unwrap().take();
+        let local_core = self.local_core.lock_recover().take();
         if let Some(core) = local_core {
             match tokio::task::spawn_blocking(move || core.stop()).await {
                 Ok(Ok(())) => {}

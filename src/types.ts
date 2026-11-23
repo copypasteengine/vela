@@ -386,3 +386,9 @@ export interface RuleResourceInput { name: string; behavior: RuleResource["behav
 export interface OperationStatus { id: string; phase: string; received: number; total: number | null; running: boolean }
 
 export interface ConfigurationCapacity { backupBytes: number; backupLimit: number; tunBytes: number | null; tunLimit: number; warnings: string[] }
+
+export interface KernelLogEntry {
+  timestamp: string;
+  level: string;
+  payload: string;
+}

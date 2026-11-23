@@ -1,4 +1,4 @@
-import { memo, useId, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useState, type ReactNode } from "react";
 import {
   Activity,
   AlertCircle,
@@ -11,7 +11,10 @@ import {
   RefreshCw,
   Route,
   Sun,
+  Terminal,
 } from "lucide-react";
+import { api } from "../api";
+import { useKernelLiveContext } from "../context/KernelLiveContext";
 import type {
   ConnectionMode,
   KernelTraffic,
@@ -19,7 +22,6 @@ import type {
   Snapshot,
   ThemePreference,
 } from "../types";
-import type { KernelLive } from "../useKernelLive";
 import {
   countryName,
   cx,
@@ -35,7 +37,6 @@ import { interactionState, routingNoticeDestination } from "../experience";
 
 export default function Overview({
   snapshot,
-  live,
   busy,
   onNavigate,
   onSetRoutingPolicy,
@@ -47,7 +48,6 @@ export default function Overview({
   noticeTone,
 }: {
   snapshot: Snapshot;
-  live: KernelLive;
   busy: string | null;
   onNavigate: (page: Page) => void;
   onSetRoutingPolicy: (policy: RoutingPolicy) => void;
@@ -58,9 +58,40 @@ export default function Overview({
   notice?: string | null;
   noticeTone: "error" | "warning";
 }) {
+  const live = useKernelLiveContext();
   const [showDetails, setShowDetails] = useState(false);
+  const [activeExit, setActiveExit] = useState<{
+    node: string | null;
+    delayMs: number | null;
+  } | null>(null);
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
+
+  useEffect(() => {
+    if (!connected || snapshot.directOnly) {
+      setActiveExit(null);
+      return;
+    }
+    let active = true;
+    const load = () => {
+      void api
+        .strategyExits([])
+        .then((res) => {
+          if (!active) return;
+          setActiveExit({
+            node: res.defaultExit.activeNode ?? null,
+            delayMs: res.defaultExit.delayMs ?? null,
+          });
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 8000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [connected, snapshot.directOnly, snapshot.catalogueRevision]);
   const { foregroundScan: scanning, routingBusy: disabled } = interactionState(snapshot, busy);
   const policy: RoutingPolicy = snapshot.directOnly
     ? "direct"
@@ -173,6 +204,24 @@ export default function Overview({
     }
   };
 
+  const proxyPort = connected
+    ? snapshot.connection.proxyPort ?? snapshot.proxyPort
+    : snapshot.proxyPort;
+  const terminalEndpoint =
+    snapshot.allowLan && snapshot.lanEndpoint
+      ? snapshot.lanEndpoint
+      : `127.0.0.1:${proxyPort}`;
+  const copyTerminalCommand = async () => {
+    if (starting) return;
+    const command = `export http_proxy=http://${terminalEndpoint} https_proxy=http://${terminalEndpoint} all_proxy=socks5h://${terminalEndpoint}`;
+    try {
+      await navigator.clipboard.writeText(command);
+      onToast("终端代理命令已复制");
+    } catch {
+      onToast("复制失败", "error");
+    }
+  };
+
   if (!snapshot.nodes.length && !snapshot.directOnly && !connected) {
     return (
       <FirstFlight
@@ -241,6 +290,12 @@ export default function Overview({
               <i className={cx(connected && "online")} />
               {connected ? `${modeLabel}已接管` : starting ? `正在启动${modeLabel}` : "Vela 未接管"}
             </span>
+            {connected && !snapshot.directOnly && activeExit?.node && (
+              <small className="overview-exit-node" title={activeExit.node}>
+                当前线路：{activeExit.node}
+                {activeExit.delayMs != null ? ` · ${activeExit.delayMs} ms` : ""}
+              </small>
+            )}
           </div>
         </div>
         <div className="overview-exit-address">
@@ -248,6 +303,16 @@ export default function Overview({
             {starting ? "—" : network?.ip || "—"}
           </span>
           <div className="overview-exit-tools">
+            <button
+              className="icon-button small"
+              type="button"
+              onClick={copyTerminalCommand}
+              disabled={starting}
+              title="复制终端代理命令"
+              aria-label="复制终端代理命令"
+            >
+              <Terminal size={15} />
+            </button>
             <button
               className="icon-button small"
               type="button"

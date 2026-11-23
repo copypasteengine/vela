@@ -261,6 +261,11 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         scan_resume_connection: AtomicBool::new(false),
         runtime_proxy_port: AtomicU16::new(0),
         runtime_exit_probe_port: AtomicU16::new(0),
+        log_demand: AtomicBool::new(false),
+        log_notify: tokio::sync::Notify::new(),
+        kernel_logs: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        lan_ip_cache: std::sync::Mutex::new(None),
+        cached_rules_revision: std::sync::Mutex::new(None),
     })
 }
 
@@ -589,6 +594,19 @@ async fn browser_backend() {
                     );
                     serde_json::Value::Null
                 }
+                "test_node_delays" => {
+                    let message = "测速完成".to_string();
+                    serde_json::to_value(crate::models::ActionResult {
+                        snapshot: app.snapshot().await,
+                        message: Some(message),
+                    })
+                    .unwrap()
+                }
+                "set_log_demand" => {
+                    app.set_log_demand(request["args"]["enabled"].as_bool().unwrap_or(false));
+                    serde_json::Value::Null
+                }
+                "get_kernel_logs" => serde_json::to_value(app.kernel_logs()).unwrap(),
                 "fixture_shutdown" => {
                     shutdown = true;
                     serde_json::Value::Null

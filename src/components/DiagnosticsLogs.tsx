@@ -1,12 +1,23 @@
-import { useMemo, useState } from "react";
-import { Clipboard, Download, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { Clipboard, Download, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "../api";
+import type { KernelLogEntry } from "../types";
+import { cx } from "../utils";
 import { Select, Spinner } from "./ui";
 
-export default function DiagnosticsLogs({ onLoadLogs, onToast }: {
+type DiagnosticsTab = "file" | "kernel";
+
+export default function DiagnosticsLogs({
+  connected = false,
+  onLoadLogs,
+  onToast,
+}: {
+  connected?: boolean;
   onLoadLogs: () => Promise<string[] | null>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
+  const [tab, setTab] = useState<DiagnosticsTab>("file");
   const [logs, setLogs] = useState<string[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -14,36 +25,291 @@ export default function DiagnosticsLogs({ onLoadLogs, onToast }: {
   const [source, setSource] = useState("all");
   const [severity, setSeverity] = useState("all");
   const [chronological, setChronological] = useState(true);
+
+  const [kernelLogs, setKernelLogs] = useState<KernelLogEntry[]>([]);
+  const [kernelLevel, setKernelLevel] = useState("all");
+  const [kernelQuery, setKernelQuery] = useState("");
+  const [kernelPaused, setKernelPaused] = useState(false);
+
+  useEffect(() => {
+    if (tab !== "kernel") return;
+    let active = true;
+    void api.setLogDemand(true).catch(() => undefined);
+    void api
+      .kernelLogs()
+      .then((initial) => {
+        if (active) setKernelLogs(initial);
+      })
+      .catch((cause) => {
+        if (active) setError(String(cause));
+      });
+    const stop = listen<KernelLogEntry>("kernel-log", (event) => {
+      if (!active || kernelPaused) return;
+      setKernelLogs((current) => [...current.slice(-499), event.payload]);
+    });
+    return () => {
+      active = false;
+      void stop.then((unlisten) => unlisten()).catch(() => undefined);
+      void api.setLogDemand(false).catch(() => undefined);
+    };
+  }, [tab, kernelPaused]);
+
   const events = useMemo(() => {
     let group = "运行日志";
     return (logs || []).flatMap((line, index) => {
-      if (/^— .* —$/.test(line)) { group = line.slice(2, -2); return []; }
+      if (/^— .* —$/.test(line)) {
+        group = line.slice(2, -2);
+        return [];
+      }
       const timestamp = line.match(/(?:^\[|^time=")([^\]" ]+)/)?.[1];
       const time = timestamp ? Date.parse(timestamp) : NaN;
-      const level = /error|失败/i.test(line) ? "error" : /warn|暂缓/i.test(line) ? "warning" : "info";
+      const level = /error|失败/i.test(line)
+        ? "error"
+        : /warn|暂缓/i.test(line)
+          ? "warning"
+          : "info";
       return [{ line, source: group, time, level, index }];
     });
   }, [logs]);
-  const visible = useMemo(() => events.filter(event => (source === "all" || event.source === source)
-    && (severity === "all" || event.level === severity) && event.line.toLowerCase().includes(query.toLowerCase()))
-    .sort((a, b) => chronological ? (Number.isFinite(a.time) ? a.time : Infinity) - (Number.isFinite(b.time) ? b.time : Infinity) || a.index - b.index : a.index - b.index), [events, source, severity, query, chronological]);
+
+  const visible = useMemo(
+    () =>
+      events
+        .filter(
+          (event) =>
+            (source === "all" || event.source === source) &&
+            (severity === "all" || event.level === severity) &&
+            event.line.toLowerCase().includes(query.toLowerCase()),
+        )
+        .sort((a, b) =>
+          chronological
+            ? (Number.isFinite(a.time) ? a.time : Infinity) -
+                (Number.isFinite(b.time) ? b.time : Infinity) || a.index - b.index
+            : a.index - b.index,
+        ),
+    [events, source, severity, query, chronological],
+  );
+
+  const visibleKernelLogs = useMemo(() => {
+    const needle = kernelQuery.trim().toLowerCase();
+    return kernelLogs.filter((entry) => {
+      const normalizedLevel = entry.level.toLowerCase();
+      if (kernelLevel !== "all" && normalizedLevel !== kernelLevel) return false;
+      if (!needle) return true;
+      return (
+        entry.payload.toLowerCase().includes(needle) ||
+        normalizedLevel.includes(needle)
+      );
+    });
+  }, [kernelLogs, kernelLevel, kernelQuery]);
+
   const run = async (name: string, action: () => Promise<void>) => {
-    if (busy) return; setBusy(name); setError(null);
-    try { await action(); } catch (cause) { setError(String(cause)); } finally { setBusy(null); }
+    if (busy) return;
+    setBusy(name);
+    setError(null);
+    try {
+      await action();
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(null);
+    }
   };
-  return <section className="setting-section logs-card">
-    <div className="settings-card-head"><span className="settings-icon"><Clipboard size={19} /></span><div><h2>诊断日志</h2><p>按时间、来源与级别查看最近事件；日志保留在本机。</p></div></div>
-    <div className="settings-actions">
-      <button className="button subtle" disabled={Boolean(busy)} onClick={() => void run("read", async () => { const next = await onLoadLogs(); if (next) setLogs(next); })}>{busy === "read" ? <Spinner /> : <RefreshCw size={14} />}读取日志</button>
-      <button className="button subtle" disabled={Boolean(busy)} onClick={() => void run("export", async () => { if (await api.exportDiagnostics()) onToast("脱敏诊断报告已导出", "success"); })}>{busy === "export" ? <Spinner /> : <Download size={14} />}导出脱敏报告</button>
-    </div>
-    <p className="settings-explanation">导出包含版本、平台、功能状态、数量统计和事件时间分类。原始日志、节点名称、地址、订阅链接及密码不进入报告。内核与助手日志单文件最多 2 MiB，保留 3 份归档，7 天后清理。</p>
-    {logs && <><div className="diagnostic-filters">
-      <label className="field"><span>搜索日志</span><input type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder="输入关键词" /></label>
-      <Select ariaLabel="日志来源" value={source} onChange={setSource} options={[{ value: "all", label: "全部来源" }, ...[...new Set(events.map(e => e.source))].map(value => ({ value, label: value }))]} />
-      <Select ariaLabel="日志级别" value={severity} onChange={setSeverity} options={[{ value: "all", label: "全部级别" }, { value: "error", label: "错误" }, { value: "warning", label: "警告" }, { value: "info", label: "信息" }]} />
-      <label><input type="checkbox" checked={chronological} onChange={e => setChronological(e.target.checked)} />按时间排序</label>
-    </div><p className="settings-explanation">显示 {visible.length} / {events.length} 条；级别根据日志标记推断，无时间记录排在末尾。</p><pre className="log-view" aria-label="筛选后的诊断日志">{visible.length ? visible.map(e => `[${e.source}] ${e.line}`).join("\n") : "没有匹配的运行日志。"}</pre></>}
-    {error && <p className="form-error" role="alert">{error}</p>}
-  </section>;
+
+  return (
+    <section className="setting-section logs-card">
+      <div className="settings-card-head">
+        <span className="settings-icon">
+          <Clipboard size={19} />
+        </span>
+        <div>
+          <h2>诊断日志</h2>
+          <p>按时间、来源与级别查看最近事件；日志保留在本机。</p>
+        </div>
+      </div>
+
+      <div className="segmented diagnostics-tabs" role="group" aria-label="诊断日志视图">
+        <button
+          type="button"
+          className={cx(tab === "file" && "active")}
+          aria-pressed={tab === "file"}
+          onClick={() => setTab("file")}
+        >
+          助手与运行日志
+        </button>
+        <button
+          type="button"
+          className={cx(tab === "kernel" && "active")}
+          aria-pressed={tab === "kernel"}
+          onClick={() => setTab("kernel")}
+        >
+          实时内核日志
+        </button>
+      </div>
+
+      {tab === "file" ? (
+        <>
+          <div className="settings-actions">
+            <button
+              className="button subtle"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void run("read", async () => {
+                  const next = await onLoadLogs();
+                  if (next) setLogs(next);
+                })
+              }
+            >
+              {busy === "read" ? <Spinner /> : <RefreshCw size={14} />}
+              读取日志
+            </button>
+            <button
+              className="button subtle"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void run("export", async () => {
+                  if (await api.exportDiagnostics()) {
+                    onToast("脱敏诊断报告已导出", "success");
+                  }
+                })
+              }
+            >
+              {busy === "export" ? <Spinner /> : <Download size={14} />}
+              导出脱敏报告
+            </button>
+          </div>
+          <p className="settings-explanation">
+            导出包含版本、平台、功能状态、数量统计和事件时间分类。原始日志、节点名称、地址、订阅链接及密码不进入报告。内核与助手日志单文件最多 2 MiB，保留 3 份归档，7 天后清理。
+          </p>
+          {logs && (
+            <>
+              <div className="diagnostic-filters">
+                <label className="field">
+                  <span>搜索日志</span>
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="输入关键词"
+                  />
+                </label>
+                <Select
+                  ariaLabel="日志来源"
+                  value={source}
+                  onChange={setSource}
+                  options={[
+                    { value: "all", label: "全部来源" },
+                    ...[...new Set(events.map((e) => e.source))].map((value) => ({
+                      value,
+                      label: value,
+                    })),
+                  ]}
+                />
+                <Select
+                  ariaLabel="日志级别"
+                  value={severity}
+                  onChange={setSeverity}
+                  options={[
+                    { value: "all", label: "全部级别" },
+                    { value: "error", label: "错误" },
+                    { value: "warning", label: "警告" },
+                    { value: "info", label: "信息" },
+                  ]}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={chronological}
+                    onChange={(e) => setChronological(e.target.checked)}
+                  />
+                  按时间排序
+                </label>
+              </div>
+              <p className="settings-explanation">
+                显示 {visible.length} / {events.length} 条；级别根据日志标记推断，无时间记录排在末尾。
+              </p>
+              <pre className="log-view" aria-label="筛选后的诊断日志">
+                {visible.length
+                  ? visible.map((e) => `[${e.source}] ${e.line}`).join("\n")
+                  : "没有匹配的运行日志。"}
+              </pre>
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="kernel-log-toolbar">
+            <label className="field">
+              <span>过滤日志</span>
+              <input
+                type="search"
+                value={kernelQuery}
+                onChange={(e) => setKernelQuery(e.target.value)}
+                placeholder="输入域名、规则或关键字"
+              />
+            </label>
+            <Select
+              ariaLabel="内核日志级别"
+              value={kernelLevel}
+              onChange={setKernelLevel}
+              options={[
+                { value: "all", label: "全部级别" },
+                { value: "info", label: "info" },
+                { value: "warning", label: "warning" },
+                { value: "error", label: "error" },
+              ]}
+            />
+            <button
+              type="button"
+              className="button subtle small"
+              onClick={() => setKernelPaused((value) => !value)}
+            >
+              {kernelPaused ? <Play size={13} /> : <Pause size={13} />}
+              {kernelPaused ? "继续接收" : "暂停"}
+            </button>
+            <button
+              type="button"
+              className="button subtle small"
+              onClick={() => setKernelLogs([])}
+              disabled={kernelLogs.length === 0}
+            >
+              <Trash2 size={13} />
+              清空
+            </button>
+          </div>
+          {!connected ? (
+            <p className="settings-explanation">
+              内核未连接。连接代理后，将在此实时推送最近 500 条内核日志。
+            </p>
+          ) : (
+            <div className="log-view kernel-log-list" aria-label="实时内核日志输出">
+              {visibleKernelLogs.length ? (
+                visibleKernelLogs.map((entry, idx) => (
+                  <div className="kernel-log-row" key={`${entry.timestamp}-${idx}`}>
+                    <span className={cx("kernel-log-level", entry.level.toLowerCase())}>
+                      {entry.level.toUpperCase()}
+                    </span>
+                    <span className="kernel-log-time">
+                      {new Date(entry.timestamp).toLocaleTimeString()}
+                    </span>
+                    <span className="kernel-log-payload">{entry.payload}</span>
+                  </div>
+                ))
+              ) : (
+                <p className="settings-explanation">
+                  {kernelPaused ? "已暂停接收实时内核日志。" : "等待内核推送新日志…"}
+                </p>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
 }

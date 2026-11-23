@@ -2,9 +2,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::app::{join_host_port, process_name};
 use crate::mihomo_api::{self, ConnectionsResponse, ControllerEvent, ControllerInfo};
 use crate::models::{
-    ConnectionsSnapshot, KernelStatus, KernelTraffic, LiveConnectionView, ManagedNode,
+    ConnectionsSnapshot, KernelLogEntry, KernelStatus, KernelTraffic, LiveConnectionView,
+    ManagedNode,
 };
 use crate::state::AppInner;
+use crate::sync_util::MutexExt;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -178,7 +180,7 @@ impl AppInner {
         let mode = if self.app_handle.as_ref().and_then(|app| app.get_webview_window("main")).is_some_and(|window| !window.is_visible().unwrap_or(false)) { 0 } else { mode };
         anyhow::ensure!(mode <= 2, "无效的实时数据订阅");
         if self.telemetry_demand.swap(mode, Ordering::SeqCst) != mode {
-            if mode == 0 { self.kernel_status.lock().unwrap().connections = None; }
+            if mode == 0 { self.kernel_status.lock_recover().connections = None; }
             self.telemetry_notify.notify_one();
         }
         Ok(())
@@ -189,10 +191,11 @@ impl AppInner {
         controller: ControllerInfo,
         session_id: DateTime<Utc>,
     ) {
-        if let Some(previous) = self.controller_monitor.lock().unwrap().take() {
+        if let Some(previous) = self.controller_monitor.lock_recover().take() {
             previous.abort();
         }
-        *self.kernel_status.lock().unwrap() = KernelStatus::default();
+        *self.kernel_status.lock_recover() = KernelStatus::default();
+        self.kernel_logs.lock_recover().clear();
         let inner = Arc::clone(self);
         let monitor = tokio::spawn(async move {
             let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
@@ -228,6 +231,23 @@ impl AppInner {
                     sleep(Duration::from_secs(1)).await;
                 }
             };
+            let logs = async {
+                loop {
+                    let changed = inner.log_notify.notified();
+                    if !inner.log_demand.load(Ordering::SeqCst) {
+                        changed.await;
+                        continue;
+                    }
+                    tokio::select! {
+                        _ = changed => continue,
+                        _ = mihomo_api::stream_logs(controller.clone(), "info", sender.clone()) => {},
+                    }
+                    tokio::select! {
+                        _ = sleep(Duration::from_secs(1)) => {},
+                        _ = inner.log_notify.notified() => {}
+                    }
+                }
+            };
             let consume = async {
                 let mut memory_sample: Option<(u64, Instant)> = None;
                 while let Some(event) = receiver.recv().await {
@@ -244,7 +264,7 @@ impl AppInner {
                                 inner.telemetry_notify.notify_one();
                             }
                             let mut connection = inner.connection.lock().await;
-                            let current = inner.runtime_controller.lock().unwrap();
+                            let current = inner.runtime_controller.lock_recover();
                             if current.as_ref() != Some(&controller) || !connection.connected {
                                 break;
                             }
@@ -261,7 +281,7 @@ impl AppInner {
                             {
                                 // Traffic sampling belongs to the connection, independent of
                                 // which page requests the more expensive connection list.
-                                let mut status = inner.kernel_status.lock().unwrap();
+                                let mut status = inner.kernel_status.lock_recover();
                                 status.history.retain(|point| point.session_id == session_id && updated_at.signed_duration_since(point.updated_at).num_milliseconds() < 60_000);
                                 status.history.push(traffic.clone());
                                 let excess = status.history.len().saturating_sub(60);
@@ -282,7 +302,7 @@ impl AppInner {
                                             .map(|(bytes, _)| bytes),
                                         connections: Vec::new(),
                                     };
-                                    inner.kernel_status.lock().unwrap().connections = Some(snapshot.clone());
+                                    inner.kernel_status.lock_recover().connections = Some(snapshot.clone());
                                     inner.emit("kernel-connections", &snapshot);
                                 }
                             }
@@ -303,13 +323,39 @@ impl AppInner {
                                     received_at.elapsed() < Duration::from_millis(4500)
                                 })
                                 .map(|(bytes, _)| bytes);
-                            let current = inner.runtime_controller.lock().unwrap();
+                            let current = inner.runtime_controller.lock_recover();
                             if current.as_ref() != Some(&controller) {
                                 break;
                             }
-                            inner.kernel_status.lock().unwrap().connections =
+                            inner.kernel_status.lock_recover().connections =
                                 Some(snapshot.clone());
                             inner.emit("kernel-connections", &snapshot);
+                        }
+                        ControllerEvent::Log(sample) => {
+                            if !inner.log_demand.load(Ordering::SeqCst) {
+                                continue;
+                            }
+                            let current = inner.runtime_controller.lock_recover();
+                            if current.as_ref() != Some(&controller) {
+                                break;
+                            }
+                            let entry = KernelLogEntry {
+                                timestamp: Utc::now(),
+                                level: if sample.level.is_empty() {
+                                    "info".into()
+                                } else {
+                                    sample.level
+                                },
+                                payload: sample.payload,
+                            };
+                            {
+                                let mut logs = inner.kernel_logs.lock_recover();
+                                while logs.len() >= 500 {
+                                    logs.pop_front();
+                                }
+                                logs.push_back(entry.clone());
+                            }
+                            inner.emit("kernel-log", &entry);
                         }
                     }
                 }
@@ -318,10 +364,11 @@ impl AppInner {
                 _ = traffic => {},
                 _ = connections => {},
                 _ = memory => {},
+                _ = logs => {},
                 _ = consume => {},
             }
         });
-        *self.controller_monitor.lock().unwrap() = Some(monitor);
+        *self.controller_monitor.lock_recover() = Some(monitor);
     }
 }
 

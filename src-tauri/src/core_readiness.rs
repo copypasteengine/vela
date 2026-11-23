@@ -78,8 +78,7 @@ mod tests {
 }
 
 impl CoreReadiness {
-    pub fn attach(yaml: &str) -> Result<(Self, String)> {
-        let config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+    pub fn attach_value(config: &mut serde_yaml::Value) -> Result<Self> {
         let controller: SocketAddr = config["external-controller"]
             .as_str()
             .context("内核缺少本地控制器地址")?
@@ -112,8 +111,14 @@ impl CoreReadiness {
             secret,
             listener_ports,
         };
-        let yaml = readiness.preserve(yaml)?;
-        Ok((readiness, yaml))
+        readiness.preserve_value(config)?;
+        Ok(readiness)
+    }
+
+    pub fn attach(yaml: &str) -> Result<(Self, String)> {
+        let mut config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+        let readiness = Self::attach_value(&mut config)?;
+        Ok((readiness, serde_yaml::to_string(&config)?))
     }
 
     /// Include the same private health tunnel in capacity calculations without
@@ -129,8 +134,7 @@ impl CoreReadiness {
     }
 
     /// Keep the private local health path alive across configuration reloads.
-    pub fn preserve(&self, yaml: &str) -> Result<String> {
-        let mut config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+    pub fn preserve_value(&self, config: &mut serde_yaml::Value) -> Result<()> {
         ensure!(
             config["external-controller"].as_str() == Some(self.controller.to_string().as_str())
                 && config["secret"].as_str() == Some(self.secret.as_str()),
@@ -144,6 +148,12 @@ impl CoreReadiness {
             "target": self.controller.to_string(), "proxy": "DIRECT",
         }))?);
         config["tunnels"] = serde_yaml::Value::Sequence(tunnels);
+        Ok(())
+    }
+
+    pub fn preserve(&self, yaml: &str) -> Result<String> {
+        let mut config: serde_yaml::Value = serde_yaml::from_str(yaml)?;
+        self.preserve_value(&mut config)?;
         Ok(serde_yaml::to_string(&config)?)
     }
 

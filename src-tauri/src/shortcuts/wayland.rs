@@ -1,5 +1,6 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 use super::*;
+use crate::sync_util::MutexExt;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
 use std::{collections::HashMap, time::Duration};
@@ -189,10 +190,10 @@ pub(super) async fn apply(
         if save {
             persist(app, &preferences).await?;
         }
-        if let Some(old) = service.portal.lock().unwrap().take() {
+        if let Some(old) = service.portal.lock_recover().take() {
             let _ = old.stop.send(());
         }
-        let mut current = service.current.lock().unwrap();
+        let mut current = service.current.lock_recover();
         current.bindings.clear();
         current.status.preferences = preferences;
         current.status.active_count = 0;
@@ -202,7 +203,7 @@ pub(super) async fn apply(
     }
     let result = prepare(app, preferences, desired, save).await;
     if let Err(e) = &result {
-        service.current.lock().unwrap().status.error =
+        service.current.lock_recover().status.error =
             Some(format!("{e:#}；原快捷键设置保留，可通过托盘操作"));
     }
     result
@@ -279,14 +280,14 @@ async fn prepare(
     let id = uuid::Uuid::new_v4().to_string();
     let (stop, mut stopped) = tokio::sync::oneshot::channel();
     let service = app.state::<Shortcuts>();
-    if let Some(old) = service.portal.lock().unwrap().replace(Active {
+    if let Some(old) = service.portal.lock_recover().replace(Active {
         id: id.clone(),
         stop,
     }) {
         let _ = old.stop.send(());
     }
     let status = {
-        let mut current = service.current.lock().unwrap();
+        let mut current = service.current.lock_recover();
         current.status.preferences = preferences;
         current.status.available = true;
         current.status.error = None;
@@ -302,8 +303,7 @@ async fn prepare(
             let current = || {
                 app.state::<Shortcuts>()
                     .portal
-                    .lock()
-                    .unwrap()
+                    .lock_recover()
                     .as_ref()
                     .is_some_and(|a| a.id == id)
             };
@@ -324,16 +324,16 @@ async fn prepare(
                 }
                 event=changed.next()=>{
                     let Some(event)=event else {break;};
-                    if event.session_handle().as_str()==path && current() {update_assigned(&mut app.state::<Shortcuts>().current.lock().unwrap().status,event.shortcuts(),&desired); assigned = assigned_keys(event.shortcuts()); pressed.clear();}
+                    if event.session_handle().as_str()==path && current() {update_assigned(&mut app.state::<Shortcuts>().current.lock_recover().status,event.shortcuts(),&desired); assigned = assigned_keys(event.shortcuts()); pressed.clear();}
                 }
             }
         }
         let _ = tokio::time::timeout(Duration::from_secs(5), session.close()).await;
         let service = app.state::<Shortcuts>();
-        let mut active = service.portal.lock().unwrap();
+        let mut active = service.portal.lock_recover();
         if active.as_ref().is_some_and(|a| a.id == id) {
             *active = None;
-            let mut current = service.current.lock().unwrap();
+            let mut current = service.current.lock_recover();
             current.status.active_count = 0;
             current.status.assigned.clear();
             current.status.error = Some("桌面快捷键会话已关闭，请重新保存授权".into());

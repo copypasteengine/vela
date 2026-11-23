@@ -1,4 +1,5 @@
 //! Cancellable preparation/download jobs. Never wrap a configuration commit in run().
+use crate::sync_util::MutexExt;
 use anyhow::{Result, ensure};
 use serde::Serialize;
 use std::{future::Future, sync::Mutex};
@@ -24,16 +25,14 @@ pub struct Operation {
 impl Operation {
     pub fn status(&self) -> Option<Progress> {
         self.active
-            .lock()
-            .unwrap()
+            .lock_recover()
             .as_ref()
             .map(|a| a.progress.clone())
     }
     pub fn progress(&self, phase: &str, received: u64, total: Option<u64>) {
         if let Some(a) = self
             .active
-            .lock()
-            .unwrap()
+            .lock_recover()
             .as_mut()
             .filter(|a| a.progress.running)
         {
@@ -46,7 +45,7 @@ impl Operation {
         self.progress(phase, 0, None);
     }
     pub fn cancel(&self, id: &str) -> bool {
-        let active = self.active.lock().unwrap();
+        let active = self.active.lock_recover();
         if let Some(a) = active
             .as_ref()
             .filter(|a| a.progress.id == id && a.progress.running)
@@ -61,7 +60,7 @@ impl Operation {
         ensure!(uuid::Uuid::parse_str(&id).is_ok(), "操作标识无效");
         let (cancel, mut receiver) = watch::channel(false);
         {
-            let mut active = self.active.lock().unwrap();
+            let mut active = self.active.lock_recover();
             ensure!(
                 !active.as_ref().is_some_and(|a| a.progress.running),
                 "已有任务正在进行"
@@ -80,7 +79,7 @@ impl Operation {
         struct Finish<'a>(&'a Operation);
         impl Drop for Finish<'_> {
             fn drop(&mut self) {
-                if let Some(a) = self.0.active.lock().unwrap().as_mut() {
+                if let Some(a) = self.0.active.lock_recover().as_mut() {
                     a.progress.running = false;
                 }
             }

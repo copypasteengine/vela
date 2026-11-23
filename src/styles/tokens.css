@@ -1,0 +1,185 @@
+/* Design tokens, light/dark themes, keyframes */
+
+
+:root {
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+    "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --bg: #0b0e0c;
+  --bg-raised: #111511;
+  --bg-soft: #1b211b;
+  --surface: #141914;
+  --surface-solid: #141914;
+  --line: #2c352a;
+  --line-strong: #5f7054;
+  --text: #edf1e8;
+  --text-soft: #d2dacb;
+  --muted: #a5afa0;
+  --faint: #9aa594;
+  --acid: #c9f56d;
+  --acid-bright: #dcff91;
+  --acid-soft: #29351c;
+  --acid-line: #6c873d;
+  --on-acid: #11160e;
+  --on-acid-muted: #344821;
+  --orange: #efbc73;
+  --red: #ff9a9a;
+  --red-soft: #432932;
+  --blue: #8bc9ff;
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+  --page-gutter: 40px;
+  --content-width: 1120px;
+  --surface-glass: rgba(17, 22, 17, .92);
+  --success: #6ed6a3;
+  --success-soft: #17392f;
+  --accent-rgb: 201, 245, 109;
+  --blue-rgb: 139, 201, 255;
+  --text-rgb: 237, 241, 232;
+  --motion-fast: 140ms;
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f2eb;
+  --bg-raised: #fdfbf5;
+  --bg-soft: #eae8df;
+  --surface: #fdfbf5;
+  --surface-solid: #fdfbf5;
+  --surface-glass: rgba(253, 251, 245, .94);
+  --text: #1d2619;
+  --text-soft: #34412e;
+  --muted: #58634f;
+  --faint: #606c58;
+  --line: #dcded1;
+  --line-strong: #87917a;
+  --acid: #4e710f;
+  --acid-bright: #3d5b0a;
+  --acid-soft: #e9eedb;
+  --acid-line: #a2b579;
+  --on-acid: #f8fbef;
+  --on-acid-muted: #e5edda;
+  --blue: #2c6c93;
+  --success: #16734b;
+  --success-soft: #e8f5ee;
+  --orange: #8b5b14;
+  --red: #bc3545;
+  --red-soft: #fcecf0;
+  --accent-rgb: 78, 113, 15;
+  --blue-rgb: 44, 108, 147;
+  --text-rgb: 29, 38, 25;
+}
+
+
+@media (max-width: 1200px) {
+  :root { --page-gutter: 40px; }
+}
+
+
+@media (max-width: 1120px) {
+  :root { --page-gutter: 34px; }
+}
+
+
+@media (max-width: 1100px) {
+  :root { --page-gutter: 28px; }
+}
+
+
+
+@keyframes spin {
+to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes loading-line {
+0% {
+    transform: scaleX(0) translateX(0);
+  }
+  50% {
+    transform: scaleX(0.65) translateX(25%);
+  }
+  100% {
+    transform: scaleX(0) translateX(300%);
+  }
+}
+
+@keyframes pulse-ring {
+0% {
+    opacity: 0.65;
+    transform: scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.7);
+  }
+}
+
+@keyframes radar {
+to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes modal-backdrop-in {
+from {
+    opacity: 0;
+  }
+}
+
+@keyframes modal-in {
+from {
+    opacity: 0;
+    transform: translateY(9px) scale(0.985);
+  }
+}
+
+@keyframes toast-in {
+from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
+  }
+}
+
+@keyframes region-loading-in {
+from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes region-panel-in {
+from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes region-panel-out {
+from {
+    opacity: var(--region-exit-opacity, 1);
+    transform: var(--region-exit-transform, scale(1));
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes region-scrim-out {
+to {
+    opacity: 0;
+  }
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   ChevronUp,
@@ -42,7 +42,7 @@ const navItems: Array<{ id: Page; label: string; icon: typeof Activity }> = [
   { id: "settings", label: "设置", icon: Settings },
 ];
 
-export default function CommandBar({
+const CommandBar = memo(function CommandBar({
   snapshot,
   page,
   busyAction,
@@ -340,4 +340,6 @@ export default function CommandBar({
       </div>
     </footer>
   );
-}
+});
+
+export default CommandBar;

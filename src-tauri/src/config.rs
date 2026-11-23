@@ -7,6 +7,7 @@ use std::path::Path;
 
 const HEALTH_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
 
+#[allow(dead_code)]
 pub struct RuntimeConfig {
     pub yaml: String,
     pub controller_port: u16,
@@ -133,6 +134,15 @@ pub fn build_runtime_config(
     build_runtime_config_inner(state, proxy_port, enable_tun, None, file_base)
 }
 
+pub(crate) fn build_runtime_document(
+    state: &StoredState,
+    proxy_port: u16,
+    enable_tun: bool,
+    file_base: &Path,
+) -> Result<(Value, u16, String, u16)> {
+    build_runtime_document_inner(state, proxy_port, enable_tun, None, file_base)
+}
+
 pub fn build_runtime_config_with_controller(
     state: &StoredState,
     proxy_port: u16,
@@ -151,6 +161,24 @@ pub fn build_runtime_config_with_controller(
     )
 }
 
+pub(crate) fn build_runtime_document_with_controller(
+    state: &StoredState,
+    proxy_port: u16,
+    enable_tun: bool,
+    controller_port: u16,
+    controller_secret: &str,
+    exit_probe_port: u16,
+    file_base: &Path,
+) -> Result<(Value, u16, String, u16)> {
+    build_runtime_document_inner(
+        state,
+        proxy_port,
+        enable_tun,
+        Some((controller_port, controller_secret, exit_probe_port)),
+        file_base,
+    )
+}
+
 fn build_runtime_config_inner(
     state: &StoredState,
     proxy_port: u16,
@@ -158,6 +186,24 @@ fn build_runtime_config_inner(
     controller: Option<(u16, &str, u16)>,
     file_base: &Path,
 ) -> Result<RuntimeConfig> {
+    let (mapping, controller_port, controller_secret, exit_probe_port) =
+        build_runtime_document_inner(state, proxy_port, enable_tun, controller, file_base)?;
+    let yaml = serde_yaml::to_string(&mapping)?;
+    Ok(RuntimeConfig {
+        yaml,
+        controller_port,
+        controller_secret,
+        exit_probe_port,
+    })
+}
+
+fn build_runtime_document_inner(
+    state: &StoredState,
+    proxy_port: u16,
+    enable_tun: bool,
+    controller: Option<(u16, &str, u16)>,
+    file_base: &Path,
+) -> Result<(Value, u16, String, u16)> {
     validate_for_connect(state)?;
     if !state.direct_only {
         crate::nodes::validate_dependencies(
@@ -348,13 +394,7 @@ fn build_runtime_config_inner(
     crate::rule_resources::attach(&mut root, state)?;
 
     let mapping = Value::Mapping(root);
-    let yaml = serde_yaml::to_string(&mapping)?;
-    Ok(RuntimeConfig {
-        yaml,
-        controller_port,
-        controller_secret,
-        exit_probe_port,
-    })
+    Ok((mapping, controller_port, controller_secret, exit_probe_port))
 }
 
 fn runtime_proxy(node: &ManagedNode, enable_tun: bool, file_base: &Path) -> Result<Value> {

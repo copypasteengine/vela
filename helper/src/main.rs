@@ -3,8 +3,8 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "macos")]
@@ -12,6 +12,62 @@ use vela_ipc::HELPER_LABEL;
 use vela_ipc::{
     HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
 };
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| "invalid parent directory".to_string())?;
+    fs::create_dir_all(parent).map_err(io_error)?;
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".vela-helper-{}-{seq}.tmp", std::process::id()));
+    let result = (|| -> Result<(), String> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp).map_err(io_error)?;
+        file.write_all(bytes).map_err(io_error)?;
+        file.sync_all().map_err(io_error)?;
+        drop(file);
+        restrict_file(&temp)?;
+        fs::rename(&temp, path).map_err(io_error)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn write_private_in_place(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return Err("refusing to write through symlink".into());
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(io_error)?;
+    file.write_all(bytes).map_err(io_error)?;
+    if file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        file.sync_all().map_err(io_error)?;
+    }
+    drop(file);
+    restrict_file(path)
+}
 
 const MAX_REQUEST_BYTES: usize = vela_ipc::MAX_HELPER_REQUEST_BYTES;
 const MAX_CLIENTS: usize = 8;
@@ -220,8 +276,7 @@ fn install(args: &[String]) -> Result<(), String> {
     }
     match inspect_core_version(&core_dest) {
         Some(version) => {
-            fs::write(paths.data_dir.join("core.version"), version).map_err(io_error)?;
-            restrict_file(&paths.data_dir.join("core.version"))?;
+            write_private(&paths.data_dir.join("core.version"), version.as_bytes())?;
         }
         None => {
             // Never keep a stale version from a previous core: the app compares
@@ -243,8 +298,7 @@ fn install(args: &[String]) -> Result<(), String> {
         copy_file_retry(&wintun, &paths.install_dir.join("wintun.dll"))?;
     }
 
-    fs::write(paths.data_dir.join("helper.token"), token).map_err(io_error)?;
-    restrict_file(&paths.data_dir.join("helper.token"))?;
+    write_private(&paths.data_dir.join("helper.token"), token.as_bytes())?;
     cleanup_stale_process(&paths);
 
     #[cfg(target_os = "macos")]
@@ -323,9 +377,9 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
     thread::spawn(move || {
         while !monitor.stopping.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_secs(5));
-            let _operation = monitor.lifecycle.lock().unwrap();
+            let _operation = lock_recover(&monitor.lifecycle);
             let stop_reason = {
-                let mut inner = monitor.inner.lock().unwrap();
+                let mut inner = lock_recover(&monitor.inner);
                 if inner.child.is_some() && inner.last_heartbeat.elapsed() > HEARTBEAT_TIMEOUT {
                     Some("core stopped because the app stopped responding".into())
                 } else {
@@ -340,12 +394,12 @@ fn serve_with_shutdown(stopping: Arc<AtomicBool>) -> Result<(), String> {
                         }
                     } else {
                         None
-                    }
+                            }
                 }
             };
             if let Some(reason) = stop_reason {
                 stop_child_locked(&monitor);
-                monitor.inner.lock().unwrap().last_error = Some(reason);
+                lock_recover(&monitor.inner).last_error = Some(reason);
             }
         }
     });
@@ -529,8 +583,8 @@ fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
         },
         HelperCommand::Ping => HelperResponse::ok(Some(status(state))),
         HelperCommand::Heartbeat => {
-            let _operation = state.lifecycle.lock().unwrap();
-            state.inner.lock().unwrap().last_heartbeat = Instant::now();
+            let _operation = lock_recover(&state.lifecycle);
+            lock_recover(&state.inner).last_heartbeat = Instant::now();
             HelperResponse::ok(Some(status(state)))
         }
         HelperCommand::Status => HelperResponse::ok(Some(status(state))),
@@ -549,7 +603,7 @@ fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
         }
         HelperCommand::Start { config } => {
             if let Err(error) = start_core(state, &config) {
-                state.inner.lock().unwrap().last_error = Some(error.clone());
+                lock_recover(&state.inner).last_error = Some(error.clone());
                 HelperResponse {
                     ok: false,
                     error: Some(error),
@@ -565,7 +619,7 @@ fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
 }
 
 fn status(state: &State) -> HelperStatus {
-    let mut inner = state.inner.lock().unwrap();
+    let mut inner = lock_recover(&state.inner);
     maybe_probe_tun(&mut inner);
     HelperStatus {
         running: inner.child.is_some(),
@@ -670,7 +724,7 @@ fn inspect_core_version(path: &Path) -> Option<String> {
 }
 
 fn start_core(state: &State, config: &str) -> Result<(), String> {
-    let _operation = state.lifecycle.lock().unwrap();
+    let _operation = lock_recover(&state.lifecycle);
     if state.stopping.load(Ordering::SeqCst) {
         return Err("helper service is stopping".into());
     }
@@ -679,13 +733,12 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
     }
     stop_child_locked(state);
     {
-        let _geo = state.geo.lock().unwrap();
+        let _geo = lock_recover(&state.geo);
         apply_pending_geo(state);
     }
     fs::create_dir_all(&state.paths.data_dir).map_err(io_error)?;
     let config_path = state.paths.data_dir.join("config.yaml");
-    fs::write(&config_path, config).map_err(io_error)?;
-    restrict_file(&config_path)?;
+    write_private_in_place(&config_path, config.as_bytes())?;
     let core = state.paths.install_dir.join(exe_name("mihomo"));
     if !core.is_file() {
         return Err(format!("mihomo is missing at {}", core.display()));
@@ -711,7 +764,7 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
     let log_pumps = vela_runtime::logs::capture_child(&mut child, log);
     let pid = child.id();
     {
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = lock_recover(&state.inner);
         inner.child = Some(child);
         inner.log_pumps = Some(log_pumps);
         inner.pid = Some(pid);
@@ -729,7 +782,7 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
     helper_log(state, &format!("mihomo started with pid {pid}"));
     thread::sleep(Duration::from_millis(350));
     let error = {
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = lock_recover(&state.inner);
         match inner.child.as_mut().map(Child::try_wait) {
             Some(Ok(None)) => None,
             Some(Ok(Some(exit))) => Some(format!("mihomo exited during startup ({exit})")),
@@ -739,21 +792,21 @@ fn start_core(state: &State, config: &str) -> Result<(), String> {
     };
     if let Some(error) = error {
         stop_child_locked(state);
-        state.inner.lock().unwrap().last_error = Some(error.clone());
+        lock_recover(&state.inner).last_error = Some(error.clone());
         return Err(error);
     }
     Ok(())
 }
 
 fn stop_child(state: &State) {
-    let _operation = state.lifecycle.lock().unwrap();
+    let _operation = lock_recover(&state.lifecycle);
     stop_child_locked(state);
 }
 
 // The caller holds lifecycle through publication, termination and log draining.
 fn stop_child_locked(state: &State) {
     let (mut child, pumps) = {
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = lock_recover(&state.inner);
         let child = inner.child.take();
         inner.pid = None;
         inner.started = None;
@@ -1228,7 +1281,7 @@ fn install_geo_chunk(
 ) -> Result<(), String> {
     use base64::Engine;
     use sha2::{Digest, Sha256};
-    let _guard = state.geo.lock().unwrap();
+    let _guard = lock_recover(&state.geo);
     if data.len() > 1024 * 1024 || offset > 128 * 1024 * 1024 {
         return Err("GeoIP chunk exceeds limit".into());
     }
@@ -1238,6 +1291,11 @@ fn install_geo_chunk(
     let temp = state.paths.data_dir.join("Country.mmdb.pending");
     let mut options = OpenOptions::new();
     options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
     if offset == 0 {
         options.truncate(true);
     } else {

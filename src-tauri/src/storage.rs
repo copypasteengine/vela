@@ -4,6 +4,42 @@ use tokio::fs;
 
 use crate::models::StoredState;
 
+/// Atomically write a private file with restrictive permissions from creation.
+pub fn write_private_sync(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = path.parent().context("文件目录无效")?;
+    if !parent.exists() {
+        std::fs::create_dir_all(parent)?;
+        restrict_dir(parent)?;
+    }
+    let temp = parent.join(format!(".vela-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        restrict_file(&temp)?;
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Atomically write a private file asynchronously with restrictive permissions from creation.
+pub async fn write_private_async(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write(path, bytes).await
+}
+
 pub async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use tokio::io::AsyncWriteExt;
     let parent = path.parent().context("文件目录无效")?;
@@ -13,15 +49,17 @@ pub async fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     }
     let temp = parent.join(format!(".vela-{}.tmp", uuid::Uuid::new_v4()));
     let result = async {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .await?;
-        restrict_file(&temp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp).await?;
         file.write_all(bytes).await?;
         file.sync_all().await?;
         drop(file);
+        restrict_file(&temp)?;
         fs::rename(&temp, path).await?;
         Ok::<_, anyhow::Error>(())
     }
@@ -186,8 +224,7 @@ pub async fn load_or_create_token(data_dir: &Path) -> Result<String> {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    fs::write(&path, &token).await?;
-    restrict_file(&path)?;
+    write_private_async(&path, token.as_bytes()).await?;
     Ok(token)
 }
 
