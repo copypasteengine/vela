@@ -171,13 +171,23 @@ impl AppInner {
                     *existing = rule;
                 }
             } else {
-                let insert_at = data
+                let local_end = data
                     .rules
                     .iter()
                     .position(|rule| rule.subscription_id.is_some())
                     .unwrap_or(data.rules.len());
-                data.rules
-                    .insert(if input.insert_first { 0 } else { insert_at }, rule);
+                let insert_at = if input.insert_first {
+                    0
+                } else if let Some(anchor_id) = input.before_rule_id.as_deref() {
+                    data.rules
+                        .iter()
+                        .position(|rule| rule.id == anchor_id)
+                        .map(|pos| pos.min(local_end))
+                        .unwrap_or(local_end)
+                } else {
+                    local_end
+                };
+                data.rules.insert(insert_at, rule);
             }
             Ok(())
         })
@@ -267,6 +277,126 @@ fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> St
         crate::models::MatchType::GeoIp => trimmed.to_ascii_uppercase(),
         crate::models::MatchType::GeoSite => trimmed.to_ascii_lowercase(),
         crate::models::MatchType::RuleSet => trimmed.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{MatchType, RuleTarget, SubscriptionSource};
+    use crate::test_support::{self, TestDir};
+    use chrono::Utc;
+
+    #[tokio::test]
+    async fn save_rule_before_rule_id_inserts_before_local_and_clamps_before_subscription() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.subscriptions = vec![SubscriptionSource {
+            enabled: true,
+            auto_update: true,
+            id: "sub-src".into(),
+            name: "Test Sub".into(),
+            url: Some("https://sub.example".into()),
+            content: None,
+            created_at: Utc::now(),
+            updated_at: None,
+            node_count: 0,
+            last_error: None,
+            import_rules: true,
+            rule_count: 1,
+            rule_import_note: None,
+            usage: None,
+            refresh: Default::default(),
+        }];
+        data.rules = vec![
+            RouteRule {
+                id: "local-1".into(),
+                match_type: MatchType::Domain,
+                value: "a.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "local-2".into(),
+                match_type: MatchType::Domain,
+                value: "b.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "sub-1".into(),
+                match_type: MatchType::Domain,
+                value: "sub.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: Some("sub-src".into()),
+            },
+        ];
+        let app = test_support::app(dir.path(), data);
+
+        app.save_rule(
+            None,
+            RuleInput {
+                insert_first: false,
+                before_rule_id: Some("local-2".into()),
+                match_type: MatchType::Domain,
+                value: "before-local-2.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: Some(true),
+                no_resolve: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        app.save_rule(
+            None,
+            RuleInput {
+                insert_first: false,
+                before_rule_id: Some("sub-1".into()),
+                match_type: MatchType::Domain,
+                value: "before-sub.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: Some(true),
+                no_resolve: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        app.save_rule(
+            None,
+            RuleInput {
+                insert_first: true,
+                before_rule_id: Some("local-2".into()),
+                match_type: MatchType::Domain,
+                value: "first.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: Some(true),
+                no_resolve: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let guard = app.data.read().await;
+        let values: Vec<&str> = guard.rules.iter().map(|rule| rule.value.as_str()).collect();
+        assert_eq!(
+            values,
+            vec![
+                "first.example",
+                "a.example",
+                "before-local-2.example",
+                "b.example",
+                "before-sub.example",
+                "sub.example",
+            ]
+        );
     }
 }
 

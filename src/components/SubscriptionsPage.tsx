@@ -212,7 +212,7 @@ export default function SubscriptionsPage({
                   <span className="source-index">
                     {String(index + 1).padStart(2, "0")}
                   </span>
-                  <div className="source-icon">
+                  <div className={cx("source-icon", source.enabled && !source.lastError && "ready")}>
                     <Rss size={19} />
                   </div>
                   <div className="source-main">

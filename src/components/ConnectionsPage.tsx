@@ -4,7 +4,7 @@ import { interactionState } from "../experience";
 import { api } from "../api";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
 import { usePageState, usePageScroll } from "../usePageState";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import PageHeader from "./PageHeader";
 import {
   ChevronDown,
@@ -57,11 +57,13 @@ const ruleLabels: Record<string, string> = {
 export default function ConnectionsPage({
   snapshot,
   busy,
+  onConnect,
   onSaveRule,
   onToast,
 }: {
   snapshot: Snapshot;
   busy: string | null;
+  onConnect?: () => void;
   onSaveRule: (id: string | null, input: RuleInput, onError?: ActionErrorHandler) => Promise<boolean>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
@@ -190,24 +192,33 @@ export default function ConnectionsPage({
   return (
     <div className="page connections-page">
       <PageHeader title="连接" description="查看请求命中的规则与实际出口。">
-        <div className="connection-live-state">
-          <span
-            className={cx(
-              "connection-live-badge",
-              connected && live.connectionsFresh && !error && "active",
-              error && "error",
-            )}
-          >
-            <i />
-            {!connected
-              ? "内核未连接"
-              : error
-                ? "推送中断"
-                : !data
-                  ? "等待内核推送"
-                  : `${connections.length} 个活动连接`}
-          </span>
-          <small>{connected ? "内核实时推送" : "连接后查看实时出口"}</small>
+        <div className="connection-header-meta">
+          <div className="connection-session">
+            <span>会话流量</span>
+            <strong>
+              ↑ {formatBytes(data?.uploadTotal || 0)}
+              <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
+            </strong>
+          </div>
+          <div className="connection-live-state">
+            <span
+              className={cx(
+                "connection-live-badge",
+                connected && live.connectionsFresh && !error && "active",
+                error && "error",
+              )}
+            >
+              <i />
+              {!connected
+                ? "内核未连接"
+                : error
+                  ? "推送中断"
+                  : !data
+                    ? "等待内核推送"
+                    : `${connections.length} 个活动连接`}
+            </span>
+            <small>{connected ? "内核实时推送" : "连接后查看实时出口"}</small>
+          </div>
         </div>
       </PageHeader>
 
@@ -244,34 +255,28 @@ export default function ConnectionsPage({
         </div>
 
         <div className="connection-toolbar-actions">
-          <Select
-            ariaLabel="连接排序"
-            value={sortBy}
-            onChange={(value) => setSortBy(value as ConnectionSort)}
-            options={[
-              { value: "recent", label: "最新连接" },
-              { value: "traffic", label: "流量降序" },
-              { value: "host", label: "按目标主机" },
-            ]}
-          />
+          <div className="connection-sort-control">
+            <Select
+              ariaLabel="连接排序"
+              value={sortBy}
+              onChange={(value) => setSortBy(value as ConnectionSort)}
+              options={[
+                { value: "recent", label: "最新连接" },
+                { value: "traffic", label: "流量降序" },
+                { value: "host", label: "按目标主机" },
+              ]}
+            />
+          </div>
           {connected && (
             <button
               type="button"
-              className="button subtle tiny"
+              className="button subtle small"
               onClick={togglePaused}
             >
               {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
               {paused ? "恢复推送" : "暂停画面"}
             </button>
           )}
-        </div>
-
-        <div className="connection-session">
-          <span>会话流量</span>
-          <strong>
-            ↑ {formatBytes(data?.uploadTotal || 0)}
-            <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
-          </strong>
         </div>
       </div>
 
@@ -310,6 +315,16 @@ export default function ConnectionsPage({
           <CircleSlash2 size={26} />
           <strong>当前没有经过代理内核的连接</strong>
           <p>连接后，网页、应用和后台请求会按真实路由出现在这里。</p>
+          {onConnect && snapshot.coreAvailable && (
+            <button
+              type="button"
+              className="button subtle small"
+              disabled={routingBusy}
+              onClick={onConnect}
+            >
+              立即连接
+            </button>
+          )}
         </div>
       ) : (
         <>
@@ -440,9 +455,18 @@ function ConnectionRow({
   const exit = exitDescription(connection, snapshot.directExit);
   const rule = ruleLabels[connection.rule] || connection.rule || "未知规则";
   const target = targetText(connection);
+  const entryRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const frame = requestAnimationFrame(() => {
+      entryRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [expanded]);
 
   return (
-    <div className={cx("connection-entry selectable", expanded && "expanded")}>
+    <div ref={entryRef} className={cx("connection-entry selectable", expanded && "expanded")}>
       <label className="connection-select"><input type="checkbox" aria-label={`选择连接 ${target}`} checked={selected} disabled={selectDisabled} onChange={onSelect} /></label>
       <button
         type="button"

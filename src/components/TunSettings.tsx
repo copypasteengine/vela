@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { SlidersHorizontal } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, TunPreferences } from "../types";
 import { Select, Spinner } from "./ui";
@@ -38,8 +39,8 @@ export default function TunSettings({ preferences = defaults, busy, connected, o
     finally { setSaving(false); }
   };
   const explanation = manual ? "仅在管理员或排障说明给出了数值时填写。不知道填什么时，返回上面的普通选项。" : mtu === "9000" ? "保持原来的连接方式，网络正常时选这个。" : mtu === "1500" ? "尝试用较小的数据包传输，适合能连上但网页或下载经常卡住的情况。保存并重新连接后，再打开原来有问题的网站；无改善可恢复默认。" : "尝试更小的数据包，为另一条 VPN 连接留出空间。它不能自动解决所有 VPN 冲突；保存并重新连接后，检查原来有问题的网站，无改善可恢复默认。";
-  return <section className="setting-section tun-settings" hidden={hidden}>
-    <div className="settings-card-head"><div><h2>连接兼容性</h2><p>仅在使用 TUN 遇到连接问题时调整。</p></div></div>
+  return <section className="setting-section tun-settings" hidden={hidden} data-setting-card="tun-compat">
+    <div className="settings-card-head"><span className="settings-icon"><SlidersHorizontal size={19} aria-hidden="true" /></span><div><h2>连接兼容性</h2><p>仅在使用 TUN 遇到连接问题时调整。</p></div></div>
     <p className="settings-explanation">只有使用 TUN 连接遇到问题时才需要调整。先选与你遇到的情况相符的一项，保存后重新连接再试。</p>
     <form ref={form} onSubmit={event => { event.preventDefault(); void save(); }}>
       {error && <p className="form-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}

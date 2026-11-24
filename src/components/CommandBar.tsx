@@ -1,4 +1,10 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   Activity,
   ChevronUp,
@@ -35,9 +41,9 @@ const preloadRegionPanel = () => { void loadRegionPanel().catch(() => {}); };
 
 const navItems: Array<{ id: Page; label: string; icon: typeof Activity }> = [
   { id: "overview", label: "概览", icon: Activity },
-  { id: "connections", label: "连接", icon: Waypoints },
   { id: "nodes", label: "节点", icon: Globe2 },
   { id: "rules", label: "规则", icon: ListFilter },
+  { id: "connections", label: "连接", icon: Waypoints },
   { id: "subscriptions", label: "订阅", icon: Rss },
   { id: "settings", label: "设置", icon: Settings },
 ];
@@ -186,159 +192,185 @@ const CommandBar = memo(function CommandBar({
           ? "未连接"
           : unavailable ? "不可用" : "待设置";
 
+  const shortcutMod = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
+
   return (
-    <footer ref={dockRef} className={cx("command-bar command-dock", expanded && "expanded")}>
+    <>
+      <div
+        className={cx("command-scrim", expanded && "visible")}
+        onClick={() => close(false)}
+        aria-hidden="true"
+      />
+      <footer ref={dockRef} className={cx("command-bar command-dock", expanded && "expanded")}>
       <div className="command-surface">
-      <div className="command-reveal" inert={!expanded} aria-hidden={!expanded}>
-      <div className="command-expansion">
-        {RegionPanel && (expanded || mounted) && (
-          <RegionPanel regions={snapshot.regions} selected={autoExit ? null : snapshot.selectedRegion}
-            autoExit={autoExit} autoCount={autoCount} onSelectAuto={onSelectAuto}
-            active={expanded}
-            busy={Boolean(busyAction) || blockingScan || starting} directOnly={directOnly}
-            onSelect={onSelectRegion} onClosed={close} />
-        )}
+        <div className="command-reveal" inert={!expanded} aria-hidden={!expanded}>
+          <div className="command-expansion">
+            {RegionPanel && (expanded || mounted) && (
+              <RegionPanel
+                regions={snapshot.regions}
+                selected={autoExit ? null : snapshot.selectedRegion}
+                autoExit={autoExit}
+                autoCount={autoCount}
+                onSelectAuto={onSelectAuto}
+                active={expanded}
+                busy={Boolean(busyAction) || blockingScan || starting}
+                directOnly={directOnly}
+                onSelect={onSelectRegion}
+                onClosed={close}
+              />
+            )}
+          </div>
+        </div>
       </div>
-      </div>
-      </div>
+
       <div className="command-row">
-      <nav className="command-nav" aria-label="主导航">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={cx("command-nav-item", page === item.id && "active")}
-              aria-current={page === item.id ? "page" : undefined}
-              onClick={() => onNavigate(item.id)}
-            >
-              <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+        <nav className="command-nav" aria-label="主导航">
+          {navItems.map((item, index) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={cx("command-nav-item", page === item.id && "active")}
+                aria-current={page === item.id ? "page" : undefined}
+                title={`${item.label} (${shortcutMod}${index + 1})`}
+                onClick={() => onNavigate(item.id)}
+              >
+                <Icon size={15.5} strokeWidth={1.9} aria-hidden="true" />
+                <span>{item.label}</span>
+                {item.id === "overview" && connected && (
+                  <span className="nav-live-dot" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-      <div className="command-route-group">
-      <button
-        type="button"
-        className="command-route"
-        ref={triggerRef}
-        onClick={() => {
-          setPanelError(null);
-          if (regionsOpen) close();
-          else onRegionsOpenChange(true);
-        }}
-        onPointerEnter={preloadRegionPanel}
-        onFocus={preloadRegionPanel}
-        aria-expanded={expanded}
-        aria-busy={loadingPanel}
-        aria-controls="global-region-panel"
-        title="展开工具栏，选择默认出口"
-      >
-        <span className={cx("route-flag", code && "known")}>
-          {autoExit ? "AUTO" : countryMark(code)}
-        </span>
-        <span className="route-copy">
-          <strong>{routeTitle}</strong>
-          <small role={panelError ? "alert" : loadingPanel ? "status" : undefined}>
-            {panelError || (loadingPanel ? "正在准备地区选择…" : routeDetail)}
-          </small>
-        </span>
-        <span
-          title={routeState === "固定" ? "固定线路" : undefined}
-          className={cx(
-            "route-mode",
-            controlBusy
-              ? "connecting"
-              : !connected && region
-                ? "direct"
-                : directOnly
-                  ? "direct"
-                  : globalProxy
-                    ? "fixed"
-                    : region
-                      ? regionPinned
+        <div className="command-route-group">
+          <button
+            type="button"
+            className="command-route"
+            ref={triggerRef}
+            onClick={() => {
+              setPanelError(null);
+              if (regionsOpen) close();
+              else onRegionsOpenChange(true);
+            }}
+            onPointerEnter={preloadRegionPanel}
+            onFocus={preloadRegionPanel}
+            aria-expanded={expanded}
+            aria-busy={loadingPanel}
+            aria-controls="global-region-panel"
+            title={`展开地区面板，选择默认出口 (${shortcutMod}K)`}
+          >
+            <span className={cx("route-flag", code && "known")}>
+              {autoExit ? "AUTO" : countryMark(code)}
+            </span>
+            <div className="route-copy">
+              <strong className="route-title">{routeTitle}</strong>
+              <small
+                className="route-detail"
+                role={panelError ? "alert" : loadingPanel ? "status" : undefined}
+              >
+                {panelError || (loadingPanel ? "正在准备地区选择…" : routeDetail)}
+              </small>
+            </div>
+            <span
+              title={routeState === "固定" ? "固定线路" : undefined}
+              className={cx(
+                "route-mode",
+                controlBusy
+                  ? "connecting"
+                  : !connected && region
+                    ? "direct"
+                    : directOnly
+                      ? "direct"
+                      : globalProxy
                         ? "fixed"
-                        : "auto"
-                      : "empty",
-          )}
-        >
-          {routeState === "固定" ? (
-            <Pin size={11} fill="currentColor" />
-          ) : (
-            routeState
-          )}
-        </span>
-        {loadingPanel
-          ? <LoaderCircle size={15} className="spin" aria-hidden="true" />
-          : <ChevronUp size={15} className="command-region-chevron" aria-hidden="true" />}
-      </button>
-      </div>
+                        : region
+                          ? regionPinned
+                            ? "fixed"
+                            : "auto"
+                          : "empty",
+              )}
+            >
+              {routeState === "固定" ? (
+                <Pin size={10} fill="currentColor" />
+              ) : (
+                routeState
+              )}
+            </span>
+            {loadingPanel ? (
+              <LoaderCircle size={14} className="spin" aria-hidden="true" />
+            ) : (
+              <ChevronUp size={15} className="command-region-chevron" aria-hidden="true" />
+            )}
+          </button>
+        </div>
 
-      <button
-        type="button"
-        className={cx(
-          "connect-control",
-          connected && "connected",
-          controlBusy && "starting",
-          disconnecting && "disconnecting",
-        )}
-        disabled={
-          disconnecting || (connecting ? false : connected ? !canDisconnect : Boolean(busyAction) || blockingScan || !snapshot.coreAvailable)
-        }
-        onClick={connected || connecting ? onDisconnect : onConnect}
-        title={
-          connecting && !disconnecting
-            ? "取消连接并清理已启动的内核"
-            : connected
-            ? "断开连接并恢复系统设置"
-            : !snapshot.coreAvailable
-              ? "找不到内置 Mihomo 内核"
-              : blockingScan
-                ? "请等待节点检测完成"
-                : connecting
-                  ? `正在启动${modeLabel}`
-                  : disconnecting
-                    ? "正在断开并恢复系统设置"
-                    : busyAction
-                      ? "正在处理其它操作"
-                      : scanning ? "暂停后台核验并连接，未完成节点稍后继续" : `以${modeLabel}方式接管网络`
-        }
-      >
-        <span className="connect-icon">
-          {controlBusy ? (
-            <LoaderCircle size={18} className="spin" />
-          ) : (
-            <Power size={18} strokeWidth={2.2} />
+        <button
+          type="button"
+          className={cx(
+            "connect-control",
+            connected && "connected",
+            controlBusy && "starting",
+            disconnecting && "disconnecting",
           )}
-        </span>
-        <span>
-          <strong>
-            {disconnecting
-                ? "正在断开"
-                : connecting
-                  ? "取消连接"
-                : connected
-                  ? "断开"
-                  : "连接"}
-          </strong>
-          <small>
-            {disconnecting
-                ? "恢复系统设置"
-                : connecting
-                  ? `正在启动${modeLabel}`
-                : connected
-                  ? `${modeLabel}已接管`
-                  : blockingScan
-                    ? "正在测速"
-                    : scanning ? "可先连接" : `启动${modeLabel}`}
-          </small>
-        </span>
-      </button>
+          disabled={
+            disconnecting || (connecting ? false : connected ? !canDisconnect : Boolean(busyAction) || blockingScan || !snapshot.coreAvailable)
+          }
+          onClick={connected || connecting ? onDisconnect : onConnect}
+          title={
+            connecting && !disconnecting
+              ? "取消连接并清理已启动的内核"
+              : connected
+              ? "断开连接并恢复系统设置"
+              : !snapshot.coreAvailable
+                ? "找不到内置 Mihomo 内核"
+                : blockingScan
+                  ? "请等待节点检测完成"
+                  : connecting
+                    ? `正在启动${modeLabel}`
+                    : disconnecting
+                      ? "正在断开并恢复系统设置"
+                      : busyAction
+                        ? "正在处理其它操作"
+                        : scanning ? "暂停后台核验并连接，未完成节点稍后继续" : `以${modeLabel}方式接管网络`
+          }
+        >
+          <span className="connect-icon">
+            {controlBusy ? (
+              <LoaderCircle size={17} className="spin" />
+            ) : (
+              <Power size={17} strokeWidth={2.2} />
+            )}
+          </span>
+          <span>
+            <strong>
+              {disconnecting
+                  ? "正在断开"
+                  : connecting
+                    ? "取消连接"
+                  : connected
+                    ? "断开"
+                    : "连接"}
+            </strong>
+            <small>
+              {disconnecting
+                  ? "恢复系统设置"
+                  : connecting
+                    ? `正在启动${modeLabel}`
+                  : connected
+                    ? `${modeLabel}已接管`
+                    : blockingScan
+                      ? "正在测速"
+                      : scanning ? "可先连接" : `启动${modeLabel}`}
+            </small>
+          </span>
+        </button>
       </div>
     </footer>
+    </>
   );
 });
 

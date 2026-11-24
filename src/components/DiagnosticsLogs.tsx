@@ -193,29 +193,33 @@ export default function DiagnosticsLogs({
                     placeholder="输入关键词"
                   />
                 </label>
-                <Select
-                  ariaLabel="日志来源"
-                  value={source}
-                  onChange={setSource}
-                  options={[
-                    { value: "all", label: "全部来源" },
-                    ...[...new Set(events.map((e) => e.source))].map((value) => ({
-                      value,
-                      label: value,
-                    })),
-                  ]}
-                />
-                <Select
-                  ariaLabel="日志级别"
-                  value={severity}
-                  onChange={setSeverity}
-                  options={[
-                    { value: "all", label: "全部级别" },
-                    { value: "error", label: "错误" },
-                    { value: "warning", label: "警告" },
-                    { value: "info", label: "信息" },
-                  ]}
-                />
+                <div className="diagnostic-select">
+                  <Select
+                    ariaLabel="日志来源"
+                    value={source}
+                    onChange={setSource}
+                    options={[
+                      { value: "all", label: "全部来源" },
+                      ...[...new Set(events.map((e) => e.source))].map((value) => ({
+                        value,
+                        label: value,
+                      })),
+                    ]}
+                  />
+                </div>
+                <div className="diagnostic-select">
+                  <Select
+                    ariaLabel="日志级别"
+                    value={severity}
+                    onChange={setSeverity}
+                    options={[
+                      { value: "all", label: "全部级别" },
+                      { value: "error", label: "错误" },
+                      { value: "warning", label: "警告" },
+                      { value: "info", label: "信息" },
+                    ]}
+                  />
+                </div>
                 <label>
                   <input
                     type="checkbox"
@@ -248,17 +252,19 @@ export default function DiagnosticsLogs({
                 placeholder="输入域名、规则或关键字"
               />
             </label>
-            <Select
-              ariaLabel="内核日志级别"
-              value={kernelLevel}
-              onChange={setKernelLevel}
-              options={[
-                { value: "all", label: "全部级别" },
-                { value: "info", label: "info" },
-                { value: "warning", label: "warning" },
-                { value: "error", label: "error" },
-              ]}
-            />
+            <div className="kernel-log-select">
+              <Select
+                ariaLabel="内核日志级别"
+                value={kernelLevel}
+                onChange={setKernelLevel}
+                options={[
+                  { value: "all", label: "全部级别" },
+                  { value: "info", label: "info" },
+                  { value: "warning", label: "warning" },
+                  { value: "error", label: "error" },
+                ]}
+              />
+            </div>
             <button
               type="button"
               className="button subtle small"

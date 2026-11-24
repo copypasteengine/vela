@@ -44,6 +44,7 @@ function RegionPanel({
   onClosed: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"latency" | "name">("latency");
   const [activeCode, setActiveCode] = useState(selected || regions[0]?.code);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,10 +58,17 @@ function RegionPanel({
   const listId = useId();
   const ordered = useMemo(
     () =>
-      [...regions].sort((a, b) =>
-        countryName(a.code).localeCompare(countryName(b.code), "zh-CN"),
-      ),
-    [regions],
+      [...regions].sort((a, b) => {
+        if (sortBy === "latency") {
+          return (
+            (a.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) -
+              (b.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) ||
+            countryName(a.code).localeCompare(countryName(b.code), "zh-CN")
+          );
+        }
+        return countryName(a.code).localeCompare(countryName(b.code), "zh-CN");
+      }),
+    [regions, sortBy],
   );
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
@@ -197,9 +205,23 @@ function RegionPanel({
   return (
     <section className="region-panel" id="global-region-panel" aria-label="选择默认出口">
       <header className="region-panel-heading"><div><h2>默认出口</h2><span>{selected && !chosen ? `${countryName(selected)} 暂无可用线路，所选地区已保留` : directOnly ? "直连模式下仅预设代理地区" : "所有启用来源共同提供线路"}</span></div>
-        <button className="icon-button" type="button" aria-label="收起地区选择" onClick={close}><X size={17} /></button></header>
+        <div className="region-panel-controls">
+          <div className="region-sort-toggle" role="group" aria-label="地区排序">
+            <button type="button" className={cx(sortBy === "latency" && "active")} aria-pressed={sortBy === "latency"} onClick={() => setSortBy("latency")}>延迟</button>
+            <button type="button" className={cx(sortBy === "name" && "active")} aria-pressed={sortBy === "name"} onClick={() => setSortBy("name")}>名称</button>
+          </div>
+          <button className="icon-button" type="button" aria-label="收起地区选择" onClick={close}><X size={17} /></button>
+        </div>
+      </header>
       <div className="region-panel-content">
-      <MapPreview preview={preview} selected={chosen} />
+      <MapPreview
+        regions={ordered}
+        preview={preview}
+        selected={chosen}
+        disabled={busy || pending !== null}
+        onPreview={setActiveCode}
+        onSelect={select}
+      />
       <div className="region-panel-choices">
       <button type="button" className={cx("region-auto-option", autoExit && "selected")}
         aria-pressed={autoExit} disabled={busy || pending !== null || autoCount === 0}
@@ -411,11 +433,19 @@ function pointFor(code?: string) {
 }
 
 const MapPreview = memo(function MapPreview({
+  regions,
   preview,
   selected,
+  disabled,
+  onPreview,
+  onSelect,
 }: {
+  regions: RegionView[];
   preview?: RegionView;
   selected?: RegionView;
+  disabled: boolean;
+  onPreview: (code: string) => void;
+  onSelect: (code: string) => Promise<void>;
 }) {
   const point = pointFor(preview?.code);
   const current = pointFor(selected?.code);
@@ -440,7 +470,7 @@ const MapPreview = memo(function MapPreview({
             ? `${countryName(preview.code)}的地理参考位置`
             : "世界地图，暂无地区参考坐标"
         }
-        title="定位点表示地区参考位置，不代表节点地址或设备位置"
+        title="定位点表示地区参考位置，点击节点可切换出口"
       >
         <svg viewBox="0 0 960 400" aria-hidden="true">
           <path className="region-map-land" d={WORLD_LAND_PATH} />
@@ -450,6 +480,30 @@ const MapPreview = memo(function MapPreview({
               d={REGION_LAND_PATHS[preview.code]}
             />
           )}
+          {regions.map((region) => {
+            const coords = pointFor(region.code);
+            if (!coords) return null;
+            return (
+              <circle
+                key={region.code}
+                cx={coords.x}
+                cy={coords.y}
+                r={region.code === preview?.code ? 5.5 : 4.2}
+                className={cx(
+                  "region-map-node",
+                  latencyTone(region.bestLatencyMs),
+                  region.code === preview?.code && "active",
+                  region.code === selected?.code && "selected",
+                )}
+                onPointerEnter={() => onPreview(region.code)}
+                onClick={() => {
+                  if (!disabled) void onSelect(region.code);
+                }}
+              >
+                <title>{`${countryName(region.code)} · ${latencyLabel(region.bestLatencyMs)}`}</title>
+              </circle>
+            );
+          })}
           {current && preview?.code !== selected?.code && (
             <circle
               className="region-map-current"
@@ -470,7 +524,7 @@ const MapPreview = memo(function MapPreview({
           )}
         </svg>
         <span className="region-map-caption">
-          {point ? "地区位置示意" : "暂无定位参考"}
+          {point ? "点击星点切换地区" : "暂无定位参考"}
         </span>
       </div>
     </div>

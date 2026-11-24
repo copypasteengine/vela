@@ -262,19 +262,21 @@ export default function NodesPage({
           )}
         </div>
         <div className="node-toolbar-controls">
-          <Select
-            ariaLabel="节点排序"
-            value={sortBy}
-            onChange={(value) => {
-              setSortBy(value as NodeSortMode);
-              setPages({});
-            }}
-            options={[
-              { value: "latency", label: "延迟优先" },
-              { value: "name", label: "按名称" },
-              { value: "default", label: "默认顺序" },
-            ]}
-          />
+          <div className="node-sort-control">
+            <Select
+              ariaLabel="节点排序"
+              value={sortBy}
+              onChange={(value) => {
+                setSortBy(value as NodeSortMode);
+                setPages({});
+              }}
+              options={[
+                { value: "latency", label: "延迟优先" },
+                { value: "name", label: "按名称" },
+                { value: "default", label: "默认顺序" },
+              ]}
+            />
+          </div>
           {grouped.length > 0 && (
             <button
               type="button"
@@ -346,6 +348,11 @@ export default function NodesPage({
                     </span>
                   </button>
                   <div className="region-actions">
+                    {group.code !== "unscanned" && group.region?.bestLatencyMs != null && (
+                      <span className={cx("region-latency-badge", latencyTone(group.region.bestLatencyMs))}>
+                        {latencyLabel(group.region.bestLatencyMs)}
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="icon-button small region-icon-button"
@@ -380,24 +387,25 @@ export default function NodesPage({
                 </header>
 
                 {open && <div className="node-rows" id={`node-group-${group.code}`}>
-                  <div className="node-column-head" aria-hidden="true"><span>节点 / 来源</span><span>真实归属地 / 出口 IP</span><span className="node-network-column">网络</span><span>延迟 / 核验</span><span>操作</span></div>
-                  {group.nodes.slice(nodePage * 100, (nodePage + 1) * 100).map((node) => (
-                    <NodeRow
-                      key={node.id}
-                      node={node}
-                      regionCode={group.code}
-                      busy={busy}
-                      disabled={controlsDisabled}
-                      verifying={
-                        scanning && snapshot.scan.current === node.name
-                      }
-                      onEdit={() => setEditor(node.id)}
-                      onChain={() => setChainDialog({ node })}
-                      onSetRegionPin={onSetRegionPin}
-                      onUseNodeExit={onUseNodeExit}
-                      onVerifyNodes={onVerifyNodes}
-                    />
-                  ))}
+                  <div className="node-cards-grid">
+                    {group.nodes.slice(nodePage * 100, (nodePage + 1) * 100).map((node) => (
+                      <NodeRow
+                        key={node.id}
+                        node={node}
+                        regionCode={group.code}
+                        busy={busy}
+                        disabled={controlsDisabled}
+                        verifying={
+                          scanning && snapshot.scan.current === node.name
+                        }
+                        onEdit={() => setEditor(node.id)}
+                        onChain={() => setChainDialog({ node })}
+                        onSetRegionPin={onSetRegionPin}
+                        onUseNodeExit={onUseNodeExit}
+                        onVerifyNodes={onVerifyNodes}
+                      />
+                    ))}
+                  </div>
                   {pageCount > 1 && <nav className="list-pagination" aria-label={`${label}节点分页`}>
                     <span>第 {nodePage + 1} / {pageCount} 页 · 每页最多 100 条</span>
                     <button className="button subtle tiny" disabled={nodePage === 0} onClick={() => changePage(nodePage - 1)}>上一页</button>
@@ -451,16 +459,27 @@ function NodeRow({
     busy === `pin:${regionCode}:${node.regionPinned ? "auto" : node.id}`;
 
   return (
-    <div className={cx("node-row", node.regionPinned && "region-pinned", !node.available && "source-paused")}>
+    <div className={cx("node-row", node.regionPinned && "region-pinned", node.selected && "is-selected", !node.available && "source-paused")}>
       <span className="node-line" />
-      <div className="node-identity">
-        <strong title={node.name}>{node.name}</strong>
-        <span>
-          {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
-          {!node.available && <em>来源已停用</em>}
-        </span>
-        {node.dialerProxy && <span className="node-chain-summary" title={`经 ${node.dialerProxy} → ${node.name}`}><Link2 size={12} aria-hidden="true" />经 {node.dialerProxy}</span>}
+      <div className="node-card-head">
+        <div className="node-identity">
+          <div className="node-name-row">
+            <strong title={node.name}>{node.name}</strong>
+            {node.selected && <em className="node-status-tag current">当前出口</em>}
+            {node.regionPinned && !node.selected && <em className="node-status-tag pinned">已固定</em>}
+          </div>
+          <span>
+            {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
+            {!node.available && <em>来源已停用</em>}
+          </span>
+          {node.dialerProxy && <span className="node-chain-summary" title={`经 ${node.dialerProxy} → ${node.name}`}><Link2 size={12} aria-hidden="true" />经 {node.dialerProxy}</span>}
+        </div>
+        <div className={cx("node-delay", latencyTone(node.probeError ? null : node.latencyMs))}>
+          <strong>{node.probeError ? "核验失败" : latencyLabel(node.latencyMs)}</strong>
+          <span>{node.probeError ? "最近尝试：" : ""}{formatRelative(node.checkedAt)}</span>
+        </div>
       </div>
+
       <div className="node-place">
         <strong title={node.geo ? locationLine(node) : undefined}>
           {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}` : node.probeError ? "核验失败" : "等待检测"}
@@ -472,78 +491,79 @@ function NodeRow({
             ? `${node.probeError || verifying ? "上次出口 IP" : "出口 IP"}：${exitIp}`
             : `出口 IP：${verifying ? "核验中…" : node.probeError ? "未获取" : "待核验"}`}
         </span>
-        {(!node.geo || node.probeError) && <span title={node.probeError || undefined}>
-          {node.probeError || "尚未核验真实归属地"}
-        </span>}
+        {(!node.geo || node.probeError) && (
+          <span className={cx(node.probeError && "node-probe-error")} title={node.probeError || undefined}>
+            {node.probeError || "尚未核验真实归属地"}
+          </span>
+        )}
         {node.geo && node.probeError && <span>上次成功：{formatRelative(node.geo.checkedAt)}</span>}
       </div>
-      <div className="node-network">
-        <span>{node.geo?.asn ? `AS${node.geo.asn}` : "—"}</span>
-        <small>{node.geo?.organization || `${node.server}:${node.port}`}</small>
-      </div>
-      <div className={cx("node-delay", latencyTone(node.probeError ? null : node.latencyMs))}>
-        <strong>{node.probeError ? "核验失败" : latencyLabel(node.latencyMs)}</strong>
-        <span>{node.probeError ? "最近尝试：" : ""}{formatRelative(node.checkedAt)}</span>
-      </div>
-      <div className="node-mode">
-        {node.available && node.geo && !node.probeError && (
+
+      <div className="node-card-foot">
+        <div className="node-network">
+          <span>{node.geo?.asn ? `AS${node.geo.asn}` : "—"}</span>
+          <small>{node.geo?.organization || `${node.server}:${node.port}`}</small>
+        </div>
+        <div className="node-mode">
+          {node.available && node.geo && !node.probeError && (
+            <button
+              type="button"
+              className={cx("node-icon-action", node.selected && "active")}
+              disabled={disabled || node.selected}
+              onClick={() => void onUseNodeExit(node.id)}
+              title={node.selected ? "当前已是默认出口" : "设为默认出口"}
+              aria-label={`将 ${node.name} 设为默认出口`}
+            >
+              <ArrowRightCircle size={14} aria-hidden="true" />
+            </button>
+          )}
+          <button type="button" className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")} disabled={disabled || !node.available} onClick={onChain}
+            title={node.manual && node.dialerProxy ? "编辑链式代理" : "创建链式代理"} aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}>
+            <Link2 size={14} aria-hidden="true" />
+          </button>
+          {node.manual && <button type="button" className="node-icon-action" disabled={disabled} onClick={onEdit} title="编辑完整参数" aria-label={`编辑 ${node.name}`}>
+            <Pencil size={13} />
+          </button>}
           <button
             type="button"
-            className={cx("node-icon-action", node.selected && "active")}
-            disabled={disabled || node.selected}
-            onClick={() => void onUseNodeExit(node.id)}
-            title={node.selected ? "当前已是默认出口" : "设为默认出口"}
-            aria-label={`将 ${node.name} 设为默认出口`}
+            className="node-icon-action"
+            disabled={disabled || !node.available}
+            onClick={() => onVerifyNodes([node.id])}
+            title="核验此节点"
+            aria-label={`核验节点 ${node.name}`}
           >
-            <ArrowRightCircle size={14} aria-hidden="true" />
+            {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
           </button>
-        )}
-        <button type="button" className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")} disabled={disabled || !node.available} onClick={onChain}
-          title={node.manual && node.dialerProxy ? "编辑链式代理" : "创建链式代理"} aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}>
-          <Link2 size={14} aria-hidden="true" />
-        </button>
-        {node.manual && <button type="button" className="node-icon-action" disabled={disabled} onClick={onEdit} title="编辑完整参数" aria-label={`编辑 ${node.name}`}>
-          <Pencil size={13} />
-        </button>}
-        <button
-          type="button"
-          className="node-icon-action"
-          disabled={disabled || !node.available}
-          onClick={() => onVerifyNodes([node.id])}
-          title="核验此节点"
-          aria-label={`核验节点 ${node.name}`}
-        >
-          {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
-        </button>
-        {(regionCode !== "unscanned" || node.regionPinned) && (
-          <button
-            type="button"
-            className={cx("node-icon-action", node.regionPinned && "active")}
-            disabled={disabled || ((!node.available || Boolean(node.probeError)) && !node.regionPinned)}
-            onClick={() =>
-              onSetRegionPin(node.pinnedRegion || regionCode, node.regionPinned ? null : node.id)
-            }
-            title={
-              node.regionPinned
-                ? `${node.pinnedRegion || regionCode} 地区已固定到这条线路，点击恢复自动`
-                : `将 ${regionCode} 地区的自动选择锁定到这条线路`
-            }
-            aria-label={
-              node.regionPinned
-                ? `取消 ${node.pinnedRegion || regionCode} 地区固定线路`
-                : `将 ${node.name} 固定为 ${regionCode} 地区线路`
-            }
-          >
-            {pinningRegion ? (
-              <Spinner size={13} />
-            ) : (
-              <Pin
-                size={13}
-                fill={node.regionPinned ? "currentColor" : "none"}
-              />
-            )}
-          </button>
-        )}
+          {(regionCode !== "unscanned" || node.regionPinned) && (
+            <button
+              type="button"
+              className={cx("node-icon-action", node.regionPinned && "active")}
+              disabled={disabled || ((!node.available || Boolean(node.probeError)) && !node.regionPinned)}
+              onClick={() =>
+                onSetRegionPin(node.pinnedRegion || regionCode, node.regionPinned ? null : node.id)
+              }
+              title={
+                node.regionPinned
+                  ? `${node.pinnedRegion || regionCode} 地区已固定到这条线路，点击恢复自动`
+                  : `将 ${regionCode} 地区的自动选择锁定到这条线路`
+              }
+              aria-label={
+                node.regionPinned
+                  ? `取消 ${node.pinnedRegion || regionCode} 地区固定线路`
+                  : `将 ${node.name} 固定为 ${regionCode} 地区线路`
+              }
+            >
+              {pinningRegion ? (
+                <Spinner size={13} />
+              ) : (
+                <Pin
+                  size={13}
+                  fill={node.regionPinned ? "currentColor" : "none"}
+                />
+              )}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -1,18 +1,27 @@
 import { useState } from "react";
+import {
+  buildExtraSettingsCommandSets,
+  buildSettingsCommandSets,
+} from "../terminalProxy";
 
-export default function TerminalProxySettings({ endpoint, shared, onToast }: {
+function inferPort(endpoint: string | null, fallback = 7890): number {
+  if (!endpoint) return fallback;
+  const lastColon = endpoint.lastIndexOf(":");
+  if (lastColon < 0) return fallback;
+  const parsed = Number.parseInt(endpoint.slice(lastColon + 1), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export default function TerminalProxySettings({ endpoint, port, shared, onToast }: {
   endpoint: string | null;
+  port?: number;
   shared: boolean;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const [copying, setCopying] = useState(false);
-  const names = ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"];
-  const value = (name: string) => `${name.toLowerCase() === "all_proxy" ? "socks5h" : "http"}://${endpoint}`;
-  const commands = [
-    { id: "posix", name: "macOS / Linux · zsh、bash", enable: names.map(n => `export ${n}='${value(n)}'`).join("\n"), clear: `unset ${names.join(" ")}` },
-    { id: "powershell", name: "Windows · PowerShell", enable: names.map(n => `$env:${n} = '${value(n)}'`).join("\n"), clear: `Remove-Item ${names.map(n => `Env:${n}`).join(", ")} -ErrorAction SilentlyContinue` },
-    { id: "cmd", name: "Windows · 命令提示符（CMD）", enable: names.map(n => `set "${n}=${value(n)}"`).join("\n"), clear: names.map(n => `set "${n}="`).join("\n") },
-  ];
+  const resolvedPort = port ?? inferPort(endpoint);
+  const commands = buildSettingsCommandSets(endpoint);
+  const extraCommands = buildExtraSettingsCommandSets(resolvedPort, endpoint, shared);
   const copy = async (text: string) => {
     if (!text || copying) return;
     setCopying(true);
@@ -33,5 +42,38 @@ export default function TerminalProxySettings({ endpoint, shared, onToast }: {
         </div>)}
       </div>
     </section>)}
+    <details className="terminal-extra-shells">
+      <summary>更多终端：WSL2（NAT 模式）与 fish</summary>
+      {extraCommands.map(extra => {
+        const enableBlocked = extra.id === "fish" && !endpoint;
+        return (
+          <section className="terminal-extra-set" key={extra.id} data-extra-shell={extra.id}>
+            <h3>{extra.name}</h3>
+            <p className="settings-explanation">{extra.note}</p>
+            <div className="terminal-command-grid">
+              {([["enable", "启用代理", extra.enable, enableBlocked], ["clear", "清除代理", extra.clear, false]] as const).map(([action, label, text, blocked]) => (
+                <div key={action}>
+                  <div className="settings-actions">
+                    <strong>{label}</strong>
+                    <button
+                      type="button"
+                      className="button subtle small"
+                      aria-label={`${extra.name} · 复制${label}`}
+                      disabled={copying || blocked}
+                      onClick={() => void copy(text)}
+                    >
+                      复制{action === "enable" ? "启用命令" : "清除命令"}
+                    </button>
+                  </div>
+                  <pre aria-label={`${extra.id}-extra-${action}`}>
+                    <code>{blocked ? "等待本机局域网地址" : text}</code>
+                  </pre>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+      })}
+    </details>
   </details>;
 }

@@ -1,19 +1,37 @@
-import { memo, useEffect, useId, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   AlertCircle,
   ArrowDownLeft,
+  ArrowRight,
   ArrowUpRight,
   Check,
+  ChevronDown,
+  Compass,
   Copy,
+  Eraser,
   Monitor,
   Moon,
   RefreshCw,
-  Route,
+  Rss,
+  SlidersHorizontal,
   Sun,
   Terminal,
+  Zap,
 } from "lucide-react";
+import {
+  buildClearTerminalCommand,
+  buildQuickTerminalCommand,
+  findTerminalShellOption,
+  loadPreferredTerminalShell,
+  savePreferredTerminalShell,
+  terminalShellOptions,
+  type TerminalShellId,
+  type TerminalShellOption,
+} from "../terminalProxy";
 import { api } from "../api";
+import BrandMark from "./BrandMark";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
 import type {
   ConnectionMode,
@@ -211,16 +229,6 @@ export default function Overview({
     snapshot.allowLan && snapshot.lanEndpoint
       ? snapshot.lanEndpoint
       : `127.0.0.1:${proxyPort}`;
-  const copyTerminalCommand = async () => {
-    if (starting) return;
-    const command = `export http_proxy=http://${terminalEndpoint} https_proxy=http://${terminalEndpoint} all_proxy=socks5h://${terminalEndpoint}`;
-    try {
-      await navigator.clipboard.writeText(command);
-      onToast("终端代理命令已复制");
-    } catch {
-      onToast("复制失败", "error");
-    }
-  };
 
   if (!snapshot.nodes.length && !snapshot.directOnly && !connected) {
     return (
@@ -277,115 +285,140 @@ export default function Overview({
         className="overview-network-panel"
         aria-label={connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}
       >
-        <div className="overview-exit-heading">
-          <span title={networkHelp}>{connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}</span>
+        <div className="overview-exit-main">
+          <div className="overview-exit-identity">
+            <strong className={cx("overview-country-code", (starting || !network?.countryCode) && "unknown")}>
+              {!starting && network?.countryCode ? network.countryCode.toUpperCase() : "—"}
+            </strong>
+            <div className="overview-country-copy">
+              <div className="overview-exit-heading">
+                <span title={networkHelp}>{connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}</span>
+                <span className="overview-takeover">
+                  <i className={cx(connected && "online")} />
+                  {connected ? `${modeLabel}已接管` : starting ? `正在启动${modeLabel}` : "Vela 未接管"}
+                </span>
+              </div>
+              <h2>{starting ? "连接中" : network ? countryName(network.countryCode) : "等待核验"}</h2>
+              {connected && !snapshot.directOnly && activeExit?.node && (
+                <button
+                  type="button"
+                  className="overview-exit-node overview-exit-node-btn"
+                  title={`前往节点页查看或固定：${activeExit.node}`}
+                  onClick={() => onNavigate("nodes")}
+                >
+                  当前线路：{activeExit.node}
+                  {activeExit.delayMs != null ? ` · ${activeExit.delayMs} ms` : ""}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="overview-exit-address">
+            <div className="overview-ip-group">
+              <span className="overview-ip-label">出口 IP</span>
+              <span className="overview-ip" title={!starting && network ? network.ip : undefined}>
+                {starting ? "—" : network?.ip || "—"}
+              </span>
+              <div className="overview-exit-tools">
+                <button
+                  className="icon-button small"
+                  type="button"
+                  onClick={copyNetworkIp}
+                  disabled={starting || !network?.ip}
+                  title="复制当前网络出口 IP"
+                  aria-label="复制当前网络出口 IP"
+                >
+                  <Copy size={15} />
+                </button>
+                <button
+                  className="icon-button small"
+                  type="button"
+                  onClick={onRefreshNetworkExit}
+                  disabled={disabled || checkingExit}
+                  title="刷新当前网络出口"
+                  aria-label="刷新当前网络出口"
+                >
+                  {checkingExit ? <Spinner size={15} /> : <RefreshCw size={15} />}
+                </button>
+              </div>
+            </div>
+            <div className="overview-verification-row">
+              <span className={cx("overview-verification", exitError && "failed")} role="status">
+                {networkDetail}
+              </span>
+            </div>
+          </div>
         </div>
-        <div className="overview-exit-identity">
-          <strong className={cx("overview-country-code", (starting || !network?.countryCode) && "unknown")}>
-            {!starting && network?.countryCode ? network.countryCode.toUpperCase() : "—"}
-          </strong>
-          <div className="overview-country-copy">
-            <h2>{starting ? "连接中" : network ? countryName(network.countryCode) : "等待核验"}</h2>
-            <span className="overview-takeover">
-              <i className={cx(connected && "online")} />
-              {connected ? `${modeLabel}已接管` : starting ? `正在启动${modeLabel}` : "Vela 未接管"}
-            </span>
-            {connected && !snapshot.directOnly && activeExit?.node && (
-              <small className="overview-exit-node" title={activeExit.node}>
-                当前线路：{activeExit.node}
-                {activeExit.delayMs != null ? ` · ${activeExit.delayMs} ms` : ""}
-              </small>
+        <div className="overview-panel-footer">
+          <div className={cx("overview-notice", message && messageTone)}>
+            {message ? (
+              <>
+                <AlertCircle size={14} aria-hidden="true" />
+                <span>{message}</span>
+                <button type="button" onClick={() => snapshot.connection.routingWarning ? onNavigate(routingNoticeDestination(snapshot)) : setShowDetails(true)}>
+                  {snapshot.connection.routingWarning ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}` : "查看详情"}
+                </button>
+              </>
+            ) : (
+              <>
+                <Check size={13} aria-hidden="true" />
+                <span>
+                  {policyDetail}
+                  {!connected && !starting ? "；连接后生效" : ""}
+                </span>
+              </>
             )}
           </div>
-        </div>
-        <div className="overview-exit-address">
-          <span className="overview-ip" title={!starting && network ? network.ip : undefined}>
-            {starting ? "—" : network?.ip || "—"}
-          </span>
-          <div className="overview-exit-tools">
-            <button
-              className="icon-button small"
-              type="button"
-              onClick={copyTerminalCommand}
+          <div className="overview-local-proxy">
+            <span className="overview-local-label">
+              {snapshot.allowLan && snapshot.lanEndpoint ? "局域网代理" : "本地代理"}
+            </span>
+            <span className="overview-endpoint" title="本地代理监听地址">
+              {terminalEndpoint}
+            </span>
+            <OverviewTerminalCopy
+              platform={snapshot.platform}
+              endpoint={terminalEndpoint}
+              port={proxyPort}
+              allowLan={snapshot.allowLan}
               disabled={starting}
-              title="复制终端代理命令"
-              aria-label="复制终端代理命令"
-            >
-              <Terminal size={15} />
-            </button>
-            <button
-              className="icon-button small"
-              type="button"
-              onClick={copyNetworkIp}
-              disabled={starting || !network?.ip}
-              aria-label="复制当前网络出口 IP"
-            >
-              <Copy size={15} />
-            </button>
-            <button
-              className="icon-button small"
-              type="button"
-              onClick={onRefreshNetworkExit}
-              disabled={disabled || checkingExit}
-              aria-label="刷新当前网络出口"
-            >
-              {checkingExit ? <Spinner size={15} /> : <RefreshCw size={15} />}
-            </button>
+              onOpenSettings={() => onNavigate("settings")}
+              onToast={onToast}
+            />
           </div>
-          <span className={cx("overview-verification", exitError && "failed")} role="status">
-            {networkDetail}
-          </span>
-        </div>
-        <div className={cx("overview-notice", message && messageTone)}>
-          {message ? (
-            <>
-              <AlertCircle size={14} aria-hidden="true" />
-              <span>{message}</span>
-              <button type="button" onClick={() => snapshot.connection.routingWarning ? onNavigate(routingNoticeDestination(snapshot)) : setShowDetails(true)}>
-                {snapshot.connection.routingWarning ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}` : "查看详情"}
-              </button>
-            </>
-          ) : (
-            <>
-              <Check size={13} aria-hidden="true" />
-              <span>
-                {policyDetail}
-                {!connected && !starting ? "；连接后生效" : ""}
-              </span>
-            </>
-          )}
         </div>
       </section>
 
       <section className="overview-traffic" aria-label="实时网络反馈">
         <div className="overview-section-heading">
-          <h2>
-            <Activity size={15} aria-hidden="true" />
-            实时流量
-          </h2>
-          <span className={cx("live-label", liveReady && "active")}>
-            <i />
-            {liveLabel}
-          </span>
-        </div>
-        <div className="overview-rates">
-          <div>
-            <span>
-              <ArrowDownLeft size={14} aria-hidden="true" />
-              下载
+          <div className="overview-traffic-title">
+            <h2>
+              <Activity size={15} aria-hidden="true" />
+              实时流量
+            </h2>
+            <span className={cx("live-label", liveReady && "active")}>
+              <i />
+              {liveLabel}
             </span>
-            <strong>
-              {formatRate(live.trafficFresh ? live.traffic?.downloadBps : null)}
-            </strong>
           </div>
-          <div>
-            <span>
-              <ArrowUpRight size={14} aria-hidden="true" />
-              上传
-            </span>
-            <strong>
-              {formatRate(live.trafficFresh ? live.traffic?.uploadBps : null)}
-            </strong>
+          <div className="overview-rates">
+            <div>
+              <span>
+                <ArrowDownLeft size={14} aria-hidden="true" />
+                下载
+              </span>
+              <strong>
+                {formatRate(live.trafficFresh ? live.traffic?.downloadBps : null)}
+              </strong>
+            </div>
+            <div>
+              <span>
+                <ArrowUpRight size={14} aria-hidden="true" />
+                上传
+              </span>
+              <strong>
+                {formatRate(live.trafficFresh ? live.traffic?.uploadBps : null)}
+              </strong>
+            </div>
           </div>
         </div>
         <TrafficChart
@@ -451,17 +484,17 @@ function FirstFlight({
 }) {
   return (
     <div className="page welcome-page">
-      <PageHeader
-        title="欢迎使用 Vela"
-        description="从一条线路开始，按地区管理网络出口。"
-      />
-      <section className="welcome-content">
-        <span className="welcome-mark">
-          <Route size={42} strokeWidth={1.5} aria-hidden="true" />
-        </span>
-        <h2>选择地区，让连接更简单。</h2>
-        <p>
-          导入订阅或添加节点，核验真实出口后即可选择地区。内核负责自动选择线路与故障转移。
+      <section className="welcome-poster">
+        <h2 className="sr-only">欢迎使用 Vela</h2>
+        <div className="welcome-poster-head">
+          <span className="welcome-mark">
+            <BrandMark />
+          </span>
+          <span className="welcome-badge">VELA · 网络控制台</span>
+        </div>
+        <h1>从一条线路开始，掌控全局网络出口。</h1>
+        <p className="welcome-lead">
+          按地区自动调度与实时出口核验的网络工作台。导入订阅或手动添加节点后，内置 Mihomo 内核将自动完成延迟测速、真实 IP 归属核验与故障切换。
         </p>
         <div className="welcome-actions">
           <button
@@ -469,41 +502,62 @@ function FirstFlight({
             type="button"
             onClick={() => onNavigate("subscriptions")}
           >
-            导入订阅
+            立即导入订阅
+            <ArrowRight size={15} aria-hidden="true" />
           </button>
           <button
             className="button ghost"
             type="button"
-            onClick={() => onNavigate("subscriptions")}
+            onClick={() => onNavigate("nodes")}
           >
-            手动添加节点
+            前往节点管理
+          </button>
+          <button
+            className="text-button"
+            type="button"
+            disabled={busy}
+            onClick={onUseDirect}
+          >
+            先以直连模式进入控制台
           </button>
         </div>
-        <button
-          className="text-button"
-          type="button"
-          disabled={busy}
-          onClick={onUseDirect}
-        >
-          先使用全部直连
-        </button>
-        <ol className="welcome-steps">
+        <div className="welcome-protocols" aria-label="支持格式与协议">
+          <span>Clash / Mihomo YAML</span>
+          <span>Base64 订阅</span>
+          <span>VLESS / Trojan / VMess</span>
+          <span>Shadowsocks / Hysteria2</span>
+        </div>
+
+        <ol className="welcome-steps" aria-label="启用流程">
           <li>
-            <span className="welcome-step-number">01</span>
-            <strong>导入订阅</strong>
-            <small>支持 Clash/Mihomo、Base64 与分享链接</small>
+            <span className="welcome-step-number">01 · 导入来源</span>
+            <strong>
+              <Rss size={14} aria-hidden="true" />
+              订阅链接或单条分享配置
+            </strong>
+            <small>支持远程订阅自动差量更新，以及本地手动节点独立维护。</small>
           </li>
           <li>
-            <span className="welcome-step-number">02</span>
-            <strong>核验出口</strong>
-            <small>确认线路的真实归属地</small>
+            <span className="welcome-step-number">02 · 出口核验</span>
+            <strong>
+              <Compass size={14} aria-hidden="true" />
+              自动检测真实 IP 与可用延迟
+            </strong>
+            <small>只选出可实际连通的节点，按国家/地区归类管理，支持链式多跳。</small>
           </li>
           <li>
-            <span className="welcome-step-number">03</span>
-            <strong>选择地区</strong>
-            <small>从底栏选择默认代理出口</small>
+            <span className="welcome-step-number">03 · 一键接管</span>
+            <strong>
+              <Zap size={14} aria-hidden="true" />
+              系统代理或 TUN 虚网卡自由切换
+            </strong>
+            <small>底部控制栏选择默认出口地区后随时一键连接，实时查看每条请求轨迹。</small>
           </li>
         </ol>
+
+        <p className="welcome-footnote">
+          配置本地加密与权限隔离 · 默认仅本机生效，可按需配置加密订阅备份与 WebDAV 同步。
+        </p>
       </section>
     </div>
   );
@@ -614,6 +668,16 @@ const TrafficChart = memo(function TrafficChart({
             className="chart-grid"
           />
         ))}
+        {[150, 300, 450].map((x) => (
+          <line
+            key={x}
+            x1={x}
+            y1="0"
+            x2={x}
+            y2={height}
+            className="chart-grid vertical"
+          />
+        ))}
         {history.length > 1 && (
           <>
             {!history.some((point, index) => index > 0 && Date.parse(point.updatedAt) - Date.parse(history[index - 1].updatedAt) > 4000) && <path
@@ -659,3 +723,270 @@ const TrafficChart = memo(function TrafficChart({
     </div>
   );
 });
+
+function OverviewTerminalCopy({
+  platform,
+  endpoint,
+  port,
+  allowLan,
+  disabled,
+  onOpenSettings,
+  onToast,
+}: {
+  platform: string;
+  endpoint: string;
+  port: number;
+  allowLan: boolean;
+  disabled: boolean;
+  onOpenSettings: () => void;
+  onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+}) {
+  const [shell, setShell] = useState<TerminalShellId>(() =>
+    loadPreferredTerminalShell(platform),
+  );
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const groupRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const caretRef = useRef<HTMLButtonElement>(null);
+
+  const options = terminalShellOptions(platform);
+  const primaryOptions = options.filter((item) => item.group === "primary");
+  const otherOptions = options.filter((item) => item.group === "other");
+  const activeOption = findTerminalShellOption(platform, shell);
+  const endpointStatus =
+    allowLan && !endpoint.startsWith("127.") ? `${endpoint} · 局域网` : `${endpoint} · 仅本机`;
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (groupRef.current?.contains(target) || menuRef.current?.contains(target)) {
+        return;
+      }
+      close();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node;
+      if (groupRef.current?.contains(target) || menuRef.current?.contains(target)) {
+        return;
+      }
+      close();
+    };
+    const onScroll = (event: Event) => {
+      if (menuRef.current?.contains(event.target as Node)) return;
+      close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      caretRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+
+  const copyCommand = async (text: string, toastMessage: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      onToast(toastMessage);
+    } catch {
+      onToast("复制失败", "error");
+    }
+  };
+
+  const handlePrimaryCopy = () => {
+    if (disabled) return;
+    const command = buildQuickTerminalCommand(activeOption.id, { endpoint, port });
+    const message =
+      activeOption.id === "wsl" && !allowLan
+        ? "已复制 WSL2 (NAT) 命令；请先在设置开启「局域网共享」并允许防火墙放行"
+        : `已复制 ${activeOption.label} 终端代理命令（${activeOption.id === "wsl" ? `宿主机:${port}` : endpoint}）`;
+    void copyCommand(command, message);
+  };
+
+  const toggleMenu = () => {
+    if (disabled || !groupRef.current) return;
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setRect(groupRef.current.getBoundingClientRect());
+    setOpen(true);
+  };
+
+  const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    toggleMenu();
+  };
+
+  const chooseOption = (option: TerminalShellOption) => {
+    setShell(option.id);
+    savePreferredTerminalShell(option.id);
+    setOpen(false);
+    const command = buildQuickTerminalCommand(option.id, { endpoint, port });
+    const message =
+      option.id === "wsl" && !allowLan
+        ? "已切换并复制 WSL2 (NAT) 命令；需在设置开启「局域网共享」并允许防火墙放行"
+        : `已切换为 ${option.label} 并复制代理命令`;
+    void copyCommand(command, message);
+  };
+
+  const handleCopyClear = () => {
+    setOpen(false);
+    void copyCommand(
+      buildClearTerminalCommand(activeOption.id),
+      `已复制 ${activeOption.label} 清除代理命令`,
+    );
+  };
+
+  const menuWidth =
+    typeof window !== "undefined"
+      ? Math.min(296, Math.max(240, window.innerWidth - 32))
+      : 292;
+  const placeAbove =
+    rect && typeof window !== "undefined"
+      ? rect.bottom + 360 > window.innerHeight && rect.top > 360
+      : false;
+
+  const renderOption = (option: TerminalShellOption) => {
+    const selected = option.id === activeOption.id;
+    return (
+      <button
+        key={option.id}
+        type="button"
+        role="menuitemradio"
+        aria-checked={selected}
+        aria-label={option.label}
+        className={cx("overview-terminal-menu-item", selected && "active")}
+        onClick={() => chooseOption(option)}
+      >
+        <span className="overview-terminal-menu-copy">
+          <span className="overview-terminal-menu-title">
+            <span>{option.label}</span>
+            {option.requiresAllowLan && !allowLan && (
+              <span className="overview-terminal-warn">需开局域网共享</span>
+            )}
+          </span>
+          <small>{option.hint}</small>
+        </span>
+        {selected && <Check size={14} aria-hidden="true" />}
+      </button>
+    );
+  };
+
+  return (
+    <div ref={groupRef} className={cx("overview-terminal-split", open && "open")}>
+      <button
+        type="button"
+        className={cx("overview-terminal-main", copied && "copied")}
+        disabled={disabled}
+        onClick={handlePrimaryCopy}
+        onContextMenu={handleContextMenu}
+        title={`复制 ${activeOption.label} 终端代理命令（${activeOption.id === "wsl" ? `宿主机:${port}` : endpoint}），右键可切换终端`}
+        aria-label="复制终端代理命令"
+      >
+        {copied ? <Check size={13} aria-hidden="true" /> : <Terminal size={13} aria-hidden="true" />}
+        <span className="overview-terminal-prefix">终端</span>
+        <span className="overview-terminal-dot" aria-hidden="true">·</span>
+        <span className="overview-terminal-tag">{activeOption.shortLabel}</span>
+      </button>
+      <button
+        ref={caretRef}
+        type="button"
+        className="overview-terminal-caret"
+        disabled={disabled}
+        onClick={toggleMenu}
+        aria-label="切换终端代理格式"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="切换终端格式或复制清除命令"
+      >
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {open &&
+        rect &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="overview-terminal-menu"
+            role="menu"
+            aria-label="终端代理命令格式"
+            style={{
+              width: menuWidth,
+              left: Math.max(
+                16,
+                Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 16),
+              ),
+              top: placeAbove ? undefined : rect.bottom + 8,
+              bottom: placeAbove ? window.innerHeight - rect.top + 8 : undefined,
+              maxHeight: placeAbove
+                ? Math.max(200, rect.top - 24)
+                : Math.max(220, window.innerHeight - rect.bottom - 24),
+            }}
+          >
+            <div className="overview-terminal-menu-head">
+              <span>终端代理格式</span>
+              <span className="overview-terminal-menu-endpoint">{endpointStatus}</span>
+            </div>
+            {primaryOptions.map(renderOption)}
+            {otherOptions.length > 0 && (
+              <>
+                <div className="overview-terminal-menu-divider">其他平台</div>
+                {otherOptions.map(renderOption)}
+              </>
+            )}
+            <div className="overview-terminal-menu-foot">
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="复制清除代理命令"
+                className="overview-terminal-menu-action"
+                onClick={handleCopyClear}
+              >
+                <Eraser size={13} aria-hidden="true" />
+                <span>复制清除代理命令（{activeOption.shortLabel}）</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                aria-label="终端设置与局域网共享"
+                className="overview-terminal-menu-action"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenSettings();
+                }}
+              >
+                <SlidersHorizontal size={13} aria-hidden="true" />
+                <span>终端设置与局域网共享</span>
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}

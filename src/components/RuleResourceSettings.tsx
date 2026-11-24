@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Layers } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, RuleResource, RuleResourceInput } from "../types";
 import { dateTime } from "../utils";
@@ -104,8 +105,11 @@ export default function RuleResourceSettings({
   const disabled = working || busy;
 
   return (
-    <section className="setting-section rule-resource-settings">
+    <section className="setting-section rule-resource-settings" data-setting-card="rule-resources">
       <div className="settings-card-head">
+        <span className="settings-icon">
+          <Layers size={19} aria-hidden="true" />
+        </span>
         <div>
           <h2>规则资源</h2>
           <p>订阅带来的网站和地址清单会在这里自动管理，通常无需手动配置。</p>

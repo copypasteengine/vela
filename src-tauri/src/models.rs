@@ -626,6 +626,8 @@ impl RouteRule {
 pub struct RuleInput {
     #[serde(default)]
     pub insert_first: bool,
+    #[serde(default)]
+    pub before_rule_id: Option<String>,
     pub match_type: MatchType,
     pub value: String,
     pub target: RuleTarget,

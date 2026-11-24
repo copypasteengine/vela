@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Compass, Globe, Server, ShieldAlert } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, DnsPreferences, DnsTestResult } from "../types";
 import { Select, Spinner } from "./ui";
@@ -332,12 +333,25 @@ export default function DnsSettings({
       [kind]: draft[kind].map((r, i) => (i === index ? { ...r, ...patch } : r)),
     });
 
+  const SectionIcon =
+    section === "service"
+      ? Globe
+      : section === "policies"
+        ? Compass
+        : section === "hosts"
+          ? Server
+          : ShieldAlert;
+
   return (
     <section
       className={`setting-section dns-settings dns-${section}`}
       hidden={hidden}
+      data-setting-card={`dns-${section}`}
     >
       <div className="settings-card-head">
+        <span className="settings-icon">
+          <SectionIcon size={19} aria-hidden="true" />
+        </span>
         <div>
           <h2>{sections[section].title}</h2>
           <p>{sections[section].description}</p>

@@ -1,47 +1,72 @@
-/* Design tokens, light/dark themes, keyframes */
-
+/* Design tokens, light/dark themes, elevation shadows & keyframes */
 
 :root {
   color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
-    "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --font-ui: "SF Pro Text", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "PingFang SC", "Noto Sans SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--font-ui);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+
+  /* Surfaces */
   --bg: #0b0e0c;
   --bg-raised: #111511;
   --bg-soft: #1b211b;
   --surface: #141914;
   --surface-solid: #141914;
+  --surface-glass: rgba(17, 22, 17, 0.92);
+  --backdrop: rgba(8, 11, 8, 0.56);
+
+  /* Borders */
   --line: #2c352a;
+  --line-subtle: rgba(237, 241, 232, 0.07);
+  --line-card: rgba(237, 241, 232, 0.11);
   --line-strong: #5f7054;
+  --surface-elevated: linear-gradient(180deg, rgba(255, 255, 255, 0.024) 0%, rgba(255, 255, 255, 0) 44%), var(--surface);
+  --surface-recessed: rgba(237, 241, 232, 0.028);
+  --surface-hover: rgba(237, 241, 232, 0.045);
+
+  /* Typography */
   --text: #edf1e8;
   --text-soft: #d2dacb;
   --muted: #a5afa0;
   --faint: #9aa594;
+
+  /* Brand Accent */
   --acid: #c9f56d;
   --acid-bright: #dcff91;
   --acid-soft: #29351c;
   --acid-line: #6c873d;
   --on-acid: #11160e;
   --on-acid-muted: #344821;
+
+  /* Semantic Status */
+  --blue: #8bc9ff;
+  --success: #6ed6a3;
+  --success-soft: #17392f;
   --orange: #efbc73;
   --red: #ff9a9a;
   --red-soft: #432932;
-  --blue: #8bc9ff;
-  --radius-sm: 8px;
-  --radius: 12px;
-  --radius-lg: 16px;
-  --mono: "SFMono-Regular", "SF Mono", Menlo, Consolas, monospace;
-  --page-gutter: 40px;
-  --content-width: 1120px;
-  --surface-glass: rgba(17, 22, 17, .92);
-  --success: #6ed6a3;
-  --success-soft: #17392f;
+
   --accent-rgb: 201, 245, 109;
   --blue-rgb: 139, 201, 255;
   --text-rgb: 237, 241, 232;
+
+  /* Geometry & Depth */
+  --radius-sm: 8px;
+  --radius-control: 10px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --radius-panel: 16px;
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 1px 2px rgba(0, 0, 0, 0.34), 0 6px 18px rgba(0, 0, 0, 0.16);
+  --shadow-dock: 0 18px 44px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.56);
+
+  /* Layout Rhythm */
+  --page-gutter: 28px;
+  --content-width: 1140px;
   --motion-fast: 140ms;
-  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
 }
 
 :root[data-theme="light"] {
@@ -51,55 +76,57 @@
   --bg-soft: #eae8df;
   --surface: #fdfbf5;
   --surface-solid: #fdfbf5;
-  --surface-glass: rgba(253, 251, 245, .94);
+  --surface-glass: rgba(253, 251, 245, 0.94);
+  --backdrop: rgba(29, 38, 25, 0.28);
+
+  --line: #dcded1;
+  --line-subtle: rgba(29, 38, 25, 0.075);
+  --line-card: rgba(29, 38, 25, 0.115);
+  --line-strong: #87917a;
+  --surface-elevated: linear-gradient(180deg, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 48%), var(--surface);
+  --surface-recessed: rgba(29, 38, 25, 0.032);
+  --surface-hover: rgba(29, 38, 25, 0.048);
+
   --text: #1d2619;
   --text-soft: #34412e;
   --muted: #58634f;
   --faint: #606c58;
-  --line: #dcded1;
-  --line-strong: #87917a;
+
   --acid: #4e710f;
   --acid-bright: #3d5b0a;
   --acid-soft: #e9eedb;
   --acid-line: #a2b579;
   --on-acid: #f8fbef;
   --on-acid-muted: #e5edda;
+
   --blue: #2c6c93;
   --success: #16734b;
   --success-soft: #e8f5ee;
   --orange: #8b5b14;
   --red: #bc3545;
   --red-soft: #fcecf0;
+
   --accent-rgb: 78, 113, 15;
   --blue-rgb: 44, 108, 147;
   --text-rgb: 29, 38, 25;
+
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.8), 0 1px 2px rgba(29, 38, 25, 0.05), 0 6px 20px rgba(29, 38, 25, 0.035);
+  --shadow-dock: 0 14px 36px rgba(29, 38, 25, 0.12), 0 2px 6px rgba(29, 38, 25, 0.05);
+  --shadow-modal: 0 24px 64px rgba(29, 38, 25, 0.18);
 }
 
-
-@media (max-width: 1200px) {
-  :root { --page-gutter: 40px; }
+@media (max-width: 1080px) {
+  :root { --page-gutter: 20px; }
 }
-
-
-@media (max-width: 1120px) {
-  :root { --page-gutter: 34px; }
-}
-
-
-@media (max-width: 1100px) {
-  :root { --page-gutter: 28px; }
-}
-
-
 
 @keyframes spin {
-to {
+  to {
     transform: rotate(360deg);
   }
 }
 
 @keyframes loading-line {
-0% {
+  0% {
     transform: scaleX(0) translateX(0);
   }
   50% {
@@ -111,7 +138,7 @@ to {
 }
 
 @keyframes pulse-ring {
-0% {
+  0% {
     opacity: 0.65;
     transform: scale(0.55);
   }
@@ -122,33 +149,30 @@ to {
 }
 
 @keyframes radar {
-to {
+  to {
     transform: rotate(360deg);
   }
 }
 
-@keyframes modal-backdrop-in {
-from {
-    opacity: 0;
-  }
-}
-
 @keyframes modal-in {
-from {
-    opacity: 0;
-    transform: translateY(9px) scale(0.985);
+  from {
+    transform: translateY(6px) scale(0.99);
   }
 }
 
 @keyframes toast-in {
-from {
+  from {
     opacity: 0;
-    transform: translate(-50%, -8px);
+    transform: translate(-50%, -8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
   }
 }
 
 @keyframes region-loading-in {
-from {
+  from {
     opacity: 0;
   }
   to {
@@ -157,7 +181,7 @@ from {
 }
 
 @keyframes region-panel-in {
-from {
+  from {
     opacity: 0;
     transform: scale(0.94);
   }
@@ -168,7 +192,7 @@ from {
 }
 
 @keyframes region-panel-out {
-from {
+  from {
     opacity: var(--region-exit-opacity, 1);
     transform: var(--region-exit-transform, scale(1));
   }
@@ -179,7 +203,7 @@ from {
 }
 
 @keyframes region-scrim-out {
-to {
+  to {
     opacity: 0;
   }
 }

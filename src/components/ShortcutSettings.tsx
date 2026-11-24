@@ -7,7 +7,7 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import { X } from "lucide-react";
+import { Keyboard, X } from "lucide-react";
 import type { ShortcutPreferences, ShortcutStatus } from "../types";
 
 const labels: [keyof ShortcutPreferences, string][] = [
@@ -207,6 +207,9 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
   return (
     <section className="setting-section shortcut-settings">
       <div className="settings-card-head">
+        <span className="settings-icon">
+          <Keyboard size={19} aria-hidden="true" />
+        </span>
         <div>
           <h2>全局快捷键</h2>
           <p>窗口隐藏时也可使用，仅保存在本机。</p>

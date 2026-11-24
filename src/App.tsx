@@ -42,6 +42,38 @@ export default function App() {
     return () => cancelAnimationFrame(frame);
   }, [page]);
 
+  useEffect(() => {
+    const pagesByKey: Record<string, Page> = {
+      "1": "overview",
+      "2": "nodes",
+      "3": "rules",
+      "4": "connections",
+      "5": "subscriptions",
+      "6": "settings",
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) {
+        return;
+      }
+      if (document.querySelector(".modal-backdrop")) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      const targetPage = pagesByKey[event.key];
+      if (targetPage) {
+        event.preventDefault();
+        controller.setRegionsOpen(false);
+        setPage(targetPage);
+        return;
+      }
+      if (event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        controller.setRegionsOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [controller.setRegionsOpen, setPage]);
+
   const beginWindowDrag = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
@@ -95,40 +127,30 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="app-topbar" onMouseDown={beginWindowDrag}>
+        <div className="topbar-spacer" aria-hidden="true" />
         <div className="app-title">
           <BrandMark className="title-brand" />
-          Vela
+          <span>VELA</span>
         </div>
-        <div className="topbar-readouts">
-          <span
-            className={cx("topbar-chip", snapshot.coreAvailable && "ready")}
-          >
+        <div className="topbar-meta">
+          <span className={cx("topbar-dot", snapshot.coreAvailable && "ready")}>
             <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
           </span>
           {snapshot.connection.helperInstalled && (
-            <span
-              className={cx(
-                "topbar-chip",
-                !snapshot.connection.helperOutdated && "ready",
-              )}
-            >
-              <i />{" "}
-              {snapshot.connection.helperOutdated ? "TUN 可升级" : "TUN 就绪"}
+            <span className={cx("topbar-dot", !snapshot.connection.helperOutdated && "ready")}>
+              <i /> {snapshot.connection.helperOutdated ? "TUN 可升级" : "TUN 就绪"}
             </span>
           )}
-          {snapshot.connectionMode === "tun" &&
-            !snapshot.connection.helperInstalled && (
-              <span className="topbar-chip">
-                <i /> TUN 待授权
-              </span>
-            )}
-          {snapshot.connection.connected &&
-            snapshot.allowLan &&
-            snapshot.lanEndpoint && (
-              <span className="topbar-chip ready" title={snapshot.lanEndpoint}>
-                <i /> 局域网共享
-              </span>
-            )}
+          {snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled && (
+            <span className="topbar-dot">
+              <i /> TUN 待授权
+            </span>
+          )}
+          {snapshot.connection.connected && snapshot.allowLan && snapshot.lanEndpoint && (
+            <span className="topbar-dot ready" title={snapshot.lanEndpoint}>
+              <i /> 局域网共享
+            </span>
+          )}
           <span className="topbar-version">v{snapshot.version}</span>
         </div>
       </header>
@@ -144,7 +166,7 @@ export default function App() {
         {!overviewShowsNotice && (connectionError || controller.startupError) && (
           <div className="app-banner error">
             <AlertTriangle size={16} />
-            <span>{connectionError || controller.startupError}</span>
+            <span title={connectionError || controller.startupError || undefined}>{connectionError || controller.startupError}</span>
             <button
               type="button"
               onClick={() => {
@@ -160,7 +182,7 @@ export default function App() {
         {!overviewShowsNotice && warning && (
           <div className="app-banner warning">
             <AlertTriangle size={16} />
-            <span>{warning}</span>
+            <span title={warning}>{warning}</span>
             {snapshot.connection.routingWarning &&
               page !== routingNoticeDestination(snapshot) && (
                 <button
@@ -223,6 +245,7 @@ export default function App() {
                 <ConnectionsPage
                   snapshot={snapshot}
                   busy={controller.busy}
+                  onConnect={controller.requestConnect}
                   onSaveRule={controller.saveRule}
                   onToast={controller.showToast}
                 />
@@ -267,6 +290,7 @@ export default function App() {
                   onSetAllowLan={controller.setAllowLan}
                   onSetDnsEnhanced={controller.setDnsEnhanced}
                   onSetIpv6Enabled={controller.setIpv6Enabled}
+                  onSetTheme={controller.setTheme}
                   onCheckCoreUpdate={controller.checkCoreUpdate}
                   onInstallCoreUpdate={controller.installCoreUpdate}
                   onRecheckCore={controller.recheckCore}

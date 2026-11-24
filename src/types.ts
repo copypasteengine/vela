@@ -342,6 +342,7 @@ export interface ManualNodeInput {
 
 export interface RuleInput {
   insertFirst?: boolean;
+  beforeRuleId?: string | null;
   noResolve?: boolean | null;
   matchType: MatchType;
   value: string;

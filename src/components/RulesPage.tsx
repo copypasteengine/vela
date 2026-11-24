@@ -15,6 +15,7 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  CopyPlus,
   ListFilter,
   LockKeyhole,
   Pencil,
@@ -82,6 +83,11 @@ const RULE_PAGE_SIZE = 50;
 
 type EnabledFilter = "all" | "enabled" | "disabled";
 
+type RuleModalState =
+  | { mode: "new" }
+  | { mode: "edit"; rule: RuleListItem }
+  | { mode: "fromRule"; source: RuleListItem };
+
 export default function RulesPage({
   resourceFilter, onResourceFilterUsed,
   snapshot,
@@ -104,7 +110,7 @@ export default function RulesPage({
   onDeleteRule: (ruleId: string) => Promise<boolean>;
   onReorderRule: (ruleId: string, direction: number) => Promise<boolean>;
 }) {
-  const [editing, setEditing] = useState<RuleListItem | "new" | null>(null);
+  const [editing, setEditing] = useState<RuleModalState | null>(null);
   const [deleting, setDeleting] = useState<RuleListItem | null>(null);
   const [rulePage, setRulePage] = useState<RulePage | null>(null);
   const listScroll = usePageScroll("rules.list", Boolean(rulePage));
@@ -262,7 +268,7 @@ export default function RulesPage({
         <button
           className="button primary"
           type="button"
-          onClick={() => setEditing("new")}
+          onClick={() => setEditing({ mode: "new" })}
           disabled={controlsDisabled}
         >
           <Plus size={16} /> 添加规则
@@ -271,26 +277,57 @@ export default function RulesPage({
 
       <div className="rules-console">
         <div className="rule-routing-bar">
-          <div className="inline-control"><span>未命中规则</span><div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
-            <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
-            <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
-          </div></div>
-          <p>{directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "按顺序匹配，命中第一条后停止；默认出口在底栏设置"}</p>
+          <div className="inline-control">
+            <span>未命中规则</span>
+            <div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
+              <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
+              <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
+            </div>
+            <p title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
+              {directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "本地优先 · 同条件仅首条生效"}
+            </p>
+          </div>
+          <div className="rule-summary-actions">
+            <span className="rule-summary-stats">
+              {activeFilterCount > 0 && rulePage
+                ? `${rulePage.filteredTotal} / ${rulePage.total} 条`
+                : `${snapshot.ruleCount} 条规则`}
+              {rulePage ? ` · 本地 ${rulePage.localTotal} · 订阅 ${rulePage.subscriptionTotal} · 启用 ${rulePage.enabledTotal}` : ""}
+            </span>
+            {loadingRules && <small>更新中</small>}
+            {rulePage && pageCount > 1 && (
+              <>
+                <span className="rule-page-indicator">
+                  {pageNumber} / {pageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={pageNumber <= 1 || loadingRules}
+                  onClick={() => {
+                    const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
+                    setOffset(nextOffset);
+                  }}
+                  aria-label="上一页"
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  disabled={pageNumber >= pageCount || loadingRules}
+                  onClick={() => {
+                    const nextOffset = offset + RULE_PAGE_SIZE;
+                    setOffset(nextOffset);
+                  }}
+                  aria-label="下一页"
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         <section className="rule-stream">
-          <header className="rule-stream-head">
-            <div>
-              <span className="tiny-index">匹配顺序</span>
-              <strong>
-                {activeFilterCount > 0 && rulePage
-                  ? `${rulePage.filteredTotal} / ${rulePage.total} 条规则`
-                  : `${snapshot.ruleCount} 条规则`}
-              </strong>
-            </div>
-            <span>本地规则优先；同条件仅首条生效，订阅刷新不改变优先级</span>
-          </header>
-
           <div className="rule-filter-bar">
             <label className="rule-search">
               <Search size={14} />
@@ -359,47 +396,6 @@ export default function RulesPage({
             )}
           </div>
 
-          {rulePage && (
-            <div className="rule-filter-summary">
-              <span>
-                本地 {rulePage.localTotal} · 订阅 {rulePage.subscriptionTotal} ·
-                启用 {rulePage.enabledTotal}
-              </span>
-              <div className="rule-summary-actions">
-                {loadingRules && <small>正在更新</small>}
-                {pageCount > 1 && (
-                  <>
-                    <span>
-                      {pageNumber} / {pageCount}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={pageNumber <= 1 || loadingRules}
-                      onClick={() => {
-                        const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
-                        setOffset(nextOffset);
-                      }}
-                      aria-label="上一页"
-                    >
-                      <ChevronLeft size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={pageNumber >= pageCount || loadingRules}
-                      onClick={() => {
-                        const nextOffset = offset + RULE_PAGE_SIZE;
-                        setOffset(nextOffset);
-                      }}
-                      aria-label="下一页"
-                    >
-                      <ChevronRight size={13} />
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
           {(directOnly || globalProxy) && snapshot.ruleCount > 0 && (
             <div className="inline-notice">
               <TriangleAlert size={15} />
@@ -427,7 +423,7 @@ export default function RulesPage({
                 className="button subtle"
                 type="button"
                 disabled={controlsDisabled}
-                onClick={() => setEditing("new")}
+                onClick={() => setEditing({ mode: "new" })}
               >
                 <Plus size={15} /> 添加第一条规则
               </button>
@@ -469,7 +465,8 @@ export default function RulesPage({
                     runtime={runtimeByRule.get(rule.id)}
                     connected={snapshot.connection.connected}
                     strategyError={strategyError}
-                    onEdit={() => setEditing(rule)}
+                    onEdit={() => setEditing({ mode: "edit", rule })}
+                    onDerive={() => setEditing({ mode: "fromRule", source: rule })}
                     onDelete={() => setDeleting(rule)}
                     onToggle={async () => {
                       const ok = await onSaveRule(rule.id, {
@@ -496,16 +493,26 @@ export default function RulesPage({
       {editing && (
         <RuleModal
           snapshot={snapshot}
-          existing={editing === "new" ? null : editing}
+          existing={editing.mode === "edit" ? editing.rule : null}
+          sourceRule={editing.mode === "fromRule" ? editing.source : null}
           busy={busy === "rule"}
           onClose={() => setEditing(null)}
-          onSubmit={async (ruleId, input, onError) => {
+          onSubmit={async (ruleId, input, onError, options) => {
             const ok = await onSaveRule(ruleId, input, onError);
-            if (ok) {
-              setEditing(null);
-              await refreshCurrentPage();
+            if (!ok) return false;
+            if (options?.disableSource && options.disableSource.enabled) {
+              const src = options.disableSource;
+              await onSaveRule(src.id, {
+                matchType: src.matchType,
+                noResolve: src.noResolve,
+                value: src.value,
+                target: src.target,
+                enabled: false,
+              });
             }
-            return ok;
+            setEditing(null);
+            await refreshCurrentPage();
+            return true;
           }}
         />
       )}
@@ -546,6 +553,7 @@ function RuleRow({
   connected,
   strategyError,
   onEdit,
+  onDerive,
   onDelete,
   onToggle,
   onMove,
@@ -558,6 +566,7 @@ function RuleRow({
   connected: boolean;
   strategyError: string | null;
   onEdit: () => void;
+  onDerive: () => void;
   onDelete: () => void;
   onToggle: () => void;
   onMove: (direction: number) => void;
@@ -584,7 +593,7 @@ function RuleRow({
       </span>
       <div className="rule-match">
         <span className="match-kind">
-          {matchTypeLabels[rule.matchType]}
+          <span className="match-kind-badge">{matchTypeLabels[rule.matchType]}</span>
           {imported && (
             <em className="subscription-rule-tag" title={sourceLabel}>
               <LockKeyhole size={10} /> {sourceLabel}
@@ -630,13 +639,16 @@ function RuleRow({
       </div>
       <div className="rule-actions">
         {imported ? (
-          <span
-            className="rule-readonly"
-            title="订阅规则随订阅更新，可停用但不能移动、编辑或单独删除"
+          <button
+            className="icon-button small"
+            type="button"
+            onClick={onDerive}
+            aria-label="修改或基于此订阅规则新建"
+            title="修改或基于此订阅规则创建本地规则（订阅更新不会冲掉）"
+            disabled={controlsDisabled}
           >
-            <LockKeyhole size={12} aria-hidden="true" />
-            随订阅
-          </span>
+            <Pencil size={14} />
+          </button>
         ) : (
           <>
             <button
@@ -645,6 +657,7 @@ function RuleRow({
               disabled={!rule.canMoveUp || controlsDisabled}
               onClick={() => onMove(-1)}
               aria-label="上移规则"
+              title="上移优先级"
             >
               <ArrowUp size={14} />
             </button>
@@ -654,14 +667,26 @@ function RuleRow({
               disabled={!rule.canMoveDown || controlsDisabled}
               onClick={() => onMove(1)}
               aria-label="下移规则"
+              title="下移优先级"
             >
               <ArrowDown size={14} />
             </button>
             <button
               className="icon-button small"
               type="button"
+              onClick={onDerive}
+              aria-label="基于此规则新建"
+              title="基于此规则新建，可置于其前方或首位"
+              disabled={controlsDisabled}
+            >
+              <CopyPlus size={14} />
+            </button>
+            <button
+              className="icon-button small"
+              type="button"
               onClick={onEdit}
               aria-label="编辑规则"
+              title="编辑规则"
               disabled={controlsDisabled}
             >
               <Pencil size={14} />
@@ -671,6 +696,7 @@ function RuleRow({
               type="button"
               onClick={onDelete}
               aria-label="删除规则"
+              title="删除规则"
               disabled={controlsDisabled}
             >
               <Trash2 size={14} />
@@ -686,6 +712,7 @@ export function RuleModal({
   snapshot,
   existing,
   initial,
+  sourceRule,
   busy,
   onClose,
   onSubmit,
@@ -693,19 +720,31 @@ export function RuleModal({
   snapshot: Snapshot;
   existing: RouteRule | null;
   initial?: RuleInput;
+  sourceRule?: RuleListItem | null;
   busy: boolean;
   onClose: () => void;
   onSubmit: (
     ruleId: string | null,
     input: RuleInput,
     onError?: ActionErrorHandler,
+    options?: { disableSource?: RuleListItem | null },
   ) => Promise<boolean>;
 }) {
   const [resources, setResources] = useState<import("../types").RuleResource[]>([]);
   const [resourceError, setResourceError] = useState<string | null>(null);
   useEffect(() => { let active = true; void api.ruleResources().then(value => { if (active) setResources(value); }).catch(cause => { if (active) setResourceError(String(cause)); }); return () => { active = false; }; }, []);
-  const seed = existing || initial;
+  const seed = existing || sourceRule || initial;
+  const isSubscriptionSource = Boolean(!existing && sourceRule?.subscriptionId);
+  const isLocalSource = Boolean(!existing && sourceRule && !sourceRule.subscriptionId);
+  const [placement, setPlacement] = useState<"before" | "first" | "end">(
+    isLocalSource
+      ? "before"
+      : isSubscriptionSource
+        ? "end"
+        : initial?.insertFirst ? "first" : "end",
+  );
   const [insertFirst, setInsertFirst] = useState(initial?.insertFirst ?? false);
+  const [disableOriginal, setDisableOriginal] = useState(Boolean(sourceRule?.subscriptionId && sourceRule.enabled));
   const regions = useMemo(() => snapshot.regions, [snapshot.regions]);
   const verifiedNodes = useMemo(
     () => snapshot.nodes.filter((node) => node.geo && (node.available || node.id === existing?.target.value)),
@@ -731,6 +770,19 @@ export function RuleModal({
   const [noResolve, setNoResolve] = useState(seed
     ? seed.noResolve ?? ["ipCidr", "ipCidr6"].includes(seed.matchType)
     : false);
+  const isResolutionType = ["ipCidr", "ipCidr6", "geoIp", "ruleSet"].includes(matchType);
+  const normalizedInput = normalizedValue();
+  const foldCase = ["domain", "domainSuffix", "domainKeyword", "geoSite", "geoIp"].includes(matchType);
+  const sameAsSourceCondition = Boolean(
+    sourceRule &&
+    matchType === sourceRule.matchType &&
+    (foldCase
+      ? normalizedInput.toLowerCase() === sourceRule.value.trim().toLowerCase()
+      : normalizedInput === sourceRule.value.trim()) &&
+    (!isResolutionType ||
+      noResolve === Boolean(sourceRule.noResolve ?? ["ipCidr", "ipCidr6"].includes(sourceRule.matchType))),
+  );
+  const isOverridingSubscription = isSubscriptionSource && sameAsSourceCondition;
   const [targetKind, setTargetKind] = useState<TargetKind>(
     seed?.target.kind ??
       (snapshot.selectedRegion
@@ -790,13 +842,19 @@ export function RuleModal({
         : targetKind === "node"
           ? { kind: targetKind, value: nodeId }
           : { kind: targetKind, value: null };
+    const resolvedInsertFirst = sourceRule ? placement === "first" : insertFirst;
+    const resolvedBeforeRuleId =
+      isLocalSource && placement === "before" && sourceRule
+        ? sourceRule.id
+        : null;
     await onSubmit(
       existing?.id ?? null,
       {
         matchType,
-        insertFirst,
-        noResolve: ["ipCidr", "ipCidr6", "geoIp", "ruleSet"].includes(matchType) && noResolve,
-        value: normalizedValue(),
+        insertFirst: resolvedInsertFirst,
+        beforeRuleId: resolvedBeforeRuleId,
+        noResolve: isResolutionType && noResolve,
+        value: normalizedInput,
         target,
         enabled,
       },
@@ -809,13 +867,38 @@ export function RuleModal({
         setLocalError({ field, message });
         if (field === "value") valueRef.current?.focus();
       },
+      isOverridingSubscription && disableOriginal && sourceRule?.enabled
+        ? { disableSource: sourceRule }
+        : undefined,
     );
   };
 
+  const modalTitle = existing
+    ? "编辑分流规则"
+    : isOverridingSubscription
+      ? "覆盖订阅规则"
+      : sourceRule
+        ? "基于规则快速新建"
+        : "添加分流规则";
+  const modalDescription = existing
+    ? "为指定网站或应用选择连接方式。通常填写网站域名，再选择地区或直连即可。"
+    : isOverridingSubscription
+      ? "订阅规则为只读。保持条件不变将创建优先本地规则覆盖它；修改匹配内容则会基于此模板派生新规则。"
+      : isSubscriptionSource
+        ? "匹配条件已变更，将作为独立本地规则创建，原订阅规则保持不受影响。"
+        : isLocalSource
+          ? "已预填规则条件，可微调后精准插入到目标规则之前或首位。"
+          : "为指定网站或应用选择连接方式。通常填写网站域名，再选择地区或直连即可。";
+  const submitLabel = existing
+    ? "保存规则"
+    : isOverridingSubscription
+      ? "保存覆盖规则"
+      : "添加规则";
+
   return (
     <Modal
-      title={existing ? "编辑分流规则" : "添加分流规则"}
-      description="为指定网站或应用选择连接方式。通常填写网站域名，再选择地区或直连即可。"
+      title={modalTitle}
+      description={modalDescription}
       onClose={onClose}
       footer={
         <>
@@ -829,12 +912,22 @@ export function RuleModal({
             onClick={submit}
           >
             {busy ? <Spinner /> : <Plus size={16} />}
-            {existing ? "保存规则" : "添加规则"}
+            {submitLabel}
           </button>
         </>
       }
     >
       <div className="form-grid">
+        {isSubscriptionSource && sourceRule && (
+          <div className="rule-override-banner field full">
+            <LockKeyhole size={14} aria-hidden="true" />
+            <span>
+              {isOverridingSubscription
+                ? `来源：${sourceRule.sourceName || "订阅"} · #${sourceRule.priority}（${sourceRule.value}）`
+                : `参考：${sourceRule.sourceName || "订阅"} · #${sourceRule.priority}（${sourceRule.value}）· 条件已变更，不覆盖原规则`}
+            </span>
+          </div>
+        )}
         {matchType === "geoIp" && <p className="form-note field full">IP 归属国规则依赖 GeoIP 数据库。请在设置 → 网络与资源下载或导入；关闭 GeoIP 时规则保留并暂停。保存和连接前会检查资源。</p>}
         {localError && localError.field !== "value" && (
           <div className="form-error" role="alert">
@@ -991,7 +1084,81 @@ export function RuleModal({
           </div>
         )}
 
-        {!existing && <div className="field full inline-field"><div><span>置于本地规则首位</span><small>优先于已有本地与订阅规则；关闭则添加到本地规则末尾。</small></div><Switch checked={insertFirst} onChange={setInsertFirst} label="置于本地规则首位" disabled={busy} /></div>}
+        {!existing && sourceRule ? (
+          <div className="field full">
+            <span>插入位置</span>
+            <div className="target-tabs rule-placement-tabs">
+              {isLocalSource ? (
+                <>
+                  <button
+                    type="button"
+                    className={cx(placement === "before" && "active")}
+                    aria-pressed={placement === "before"}
+                    onClick={() => setPlacement("before")}
+                  >
+                    置于 #{sourceRule.priority} 之前
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(placement === "first" && "active")}
+                    aria-pressed={placement === "first"}
+                    onClick={() => setPlacement("first")}
+                  >
+                    置于首位
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(placement === "end" && "active")}
+                    aria-pressed={placement === "end"}
+                    onClick={() => setPlacement("end")}
+                  >
+                    本地末尾
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={cx(placement === "end" && "active")}
+                    aria-pressed={placement === "end"}
+                    onClick={() => setPlacement("end")}
+                  >
+                    本地末尾（仍优先于订阅）
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(placement === "first" && "active")}
+                    aria-pressed={placement === "first"}
+                    onClick={() => setPlacement("first")}
+                  >
+                    置于首位
+                  </button>
+                </>
+              )}
+            </div>
+            <small>
+              {placement === "before" && isLocalSource
+                ? `将精准插入到「${sourceRule.value}」之前，优先生效。`
+                : placement === "first"
+                  ? "置于全部本地规则与订阅规则最前面。"
+                  : "添加到所有本地规则最后，依然优先于所有订阅规则。"}
+            </small>
+          </div>
+        ) : !existing ? (
+          <div className="field full inline-field">
+            <div><span>置于本地规则首位</span><small>优先于已有本地与订阅规则；关闭则添加到本地规则末尾。</small></div>
+            <Switch checked={insertFirst} onChange={setInsertFirst} label="置于本地规则首位" disabled={busy} />
+          </div>
+        ) : null}
+        {isOverridingSubscription && sourceRule?.enabled && (
+          <div className="field full inline-field">
+            <div>
+              <span>同时停用原订阅规则</span>
+              <small>停用源规则 #{sourceRule.priority}，后续订阅刷新也会保持停用状态。</small>
+            </div>
+            <Switch checked={disableOriginal} onChange={setDisableOriginal} label="同时停用原订阅规则" disabled={busy} />
+          </div>
+        )}
         {(snapshot.directOnly || snapshot.globalProxy) && <p className="form-note field full">当前模式暂停分流规则，保存后需切换到“分流”才能生效。已有连接保持原线路，可在连接页结束后重新建立。</p>}
         <div className="field full inline-field">
           <div>
