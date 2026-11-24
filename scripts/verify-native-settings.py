@@ -140,7 +140,6 @@ def main():
             record('Client updater removed from native settings')
             ax('focus', '设置显示主窗口快捷键')
             ax('key', '40', 'ctrlshift')
-            press('保存快捷键')
             wait(lambda: (read('shortcuts.json') or {}).get('show') == 'Ctrl+Shift+KeyK')
             command('shortcuts-status')
             assert read('shortcuts-status.json')['activeCount'] == 1
@@ -153,36 +152,35 @@ def main():
             record('One recorder per shortcut; Escape preserves the original combination')
             screenshot('shortcuts-dark')
             press('清除显示主窗口快捷键')
-            press('保存快捷键')
             wait(lambda: all(not v for v in (read('shortcuts.json') or {'pending': True}).values()))
 
-            press('网络与资源')
+            press('代理与连接')
             select('连接遇到的问题', '同时使用其他 VPN 时卡住')
-            press('内网访问')
+            wait(lambda: (read('state.json') or {}).get('tun', {}).get('mtu') == 1400)
             press('添加内网地址')
-            press('保存兼容性设置')
+            fill('内网地址 1', 'not-an-ip')
+            ax('key', '36')
+            assert any('请输入设备 IP' in r['value'] for r in rows())
             aligned('内网地址 1')
             screenshot('address-error-alignment')
             fill('内网地址 1', '192.168.1.10')
             press('添加内网地址')
             fill('内网地址 2', '10.0.0.0/8')
+            ax('key', '36')
+            wait(lambda: (read('state.json') or {}).get('tun', {}).get('excludedRoutes') == ['10.0.0.0/8', '192.168.1.10/32'])
             aligned('内网地址 1')
             aligned('内网地址 2')
             screenshot('tun-addresses-dark')
-            press('保存兼容性设置')
-            wait(lambda: (read('state.json') or {}).get('tun', {}).get('mtu') == 1400)
-            assert read('state.json')['tun']['excludedRoutes'] == ['10.0.0.0/8', '192.168.1.10/32']
             assert any(r['value'] == '192.168.1.10' for r in rows()), 'single IP must remain readable after normalization'
             record('TUN scenario and addresses persist without exposing single-host CIDR')
             press('恢复默认')
-            press('保存兼容性设置')
             wait(lambda: 'tun' not in read('state.json'))
 
-            # Invalid service drafts and unsaved device drafts must survive saving another card.
-            press('智能 DNS · 4 项')
+            # Invalid service drafts and unsaved device drafts must survive auto-committing another section.
+            press('DNS 与解析')
             select('网站查询方式', '使用自己提供的查询服务')
             fill('加密查询地址 1', 'http://bad.example/query')
-            press('保存解析服务')
+            ax('key', '36')
             assert any('请填写服务商提供的 HTTPS' in r['value'] for r in rows())
             aligned('加密查询地址 1')
             record('DNS invalid input retained with inline error')
@@ -190,71 +188,67 @@ def main():
             fill('网站 1', 'https://home.example/dashboard')
             press('添加设备网址')
             fill('设备网址 1', 'nas.home')
-            fill('设备 1 的 IP 1', '192.168.1.10')
-            press('添加设备 1 的 IP')
-            fill('设备 1 的 IP 2', 'fd00::10')
-            press('保存网站设置')
+            ax('focus', '网站 1')
+            ax('key', '36')
             wait(lambda: (read('state.json') or {}).get('dns', {}).get('policies'))
             assert not read('state.json')['dns'].get('hosts')
             assert any(r['title'] == '设备网址 1' and r['value'] == 'nas.home' for r in rows())
             assert any(r['title'] == '加密查询地址 1' and r['value'] == 'http://bad.example/query' for r in rows())
             press('通用')
-            press('网络与资源')
+            press('DNS 与解析')
             assert any(r['title'] == '设备网址 1' and r['value'] == 'nas.home' for r in rows())
-            record('Independent saves and settings tabs preserve other unsaved drafts')
-            press('保存设备网址')
+            record('Independent auto-commits and settings tabs preserve other incomplete drafts')
+            fill('设备 1 的 IP 1', '192.168.1.10')
+            press('添加设备 1 的 IP')
+            fill('设备 1 的 IP 2', 'fd00::10')
+            ax('key', '36')
             wait(lambda: (read('state.json') or {}).get('dns', {}).get('hosts'))
             press('添加例外网站')
             fill('例外网站 1', 'games.example')
             select('例外网站 1 匹配范围', '仅一级子域名')
-            press('保存解析例外')
             wait(lambda: (read('state.json') or {}).get('dns', {}).get('fakeIpFilter'))
             dns = read('state.json')['dns']
             assert dns['hosts'] == {'nas.home': ['192.168.1.10', 'fd00::10']}
             assert dns['policies'] == {'+.home.example': ['system']} and dns['fakeIpFilter'] == ['*.games.example']
             fill('加密查询地址 1', 'https://dns.google/dns-query')
-            press('保存解析服务')
+            ax('key', '36')
             wait(lambda: read('state.json')['dns']['upstreams'][0] == 'https://dns.google/dns-query')
             press('恢复推荐服务')
-            press('保存解析服务')
             wait(lambda: read('state.json')['dns']['upstreams'][0] == 'https://dns.alidns.com/dns-query')
             assert read('state.json')['dns']['hosts'] == dns['hosts']
             record('Restoring recommended service preserves websites, devices and exceptions')
             press('概览')
             press('设置')
-            press('网络与资源')
-            press('智能 DNS · 4 项')
+            press('DNS 与解析')
             assert any(r['title'] == '网站 1' and r['value'] == 'home.example' for r in rows())
             assert not any('公司' in str(r) for r in rows())
             for label in ['网站 1', '设备网址 1', '设备 1 的 IP 1', '设备 1 的 IP 2', '例外网站 1']:
                 aligned(label)
-            ax('scroll', '网站与设备')
+            ax('scroll', '设备网址')
             screenshot('dns-cards-dark')
-            press('检查网站能否找到地址')
             fill('DNS 测试域名', 'nas.home')
             press('检查网站地址')
             wait(lambda: any(r['value'] == '已找到地址' for r in rows()))
             evidence('dns-host-result')
-            record('Native DNS save, page re-entry and real backend host lookup')
+            record('Native DNS auto-commit, page re-entry and real backend host lookup')
             press('移除网站 1')
-            press('保存网站设置')
             wait(lambda: not read('state.json')['dns'].get('policies'))
             press('移除设备网址 1')
-            press('保存设备网址')
             wait(lambda: not read('state.json')['dns'].get('hosts'))
             press('移除例外网站 1')
-            press('保存解析例外')
             wait(lambda: 'dns' not in read('state.json'))
 
-            press('让终端工具使用 Vela')
-            buttons = [r for r in rows() if r['role'] == 'AXButton' and '全集' in r['title']]
-            assert len(buttons) == 6 and all(r['enabled'] for r in buttons)
-            for button in buttons:
-                press(button['title'])
-                copied = subprocess.run(['pbpaste'], capture_output=True, text=True, check=True).stdout
-                assert all(n in copied for n in ['http_proxy', 'https_proxy', 'all_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'])
-                assert ('127.0.0.1:7890' in copied) == ('启用' in button['title'])
-            record('All six terminal groups copy while disconnected')
+            press('代理与连接')
+            for tab_title in ['zsh', 'PS', 'CMD']:
+                press(tab_title)
+                buttons = [r for r in rows() if r['role'] == 'AXButton' and '全集' in r['title']]
+                assert len(buttons) == 2 and all(r['enabled'] for r in buttons)
+                for button in buttons:
+                    press(button['title'])
+                    copied = subprocess.run(['pbpaste'], capture_output=True, text=True, check=True).stdout
+                    assert all(n in copied for n in ['http_proxy', 'https_proxy', 'all_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'])
+                    assert ('127.0.0.1:7890' in copied) == ('启用' in button['title'])
+            record('All primary terminal groups copy while disconnected')
             # Sharing must change every enable command's host, even before connecting.
             press('局域网共享')
             wait(lambda: (read('state.json') or {}).get('allowLan'))
@@ -262,28 +256,31 @@ def main():
                 route.connect(('1.1.1.1', 80))
                 lan_ip = route.getsockname()[0]
             fill('混合代理端口', '17891')
-            press('保存端口')
+            ax('key', '36')
             wait(lambda: (read('state.json') or {}).get('proxyPort') == 17891)
             wait(lambda: any(f'http://{lan_ip}:17891' in str(r) for r in rows()))
-            for button in buttons:
-                press(button['title'])
-                copied = subprocess.run(['pbpaste'], capture_output=True, text=True, check=True).stdout
-                if '启用' in button['title']:
-                    assert f'http://{lan_ip}:17891' in copied and f'socks5h://{lan_ip}:17891' in copied
-                    assert '127.0.0.1' not in copied
-                else:
-                    assert lan_ip not in copied and '127.0.0.1' not in copied
-            record('All terminal groups use the actual LAN IP and saved custom port before connecting')
+            for tab_title in ['zsh', 'PS', 'CMD']:
+                press(tab_title)
+                buttons = [r for r in rows() if r['role'] == 'AXButton' and '全集' in r['title']]
+                for button in buttons:
+                    press(button['title'])
+                    copied = subprocess.run(['pbpaste'], capture_output=True, text=True, check=True).stdout
+                    if '启用' in button['title']:
+                        assert f'http://{lan_ip}:17891' in copied and f'socks5h://{lan_ip}:17891' in copied
+                        assert '127.0.0.1' not in copied
+                    else:
+                        assert lan_ip not in copied and '127.0.0.1' not in copied
+            record('All terminal groups use the actual LAN IP and auto-saved custom port before connecting')
             press('局域网共享')
             wait(lambda: not (read('state.json') or {}).get('allowLan'))
             fill('混合代理端口', '7890')
-            press('保存端口')
+            ax('key', '36')
             wait(lambda: (read('state.json') or {}).get('proxyPort') == 7890)
-            ax('scroll', 'macOS / Linux · zsh、bash')
+            ax('scroll', '终端代理命令')
             screenshot('terminal-dark')
             command('theme', theme='light')
             ax('resize', '1000', '680')
-            ax('scroll', 'macOS / Linux · zsh、bash')
+            ax('scroll', '终端代理命令')
             screenshot('terminal-light-small')
             press('数据与同步')
             assert any(r['title'] == '同步方式' for r in rows())
@@ -340,7 +337,7 @@ def main():
             press('通用')
             ax('focus', '设置显示主窗口快捷键')
             ax('key', '40', 'ctrlshift')
-            press('保存快捷键')
+            wait(lambda: (read('shortcuts.json') or {}).get('show') == 'Ctrl+Shift+KeyK')
             press('概览')
             previous = samples('traffic-before-hide')
             command('close')
@@ -361,7 +358,6 @@ def main():
             press('设置')
             press('通用')
             press('清空全部')
-            press('保存快捷键')
             wait(lambda: all(not v for v in read('shortcuts.json').values()))
             record('Disconnect clears session history; temporary shortcut unregistered')
             outcome = 'PASS'

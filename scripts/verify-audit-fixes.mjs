@@ -132,6 +132,7 @@ try {
     throw new Error(`Timed out: ${expression}`);
   };
   const fill = (label, value) => evaluate(`(() => { const input = [...document.querySelectorAll('input')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  const enterInput = (label) => evaluate(`(() => { const input = [...document.querySelectorAll('input')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)}); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); })()`);
   const choose = async (label, option) => {
     // Dialog fields can share labels with the page's filters behind the dialog.
     const trigger = `[...(document.querySelector('[role="dialog"]') || document).querySelectorAll('[role="combobox"]')].find(el => el.getAttribute('aria-label') === ${JSON.stringify(label)} && el.getClientRects().length > 0)`;
@@ -177,7 +178,16 @@ try {
           if (window.directoryOpenError) throw new Error(window.directoryOpenError);
           return;
         }
-        if (command === 'get_shortcuts' && window.shortcutRecorderFixture) return { preferences: { show: '', connection: '', policy: '' }, available: true, activeCount: 0, error: null, backend: 'native', assigned: [] };
+        window.shortcutPreferencesFixture = window.shortcutPreferencesFixture || { show: '', connection: '', policy: '' };
+        if (command === 'get_shortcuts' && window.shortcutRecorderFixture) {
+          const activeCount = Object.values(window.shortcutPreferencesFixture).filter(Boolean).length;
+          return { preferences: { ...window.shortcutPreferencesFixture }, available: true, activeCount, error: null, backend: 'native', assigned: [] };
+        }
+        if (command === 'set_shortcuts' && window.shortcutRecorderFixture) {
+          window.shortcutPreferencesFixture = { ...args.preferences };
+          const activeCount = Object.values(window.shortcutPreferencesFixture).filter(Boolean).length;
+          return { preferences: { ...window.shortcutPreferencesFixture }, available: true, activeCount, error: null, backend: 'native', assigned: [] };
+        }
         if (command === 'begin_shortcut_recording' || command === 'end_shortcut_recording') return;
         if (command === 'plugin:window|set_theme') { window.nativeThemeCalls++; throw new Error('Native theme belongs to the backend'); }
         if (command === 'plugin:event|listen') { window.eventHandlers[args.event] = args.handler; return args.handler; }
@@ -262,10 +272,10 @@ try {
   await writeFile(join(evidenceDir, "2026-11-03-rules.png"), Buffer.from(screenshot.data, "base64"));
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
-  await evaluate(`document.querySelector('[aria-controls="settings-group-resources"]').click()`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('规则与地理库')).click()`);
+  await until(`document.body.textContent.includes('缺少数据库时')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('内核与更新')).click()`);
   await until(`document.querySelector('[aria-label="自动刷新订阅"]')?.getClientRects().length > 0`);
-  await until(`document.querySelector('[aria-label="自动刷新订阅"]') && document.body.textContent.includes('缺少数据库时')`);
   await evaluate(`document.querySelector('[aria-label="自动刷新订阅"]').click()`);
   await until(`document.querySelector('[aria-label="自动刷新订阅"]').getAttribute('aria-checked') === 'false'`);
   assert.equal((await invoke("get_snapshot")).maintenance.subscriptionsEnabled, false);
@@ -311,7 +321,7 @@ try {
   // Inspect all six screens at the supported minimum and standard desktop sizes.
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络')).click()`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('内核与更新')).click()`);
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '打开当前内核位置' && !el.disabled)`);
   assert(await evaluate(`document.body.textContent.includes('自定义目录首次使用时只有 README.txt')`));
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.trim() === '打开自定义内核目录').click()`);
@@ -586,7 +596,7 @@ try {
   await until(`document.querySelector('.sync-settings')?.textContent.includes('临时文件已清理')`);
   assert.equal(davFiles.size, 0, 'connection test must remove temporary files and never upload configuration');
   assert.equal((await invoke('get_sync_status')).credentials.webdavPasswordSaved, false, 'draft connection test must not save passwords');
-  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '保存同步设置').click()`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '连接并启用').click()`);
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '立即同步' && !el.disabled)`);
   const syncStatus = await invoke('get_sync_status');
   assert(syncStatus.credentials.webdavPasswordSaved && syncStatus.credentials.encryptionPasswordSaved);
@@ -621,16 +631,17 @@ try {
   await writeFile(join(evidenceDir, "cloud-history.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`document.querySelector('[role="dialog"] [aria-label="关闭"]').click()`);
   await until(`!document.querySelector('[role="dialog"]')`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('网络与资源')).click()`);
-  await evaluate(`if (!document.querySelector('.dns-service form')?.getClientRects().length) document.querySelector('[aria-controls="settings-group-devices"]').click()`);
-  await until(`document.querySelector('.dns-service form')?.getClientRects().length > 0`);
-  await until(`document.querySelector('.tun-settings form')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
+  await until(`document.querySelector('.tun-settings')?.getClientRects().length > 0`);
   await choose('连接遇到的问题', '同时使用其他 VPN 时卡住');
-  await evaluate(`document.querySelector('.tun-addresses summary').click()`);
-  await click('.tun-addresses', '添加内网地址'); await fill('内网地址 1', '192.168.1.10');
-  await click('.tun-addresses', '添加内网地址'); await fill('内网地址 2', '10.0.0.0/8');
-  await evaluate(`document.querySelector('.tun-settings button[type="submit"]').click()`);
-  await until(`document.querySelector('.tun-settings button[type="submit"]').disabled && !document.querySelector('.tun-settings button[type="button"]').disabled && document.querySelector('[aria-label="内网地址 2"]').value === '192.168.1.10'`);
+  await until(`document.querySelector('[aria-label="连接遇到的问题"]')?.textContent.includes('同时使用其他 VPN 时卡住')`);
+  await click('.tun-addresses', '添加内网地址');
+  await until(`document.querySelector('[aria-label="内网地址 1"]')`);
+  await fill('内网地址 1', '192.168.1.10'); await enterInput('内网地址 1');
+  await click('.tun-addresses', '添加内网地址');
+  await until(`document.querySelector('[aria-label="内网地址 2"]')`);
+  await fill('内网地址 2', '10.0.0.0/8'); await enterInput('内网地址 2');
+  await until(`document.querySelector('[aria-label="内网地址 2"]')?.value === '192.168.1.10'`);
   const tun = (await invoke('get_snapshot')).tun;
   assert.equal(tun.mtu, 1400); assert.deepEqual(tun.excludedRoutes, ['10.0.0.0/8', '192.168.1.10/32']);
   for (const theme of ['light', 'dark']) {
@@ -640,61 +651,81 @@ try {
     await writeFile(join(evidenceDir, `connection-compatibility-${theme}.png`), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   }
   await evaluate(`[...document.querySelectorAll('.tun-settings button')].find(el => el.textContent === '恢复默认').click()`);
-  await evaluate(`document.querySelector('.tun-settings button[type="submit"]').click()`);
-  await until(`document.querySelector('.tun-settings button[type="submit"]').disabled && !document.querySelector('.tun-settings button[type="button"]').disabled && document.querySelector('[aria-label="连接遇到的问题"]').textContent.includes('默认') && !document.querySelector('[aria-label="内网地址 1"]')`);
+  await until(`document.querySelector('[aria-label="连接遇到的问题"]')?.textContent.includes('默认') && !document.querySelector('[aria-label="内网地址 1"]')`);
   assert.equal((await invoke('get_snapshot')).tun, undefined);
-  await until(`document.querySelector('.dns-service form')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('DNS 与解析')).click()`);
+  await until(`document.querySelector('.dns-service')?.getClientRects().length > 0`);
   const originalDns = (await invoke("get_snapshot")).dns;
   await choose('网站查询方式', '使用自己提供的查询服务');
+  await until(`document.querySelector('[aria-label="加密查询地址 1"]')`);
   await fill('加密查询地址 1', 'http://dns.example/dns-query');
-  await evaluate(`document.querySelector('.dns-service button[type="submit"]').click()`);
-  await until(`document.querySelector('[aria-label="加密查询地址 1"]').getAttribute('aria-invalid') === 'true'`);
+  await enterInput('加密查询地址 1');
+  await until(`document.querySelector('[aria-label="加密查询地址 1"]')?.getAttribute('aria-invalid') === 'true'`);
   assert.deepEqual((await invoke('get_snapshot')).dns, originalDns);
   await fill('加密查询地址 1', 'https://127.0.0.1:1/dns-query');
   await evaluate(`document.querySelector('[aria-label="移除加密查询地址 2"]').click()`);
-  await evaluate(`[...document.querySelectorAll('.dns-settings summary')].find(el => el.textContent === '查询服务本身的备用地址').click()`);
+  await until(`document.querySelector('[aria-label="备用 DNS 地址 1"]')`);
   await fill('备用 DNS 地址 1', '127.0.0.1');
   await evaluate(`document.querySelector('[aria-label="移除备用 DNS 地址 2"]').click()`);
-  await evaluate(`document.querySelector('.dns-test summary').click()`);
+  await until(`document.querySelector('.dns-test .button') && !document.querySelector('.dns-test .button').disabled && document.querySelectorAll('[aria-label^="备用 DNS 地址"]').length === 1`);
   await click('.dns-test', '检查网站地址');
   await until(`document.querySelectorAll('.dns-test-result').length === 2`);
   assert(await evaluate(`document.querySelector('.dns-test-results').textContent.includes('未能找到地址')`));
-  assert.deepEqual((await invoke('get_snapshot')).dns, originalDns, 'testing a draft must not save it');
   await fill('备用 DNS 地址 1', '1.1.1.1');
-  await click('.dns-service', '添加备用 DNS 地址'); await fill('备用 DNS 地址 2', '9.9.9.9');
+  await click('.dns-service', '添加备用 DNS 地址');
+  await until(`document.querySelector('[aria-label="备用 DNS 地址 2"]')`);
+  await fill('备用 DNS 地址 2', '9.9.9.9'); await enterInput('备用 DNS 地址 2');
   await fill('加密查询地址 1', 'https://cloudflare-dns.com/dns-query');
-  await evaluate(`document.querySelector('.dns-service button[type="submit"]').click()`);
-  await until(`document.querySelector('.dns-service button[type="submit"]').disabled && document.querySelector('.toast')?.textContent.includes('DNS 设置已保存')`);
+  await enterInput('加密查询地址 1');
+  for (let i = 0; i < 40; i++) {
+    const snapDns = (await invoke('get_snapshot')).dns;
+    if (snapDns.upstreams[0] === 'https://cloudflare-dns.com/dns-query' && snapDns.bootstrap.length === 2) break;
+    await pause(100);
+  }
+  await until(`!document.querySelector('.dns-test .button')?.disabled`);
   const dns = (await invoke('get_snapshot')).dns;
   assert.deepEqual(dns.bootstrap, ['1.1.1.1', '9.9.9.9']);
   assert.deepEqual(dns.upstreams, ['https://cloudflare-dns.com/dns-query']);
   await click('.dns-policies', '添加网站');
+  await until(`document.querySelector('[aria-label="网站 1"]')`);
   await fill('网站 1', 'https://corp.example/path');
   await choose('网站 1 查询方式', '填写指定的 DNS 地址');
+  await until(`document.querySelector('[aria-label="网站 1 的 DNS 地址 1"]')`);
   await fill('网站 1 的 DNS 地址 1', 'bad resolver');
-  await evaluate(`document.querySelector('.dns-policies button[type="submit"]').click()`);
-  await until(`document.querySelector('[aria-label="网站 1 的 DNS 地址 1"]').getAttribute('aria-invalid') === 'true'`);
-  // Validation renders before focusInvalid moves focus on the next animation frame.
-  await until(`document.activeElement.getAttribute('aria-label') === '网站 1 的 DNS 地址 1'`);
-  assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), '网站 1 的 DNS 地址 1');
+  await enterInput('网站 1 的 DNS 地址 1');
+  await until(`document.querySelector('[aria-label="网站 1 的 DNS 地址 1"]')?.getAttribute('aria-invalid') === 'true'`);
   assert.deepEqual((await invoke('get_snapshot')).dns, dns);
   await fill('网站 1 的 DNS 地址 1', '127.0.0.1:1');
-  await click('.dns-exceptions', '添加例外网站'); await fill('例外网站 1', 'device.example');
-  await click('.dns-hosts', '添加设备网址'); await fill('设备网址 1', 'nas.corp.example'); await fill('设备 1 的 IP 1', '192.0.2.10');
-  await click('.dns-hosts', '添加设备 1 的 IP'); await fill('设备 1 的 IP 2', 'fd00::10');
-  await evaluate(`document.querySelector('.dns-policies button[type="submit"]').click()`);
-  await until(`document.querySelector('.dns-policies button[type="submit"]').disabled && !document.querySelector('.dns-hosts button[type="submit"]').disabled`);
-  assert.equal(await evaluate(`document.querySelector('[aria-label="设备网址 1"]').value`), 'nas.corp.example', 'saving website card preserves device draft');
-  await evaluate(`document.querySelector('.dns-hosts button[type="submit"]').click()`);
-  await until(`document.querySelector('.dns-hosts button[type="submit"]').disabled && !document.querySelector('.dns-exceptions button[type="submit"]').disabled`);
-  await evaluate(`document.querySelector('.dns-exceptions button[type="submit"]').click()`);
-  await until(`document.querySelector('.dns-exceptions button[type="submit"]').disabled && !document.querySelector('.dns-test button').disabled`);
+  await click('.dns-hosts', '添加设备网址');
+  await until(`document.querySelector('[aria-label="设备网址 1"]')`);
+  await fill('设备网址 1', 'nas.corp.example');
+  await enterInput('网站 1 的 DNS 地址 1');
+  for (let i = 0; i < 40; i++) {
+    const snapDns = (await invoke('get_snapshot')).dns;
+    if (snapDns.policies?.['+.corp.example']?.[0] === '127.0.0.1:1') break;
+    await pause(100);
+  }
+  await until(`!document.querySelector('.dns-test .button')?.disabled`);
+  assert.equal(await evaluate(`document.querySelector('[aria-label="设备网址 1"]').value`), 'nas.corp.example', 'saving website policy preserves device draft');
+  await fill('设备 1 的 IP 1', '192.0.2.10');
+  await click('.dns-hosts', '添加设备 1 的 IP');
+  await until(`document.querySelector('[aria-label="设备 1 的 IP 2"]')`);
+  await fill('设备 1 的 IP 2', 'fd00::10'); await enterInput('设备 1 的 IP 2');
+  await click('.dns-exceptions', '添加例外网站');
+  await until(`document.querySelector('[aria-label="例外网站 1"]')`);
+  await fill('例外网站 1', 'device.example'); await enterInput('例外网站 1');
+  for (let i = 0; i < 40; i++) {
+    const snapDns = (await invoke('get_snapshot')).dns;
+    if (snapDns.hosts?.['nas.corp.example']?.length === 2 && snapDns.fakeIpFilter?.length === 1) break;
+    await pause(100);
+  }
+  await until(`!document.querySelector('.dns-test .button')?.disabled`);
   const savedMappings = (await invoke('get_snapshot')).dns;
   await fill('DNS 测试域名', 'nas.corp.example'); await click('.dns-test', '检查网站地址');
   await until(`document.querySelectorAll('.dns-test-result').length === 1 && document.querySelector('.dns-test-results').textContent.includes('192.0.2.10')`);
   assert(await evaluate(`document.querySelector('.dns-test-results').textContent.includes('命中：nas.corp.example')`));
   assert.deepEqual((await invoke('get_snapshot')).dns, savedMappings);
-  await evaluate(`(() => { const select = document.querySelector('[aria-label="DNS 记录类型"]'); select.value = 'AAAA'; select.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+  await choose('DNS 记录类型', 'IPv6 地址');
   await until(`document.querySelectorAll('.dns-test-result').length === 0`);
   await click('.dns-test', '检查网站地址');
   await until(`document.querySelector('.dns-test-results')?.textContent.includes('fd00::10')`);
@@ -713,31 +744,43 @@ try {
     await writeFile(join(evidenceDir, `custom-dns-${theme}.png`), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   }
   await click('.dns-service', '恢复推荐服务');
-  assert.deepEqual((await invoke('get_snapshot')).dns, privateDns, 'reset waits for explicit save');
-  await evaluate(`document.querySelector('.dns-service button[type="submit"]').click()`);
-  await until(`document.querySelector('.dns-service button[type="submit"]').disabled && !document.querySelector('.dns-settings button[type="button"]').disabled`);
+  for (let i = 0; i < 40; i++) {
+    if ((await invoke('get_snapshot')).dns.upstreams[0] === originalDns.upstreams[0]) break;
+    await pause(100);
+  }
+  await until(`!document.querySelector('.dns-test .button')?.disabled`);
   const recommendedDns = (await invoke('get_snapshot')).dns;
   assert.deepEqual(recommendedDns.upstreams, originalDns.upstreams);
   assert.deepEqual(recommendedDns.hosts, privateDns.hosts, 'restoring service leaves devices intact');
-  for (const [card, label] of [['policies', '移除网站 1'], ['hosts', '移除设备网址 1'], ['exceptions', '移除例外网站 1']]) {
+  for (const label of ['移除网站 1', '移除设备网址 1', '移除例外网站 1']) {
     await evaluate(`document.querySelector('[aria-label="${label}"]').click()`);
-    await evaluate(`document.querySelector('.dns-${card} button[type="submit"]').click()`);
-    await until(`document.querySelector('.dns-${card} button[type="submit"]').disabled && !document.querySelector('.dns-${card} button[type="button"]').disabled`);
+    await until(`!document.querySelector('[aria-label="${label}"]')`);
+  }
+  await until(`!document.querySelector('.dns-test .button')?.disabled`);
+  for (let i = 0; i < 40; i++) {
+    const d = (await invoke('get_snapshot')).dns;
+    if (!Object.keys(d.policies || {}).length && !Object.keys(d.hosts || {}).length && !(d.fakeIpFilter || []).length) break;
+    await pause(100);
   }
   assert.deepEqual((await invoke('get_snapshot')).dns, originalDns);
-  await evaluate(`document.querySelector('.terminal-proxy summary').click()`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
+  await until(`document.querySelector('.terminal-shell-tabs')?.getClientRects().length > 0`);
   const commandPort = (await invoke('get_snapshot')).proxyPort;
-  assert.equal(await evaluate(`document.querySelectorAll('.terminal-command-set').length`), 3);
+  const pickShell = async (shellId) => {
+    await evaluate(`document.querySelector('.terminal-shell-tabs button[data-shell-tab="${shellId}"]').click()`);
+    await until(`document.querySelector('[aria-label="${shellId}-enable"]')?.getClientRects().length > 0`);
+  };
   for (const shell of ['posix', 'powershell', 'cmd']) {
+    await pickShell(shell);
     for (const action of ['enable', 'clear']) {
-      const selector = `.terminal-command-set[data-shell="${shell}"]`;
-      await click(selector, action === 'enable' ? '复制启用代理全集' : '复制清除代理全集');
+      await click(`.terminal-command-grid[data-shell="${shell}"]`, action === 'enable' ? '复制启用代理' : '复制清除代理');
       const displayed = await evaluate(`document.querySelector('[aria-label="${shell}-${action}"]').textContent`);
       assert.equal(await evaluate('window.lastCopiedText'), displayed);
       assert(displayed.includes('HTTP_PROXY') && displayed.includes('all_proxy'));
       if (action === 'enable') assert(displayed.includes(`socks5h://127.0.0.1:${commandPort}`));
     }
   }
+  await pickShell('posix');
   await invoke('fixture_connection', { connected: true, proxyPort: 18901 });
   await until(`document.querySelector('.connect-control').textContent.includes('断开')`);
   await until(`document.querySelector('[aria-label="posix-enable"]').textContent.includes('127.0.0.1:18901')`);
@@ -751,13 +794,14 @@ try {
   assert(lanEndpoint && !lanEndpoint.startsWith('127.'), 'disconnected sharing exposes the real LAN address');
   await until(`document.querySelector('[aria-label="posix-enable"]').textContent.includes(${JSON.stringify(lanEndpoint)})`);
   for (const shell of ['posix', 'powershell', 'cmd']) {
-    await click(`.terminal-command-set[data-shell="${shell}"]`, '复制启用代理全集');
+    await pickShell(shell);
+    await click(`.terminal-command-grid[data-shell="${shell}"]`, '复制启用代理');
     const copied = await evaluate('window.lastCopiedText');
     assert(copied.includes(`http://${lanEndpoint}`) && copied.includes(`socks5h://${lanEndpoint}`));
     assert(!copied.includes('127.0.0.1'));
   }
   await invoke('set_allow_lan', { allow: false });
-  await until(`document.querySelector('[aria-label="posix-enable"]').textContent.includes('127.0.0.1:${commandPort}')`);
+  await until(`document.querySelector('[aria-label="cmd-enable"]').textContent.includes('127.0.0.1:${commandPort}')`);
   await evaluate(`document.querySelector('.terminal-proxy').scrollIntoView({block:'start'})`);
   await writeFile(join(evidenceDir, 'terminal-commands.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await invoke("fixture_nodes", { failed: true });
@@ -813,10 +857,12 @@ try {
   await cdp('Input.dispatchKeyEvent', {type:'keyDown', key:'K', code:'KeyK', modifiers:10, windowsVirtualKeyCode:75});
   await cdp('Input.dispatchKeyEvent', {type:'keyUp', key:'K', code:'KeyK', modifiers:10, windowsVirtualKeyCode:75});
   await until(`document.querySelector('[aria-label="设置显示主窗口快捷键"]').value === 'Ctrl + Shift + K'`);
+  await until(`window.shortcutPreferencesFixture.show === 'Ctrl+Shift+KeyK'`);
   assert.equal(await evaluate(`document.querySelector('.shortcut-settings summary') !== null`), false, 'custom shortcut stays in the same setting');
   await writeFile(join(evidenceDir, 'shortcut-inline-custom.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await evaluate(`document.querySelector('[aria-label="清除显示主窗口快捷键"]').click()`);
   await until(`document.querySelector('[aria-label="设置显示主窗口快捷键"]').value === ''`);
+  await until(`window.shortcutPreferencesFixture.show === ''`);
   assert.equal(await evaluate(`document.querySelectorAll('.shortcut-settings input').length`), 3);
   assert.equal(await evaluate(`document.querySelectorAll('.shortcut-settings [role="combobox"]').length`), 0);
 
@@ -859,7 +905,16 @@ try {
   assert(!(await invoke('get_snapshot')).nodes.some(n => n.name === 'Preview node'), 'preview must not change saved nodes');
   await writeFile(join(evidenceDir, "subscription-update-preview.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '确认更新').click()`);
-  await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('暂不支持此规则类型')`);
+  await until(`!document.querySelector('[role="dialog"]') && document.querySelector('.source-rule-detail-btn')`);
+  assert.equal(await evaluate(`document.body.textContent.includes('暂不支持此规则类型')`), false, 'detail lines stay out of inline row');
+  await evaluate(`document.querySelector('.source-rule-detail-btn').click()`);
+  await until(`document.querySelector('[role="dialog"].rule-detail-modal')?.textContent.includes('暂不支持此规则类型')`);
+  await evaluate(`(() => { const input = document.querySelector('.rule-detail-search input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '暂不支持此规则类型'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`document.querySelector('.rule-detail-count')?.textContent.includes('/')`);
+  await evaluate(`(() => { const input = document.querySelector('.rule-detail-search input'); input.focus(); input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); })()`);
+  await until(`document.querySelector('.rule-detail-search input')?.value === '' && Boolean(document.querySelector('.rule-detail-modal'))`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '关闭').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
   assert((await invoke('get_snapshot')).nodes.some(n => n.name === 'Preview node'));
   const beforeCancel = (await invoke('get_snapshot')).nodes.length;
   const slowUrl = `http://127.0.0.1:${server.address().port}/slow-subscription`;
@@ -923,14 +978,16 @@ rules: ['RULE-SET,sites,DIRECT']`;
   assert.equal((await invoke('get_rule_resources')).length, resourceCount + 1);
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '网络与资源').click()`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '规则与地理库').click()`);
   await until(`document.querySelector('.rule-resource-list')?.textContent.includes('sites')`);
   assert(await evaluate(`document.querySelector('[aria-label="删除 sites"]').disabled`), 'referenced resource cannot be deleted');
-  await evaluate(`document.querySelector('.rule-resource-settings').scrollIntoView(); document.querySelector('.rule-resource-settings > details > summary').click(); (() => {
-    const name = document.querySelector('.rule-resource-settings > details input');
+  await evaluate(`document.querySelector('.rule-resource-settings').scrollIntoView(); [...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '导入规则资源').click();`);
+  await until(`document.querySelector('.rule-resource-editor input')`);
+  await evaluate(`(() => {
+    const name = document.querySelector('.rule-resource-editor input');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'Temporary resource'); name.dispatchEvent(new Event('input', {bubbles:true}));
   })()`);
-  await until(`document.querySelector('.rule-resource-settings > details input').value === 'Temporary resource'`);
+  await until(`document.querySelector('.rule-resource-editor input')?.value === 'Temporary resource'`);
   await evaluate(`(() => {
     const content = document.querySelector('.rule-resource-settings textarea');
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(content, "payload: ['+.manual.example']"); content.dispatchEvent(new Event('input', {bubbles:true}));
@@ -939,8 +996,8 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await evaluate(`[...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '验证并导入').click()`);
   await until(`document.querySelector('[aria-label="删除 Temporary resource"]')`);
   await evaluate(`document.querySelector('[aria-label="编辑 Temporary resource"]').click()`);
-  await until(`document.querySelector('.rule-resource-settings > details')?.textContent.includes('验证并保存')`);
-  await evaluate(`(() => { const input = document.querySelector('.rule-resource-settings > details input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Temporary edited'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await until(`document.querySelector('.rule-resource-editor')?.textContent.includes('验证并保存')`);
+  await evaluate(`(() => { const input = document.querySelector('.rule-resource-editor input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Temporary edited'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   await evaluate(`[...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '验证并保存').click()`);
   await until(`document.querySelector('[aria-label="删除 Temporary edited"]')`);
   await evaluate(`document.querySelector('.rule-resource-settings').scrollIntoView({block:'start'})`);
@@ -964,7 +1021,7 @@ rules: ['RULE-SET,sites,DIRECT']`;
   console.log('PASS: initial provider import preview preserves draft and defers all state changes; resource edit, background refresh, reference navigation and confirmed cleanup');
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '诊断').click()`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '诊断与日志').click()`);
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '读取日志')`);
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '读取日志').click()`);
   await until(`document.querySelector('[aria-label="筛选后的诊断日志"]')?.textContent.includes('DNS timeout')`);

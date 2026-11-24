@@ -6,11 +6,11 @@ import {
   Download,
   FolderOpen,
   History,
-  LockKeyhole,
   ShieldAlert,
   Upload,
 } from "lucide-react";
 import CloudHistory from "./CloudHistory";
+import { SavedIndicator, useTransientSaved } from "./SettingsFields";
 import SyncConflictDialog from "./SyncConflictDialog";
 import SyncRecovery from "./SyncRecovery";
 import { api } from "../api";
@@ -107,6 +107,7 @@ export default function DataSettings({
   const [historyProvider, setHistoryProvider] = useState<SyncProvider | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
+  const [syncSaved, markSyncSaved] = useTransientSaved();
 
   useEffect(() => {
     let active = true;
@@ -208,59 +209,66 @@ export default function DataSettings({
       }
     });
 
+  const commitSync = (nextPrefs: SyncPreferences, toastMessage?: string) =>
+    perform("save-sync", async () => {
+      const next = await api.configureSync(
+        nextPrefs,
+        webdavPassword,
+        encryptionPassword,
+        !status?.credentials?.encryptionPasswordSaved && !encryptionPassword,
+      );
+      updateStatus(next);
+      setPrefs(next.preferences);
+      setWebdavPassword("");
+      setEncryptionPassword("");
+      markSyncSaved();
+      if (toastMessage) onToast(toastMessage);
+    });
+
   return (
     <>
       <section className="setting-section data-settings">
         <div className="settings-card-head">
-          <span className="settings-icon">
-            <LockKeyhole size={19} />
-          </span>
           <div>
             <h2>备份与恢复</h2>
-            <p>订阅、完整节点参数、规则顺序与地区偏好一起保存。</p>
+            <p>订阅、节点参数、规则顺序与地区偏好；变更自动保留最近 20 份本地快照。</p>
+          </div>
+          <div className="settings-head-right">
+            <button
+              className="button subtle tiny"
+              disabled={blocked}
+              onClick={() => openBackup("export")}
+            >
+              <Upload size={14} />
+              导出备份
+            </button>
+            <button
+              className="button subtle tiny"
+              disabled={blocked}
+              onClick={() => openBackup("import")}
+            >
+              <Download size={14} />
+              导入备份
+            </button>
+            <button
+              className="button subtle tiny"
+              disabled={blocked}
+              onClick={() =>
+                void perform("snapshots", async () => setSnapshots(await api.snapshots()))
+              }
+            >
+              <History size={14} />
+              自动快照
+            </button>
           </div>
         </div>
         <p className="settings-explanation">
-          导出为 .velabackup 备份，可选择加密；也可导入旧 .prbackup 备份。助手令牌、管理员授权、云服务密码和运行会话保留在本机。恢复前先预览，应用时保留原配置快照。
+          支持导出加密 `.velabackup` 或导入旧 `.prbackup`；本机凭据与临时缓存不会进入同步或备份。
         </p>
-        <div className="settings-actions">
-          <button
-            className="button subtle"
-            disabled={blocked}
-            onClick={() => openBackup("export")}
-          >
-            <Upload size={15} />
-            导出备份
-          </button>
-          <button
-            className="button subtle"
-            disabled={blocked}
-            onClick={() => openBackup("import")}
-          >
-            <Download size={15} />
-            导入备份
-          </button>
-          <button
-            className="button subtle"
-            disabled={blocked}
-            onClick={() =>
-              void perform("snapshots", async () => setSnapshots(await api.snapshots()))
-            }
-          >
-            <History size={15} />
-            自动快照
-          </button>
-        </div>
-        <small className="settings-explanation">
-          配置变更时保留最近 20 个本地快照；实时流量和节点核验缓存不进入云同步。
-        </small>
       </section>
 
       <section className="setting-section sync-settings">
         <div className="settings-card-head">
-          <span className="settings-icon">
-            <Cloud size={19} />
-          </span>
           <div>
             <h2>云同步</h2>
             <p>
@@ -268,6 +276,31 @@ export default function DataSettings({
                 ? "WebDAV 与 iCloud Drive 共用加密版本，冲突时保留双方配置。"
                 : "通过 WebDAV 同步加密配置，支持坚果云、NAS 与自建服务。"}
             </p>
+          </div>
+          <div className="settings-head-right">
+            <SavedIndicator saved={syncSaved} />
+            <div className="segmented sync-provider-tabs" role="group" aria-label="同步服务">
+              <button
+                type="button"
+                className={cx(provider === "webdav" && "active")}
+                aria-pressed={provider === "webdav"}
+                disabled={blocked}
+                onClick={() => setProvider("webdav")}
+              >
+                WebDAV
+              </button>
+              {supportsIcloud && (
+                <button
+                  type="button"
+                  className={cx(provider === "icloud" && "active")}
+                  aria-pressed={provider === "icloud"}
+                  disabled={blocked}
+                  onClick={() => setProvider("icloud")}
+                >
+                  iCloud Drive
+                </button>
+              )}
+            </div>
           </div>
         </div>
         {status?.state === "conflict" && (
@@ -289,28 +322,6 @@ export default function DataSettings({
             </button>
           </div>
         )}
-        <div className="segmented sync-provider-tabs" role="group" aria-label="同步服务">
-          <button
-            type="button"
-            className={cx(provider === "webdav" && "active")}
-            aria-pressed={provider === "webdav"}
-            disabled={blocked}
-            onClick={() => setProvider("webdav")}
-          >
-            WebDAV
-          </button>
-          {supportsIcloud && (
-            <button
-              type="button"
-              className={cx(provider === "icloud" && "active")}
-              aria-pressed={provider === "icloud"}
-              disabled={blocked}
-              onClick={() => setProvider("icloud")}
-            >
-              iCloud Drive
-            </button>
-          )}
-        </div>
         <div className="form-grid">
           {provider === "webdav" ? (
             <>
@@ -366,7 +377,21 @@ export default function DataSettings({
                   onClick={() =>
                     void perform("directory", async () => {
                       const path = await api.pickIcloudDir();
-                      if (path) setPrefs({ ...prefs, icloudDir: path });
+                      if (path) {
+                        const nextPrefs = { ...prefs, icloudDir: path };
+                        setPrefs(nextPrefs);
+                        const next = await api.configureSync(
+                          nextPrefs,
+                          webdavPassword,
+                          encryptionPassword,
+                          !status?.credentials?.encryptionPasswordSaved &&
+                            !encryptionPassword,
+                        );
+                        updateStatus(next);
+                        setPrefs(next.preferences);
+                        setEncryptionPassword("");
+                        markSyncSaved();
+                      }
                     })
                   }
                 >
@@ -375,60 +400,54 @@ export default function DataSettings({
                 </button>
               </div>
               <small>
-                新库会创建 Vela-configuration 子目录；使用已有库时请选择包含版本文件的目录。文件写入后，系统继续上传；离线时保留本地版本。
+                选定目录即刻生效；新库将创建 Vela-configuration 子目录。
               </small>
             </div>
           )}
-          <div className="field full">
-            <span>配置保护</span>
+          <label className="field full">
+            <span>
+              {status?.credentials?.encryptionPasswordSaved
+                ? "改用已有同步库（可选恢复密钥）"
+                : "恢复密钥或加密密码（可选，留空自动生成）"}
+            </span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={encryptionPassword}
+              onChange={(e) => setEncryptionPassword(e.target.value)}
+              placeholder="日常无需填写；已有另一台设备时粘贴原恢复密钥或至少 8 位密码"
+              disabled={blocked}
+            />
             <small>
               {status?.credentials?.encryptionPasswordSaved
-                ? "密钥已由系统安全保存，日常同步无需输入。"
-                : "保存时自动生成加密密钥，无需另外记密码。已有另一台设备时，请展开下方填写原密钥。"}
+                ? "本机密钥已由系统安全保存，日常同步无需填写。"
+                : "连接启用时将自动生成加密密钥。"}
             </small>
-            <details>
-              <summary>
-                {status?.credentials?.encryptionPasswordSaved
-                  ? "改用已有同步库"
-                  : "使用已有密钥或自己设置密码"}
-              </summary>
-              <label className="field">
-                <span>恢复密钥或原加密密码</span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={encryptionPassword}
-                  onChange={(e) => setEncryptionPassword(e.target.value)}
-                  placeholder="留空由软件管理；自行设置至少 8 位"
-                  disabled={blocked}
-                />
-                <small>
-                  填写另一台设备提供的密钥，也支持原来的加密密码。会先验证云端内容，错误的密钥不会覆盖已保存的密钥。
-                </small>
-              </label>
-            </details>
-            {status?.credentials?.encryptionPasswordSaved && (
-              <button
-                className="text-button"
-                disabled={blocked || dirty}
-                onClick={() => setRecoveryOpen(true)}
-              >
-                其他设备与同步恢复
-              </button>
-            )}
-          </div>
+          </label>
           <div className="field full">
             <span>什么时候同步</span>
             <Select
               ariaLabel="同步方式"
               value={prefs.autoSync && prefs.active ? prefs.active : "off"}
-              onChange={(v) =>
-                setPrefs({
+              onChange={(v) => {
+                const nextPrefs: SyncPreferences = {
                   ...prefs,
                   active: v === "off" ? null : (v as SyncProvider),
                   autoSync: v !== "off",
-                })
-              }
+                };
+                setPrefs(nextPrefs);
+                if (
+                  credentialsReady &&
+                  !webdavPassword &&
+                  !encryptionPassword &&
+                  (v === "off" ||
+                    (v === "webdav"
+                      ? Boolean(nextPrefs.webdavUrl.trim())
+                      : Boolean(nextPrefs.icloudDir)))
+                ) {
+                  void commitSync(nextPrefs);
+                }
+              }}
               options={[
                 { value: "off", label: "我自己点击“立即同步” · 默认" },
                 { value: "webdav", label: "配置修改后自动同步到 WebDAV" },
@@ -441,35 +460,20 @@ export default function DataSettings({
               disabled={blocked}
             />
             <small>
-              自动同步只上传本机修改；发现另一台设备的新配置时，先让你预览确认。
+              自动同步仅上传本机修改；发现另一台设备新配置时会先让你预览确认。
             </small>
           </div>
         </div>
-        <p className="settings-explanation">
-          启用自动同步后会向所选服务上传加密配置；首次发现云端已有内容时先显示差异。连接期间不会自动套用远端配置。
-        </p>
         <div className="settings-actions">
           <button
             className="button subtle"
             disabled={blocked}
-            onClick={() =>
-              void perform("save-sync", async () => {
-                const next = await api.configureSync(
-                  prefs,
-                  webdavPassword,
-                  encryptionPassword,
-                  !status?.credentials?.encryptionPasswordSaved && !encryptionPassword,
-                );
-                updateStatus(next);
-                setPrefs(next.preferences);
-                setWebdavPassword("");
-                setEncryptionPassword("");
-                onToast("同步设置已保存");
-              })
-            }
+            onClick={() => void commitSync(prefs, "同步设置已生效")}
           >
             {operation === "save-sync" && <Spinner />}
-            保存同步设置
+            {provider === "webdav" && !status?.credentials?.webdavPasswordSaved
+              ? "连接并启用"
+              : "更新同步配置"}
           </button>
           {provider === "webdav" && (
             <button
@@ -514,6 +518,16 @@ export default function DataSettings({
             <History size={15} />
             云端历史
           </button>
+          {status?.credentials?.encryptionPasswordSaved && (
+            <button
+              type="button"
+              className="button subtle"
+              disabled={blocked || dirty}
+              onClick={() => setRecoveryOpen(true)}
+            >
+              其他设备与同步恢复
+            </button>
+          )}
           <button
             className="button primary"
             disabled={blocked || dirty || !credentialsReady}
@@ -525,7 +539,7 @@ export default function DataSettings({
         </div>
         {provider === "webdav" && (
           <p className="settings-explanation">
-            测试连接使用当前输入内容，会创建专用目录及临时测试文件并清理文件；不会上传配置，无需填写配置加密密码。
+            测试连接使用当前输入建立并清理临时目录，不会上传配置或保存密码。
           </p>
         )}
         {connectionTest && (
@@ -535,12 +549,12 @@ export default function DataSettings({
         )}
         {!credentialsReady && ready && (
           <p className="form-note">
-            请先保存同步设置；新配置的加密密钥会自动生成。
+            请先连接并启用同步；新配置库的加密密钥会自动生成。
             {status?.credentials?.error}
           </p>
         )}
         {dirty && (
-          <p className="form-note">设置已修改，请先保存，再检查目录或同步。</p>
+          <p className="form-note">凭据已调整，请先测试连接并更新同步配置。</p>
         )}
         {status && (
           <div className="sync-status" role="status">

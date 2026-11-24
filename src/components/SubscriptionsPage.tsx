@@ -6,7 +6,6 @@ import PageHeader from "./PageHeader";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
-  ChevronDown,
   ChevronRight,
   Copy,
   Pencil,
@@ -14,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Rss,
+  Search,
   Server,
   Trash2,
   TriangleAlert,
@@ -37,9 +37,37 @@ import {
   locationLine,
   protocolLabel,
 } from "../utils";
-import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
+import {
+  clearSearchOnEscape,
+  ConfirmDialog,
+  Modal,
+  SearchClearButton,
+  Select,
+  Spinner,
+  Switch,
+} from "./ui";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
+
+type RuleImportNoteParts = {
+  summary: string;
+  details: string[];
+  raw: string;
+};
+
+function parseRuleImportNote(note?: string | null): RuleImportNoteParts | null {
+  if (!note) return null;
+  const lines = note
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+  return {
+    summary: lines[0],
+    details: lines.slice(1),
+    raw: note,
+  };
+}
 
 function useSubscriptionPreview() {
   const owner = useRef({ active: false, job: null as string | null, token: null as string | null });
@@ -136,6 +164,11 @@ export default function SubscriptionsPage({
   );
   const [deletingNode, setDeletingNode] = useState<NodeView | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [ruleDetailSourceId, setRuleDetailSourceId] = useState<string | null>(null);
+  const ruleDetailSource = ruleDetailSourceId
+    ? snapshot.subscriptions.find((source) => source.id === ruleDetailSourceId) ?? null
+    : null;
+  const ruleDetailNote = parseRuleImportNote(ruleDetailSource?.ruleImportNote);
   const manualNodes = snapshot.nodes.filter((node) => node.manual);
   const { routingBusy: controlsDisabled, foregroundScan } = interactionState(snapshot, busy);
 
@@ -207,7 +240,9 @@ export default function SubscriptionsPage({
             </button>
           ) : (
             <div className="source-list">
-              {snapshot.subscriptions.map((source, index) => (
+              {snapshot.subscriptions.map((source, index) => {
+                const ruleNoteParts = parseRuleImportNote(source.ruleImportNote);
+                return (
                 <article className={cx("source-row", !source.enabled && "source-paused")} key={source.id}>
                   <span className="source-index">
                     {String(index + 1).padStart(2, "0")}
@@ -240,27 +275,85 @@ export default function SubscriptionsPage({
                     >
                       {source.url || "本地粘贴的订阅内容"}
                     </span>
+                    {source.lastError && (
+                      <p className="source-error" role="alert">
+                        <TriangleAlert size={13} aria-hidden="true" />
+                        <span>{source.lastError}</span>
+                      </p>
+                    )}
                     {source.traffic && (
                       <SubscriptionTrafficMeter traffic={source.traffic} />
                     )}
-                    {source.ruleImportNote && (
-                      <details className="source-rule-note"><summary>{source.ruleImportNote.split("\n")[0]}</summary>{source.ruleImportNote.split("\n").slice(1).map((line, index) => <p key={index}>{line}</p>)}</details>
-                    )}
-                    {source.refreshNote && <p className="source-rule-note">{source.refreshNote}</p>}
-                    <div className="source-rule-switch"><span>参与出口</span><Switch checked={source.enabled} onChange={(enabled) => { if (enabled) void onSetSubscriptionEnabled(source.id, true); else { setPauseError(null); setPausingSource(source); } }} disabled={controlsDisabled} label={`${source.name} 参与出口`} /><small>{source.enabled ? "节点按地区共同参与自动选择" : "来源已停用，保留节点与规则"}</small></div>
-                    <details className="source-advanced">
-                      <summary>
-                        <span>来源设置</span>
-                        <small>{!source.url ? "仅手动" : !source.autoUpdate ? "手动更新" : !source.enabled ? "自动更新暂停" : !snapshot.maintenance.subscriptionsEnabled ? "自动更新待启用" : "自动更新开"} · {source.importRules ? "导入规则" : "仅节点"}</small>
-                        <ChevronDown className="source-advanced-chevron" size={14} aria-hidden="true" />
-                      </summary>
-                      <div className="source-rule-switch">
-                        <span>自动更新</span>
-                        <Switch checked={source.autoUpdate} onChange={(enabled) => void onSetSubscriptionAutoUpdate(source.id, enabled)}
-                          disabled={controlsDisabled || !source.url} label={`${source.name} 自动更新`} />
-                        <small>{!source.url ? "粘贴内容无更新地址，仅支持手动维护" : !source.autoUpdate ? "仅手动刷新；不支持自动更新的订阅请关闭" : !snapshot.maintenance.subscriptionsEnabled ? "已开启，等待全局订阅自动更新开启" : !source.enabled ? "已开启，来源停用期间暂停更新" : `每 ${snapshot.maintenance.subscriptionHours} 小时自动检查更新`}</small>
+                    {ruleNoteParts && (
+                      <div className="source-rule-summary">
+                        <span className="source-rule-summary-text">{ruleNoteParts.summary}</span>
+                        {ruleNoteParts.details.length > 0 && (
+                          <button
+                            className="text-button source-rule-detail-btn"
+                            type="button"
+                            onClick={() => setRuleDetailSourceId(source.id)}
+                          >
+                            查看详情 · {ruleNoteParts.details.length} 条
+                          </button>
+                        )}
                       </div>
-                      <div className="source-rule-switch">
+                    )}
+                    {source.refreshNote && <p className="source-refresh-note">{source.refreshNote}</p>}
+                    <div className="source-toggles-strip">
+                      <label
+                        className="source-toggle-item"
+                        title={
+                          source.enabled
+                            ? "节点按地区共同参与自动选择"
+                            : "来源已停用，保留节点与规则"
+                        }
+                      >
+                        <span>参与出口</span>
+                        <Switch
+                          checked={source.enabled}
+                          onChange={(enabled) => {
+                            if (enabled) void onSetSubscriptionEnabled(source.id, true);
+                            else {
+                              setPauseError(null);
+                              setPausingSource(source);
+                            }
+                          }}
+                          disabled={controlsDisabled}
+                          label={`${source.name} 参与出口`}
+                        />
+                      </label>
+                      <label
+                        className="source-toggle-item"
+                        title={
+                          !source.url
+                            ? "粘贴内容无更新地址，仅支持手动维护"
+                            : !source.autoUpdate
+                              ? "仅手动刷新；不支持自动更新的订阅请关闭"
+                              : !snapshot.maintenance.subscriptionsEnabled
+                                ? "已开启，等待全局订阅自动更新开启"
+                                : !source.enabled
+                                  ? "已开启，来源停用期间暂停更新"
+                                  : `每 ${snapshot.maintenance.subscriptionHours} 小时自动检查更新`
+                        }
+                      >
+                        <span>自动更新</span>
+                        <Switch
+                          checked={source.autoUpdate}
+                          onChange={(enabled) =>
+                            void onSetSubscriptionAutoUpdate(source.id, enabled)
+                          }
+                          disabled={controlsDisabled || !source.url}
+                          label={`${source.name} 自动更新`}
+                        />
+                      </label>
+                      <label
+                        className="source-toggle-item"
+                        title={
+                          source.importRules
+                            ? "更新订阅时同步导入规则"
+                            : "关闭时只更新节点，不导入规则"
+                        }
+                      >
                         <span>订阅规则</span>
                         <Switch
                           checked={source.importRules}
@@ -270,12 +363,8 @@ export default function SubscriptionsPage({
                           disabled={controlsDisabled}
                           label={`${source.name} 订阅规则导入`}
                         />
-                        <small>{source.importRules ? "更新订阅时同步导入规则" : "关闭时只更新节点，不导入规则"}</small>
-                      </div>
-                    </details>
-                    {source.lastError && (
-                      <p className="source-error">{source.lastError}</p>
-                    )}
+                      </label>
+                    </div>
                   </div>
                   <div className="source-actions">
                     <button
@@ -304,7 +393,8 @@ export default function SubscriptionsPage({
                     </button>
                   </div>
                 </article>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -445,6 +535,14 @@ export default function SubscriptionsPage({
             const ok = await onDeleteManualNode(deletingNode.id, setDeleteError);
             if (ok) setDeletingNode(null);
           }}
+        />
+      )}
+
+      {ruleDetailSource && ruleDetailNote && ruleDetailNote.details.length > 0 && (
+        <RuleImportDetailModal
+          source={ruleDetailSource}
+          note={ruleDetailNote}
+          onClose={() => setRuleDetailSourceId(null)}
         />
       )}
     </div>
@@ -716,13 +814,12 @@ function SubscriptionModal({
   );
 }
 
-function RuleImportLog({ note, label }: { note: string; label: string }) {
+function useCopyFeedback() {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
-  const lines = note.split("\n").length;
-  const copy = async () => {
+  const copy = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(note);
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
@@ -733,6 +830,89 @@ function RuleImportLog({ note, label }: { note: string; label: string }) {
   useEffect(() => () => {
     if (copyTimer.current) window.clearTimeout(copyTimer.current);
   }, []);
+  return { copied, copy };
+}
+
+function RuleImportDetailModal({
+  source,
+  note,
+  onClose,
+}: {
+  source: SubscriptionView;
+  note: RuleImportNoteParts;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const { copied, copy } = useCopyFeedback();
+  const trimmed = query.trim();
+  const needle = trimmed.toLowerCase();
+  const filtered = useMemo(
+    () =>
+      needle
+        ? note.details.filter((line) => line.toLowerCase().includes(needle))
+        : note.details,
+    [note.details, needle],
+  );
+
+  return (
+    <Modal
+      className="rule-detail-modal"
+      title="规则导入详情"
+      description={`${source.name} · ${note.summary}`}
+      onClose={onClose}
+      footer={
+        <button className="button primary" type="button" onClick={onClose}>
+          关闭
+        </button>
+      }
+    >
+      <div className="rule-detail-toolbar">
+        <div className="rule-detail-search">
+          <Search size={14} aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) =>
+              clearSearchOnEscape(event, query, () => setQuery(""))
+            }
+            placeholder="筛选规则、域名或原因…"
+            aria-label="筛选规则导入详情"
+          />
+          <SearchClearButton
+            value={query}
+            onClear={() => setQuery("")}
+            label="清除筛选"
+          />
+        </div>
+        <div className="rule-detail-actions">
+          <span className="rule-detail-count">
+            {needle
+              ? `${filtered.length} / ${note.details.length} 条`
+              : `共 ${note.details.length} 条`}
+          </span>
+          <button
+            className="text-button"
+            type="button"
+            onClick={() => void copy(note.raw)}
+          >
+            {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            {copied ? "已复制" : "复制日志"}
+          </button>
+        </div>
+      </div>
+      {filtered.length === 0 ? (
+        <p className="rule-detail-empty">没有匹配「{trimmed}」的详情记录</p>
+      ) : (
+        <pre className="log-view rule-detail-log">{filtered.join("\n")}</pre>
+      )}
+    </Modal>
+  );
+}
+
+function RuleImportLog({ note, label }: { note: string; label: string }) {
+  const { copied, copy } = useCopyFeedback();
+  const lines = note.split("\n").length;
   return (
     <details className="preview-change">
       <summary>
@@ -742,7 +922,7 @@ function RuleImportLog({ note, label }: { note: string; label: string }) {
       </summary>
       <div className="preview-log-tools">
         <span>导入日志</span>
-        <button className="text-button" type="button" onClick={() => void copy()}>
+        <button className="text-button" type="button" onClick={() => void copy(note)}>
           {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
           {copied ? "已复制" : "复制日志"}
         </button>

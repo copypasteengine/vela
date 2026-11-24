@@ -15,7 +15,7 @@ import { countryMark, countryName, cx, latencyLabel, latencyTone } from "../util
 import { REGION_COORDINATES } from "../data/regionCoordinates";
 import { WORLD_LAND_PATH } from "../data/worldLand";
 import { REGION_LAND_PATHS } from "../data/regionShapes";
-import { Spinner } from "./ui";
+import { SearchClearButton, Spinner, clearSearchOnEscape } from "./ui";
 
 const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
 const ROW_HEIGHT = 52;
@@ -113,10 +113,10 @@ function RegionPanel({
   }, [panelActive]);
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (!list || !active) return;
-    revealOption(list, active.code, activeIndex, virtual);
-    setScrollTop(list.scrollTop);
-  }, [active?.code, activeIndex, query, virtual, listHeight]);
+    if (!list || !panelActive) return;
+    list.scrollTop = 0;
+    setScrollTop(0);
+  }, [panelActive, query, sortBy]);
   useLayoutEffect(() => {
     if (!pendingFocus.current) return;
     const option = listRef.current?.querySelector<HTMLElement>(
@@ -181,6 +181,12 @@ function RegionPanel({
   };
   const handleKeys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (
+      event.target === searchRef.current &&
+      clearSearchOnEscape(event, query, () => setQuery(""))
+    ) {
+      return;
+    }
     if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key) && (event.target !== searchRef.current || event.key === "ArrowDown" || event.key === "ArrowUp")) {
       event.preventDefault();
       move(
@@ -251,19 +257,15 @@ function RegionPanel({
           }}
           onKeyDown={handleKeys}
         />
-        {query && (
-          <button
-            type="button"
-            className="region-clear-search"
-            aria-label="清空地区搜索"
-            onClick={() => {
-              setQuery("");
-              searchRef.current?.focus({ preventScroll: true });
-            }}
-          >
-            <X size={14} />
-          </button>
-        )}
+        <SearchClearButton
+          value={query}
+          className="region-clear-search"
+          label="清空地区搜索"
+          onClear={() => {
+            setQuery("");
+            searchRef.current?.focus({ preventScroll: true });
+          }}
+        />
         <span>{filtered.length} 个地区</span>
       </div>
       <div

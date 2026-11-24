@@ -244,7 +244,7 @@ export default function Overview({
     <div className="page network-overview">
       <PageHeader
         title="概览"
-        description="当前出口与网络趋势"
+        description="当前出口状态、代理模式与实时流量趋势。"
         status={
           <span className={cx("connection-status", connected && "online")}>
             <i />
@@ -281,6 +281,7 @@ export default function Overview({
         </button>
       </PageHeader>
 
+      <div className="overview-workbench">
       <section
         className="overview-network-panel"
         aria-label={connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}
@@ -451,6 +452,7 @@ export default function Overview({
           <Metric label="内核内存" value={formatBytes(memory)} />
         </div>
       </section>
+      </div>
       {showDetails && (
         <Modal
           title="网络状态详情"

@@ -553,11 +553,13 @@ impl AppInner {
                     last_error: source.last_error.clone(),
                     import_rules: source.import_rules,
                     rule_count: source.rule_count,
-                    rule_import_note: {
-                        let waiting = pending_geo_by_source.get(source.id.as_str()).copied().unwrap_or(0);
-                        if waiting > 0 { Some(format!("{}；{waiting} 条 IP 归属国规则等待数据库，可先连接代理再到设置下载", source.rule_import_note.as_deref().unwrap_or("规则已保留"))) }
-                        else { source.rule_import_note.clone() }
-                    },
+                    rule_import_note: append_geoip_waiting_note(
+                        source.rule_import_note.as_deref(),
+                        pending_geo_by_source
+                            .get(source.id.as_str())
+                            .copied()
+                            .unwrap_or(0),
+                    ),
                     traffic,
                     checked_at: source.refresh.checked_at,
                     refresh_note: source.refresh.note.clone(),
@@ -652,6 +654,20 @@ fn rules_revision(data: &StoredState, paused: &HashMap<String, String>) -> Strin
     )
 }
 
+fn append_geoip_waiting_note(note: Option<&str>, waiting: usize) -> Option<String> {
+    if waiting == 0 {
+        return note.map(str::to_owned);
+    }
+    let suffix = format!("；{waiting} 条 IP 归属国规则等待数据库，可先连接代理再到设置下载");
+    match note {
+        Some(text) => match text.split_once('\n') {
+            Some((summary, details)) => Some(format!("{summary}{suffix}\n{details}")),
+            None => Some(format!("{text}{suffix}")),
+        },
+        None => Some(format!("规则已保留{suffix}")),
+    }
+}
+
 fn tracing_note(message: &str) {
     eprintln!("[vela] {message}");
 }
@@ -714,6 +730,23 @@ mod tests {
         assert_ne!(
             revision,
             super::rules_revision(&state, &state.rule_pause_reasons())
+        );
+    }
+
+    #[test]
+    fn geoip_waiting_note_appends_to_summary_line_before_details() {
+        assert_eq!(super::append_geoip_waiting_note(Some("摘要\n明细 1"), 0).as_deref(), Some("摘要\n明细 1"));
+        assert_eq!(
+            super::append_geoip_waiting_note(None, 3).as_deref(),
+            Some("规则已保留；3 条 IP 归属国规则等待数据库，可先连接代理再到设置下载")
+        );
+        assert_eq!(
+            super::append_geoip_waiting_note(Some("导入 10 条"), 2).as_deref(),
+            Some("导入 10 条；2 条 IP 归属国规则等待数据库，可先连接代理再到设置下载")
+        );
+        assert_eq!(
+            super::append_geoip_waiting_note(Some("导入 10 条\n第 1 行明细\n第 2 行明细"), 4).as_deref(),
+            Some("导入 10 条；4 条 IP 归属国规则等待数据库，可先连接代理再到设置下载\n第 1 行明细\n第 2 行明细")
         );
     }
 }

@@ -33,6 +33,7 @@ pub struct ParsedSubscription {
     pub resources: std::collections::BTreeMap<String, crate::rule_resources::Resource>,
     pub proxies: Vec<ParsedProxy>,
     pub rules: Vec<ParsedSubscriptionRule>,
+    pub mapped_default_rules: usize,
     pub skipped_unsupported: usize,
     pub skipped_catch_all: usize,
     pub duplicate_rules: usize,
@@ -315,6 +316,7 @@ fn parse_subscription_bundle_inner(input: &str) -> Result<ParsedSubscription> {
             resources: Default::default(),
             proxies: parse_subscription_share_links(trimmed)?,
             rules: Vec::new(),
+            mapped_default_rules: 0,
             skipped_unsupported: 0,
             skipped_catch_all: 0,
             duplicate_rules: 0,
@@ -336,6 +338,7 @@ fn parse_subscription_bundle_inner(input: &str) -> Result<ParsedSubscription> {
                 resources: Default::default(),
                 proxies: parse_subscription_share_links(&decoded)?,
                 rules: Vec::new(),
+                mapped_default_rules: 0,
                 skipped_unsupported: 0,
                 skipped_catch_all: 0,
                 duplicate_rules: 0,
@@ -470,6 +473,7 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         resources: Default::default(),
         proxies: nodes,
         rules: Vec::new(),
+        mapped_default_rules: 0,
         skipped_unsupported: 0,
         skipped_catch_all: 0,
         duplicate_rules: 0,
@@ -497,13 +501,6 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         }
         match parse_subscription_rule(&raw) {
             ParsedRuleOutcome::Rule(rule) => {
-                if rule.target.kind == TargetKind::Default && parsed.diagnostics.len() < 200 {
-                    add_diagnostic(
-                        &mut parsed,
-                        "订阅策略组映射到 Vela 默认出口，原分组与测速策略不会导入",
-                    );
-                }
-
                 let candidate = crate::models::RouteRule {
                     id: "validate".into(),
                     enabled: true,
@@ -528,6 +525,9 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
                     rule.target.kind
                 );
                 if seen.insert(key) {
+                    if rule.target.kind == TargetKind::Default {
+                        parsed.mapped_default_rules += 1;
+                    }
                     parsed.rules.push(rule);
                 } else {
                     parsed.duplicate_rules += 1;
@@ -1607,6 +1607,37 @@ mod tests {
         .unwrap();
         assert_eq!(bundle.rules[0].value, "^a{1,3}\\.example\\.com$");
         assert_eq!(bundle.rules[0].target.kind, TargetKind::Reject);
+    }
+
+    #[test]
+    fn default_group_mappings_do_not_crowd_out_skipped_rule_diagnostics() {
+        let mut lines = String::from("proxies: []\nrules:\n");
+        for idx in 0..250 {
+            lines.push_str(&format!("  - DOMAIN,site-{idx}.example,Apple Push\n"));
+        }
+        lines.push_str("  - UNSUPPORTED,bad-1.example,Proxy\n");
+        lines.push_str("  - GEOIP,INVALID,DIRECT\n");
+        lines.push_str("  - DOMAIN,site-0.example,Apple Push\n");
+
+        let parsed = parse_subscription_bundle(&lines).unwrap();
+        assert_eq!(parsed.rules.len(), 250);
+        assert_eq!(parsed.mapped_default_rules, 250);
+        assert_eq!(parsed.skipped_unsupported, 2);
+        assert_eq!(parsed.duplicate_rules, 1);
+        assert_eq!(parsed.diagnostics.len(), 3);
+        assert!(parsed.diagnostics[0].contains("bad-1.example"));
+        assert!(parsed.diagnostics[1].contains("INVALID"));
+        assert!(parsed.diagnostics[2].contains("重复"));
+        assert!(!parsed
+            .diagnostics
+            .iter()
+            .any(|line| line.contains("订阅策略组映射到")));
+
+        let rendered = crate::app::subscription_rule_note(&parsed, parsed.rules.len(), 0).unwrap();
+        let rendered_lines = rendered.lines().collect::<Vec<_>>();
+        assert!(rendered_lines[0].contains("导入 250 条"));
+        assert!(rendered_lines[1].contains("共 250 条订阅策略组规则已映射到 Vela 默认出口"));
+        assert_eq!(rendered_lines.len(), 5);
     }
 
     fn serve_once(response: Vec<u8>) -> String {

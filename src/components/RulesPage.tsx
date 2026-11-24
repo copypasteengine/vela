@@ -49,7 +49,7 @@ import {
   matchTypeLabels,
   targetLabel,
 } from "../utils";
-import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
+import { ConfirmDialog, Modal, SearchClearButton, Select, Spinner, Switch, clearSearchOnEscape } from "./ui";
 
 const matchTypes: MatchType[] = [
   "domainSuffix",
@@ -148,11 +148,12 @@ export default function RulesPage({
         `${rule.id}:${rule.enabled}:${rule.target.kind}:${rule.target.value || ""}`,
     ),
   ].join("|");
-  const activeFilterCount =
-    Number(Boolean(query.trim())) +
+  const dropdownFilterCount =
     Number(sourceFilter !== "all") +
     Number(enabledFilter !== "all") +
     Number(matchTypeFilter !== "all");
+  const activeFilterCount =
+    Number(Boolean(query.trim())) + dropdownFilterCount;
   const pageCount = Math.max(
     1,
     Math.ceil((rulePage?.filteredTotal || 0) / RULE_PAGE_SIZE),
@@ -276,76 +277,19 @@ export default function RulesPage({
       </PageHeader>
 
       <div className="rules-console">
-        <div className="rule-routing-bar">
-          <div className="inline-control">
-            <span>未命中规则</span>
-            <div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
-              <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
-              <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
-            </div>
-            <p title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
-              {directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "本地优先 · 同条件仅首条生效"}
-            </p>
-          </div>
-          <div className="rule-summary-actions">
-            <span className="rule-summary-stats">
-              {activeFilterCount > 0 && rulePage
-                ? `${rulePage.filteredTotal} / ${rulePage.total} 条`
-                : `${snapshot.ruleCount} 条规则`}
-              {rulePage ? ` · 本地 ${rulePage.localTotal} · 订阅 ${rulePage.subscriptionTotal} · 启用 ${rulePage.enabledTotal}` : ""}
-            </span>
-            {loadingRules && <small>更新中</small>}
-            {rulePage && pageCount > 1 && (
-              <>
-                <span className="rule-page-indicator">
-                  {pageNumber} / {pageCount}
-                </span>
-                <button
-                  type="button"
-                  disabled={pageNumber <= 1 || loadingRules}
-                  onClick={() => {
-                    const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
-                    setOffset(nextOffset);
-                  }}
-                  aria-label="上一页"
-                >
-                  <ChevronLeft size={13} />
-                </button>
-                <button
-                  type="button"
-                  disabled={pageNumber >= pageCount || loadingRules}
-                  onClick={() => {
-                    const nextOffset = offset + RULE_PAGE_SIZE;
-                    setOffset(nextOffset);
-                  }}
-                  aria-label="下一页"
-                >
-                  <ChevronRight size={13} />
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
         <section className="rule-stream">
           <div className="rule-filter-bar">
             <label className="rule-search">
               <Search size={14} />
               <input
+                type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
                 placeholder="搜索域名、IP 或订阅来源"
                 aria-label="搜索规则"
               />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  aria-label="清空搜索"
-                >
-                  <X size={12} />
-                </button>
-              )}
+              <SearchClearButton value={query} onClear={() => setQuery("")} />
             </label>
             <div className="rule-filter-control">
               <Select
@@ -385,15 +329,66 @@ export default function RulesPage({
                 ]}
               />
             </div>
-            {activeFilterCount > 0 && (
+            {dropdownFilterCount > 0 && (
               <button
                 className="rule-filter-reset"
                 type="button"
                 onClick={resetFilters}
               >
-                清除
+                重置筛选
               </button>
             )}
+          </div>
+
+          <div className="rule-routing-bar">
+            <div className="inline-control">
+              <span>未命中规则</span>
+              <div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
+                <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
+                <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
+              </div>
+              <p title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
+                {directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "本地优先 · 同条件仅首条生效"}
+              </p>
+            </div>
+            <div className="rule-summary-actions">
+              <span className="rule-summary-stats">
+                {activeFilterCount > 0 && rulePage
+                  ? `${rulePage.filteredTotal} / ${rulePage.total} 条`
+                  : `${snapshot.ruleCount} 条规则`}
+                {rulePage ? ` · 本地 ${rulePage.localTotal} · 订阅 ${rulePage.subscriptionTotal} · 启用 ${rulePage.enabledTotal}` : ""}
+              </span>
+              {loadingRules && <small>更新中</small>}
+              {rulePage && pageCount > 1 && (
+                <>
+                  <span className="rule-page-indicator">
+                    {pageNumber} / {pageCount}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pageNumber <= 1 || loadingRules}
+                    onClick={() => {
+                      const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
+                      setOffset(nextOffset);
+                    }}
+                    aria-label="上一页"
+                  >
+                    <ChevronLeft size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pageNumber >= pageCount || loadingRules}
+                    onClick={() => {
+                      const nextOffset = offset + RULE_PAGE_SIZE;
+                      setOffset(nextOffset);
+                    }}
+                    aria-label="下一页"
+                  >
+                    <ChevronRight size={13} />
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {(directOnly || globalProxy) && snapshot.ruleCount > 0 && (

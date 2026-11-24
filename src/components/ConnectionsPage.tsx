@@ -1,5 +1,5 @@
 import { RuleModal } from "./RulesPage";
-import { ConfirmDialog, Select } from "./ui";
+import { ConfirmDialog, SearchClearButton, Select, clearSearchOnEscape } from "./ui";
 import { interactionState } from "../experience";
 import { api } from "../api";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
@@ -222,113 +222,118 @@ export default function ConnectionsPage({
         </div>
       </PageHeader>
 
-      <div className="connection-toolbar">
-        <label className="connection-search">
-          <Search size={15} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索进程、域名、IP、节点或规则"
-            aria-label="搜索活动连接"
-          />
-        </label>
+      <section className="connection-register">
+        <div className="connection-toolbar">
+          <label className="connection-search">
+            <Search size={15} />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
+              placeholder="搜索进程、域名、IP、节点或规则"
+              aria-label="搜索活动连接"
+            />
+            <SearchClearButton value={query} onClear={() => setQuery("")} />
+          </label>
 
-        <div className="connection-filters" aria-label="连接类型">
-          <FilterButton
-            active={filter === "all"}
-            label="全部"
-            count={connections.length}
-            onClick={() => setFilter("all")}
-          />
-          <FilterButton
-            active={filter === "proxy"}
-            label="代理"
-            count={proxyCount}
-            onClick={() => setFilter("proxy")}
-          />
-          <FilterButton
-            active={filter === "direct"}
-            label="直连"
-            count={directCount}
-            onClick={() => setFilter("direct")}
-          />
-        </div>
-
-        <div className="connection-toolbar-actions">
-          <div className="connection-sort-control">
-            <Select
-              ariaLabel="连接排序"
-              value={sortBy}
-              onChange={(value) => setSortBy(value as ConnectionSort)}
-              options={[
-                { value: "recent", label: "最新连接" },
-                { value: "traffic", label: "流量降序" },
-                { value: "host", label: "按目标主机" },
-              ]}
+          <div className="connection-filters" aria-label="连接类型">
+            <FilterButton
+              active={filter === "all"}
+              label="全部"
+              count={connections.length}
+              onClick={() => setFilter("all")}
+            />
+            <FilterButton
+              active={filter === "proxy"}
+              label="代理"
+              count={proxyCount}
+              onClick={() => setFilter("proxy")}
+            />
+            <FilterButton
+              active={filter === "direct"}
+              label="直连"
+              count={directCount}
+              onClick={() => setFilter("direct")}
             />
           </div>
-          {connected && (
-            <button
-              type="button"
-              className="button subtle small"
-              onClick={togglePaused}
-            >
-              {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
-              {paused ? "恢复推送" : "暂停画面"}
-            </button>
-          )}
-        </div>
-      </div>
 
-      {error && connected && (
-        <div className="connection-warning">
-          内核连接推送暂时不可用，当前显示上次收到的结果：{error}
+          <div className="connection-toolbar-actions">
+            <div className="connection-sort-control">
+              <Select
+                ariaLabel="连接排序"
+                value={sortBy}
+                onChange={(value) => setSortBy(value as ConnectionSort)}
+                options={[
+                  { value: "recent", label: "最新连接" },
+                  { value: "traffic", label: "流量降序" },
+                  { value: "host", label: "按目标主机" },
+                ]}
+              />
+            </div>
+            {connected && (
+              <button
+                type="button"
+                className="button subtle small"
+                onClick={togglePaused}
+              >
+                {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
+                {paused ? "恢复推送" : "暂停画面"}
+              </button>
+            )}
+          </div>
         </div>
-      )}
 
-      {connected && <div className="connection-batch-toolbar">
-        <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={(!paused && !live.connectionsFresh) || batchBusy || !rendered.length}
-          onChange={event => setSelected(current => event.target.checked ? [...new Set([...current, ...rendered.map(item => item.id)])].slice(0, 1000) : current.filter(id => !rendered.some(item => item.id === id)))} />选中本页</label>
-        <span title="单次最多批量结束 1000 条连接">已选 {selected.length} 条</span>
-        {selected.length > 0 ? (
-          <>
-            <button className="button subtle tiny" disabled={batchBusy} onClick={() => setSelected([])}>清除选择</button>
-            <button className="button subtle tiny destructive" disabled={batchBusy || (!paused && !live.connectionsFresh)} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
-          </>
+        {error && connected && (
+          <div className="connection-warning">
+            内核连接推送暂时不可用，当前显示上次收到的结果：{error}
+          </div>
+        )}
+
+        {connected && (
+          <div className="connection-batch-toolbar">
+            <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={(!paused && !live.connectionsFresh) || batchBusy || !rendered.length}
+              onChange={event => setSelected(current => event.target.checked ? [...new Set([...current, ...rendered.map(item => item.id)])].slice(0, 1000) : current.filter(id => !rendered.some(item => item.id === id)))} />选中本页</label>
+            <span title="单次最多批量结束 1000 条连接">已选 {selected.length} 条</span>
+            {selected.length > 0 ? (
+              <>
+                <button className="button subtle tiny" disabled={batchBusy} onClick={() => setSelected([])}>清除选择</button>
+                <button className="button subtle tiny destructive" disabled={batchBusy || (!paused && !live.connectionsFresh)} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
+              </>
+            ) : (
+              <span className="connection-selection-hint">勾选后可批量结束连接</span>
+            )}
+            {connections.length > 0 && (
+              <button
+                type="button"
+                className="button subtle tiny destructive"
+                disabled={batchBusy || (!paused && !live.connectionsFresh)}
+                onClick={() => void prepareClose({ kind: "selected", value: connections.slice(0, 1000).map((item) => item.id) })}
+              >
+                结束全部
+              </button>
+            )}
+          </div>
+        )}
+        {closeError && <div className="connection-warning" role="alert">{closeError}</div>}
+        {!connected ? (
+          <div className="connection-empty inline">
+            <CircleSlash2 size={26} />
+            <strong>当前没有经过代理内核的连接</strong>
+            <p>连接后，网页、应用和后台请求会按真实路由出现在这里。</p>
+            {onConnect && snapshot.coreAvailable && (
+              <button
+                type="button"
+                className="button subtle small"
+                disabled={routingBusy}
+                onClick={onConnect}
+              >
+                立即连接
+              </button>
+            )}
+          </div>
         ) : (
-          <span className="connection-selection-hint">勾选后可批量结束连接</span>
-        )}
-        {connections.length > 0 && (
-          <button
-            type="button"
-            className="button subtle tiny destructive"
-            disabled={batchBusy || (!paused && !live.connectionsFresh)}
-            onClick={() => void prepareClose({ kind: "selected", value: connections.slice(0, 1000).map((item) => item.id) })}
-          >
-            结束全部
-          </button>
-        )}
-      </div>}
-      {closeError && <div className="connection-warning" role="alert">{closeError}</div>}
-      {!connected ? (
-        <div className="connection-empty">
-          <CircleSlash2 size={26} />
-          <strong>当前没有经过代理内核的连接</strong>
-          <p>连接后，网页、应用和后台请求会按真实路由出现在这里。</p>
-          {onConnect && snapshot.coreAvailable && (
-            <button
-              type="button"
-              className="button subtle small"
-              disabled={routingBusy}
-              onClick={onConnect}
-            >
-              立即连接
-            </button>
-          )}
-        </div>
-      ) : (
-        <>
-          <div className="connection-register">
+          <>
             <div className="connection-register-head" aria-hidden="true">
               <span>来源</span>
               <span>目标</span>
@@ -389,17 +394,17 @@ export default function ConnectionsPage({
                 ))}
               </div>
             )}
-          </div>
 
-          {filtered.length > MAX_RENDERED && (
-            <nav className="list-pagination" aria-label="连接分页">
-              <span>共 {filtered.length} 条 · 第 {currentPage + 1} / {pageCount} 页</span>
-              <button className="button subtle tiny" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}><ChevronLeft size={14} />上一页</button>
-              <button className="button subtle tiny" disabled={currentPage + 1 === pageCount} onClick={() => changePage(currentPage + 1)}>下一页<ChevronRight size={14} /></button>
-            </nav>
-          )}
-        </>
-      )}
+            {filtered.length > MAX_RENDERED && (
+              <nav className="list-pagination" aria-label="连接分页">
+                <span>共 {filtered.length} 条 · 第 {currentPage + 1} / {pageCount} 页</span>
+                <button className="button subtle tiny" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}><ChevronLeft size={14} />上一页</button>
+                <button className="button subtle tiny" disabled={currentPage + 1 === pageCount} onClick={() => changePage(currentPage + 1)}>下一页<ChevronRight size={14} /></button>
+              </nav>
+            )}
+          </>
+        )}
+      </section>
       {ruleDraft && <RuleModal snapshot={snapshot} existing={null} initial={ruleDraft} busy={busy === "rule"} onClose={() => setRuleDraft(null)} onSubmit={async (id, input, onError) => { const ok = await onSaveRule(id, input, onError); if (ok) { setRuleDraft(null); onToast("规则已保存；新连接按当前分流规则生效"); } return ok; }} />}
       {preview && <ConfirmDialog title={`结束这 ${preview.count} 条连接？`} description={`例如：${preview.examples.join("、")}。只结束本次预览中的连接；下载和通话可能中断，应用可能自动重连。预览 60 秒内有效。`} confirmLabel="结束连接" danger busy={batchBusy} error={closeError} onClose={() => { if (!batchBusy) setPreview(null); }} onConfirm={() => void closeBatch()} />}
 

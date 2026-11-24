@@ -675,6 +675,12 @@ pub(crate) fn subscription_rule_note(
         format!("导入 {imported} 条；{}", notes.join("；"))
     };
     let mut lines = vec![summary];
+    if parsed.mapped_default_rules > 0 {
+        lines.push(format!(
+            "共 {} 条订阅策略组规则已映射到 Vela 默认出口，原分组与测速策略不会导入",
+            parsed.mapped_default_rules
+        ));
+    }
     lines.extend(parsed.diagnostics.iter().cloned());
     let total = parsed.skipped_catch_all + parsed.skipped_unsupported + parsed.duplicate_rules;
     if total > parsed.diagnostics.len() {

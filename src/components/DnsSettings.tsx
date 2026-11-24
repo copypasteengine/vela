@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { Compass, Globe, Server, ShieldAlert } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
 import { api } from "../api";
 import type { ActionResult, DnsPreferences, DnsTestResult } from "../types";
 import { Select, Spinner } from "./ui";
 import {
   DomainEntry,
+  SavedIndicator,
   TextEntries,
-  focusInvalid,
+  useTransientSaved,
   validDomain,
   validIp,
   website,
@@ -21,6 +21,7 @@ const defaults: DnsPreferences = {
 };
 
 type Mapping = { domain: string; addresses: string[] };
+type Section = "service" | "policies" | "hosts" | "exceptions";
 
 const draftOf = (p: DnsPreferences) => ({
   bootstrap: p.bootstrap,
@@ -40,9 +41,6 @@ const defaultService = (p: { bootstrap: string[]; upstreams: string[] }) =>
   JSON.stringify([p.bootstrap, p.upstreams]) ===
   JSON.stringify([defaults.bootstrap, defaults.upstreams]);
 
-type Section = "service" | "policies" | "hosts" | "exceptions";
-
-// Each card owns its draft. Saving one card must neither save nor discard another draft.
 const scopedPreferences = (
   p: DnsPreferences,
   section: Section,
@@ -58,28 +56,22 @@ const scopedPreferences = (
             : { fakeIpFilter: p.fakeIpFilter }),
       };
 
-const sections = {
+const sections: Record<Section, { title: string; description: string }> = {
   service: {
     title: "网站解析",
-    description: "把网站名称找到对应地址。日常使用推荐服务即可。",
-    save: "保存解析服务",
+    description: "设置域名查询服务；更改或离开输入框即刻生效。",
   },
   policies: {
     title: "指定网站解析",
-    description: "让指定网站跟随系统、其他 VPN，或使用你提供的查询服务。",
-    save: "保存网站设置",
+    description: "让特定域名跟随系统、其他 VPN 或指定 DNS；填完离开该行即刻生效。",
   },
   hosts: {
     title: "设备网址",
-    description:
-      "为已知 IP 的设备指定一个好记的网址，例如把 nas.home 对应到 NAS。",
-    save: "保存设备网址",
+    description: "为已知 IP 的内网设备映射域名（例如 nas.home）；填完离开该行即刻生效。",
   },
   exceptions: {
     title: "解析兼容性",
-    description:
-      "个别网站、游戏或设备在智能 DNS 开启后连接异常时，可让它使用真实地址。",
-    save: "保存解析例外",
+    description: "个别网站或游戏在智能 DNS 下异常时，改用真实地址；离开输入框即刻生效。",
   },
 };
 
@@ -121,6 +113,16 @@ const normalizedDomain = (value: string) => {
   return prefix + website(value.slice(prefix.length));
 };
 
+const hasPolicyContent = (row: Mapping) =>
+  Boolean(website(row.domain.replace(/^[+*]\./, ""))) ||
+  row.addresses.some((a) => a !== "system" && a.trim() !== "");
+
+const hasHostContent = (row: Mapping) =>
+  Boolean(website(row.domain)) || row.addresses.some((a) => a.trim() !== "");
+
+const hasExceptionContent = (value: string) =>
+  Boolean(website(value.replace(/^[+*]\./, "")));
+
 export default function DnsSettings({
   section,
   preferences,
@@ -148,18 +150,77 @@ export default function DnsSettings({
   const [recordType, setRecordType] = useState<"A" | "AAAA">("A");
   const [results, setResults] = useState<DnsTestResult[] | null>(null);
   const [working, setWorking] = useState<"save" | "test" | null>(null);
-  const form = useRef<HTMLFormElement>(null);
+  const [savedPulse, markSaved] = useTransientSaved();
+
   const errorRef = useRef<HTMLParagraphElement>(null);
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const customServiceRef = useRef(customService);
+  customServiceRef.current = customService;
+  const ownCommitPendingRef = useRef(false);
+  const lastSavedKeyRef = useRef(saved);
+  const localEditSeqRef = useRef(0);
+  const dispatchedSeqRef = useRef(0);
+  const pendingCommitRef = useRef<{ draft: typeof draft; forceDefaults: boolean } | null>(null);
+
   const blocked = busy || working !== null;
-  const dirty = JSON.stringify(draft) !== saved;
 
   useEffect(() => {
     const next = JSON.parse(saved) as ReturnType<typeof draftOf>;
-    setDraft(next);
-    setCustomService(!defaultService(next));
+    const current = draftRef.current;
+    const isEcho = ownCommitPendingRef.current;
+    ownCommitPendingRef.current = false;
+    lastSavedKeyRef.current = saved;
+
+    if (localEditSeqRef.current > dispatchedSeqRef.current && isEcho) {
+      return;
+    }
+
+    if (section === "service") {
+      setDraft({
+        ...next,
+        upstreams:
+          isEcho && current.upstreams.at(-1) === ""
+            ? [...next.upstreams, ""]
+            : next.upstreams,
+        bootstrap:
+          isEcho && current.bootstrap.at(-1) === ""
+            ? [...next.bootstrap, ""]
+            : next.bootstrap,
+      });
+      setCustomService((prev) =>
+        isEcho ? prev || !defaultService(next) : !defaultService(next),
+      );
+    } else if (section === "policies") {
+      const trailingBlanks = isEcho
+        ? current.policies.filter((r) => !hasPolicyContent(r))
+        : [];
+      setDraft((prev) => ({
+        ...prev,
+        policies: [...next.policies, ...trailingBlanks],
+      }));
+    } else if (section === "hosts") {
+      const trailingBlanks = isEcho
+        ? current.hosts.filter((r) => !hasHostContent(r))
+        : [];
+      setDraft((prev) => ({
+        ...prev,
+        hosts: [...next.hosts, ...trailingBlanks],
+      }));
+    } else {
+      const trailingBlanks = isEcho
+        ? current.exceptions.filter((v) => !hasExceptionContent(v))
+        : [];
+      setDraft((prev) => ({
+        ...prev,
+        exceptions: [...next.exceptions, ...trailingBlanks],
+      }));
+    }
     setErrors({});
     setError(null);
-  }, [saved]);
+  }, [saved, section]);
 
   useEffect(() => setResults(null), [
     draft,
@@ -169,115 +230,180 @@ export default function DnsSettings({
   ]);
 
   const change = (patch: Partial<typeof draft>) => {
-    setDraft((current) => ({ ...current, ...patch }));
+    localEditSeqRef.current += 1;
+    setDraft((current) => {
+      const next = { ...current, ...patch };
+      draftRef.current = next;
+      return next;
+    });
     setErrors({});
     setError(null);
   };
 
-  const parsed = (): DnsPreferences | null => {
-    const nextErrors: Record<string, string> = {};
-    const checkAddresses = (
-      values: string[],
-      path: string,
-      valid: (v: string) => boolean,
-      hint: string,
-    ) => {
-      if (!values.length) nextErrors[path] = "请至少添加一个地址。";
-      return values.map((v, i) => {
-        const value = v.trim();
-        if (!valid(value)) nextErrors[`${path}-${i}`] = hint;
-        return value;
-      });
-    };
-    const bootstrap =
-      section === "service"
-        ? checkAddresses(
-            draft.bootstrap,
-            "bootstrap",
-            validIp,
-            "请填写 DNS 服务的 IP 地址，例如 223.5.5.5。",
-          )
-        : preferences.bootstrap;
-    const upstreams =
-      section === "service"
-        ? checkAddresses(
-            draft.upstreams,
-            "upstreams",
-            validHttps,
-            "请填写服务商提供的 HTTPS 查询地址，例如 https://dns.alidns.com/dns-query。",
-          )
-        : preferences.upstreams;
-    const mappings = (rows: Mapping[], kind: "policies" | "hosts") => {
-      const result: Record<string, string[]> = Object.create(null);
-      rows.forEach((row, index) => {
-        const path = `${kind}-${index}`;
-        const key = normalizedDomain(row.domain);
-        if (!validDomain(key) || (kind === "hosts" && /^[+*]\./.test(key))) {
-          nextErrors[path] = "请填写网站域名，例如 home.example。";
-        } else if (Object.hasOwn(result, key)) {
-          nextErrors[path] = "这个网站已添加，请在原条目中修改。";
-        }
-        result[key] = checkAddresses(
-          row.addresses,
-          `${path}-addresses`,
-          kind === "hosts" ? validIp : validResolver,
-          kind === "hosts"
-            ? "请填写设备的 IP 地址，例如 192.168.1.10。"
-            : "请填写所需的 DNS 地址，或选择跟随系统。支持 IP、IP:端口及 HTTPS 地址。",
-        );
-      });
-      return result;
-    };
-    const policies =
-      section === "policies"
-        ? mappings(draft.policies, "policies")
-        : preferences.policies || {};
-    const hosts =
-      section === "hosts"
-        ? mappings(draft.hosts, "hosts")
-        : preferences.hosts || {};
-    const fakeIpFilter =
-      section === "exceptions"
-        ? draft.exceptions.map((v, i) => {
-            const value = normalizedDomain(v);
-            if (!validDomain(value)) {
-              nextErrors[`exception-${i}`] = "请填写网站域名。";
-            }
-            return value;
-          })
-        : preferences.fakeIpFilter || [];
-    setErrors(nextErrors);
-    setError(null);
-    if (Object.keys(nextErrors).length) {
-      focusInvalid(form.current);
-      return null;
-    }
-    return { bootstrap, upstreams, policies, hosts, fakeIpFilter };
-  };
+  const parseForCommit = useCallback(
+    (sourceDraft: typeof draft, pruneEmptySlots: boolean): DnsPreferences | null => {
+      const nextErrors: Record<string, string> = {};
+      const currentPrefs = preferencesRef.current;
 
-  const save = async () => {
-    if (blocked) return;
-    const next = parsed();
-    if (!next) return;
-    setWorking("save");
-    try {
-      const ok = await onAction(`dns-${section}`, async () => {
-        try {
-          return await api.setDnsPreferences(next);
-        } catch (cause) {
-          setError(String(cause));
-          throw cause;
+      const checkAddresses = (
+        values: string[],
+        path: string,
+        valid: (v: string) => boolean,
+        hint: string,
+      ) => {
+        const cleaned = pruneEmptySlots
+          ? values.map((v) => v.trim()).filter(Boolean)
+          : values.map((v) => v.trim());
+        const target = cleaned.length ? cleaned : values.map((v) => v.trim());
+        if (!cleaned.length) {
+          nextErrors[path] = "请至少添加一个地址。";
         }
-      });
-      if (!ok) requestAnimationFrame(() => errorRef.current?.focus());
-    } finally {
-      setWorking(null);
+        return target.filter((v, i) => {
+          if (!v && cleaned.length > 0 && pruneEmptySlots) return false;
+          if (!valid(v)) nextErrors[`${path}-${i}`] = hint;
+          return Boolean(v);
+        });
+      };
+
+      const bootstrap =
+        section === "service"
+          ? checkAddresses(
+              sourceDraft.bootstrap,
+              "bootstrap",
+              validIp,
+              "请填写 DNS 服务的 IP 地址，例如 223.5.5.5。",
+            )
+          : currentPrefs.bootstrap;
+
+      const upstreams =
+        section === "service"
+          ? checkAddresses(
+              sourceDraft.upstreams,
+              "upstreams",
+              validHttps,
+              "请填写服务商提供的 HTTPS 查询地址，例如 https://dns.alidns.com/dns-query。",
+            )
+          : currentPrefs.upstreams;
+
+      const mappings = (rows: Mapping[], kind: "policies" | "hosts") => {
+        const result: Record<string, string[]> = Object.create(null);
+        rows.forEach((row, index) => {
+          const active =
+            kind === "policies" ? hasPolicyContent(row) : hasHostContent(row);
+          if (!active && pruneEmptySlots) return;
+          const path = `${kind}-${index}`;
+          const key = normalizedDomain(row.domain);
+          if (!validDomain(key) || (kind === "hosts" && /^[+*]\./.test(key))) {
+            nextErrors[path] = "请填写网站域名，例如 home.example。";
+          } else if (Object.hasOwn(result, key)) {
+            nextErrors[path] = "这个网站已添加，请在原条目中修改。";
+          }
+          result[key] = checkAddresses(
+            row.addresses,
+            `${path}-addresses`,
+            kind === "hosts" ? validIp : validResolver,
+            kind === "hosts"
+              ? "请填写设备的 IP 地址，例如 192.168.1.10。"
+              : "请填写所需的 DNS 地址，或选择跟随系统。支持 IP、IP:端口及 HTTPS 地址。",
+          );
+        });
+        return result;
+      };
+
+      const policies =
+        section === "policies"
+          ? mappings(sourceDraft.policies, "policies")
+          : currentPrefs.policies || {};
+
+      const hosts =
+        section === "hosts"
+          ? mappings(sourceDraft.hosts, "hosts")
+          : currentPrefs.hosts || {};
+
+      const fakeIpFilter =
+        section === "exceptions"
+          ? sourceDraft.exceptions.flatMap((v, i) => {
+              if (!hasExceptionContent(v) && pruneEmptySlots) return [];
+              const value = normalizedDomain(v);
+              if (!validDomain(value)) {
+                nextErrors[`exception-${i}`] = "请填写网站域名。";
+              }
+              return [value];
+            })
+          : currentPrefs.fakeIpFilter || [];
+
+      setErrors(nextErrors);
+      setError(null);
+      if (Object.keys(nextErrors).length) return null;
+      return { bootstrap, upstreams, policies, hosts, fakeIpFilter };
+    },
+    [section],
+  );
+
+  const commitDraft = useCallback(
+    async (candidateDraft: typeof draft, forceDefaults = false) => {
+      if (blocked) {
+        pendingCommitRef.current = { draft: candidateDraft, forceDefaults };
+        return false;
+      }
+      pendingCommitRef.current = null;
+      const next = forceDefaults
+        ? {
+            ...preferencesRef.current,
+            bootstrap: defaults.bootstrap,
+            upstreams: defaults.upstreams,
+          }
+        : parseForCommit(candidateDraft, true);
+      if (!next) return false;
+
+      const candidateKey = JSON.stringify(draftOf(scopedPreferences(next, section)));
+      if (candidateKey === lastSavedKeyRef.current) return true;
+
+      dispatchedSeqRef.current = localEditSeqRef.current;
+      ownCommitPendingRef.current = true;
+      setWorking("save");
+      let thrown = false;
+      try {
+        const ok = await onAction(`dns-${section}`, async () => {
+          try {
+            return await api.setDnsPreferences(next);
+          } catch (cause) {
+            thrown = true;
+            setError(String(cause));
+            ownCommitPendingRef.current = false;
+            throw cause;
+          }
+        });
+        if (ok) {
+          markSaved();
+        } else {
+          ownCommitPendingRef.current = false;
+          if (!thrown) {
+            // Sibling action held the single controller lock; retry when idle.
+            pendingCommitRef.current = { draft: draftRef.current, forceDefaults };
+          } else {
+            requestAnimationFrame(() => errorRef.current?.focus());
+          }
+        }
+        return ok;
+      } finally {
+        setWorking(null);
+      }
+    },
+    [blocked, markSaved, onAction, parseForCommit, section],
+  );
+
+  useEffect(() => {
+    if (!blocked && pendingCommitRef.current) {
+      const pending = pendingCommitRef.current;
+      pendingCommitRef.current = null;
+      void commitDraft(pending.forceDefaults ? pending.draft : draftRef.current, pending.forceDefaults);
     }
-  };
+  }, [blocked, commitDraft]);
 
   const test = async () => {
     if (blocked) return;
-    const next = parsed();
+    const next = parseForCommit(draftRef.current, true);
     if (!next) return;
     const target = website(testDomain);
     if (!validDomain(target) || /^[+*]\./.test(target)) {
@@ -285,7 +411,6 @@ export default function DnsSettings({
         ...current,
         domain: "请填写一个具体网站，例如 example.com。",
       }));
-      focusInvalid(form.current);
       return;
     }
     setWorking("test");
@@ -306,6 +431,8 @@ export default function DnsSettings({
     path: string,
     onChange: (v: string[]) => void,
     placeholder: string,
+    onCommitValues?: (v: string[]) => void,
+    onEnterOnly?: (v: string[]) => void,
   ) => (
     <>
       {errors[path] && (
@@ -317,7 +444,11 @@ export default function DnsSettings({
         label={label}
         values={values}
         onChange={onChange}
-        disabled={blocked}
+        onCommit={onCommitValues}
+        onEnterCommit={onEnterOnly}
+        onRemoveCommit={onCommitValues ?? onEnterOnly}
+        disabled={working === "test"}
+        addDisabled={working === "test"}
         placeholder={placeholder}
         errors={values.map((_, i) => errors[`${path}-${i}`])}
       />
@@ -328,19 +459,24 @@ export default function DnsSettings({
     kind: "policies" | "hosts",
     index: number,
     patch: Partial<Mapping>,
-  ) =>
-    change({
-      [kind]: draft[kind].map((r, i) => (i === index ? { ...r, ...patch } : r)),
-    });
+  ) => {
+    const nextRows = draftRef.current[kind].map((r, i) =>
+      i === index ? { ...r, ...patch } : r,
+    );
+    change({ [kind]: nextRows });
+    return { ...draftRef.current, [kind]: nextRows };
+  };
 
-  const SectionIcon =
-    section === "service"
-      ? Globe
-      : section === "policies"
-        ? Compass
-        : section === "hosts"
-          ? Server
-          : ShieldAlert;
+  const handleRowBlur = (event: FocusEvent<HTMLDivElement>) => {
+    const nextTarget = event.relatedTarget as HTMLElement | null;
+    if (
+      event.currentTarget.contains(nextTarget) ||
+      nextTarget?.closest?.(".ui-select-menu")
+    ) {
+      return;
+    }
+    void commitDraft(draftRef.current);
+  };
 
   return (
     <section
@@ -349,137 +485,40 @@ export default function DnsSettings({
       data-setting-card={`dns-${section}`}
     >
       <div className="settings-card-head">
-        <span className="settings-icon">
-          <SectionIcon size={19} aria-hidden="true" />
-        </span>
         <div>
           <h2>{sections[section].title}</h2>
           <p>{sections[section].description}</p>
         </div>
-      </div>
-      {!enhanced && (
-        <p className="form-note">
-          智能 DNS 已关闭：当前连接跟随系统 DNS；这里的设置仍用于独立节点核验。
-        </p>
-      )}
-      <form
-        ref={form}
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save();
-        }}
-      >
-        {error && (
-          <p className="form-error" role="alert" ref={errorRef} tabIndex={-1}>
-            {error}
-          </p>
-        )}
-        {section === "service" && (
-          <>
-            <div className="field">
-              <span>普通网站怎么查询</span>
-              <Select
-                ariaLabel="网站查询方式"
-                value={customService ? "custom" : "default"}
+        <div className="settings-head-right">
+          <SavedIndicator saved={savedPulse} />
+          {section === "service" &&
+            (!defaultService(preferences) || customService) && (
+              <button
+                type="button"
+                className="button subtle small"
                 disabled={blocked}
-                options={[
-                  { value: "default", label: "使用推荐服务 · 无需填写地址" },
-                  { value: "custom", label: "使用自己提供的查询服务" },
-                ]}
-                onChange={(value) => {
-                  setCustomService(value === "custom");
-                  if (value === "default") {
-                    change({
-                      bootstrap: defaults.bootstrap,
-                      upstreams: defaults.upstreams,
-                    });
-                  }
+                onClick={() => {
+                  const nextDraft = {
+                    ...draftRef.current,
+                    bootstrap: defaults.bootstrap,
+                    upstreams: defaults.upstreams,
+                  };
+                  draftRef.current = nextDraft;
+                  setDraft(nextDraft);
+                  setCustomService(false);
+                  setErrors({});
+                  setError(null);
+                  void commitDraft(nextDraft, true);
                 }}
-              />
-              <small>推荐使用阿里与腾讯的加密查询服务。</small>
-            </div>
-            {customService && (
-              <div className="settings-form-group">
-                {list(
-                  "加密查询地址",
-                  draft.upstreams,
-                  "upstreams",
-                  (upstreams) => change({ upstreams }),
-                  "https://dns.alidns.com/dns-query",
-                )}
-                <details>
-                  <summary>查询服务本身的备用地址</summary>
-                  <p className="settings-explanation">
-                    用于找到上方查询服务，一般保留默认 IP 即可。
-                  </p>
-                  {list(
-                    "备用 DNS 地址",
-                    draft.bootstrap,
-                    "bootstrap",
-                    (bootstrap) => change({ bootstrap }),
-                    "223.5.5.5",
-                  )}
-                </details>
-              </div>
+              >
+                恢复推荐服务
+              </button>
             )}
-          </>
-        )}
-        {section === "policies" && (
-          <>
-            {!draft.policies.length && (
-              <p className="settings-explanation">
-                只添加需要单独查询的网站。例如连接其他 VPN 后才可访问的内网站点，可先选“跟随系统或其他 VPN”。
-              </p>
-            )}
-            {draft.policies.map((row, i) => (
-              <div className="settings-form-row" key={i}>
-                <DomainEntry
-                  label={`网站 ${i + 1}`}
-                  value={row.domain}
-                  onChange={(domain) => updateMapping("policies", i, { domain })}
-                  disabled={blocked}
-                  error={errors[`policies-${i}`]}
-                  onRemove={() =>
-                    change({
-                      policies: draft.policies.filter((_, n) => n !== i),
-                    })
-                  }
-                />
-                <div className="field">
-                  <span>通过哪里查询</span>
-                  <Select
-                    ariaLabel={`网站 ${i + 1} 查询方式`}
-                    value={
-                      row.addresses.length === 1 && row.addresses[0] === "system"
-                        ? "system"
-                        : "custom"
-                    }
-                    disabled={blocked}
-                    options={[
-                      { value: "system", label: "跟随系统或其他 VPN" },
-                      { value: "custom", label: "填写指定的 DNS 地址" },
-                    ]}
-                    onChange={(v) =>
-                      updateMapping("policies", i, {
-                        addresses: v === "system" ? ["system"] : [""],
-                      })
-                    }
-                  />
-                </div>
-                {!(row.addresses.length === 1 && row.addresses[0] === "system") &&
-                  list(
-                    `网站 ${i + 1} 的 DNS 地址`,
-                    row.addresses,
-                    `policies-${i}-addresses`,
-                    (addresses) => updateMapping("policies", i, { addresses }),
-                    "例如 192.168.1.53",
-                  )}
-              </div>
-            ))}
+          {section === "policies" && (
             <button
               type="button"
-              className="button subtle small"
-              disabled={blocked || draft.policies.length >= 64}
+              className="button subtle tiny"
+              disabled={working === "test" || draft.policies.length >= 64}
               onClick={() =>
                 change({
                   policies: [
@@ -491,41 +530,12 @@ export default function DnsSettings({
             >
               添加网站
             </button>
-          </>
-        )}
-        {section === "hosts" && (
-          <>
-            {!draft.hosts.length && (
-              <p className="settings-explanation">
-                填写设备的实际 IP，例如 192.168.1.10。需要你已知这个地址，Vela 不会自动寻找设备。
-              </p>
-            )}
-            {draft.hosts.map((row, i) => (
-              <div className="settings-form-row" key={i}>
-                <DomainEntry
-                  label={`设备网址 ${i + 1}`}
-                  value={row.domain}
-                  onChange={(domain) => updateMapping("hosts", i, { domain })}
-                  disabled={blocked}
-                  scope={false}
-                  error={errors[`hosts-${i}`]}
-                  onRemove={() =>
-                    change({ hosts: draft.hosts.filter((_, n) => n !== i) })
-                  }
-                />
-                {list(
-                  `设备 ${i + 1} 的 IP`,
-                  row.addresses,
-                  `hosts-${i}-addresses`,
-                  (addresses) => updateMapping("hosts", i, { addresses }),
-                  "192.168.1.10",
-                )}
-              </div>
-            ))}
+          )}
+          {section === "hosts" && (
             <button
               type="button"
-              className="button subtle small"
-              disabled={blocked || draft.hosts.length >= 128}
+              className="button subtle tiny"
+              disabled={working === "test" || draft.hosts.length >= 128}
               onClick={() =>
                 change({
                   hosts: [...draft.hosts, { domain: "", addresses: [""] }],
@@ -534,123 +544,163 @@ export default function DnsSettings({
             >
               添加设备网址
             </button>
-          </>
-        )}
-        {section === "exceptions" && (
-          <>
-            <p className="settings-explanation">
-              只添加受影响的域名。“指定网站解析”和“设备网址”已自动使用真实地址，无需重复添加。
-            </p>
-            {draft.exceptions.map((value, i) => (
-              <div className="settings-form-row" key={i}>
-                <DomainEntry
-                  label={`例外网站 ${i + 1}`}
-                  value={value}
-                  onChange={(v) =>
-                    change({
-                      exceptions: draft.exceptions.map((old, n) =>
-                        n === i ? v : old,
-                      ),
-                    })
-                  }
-                  disabled={blocked}
-                  error={errors[`exception-${i}`]}
-                  onRemove={() =>
-                    change({
-                      exceptions: draft.exceptions.filter((_, n) => n !== i),
-                    })
-                  }
-                />
-              </div>
-            ))}
+          )}
+          {section === "exceptions" && (
             <button
               type="button"
-              className="button subtle small"
-              disabled={blocked || draft.exceptions.length >= 128}
+              className="button subtle tiny"
+              disabled={working === "test" || draft.exceptions.length >= 128}
               onClick={() =>
                 change({ exceptions: [...draft.exceptions, "+."] })
               }
             >
               添加例外网站
             </button>
-          </>
-        )}
-        <div className="settings-actions">
-          {section === "service" && (
-            <button
-              type="button"
-              className="button subtle"
-              disabled={blocked}
-              onClick={() => {
-                setDraft(draftOf(defaults));
-                setCustomService(false);
-                setErrors({});
-                setError(null);
-              }}
-            >
-              恢复推荐服务
-            </button>
           )}
-          <button
-            type="submit"
-            className="button primary"
-            disabled={blocked || !dirty}
-          >
-            {working === "save" && <Spinner />}
-            {sections[section].save}
-          </button>
         </div>
-        {section === "service" && (
-          <details className="dns-test settings-form-group">
-            <summary>检查网站能否找到地址</summary>
-            <label className="field">
-              <span>要检查的网站</span>
+      </div>
+
+      {!enhanced && section === "service" && (
+        <p className="form-note">
+          智能 DNS 已关闭：当前连接跟随系统 DNS；下列设置仍用于节点核验，开启后即刻生效。
+        </p>
+      )}
+
+      {error && (
+        <p className="form-error" role="alert" ref={errorRef} tabIndex={-1}>
+          {error}
+        </p>
+      )}
+
+      {section === "service" && (
+        <div className="dns-section-body">
+          <div className="settings-item-row">
+            <div>
+              <span>普通网站查询方式</span>
+              <small>推荐使用阿里与腾讯的加密查询服务。</small>
+            </div>
+            <div className="settings-row-select">
+              <Select
+                ariaLabel="网站查询方式"
+                value={customService ? "custom" : "default"}
+                disabled={blocked}
+                options={[
+                  { value: "default", label: "使用推荐服务 · 无需填写地址" },
+                  { value: "custom", label: "使用自己提供的查询服务" },
+                ]}
+                onChange={(value) => {
+                  const isCustom = value === "custom";
+                  setCustomService(isCustom);
+                  if (!isCustom) {
+                    const nextDraft = {
+                      ...draftRef.current,
+                      bootstrap: defaults.bootstrap,
+                      upstreams: defaults.upstreams,
+                    };
+                    draftRef.current = nextDraft;
+                    setDraft(nextDraft);
+                    setErrors({});
+                    setError(null);
+                    void commitDraft(nextDraft, true);
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          {customService && (
+            <div className="dns-custom-stack">
+              <div>
+                {list(
+                  "加密查询地址",
+                  draft.upstreams,
+                  "upstreams",
+                  (upstreams) => change({ upstreams }),
+                  "https://dns.alidns.com/dns-query",
+                  (upstreams) =>
+                    void commitDraft({ ...draftRef.current, upstreams }),
+                )}
+              </div>
+              <div className="dns-bootstrap-inline">
+                <p className="settings-explanation">
+                  备用 DNS 地址（用于解析上方查询服务域名，一般保留默认 IP）：
+                </p>
+                {list(
+                  "备用 DNS 地址",
+                  draft.bootstrap,
+                  "bootstrap",
+                  (bootstrap) => change({ bootstrap }),
+                  "223.5.5.5",
+                  (bootstrap) =>
+                    void commitDraft({ ...draftRef.current, bootstrap }),
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="dns-test">
+            <div className="dns-test-head">
+              <strong>检查网站能否找到地址</strong>
+              <small>
+                使用已保存的网站/设备规则与当前上方查询服务设置测试，不会保存未提交草稿。
+              </small>
+            </div>
+            <div className="dns-test-bar">
               <input
                 aria-label="DNS 测试域名"
                 value={testDomain}
                 disabled={blocked}
+                placeholder="输入域名，例如 example.com"
                 aria-invalid={Boolean(errors.domain)}
                 aria-describedby="dns-domain-error"
                 onChange={(e) => {
                   setTestDomain(e.target.value);
-                  setErrors({});
+                  setErrors((prev) => {
+                    if (!prev.domain) return prev;
+                    const copy = { ...prev };
+                    delete copy.domain;
+                    return copy;
+                  });
+                }}
+                onKeyDown={(e) => {
+                  if (!e.nativeEvent.isComposing && e.key === "Enter") {
+                    e.preventDefault();
+                    void test();
+                  }
                 }}
               />
-              <small id="dns-domain-error">
-                {errors.domain ||
-                  "可以填写域名或粘贴网址。使用已保存的网站与设备设置，以及本卡片的查询服务草稿，不保存修改。"}
-              </small>
-            </label>
-            <label className="field">
-              <span>查询哪种地址</span>
-              <select
-                aria-label="DNS 记录类型"
-                value={recordType}
+              <div className="dns-test-type">
+                <Select
+                  ariaLabel="DNS 记录类型"
+                  value={recordType}
+                  disabled={blocked}
+                  onChange={(value) => setRecordType(value as "A" | "AAAA")}
+                  options={[
+                    { value: "A", label: "IPv4 地址" },
+                    { value: "AAAA", label: "IPv6 地址" },
+                  ]}
+                />
+              </div>
+              <button
+                type="button"
+                className="button subtle"
                 disabled={blocked}
-                onChange={(e) =>
-                  setRecordType(e.target.value as "A" | "AAAA")
-                }
+                onClick={() => void test()}
               >
-                <option value="A">常用地址（IPv4）</option>
-                <option value="AAAA">IPv6 地址</option>
-              </select>
-            </label>
-            <button
-              type="button"
-              className="button subtle"
-              disabled={blocked}
-              onClick={() => void test()}
-            >
-              {working === "test" && <Spinner />}
-              检查网站地址
-            </button>
+                {working === "test" && <Spinner />}
+                检查网站地址
+              </button>
+            </div>
+            {errors.domain && (
+              <small className="field-error" id="dns-domain-error">
+                {errors.domain}
+              </small>
+            )}
             {results && (
               <div role="status" className="dns-test-results">
                 {results.map((r, i) => (
                   <div className="dns-test-result" key={i}>
-                    <strong>
-                      {r.error ? "未能找到地址" : "已找到地址"}
-                    </strong>
+                    <strong>{r.error ? "未能找到地址" : "已找到地址"}</strong>
                     <span>
                       {r.domain}：{r.error || r.addresses.join("、")}
                     </span>
@@ -662,12 +712,184 @@ export default function DnsSettings({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {section === "policies" && (
+        <div className="dns-section-body">
+          {!draft.policies.length ? (
             <p className="settings-explanation">
-              找到地址不代表网站一定能连通，访问方式仍由分流规则决定。检查通过当前网络进行，当前 VPN 或 TUN 也可能影响结果。
+              暂未添加指定网站。需要让公司内网或其他 VPN 站点单独走系统 DNS 时点击右上角添加。
             </p>
-          </details>
-        )}
-      </form>
+          ) : (
+            draft.policies.map((row, i) => (
+              <div className="settings-form-row" key={i} onBlur={handleRowBlur}>
+                <DomainEntry
+                  label={`网站 ${i + 1}`}
+                  value={row.domain}
+                  onChange={(domain) => updateMapping("policies", i, { domain })}
+                  onEnterCommit={(domain) => {
+                    const next = updateMapping("policies", i, { domain });
+                    void commitDraft(next);
+                  }}
+                  onScopeChangeCommit={(domain) => {
+                    const next = updateMapping("policies", i, { domain });
+                    if (
+                      website(domain.replace(/^[+*]\./, "")) &&
+                      row.addresses.some((a) => a.trim() !== "")
+                    ) {
+                      void commitDraft(next);
+                    }
+                  }}
+                  disabled={working === "test"}
+                  error={errors[`policies-${i}`]}
+                  onRemove={() => {
+                    const nextDraft = {
+                      ...draftRef.current,
+                      policies: draftRef.current.policies.filter((_, n) => n !== i),
+                    };
+                    change({ policies: nextDraft.policies });
+                    void commitDraft(nextDraft);
+                  }}
+                />
+                <div className="field">
+                  <span>通过哪里查询</span>
+                  <Select
+                    ariaLabel={`网站 ${i + 1} 查询方式`}
+                    value={
+                      row.addresses.length === 1 && row.addresses[0] === "system"
+                        ? "system"
+                        : "custom"
+                    }
+                    disabled={working === "test"}
+                    options={[
+                      { value: "system", label: "跟随系统或其他 VPN" },
+                      { value: "custom", label: "填写指定的 DNS 地址" },
+                    ]}
+                    onChange={(v) => {
+                      const nextAddresses = v === "system" ? ["system"] : [""];
+                      const nextDraft = updateMapping("policies", i, {
+                        addresses: nextAddresses,
+                      });
+                      if (
+                        v === "system" &&
+                        website(row.domain.replace(/^[+*]\./, ""))
+                      ) {
+                        void commitDraft(nextDraft);
+                      }
+                    }}
+                  />
+                </div>
+                {!(row.addresses.length === 1 && row.addresses[0] === "system") &&
+                  list(
+                    `网站 ${i + 1} 的 DNS 地址`,
+                    row.addresses,
+                    `policies-${i}-addresses`,
+                    (addresses) => updateMapping("policies", i, { addresses }),
+                    "例如 192.168.1.53",
+                    undefined,
+                    (addresses) => {
+                      const nextDraft = updateMapping("policies", i, { addresses });
+                      void commitDraft(nextDraft);
+                    },
+                  )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {section === "hosts" && (
+        <div className="dns-section-body">
+          {!draft.hosts.length ? (
+            <p className="settings-explanation">
+              暂未添加设备网址。填写已知的设备 IP（如 192.168.1.10），Vela 不会自动扫描局域网设备。
+            </p>
+          ) : (
+            draft.hosts.map((row, i) => (
+              <div className="settings-form-row" key={i} onBlur={handleRowBlur}>
+                <DomainEntry
+                  label={`设备网址 ${i + 1}`}
+                  value={row.domain}
+                  onChange={(domain) => updateMapping("hosts", i, { domain })}
+                  onEnterCommit={(domain) => {
+                    const next = updateMapping("hosts", i, { domain });
+                    void commitDraft(next);
+                  }}
+                  disabled={working === "test"}
+                  scope={false}
+                  error={errors[`hosts-${i}`]}
+                  onRemove={() => {
+                    const nextDraft = {
+                      ...draftRef.current,
+                      hosts: draftRef.current.hosts.filter((_, n) => n !== i),
+                    };
+                    change({ hosts: nextDraft.hosts });
+                    void commitDraft(nextDraft);
+                  }}
+                />
+                {list(
+                  `设备 ${i + 1} 的 IP`,
+                  row.addresses,
+                  `hosts-${i}-addresses`,
+                  (addresses) => updateMapping("hosts", i, { addresses }),
+                  "192.168.1.10",
+                  undefined,
+                  (addresses) => {
+                    const nextDraft = updateMapping("hosts", i, { addresses });
+                    void commitDraft(nextDraft);
+                  },
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {section === "exceptions" && (
+        <div className="dns-section-body">
+          {!draft.exceptions.length ? (
+            <p className="settings-explanation">
+              暂未添加解析例外。“指定网站解析”和“设备网址”已自动使用真实地址，无需重复添加。
+            </p>
+          ) : (
+            draft.exceptions.map((value, i) => (
+              <div className="settings-form-row" key={i}>
+                <DomainEntry
+                  label={`例外网站 ${i + 1}`}
+                  value={value}
+                  onChange={(v) =>
+                    change({
+                      exceptions: draft.exceptions.map((old, n) =>
+                        n === i ? v : old,
+                      ),
+                    })
+                  }
+                  onCommit={(v) => {
+                    const nextExceptions = draftRef.current.exceptions.map((old, n) =>
+                      n === i ? v : old,
+                    );
+                    const nextDraft = { ...draftRef.current, exceptions: nextExceptions };
+                    change({ exceptions: nextExceptions });
+                    void commitDraft(nextDraft);
+                  }}
+                  disabled={working === "test"}
+                  error={errors[`exception-${i}`]}
+                  onRemove={() => {
+                    const nextExceptions = draftRef.current.exceptions.filter(
+                      (_, n) => n !== i,
+                    );
+                    const nextDraft = { ...draftRef.current, exceptions: nextExceptions };
+                    change({ exceptions: nextExceptions });
+                    void commitDraft(nextDraft);
+                  }}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      )}
     </section>
   );
 }

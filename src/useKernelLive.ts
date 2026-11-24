@@ -16,6 +16,11 @@ const setDemand = (mode: number) => {
   demandQueue = result; return result;
 };
 const empty: LiveState = { traffic: null, connections: null, history: [] };
+const TRAFFIC_FRESH_MS = 4500;
+const CONNECTIONS_FRESH_MS = 4500;
+const OVERVIEW_CONNECTIONS_FRESH_MS = 6500;
+const RESUME_GRACE_MS = 4000;
+const TIMER_JUMP_MS = 3500;
 
 function reduce(state: LiveState, update: Update): LiveState {
   if (update.type === "reset") return empty;
@@ -62,10 +67,12 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
   const [state, dispatch] = useReducer(reduce, empty);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
+  const [resumeUntil, setResumeUntil] = useState(0);
 
   useEffect(() => {
     dispatch({ type: "reset" });
     setError(null);
+    setResumeUntil(0);
     if (!connected || !sessionId) return;
     let active = true;
     const stops: UnlistenFn[] = [];
@@ -126,15 +133,28 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
 
   useEffect(() => {
     if (!needsFreshnessTicker) return;
-    setNow(Date.now());
+    const current = Date.now();
+    let lastTick = current;
+    setResumeUntil((prev) => Math.max(prev, current + RESUME_GRACE_MS));
+    setNow(current);
     // Only advances freshness labels on active telemetry pages while visible.
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => {
+      const tick = Date.now();
+      if (tick - lastTick > TIMER_JUMP_MS) {
+        setResumeUntil((prev) => Math.max(prev, tick + RESUME_GRACE_MS));
+      }
+      lastTick = tick;
+      setNow(tick);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [needsFreshnessTicker]);
 
   useEffect(() => {
     let active = true;
     const mode = connected && sessionId ? demand : 0;
+    if (mode > 0) {
+      setResumeUntil((prev) => Math.max(prev, Date.now() + RESUME_GRACE_MS));
+    }
     void setDemand(mode).then(async () => {
       if (!mode || !active) return;
       const initial = await api.kernelStatus();
@@ -161,14 +181,19 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
   const connections = sameSession(state.connections?.sessionId)
     ? state.connections
     : null;
-  const fresh = (value: { updatedAt: string } | null) =>
-    value != null && now - Date.parse(value.updatedAt) < 4500;
+  const resuming = resumeUntil > 0 && now < resumeUntil;
+  const fresh = (value: { updatedAt: string } | null, maxAgeMs: number) =>
+    value != null &&
+    (resuming || now - Date.parse(value.updatedAt) < maxAgeMs);
   return {
     traffic,
     connections,
     history: traffic ? state.history : [],
-    trafficFresh: fresh(traffic),
-    connectionsFresh: fresh(connections),
+    trafficFresh: fresh(traffic, TRAFFIC_FRESH_MS),
+    connectionsFresh: fresh(
+      connections,
+      demand === 1 ? OVERVIEW_CONNECTIONS_FRESH_MS : CONNECTIONS_FRESH_MS,
+    ),
     error,
   };
 }

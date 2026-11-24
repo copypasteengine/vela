@@ -32,10 +32,9 @@ export default function NetworkDiagnosticsCard({ session }: { session?: string |
   return (
     <section className="setting-section logs-card">
       <div className="settings-card-head">
-        <span className="settings-icon"><ShieldCheck size={19} /></span>
         <div>
           <h2>代理冲突检查</h2>
-          <p>检查其他代理或 VPN 是否也在接管网络。发现问题会给出处理建议；仅安装过其他软件不会阻止连接。</p>
+          <p>检查其他代理或 VPN 是否也在接管网络；仅安装其他软件不会阻止连接。</p>
         </div>
         <button className="button subtle tiny" type="button" onClick={() => void check()} disabled={loading}>
           {loading ? <Spinner /> : <RefreshCw size={14} />}

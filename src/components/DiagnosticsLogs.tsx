@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Clipboard, Download, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
+import { Download, Pause, Play, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { KernelLogEntry } from "../types";
 import { cx } from "../utils";
-import { Select, Spinner } from "./ui";
+import { SearchClearButton, Select, Spinner, clearSearchOnEscape } from "./ui";
 
 type DiagnosticsTab = "file" | "kernel";
 
@@ -119,12 +119,9 @@ export default function DiagnosticsLogs({
   return (
     <section className="setting-section logs-card">
       <div className="settings-card-head">
-        <span className="settings-icon">
-          <Clipboard size={19} />
-        </span>
         <div>
           <h2>诊断日志</h2>
-          <p>按时间、来源与级别查看最近事件；日志保留在本机。</p>
+          <p>按时间、来源与级别查看最近事件；日志仅保留在本机。</p>
         </div>
       </div>
 
@@ -186,12 +183,17 @@ export default function DiagnosticsLogs({
               <div className="diagnostic-filters">
                 <label className="field">
                   <span>搜索日志</span>
-                  <input
-                    type="search"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="输入关键词"
-                  />
+                  <div className="log-search-box">
+                    <Search size={13.5} aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => clearSearchOnEscape(e, query, () => setQuery(""))}
+                      placeholder="输入关键词"
+                    />
+                    <SearchClearButton value={query} onClear={() => setQuery("")} />
+                  </div>
                 </label>
                 <div className="diagnostic-select">
                   <Select
@@ -245,12 +247,22 @@ export default function DiagnosticsLogs({
           <div className="kernel-log-toolbar">
             <label className="field">
               <span>过滤日志</span>
-              <input
-                type="search"
-                value={kernelQuery}
-                onChange={(e) => setKernelQuery(e.target.value)}
-                placeholder="输入域名、规则或关键字"
-              />
+              <div className="log-search-box">
+                <Search size={13.5} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={kernelQuery}
+                  onChange={(e) => setKernelQuery(e.target.value)}
+                  onKeyDown={(e) =>
+                    clearSearchOnEscape(e, kernelQuery, () => setKernelQuery(""))
+                  }
+                  placeholder="输入域名、规则或关键字"
+                />
+                <SearchClearButton
+                  value={kernelQuery}
+                  onClear={() => setKernelQuery("")}
+                />
+              </div>
             </label>
             <div className="kernel-log-select">
               <Select

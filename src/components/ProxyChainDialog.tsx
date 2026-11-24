@@ -5,7 +5,7 @@ import { interactionState } from "../experience";
 import { chainDependents, traceProxyChain } from "../proxyChain";
 import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
 import { countryName, cx, protocolLabel } from "../utils";
-import { Modal, Spinner } from "./ui";
+import { Modal, SearchClearButton, Spinner, clearSearchOnEscape } from "./ui";
 
 export type SaveProxyChain = (
   id: string | null,
@@ -372,9 +372,11 @@ function ChainNodePicker({
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
           aria-label={`搜索${title}`}
           placeholder="搜索名称、来源或地区"
         />
+        <SearchClearButton value={query} onClear={() => setQuery("")} />
       </label>
       <div className="chain-options" role="radiogroup" aria-label={title}>
         {allowNone && (

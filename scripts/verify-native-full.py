@@ -302,7 +302,7 @@ def main():
 
             def diagnosis():
                 press('设置')
-                press('诊断')
+                press('诊断与日志')
                 wait(lambda: text('检查于'), timeout=30)
                 evidence('real-network-diagnostics')
                 press('重新检查')

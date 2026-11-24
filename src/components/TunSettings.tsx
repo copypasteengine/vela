@@ -1,58 +1,329 @@
-import { useEffect, useRef, useState } from "react";
-import { SlidersHorizontal } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { ActionResult, TunPreferences } from "../types";
-import { Select, Spinner } from "./ui";
-import { TextEntries, focusInvalid, validIp } from "./SettingsFields";
+import { Select } from "./ui";
+import {
+  SavedIndicator,
+  TextEntries,
+  useTransientSaved,
+  validIp,
+} from "./SettingsFields";
 
 const defaults: TunPreferences = { mtu: 9000, excludedRoutes: [] };
 // A single device stays an IP in the form, even after backend CIDR normalization.
-const displayAddress = (value: string) => value.includes(":") ? value.replace(/\/128$/, "") : value.replace(/\/32$/, "");
+const displayAddress = (value: string) =>
+  value.includes(":") ? value.replace(/\/128$/, "") : value.replace(/\/32$/, "");
+
 function validAddress(value: string) {
   const [address, prefix, extra] = value.trim().split("/");
-  return validIp(address) && extra === undefined && (prefix === undefined || (/^\d+$/.test(prefix) && Number(prefix) > 0 && Number(prefix) <= (address.includes(":") ? 128 : 32)));
+  return (
+    validIp(address) &&
+    extra === undefined &&
+    (prefix === undefined ||
+      (/^\d+$/.test(prefix) &&
+        Number(prefix) > 0 &&
+        Number(prefix) <= (address.includes(":") ? 128 : 32)))
+  );
 }
-export default function TunSettings({ preferences = defaults, busy, connected, onAction, hidden }: {
-  preferences?: TunPreferences; busy: boolean; connected: boolean; hidden?: boolean;
+
+export default function TunSettings({
+  preferences = defaults,
+  busy,
+  connected,
+  onAction,
+  hidden,
+}: {
+  preferences?: TunPreferences;
+  busy: boolean;
+  connected: boolean;
+  hidden?: boolean;
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
-  const saved = JSON.stringify({ mtu: preferences.mtu, excludedRoutes: preferences.excludedRoutes.map(displayAddress) });
+  const savedJson = JSON.stringify({
+    mtu: preferences.mtu,
+    excludedRoutes: preferences.excludedRoutes.map(displayAddress),
+  });
   const [mtu, setMtu] = useState(String(preferences.mtu));
   const [manual, setManual] = useState(![9000, 1500, 1400].includes(preferences.mtu));
-  const [routes, setRoutes] = useState(preferences.excludedRoutes.map(displayAddress));
+  const [routes, setRoutes] = useState(
+    preferences.excludedRoutes.map(displayAddress),
+  );
   const [errors, setErrors] = useState<(string | undefined)[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const form = useRef<HTMLFormElement>(null);
+  const [savedPulse, markSaved] = useTransientSaved();
+
   const errorRef = useRef<HTMLParagraphElement>(null);
-  useEffect(() => { const p = JSON.parse(saved) as TunPreferences; setMtu(String(p.mtu)); setManual(![9000, 1500, 1400].includes(p.mtu)); setRoutes(p.excludedRoutes); setErrors([]); setError(null); }, [saved]);
+  const routesRef = useRef(routes);
+  routesRef.current = routes;
+  const mtuRef = useRef(mtu);
+  mtuRef.current = mtu;
+  const lastCommittedRef = useRef<string | null>(null);
+  const localEditSeqRef = useRef(0);
+  const dispatchedSeqRef = useRef(0);
+  const pendingCommitRef = useRef(false);
+
+  useEffect(() => {
+    const p = JSON.parse(savedJson) as TunPreferences;
+    if (localEditSeqRef.current > dispatchedSeqRef.current) {
+      return;
+    }
+    setMtu(String(p.mtu));
+    setManual(![9000, 1500, 1400].includes(p.mtu));
+    const currentLast = routesRef.current.at(-1);
+    const keepTrailingBlank =
+      currentLast !== undefined &&
+      currentLast.trim() === "" &&
+      routesRef.current.length > p.excludedRoutes.length;
+    setRoutes(keepTrailingBlank ? [...p.excludedRoutes, ""] : p.excludedRoutes);
+    setErrors([]);
+    setError(null);
+  }, [savedJson]);
+
   const blocked = busy || saving;
   const mtuError = !/^\d+$/.test(mtu) || Number(mtu) < 1280 || Number(mtu) > 9000;
-  const next = { mtu: Number(mtu), excludedRoutes: routes.map(s => s.trim()) };
-  const dirty = JSON.stringify(next) !== saved;
-  const save = async () => {
-    if (blocked || connected) return;
-    const invalid = routes.map(v => validAddress(v) ? undefined : "请输入设备 IP，例如 192.168.1.10；整段网络请使用管理员提供的地址和范围。");
-    setErrors(invalid); if (invalid.some(Boolean) || mtuError) { focusInvalid(form.current); return; }
-    setError(null); setSaving(true);
-    try { const ok = await onAction("tun-settings", async () => { try { return await api.setTunPreferences(next); } catch (cause) { setError(String(cause)); throw cause; } }); if (!ok) requestAnimationFrame(() => errorRef.current?.focus()); }
-    finally { setSaving(false); }
-  };
-  const explanation = manual ? "仅在管理员或排障说明给出了数值时填写。不知道填什么时，返回上面的普通选项。" : mtu === "9000" ? "保持原来的连接方式，网络正常时选这个。" : mtu === "1500" ? "尝试用较小的数据包传输，适合能连上但网页或下载经常卡住的情况。保存并重新连接后，再打开原来有问题的网站；无改善可恢复默认。" : "尝试更小的数据包，为另一条 VPN 连接留出空间。它不能自动解决所有 VPN 冲突；保存并重新连接后，检查原来有问题的网站，无改善可恢复默认。";
-  return <section className="setting-section tun-settings" hidden={hidden} data-setting-card="tun-compat">
-    <div className="settings-card-head"><span className="settings-icon"><SlidersHorizontal size={19} aria-hidden="true" /></span><div><h2>连接兼容性</h2><p>仅在使用 TUN 遇到连接问题时调整。</p></div></div>
-    <p className="settings-explanation">只有使用 TUN 连接遇到问题时才需要调整。先选与你遇到的情况相符的一项，保存后重新连接再试。</p>
-    <form ref={form} onSubmit={event => { event.preventDefault(); void save(); }}>
-      {error && <p className="form-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
-      <div className="field"><span>你遇到的是哪种情况</span><Select ariaLabel="连接遇到的问题" value={manual ? "custom" : mtu} disabled={blocked} options={[{ value: "9000", label: "网络正常 · 保持默认" }, { value: "1500", label: "能连接，但网页或下载经常卡住" }, { value: "1400", label: "同时使用其他 VPN 时卡住" }, { value: "custom", label: "管理员提供了具体数值" }]} onChange={value => { setManual(value === "custom"); if (value !== "custom") setMtu(value); setError(null); }} /><small>{explanation}</small></div>
-      {manual && <label className="field"><span>管理员提供的数据包大小（MTU）</span><input aria-label="TUN MTU" type="number" min={1280} max={9000} value={mtu} disabled={blocked} aria-invalid={mtuError} aria-describedby="tun-mtu-help" onChange={event => setMtu(event.target.value)} /><small id="tun-mtu-help">{mtuError ? "请输入 1280 至 9000 的整数。" : "仅影响本机，下次 TUN 连接生效。"}</small></label>}
-      <details className="tun-addresses settings-form-group"><summary>内网访问{routes.length ? ` · ${routes.length} 个地址` : ""}</summary>
-        <p className="settings-explanation">如果断开 Vela 后就能访问某台内网设备，可把它的 IP 加到这里，让系统或其他 VPN 继续连接它。例如 NAS 的地址是 192.168.1.10，就填写这个 IP。</p>
-        <TextEntries label="内网地址" values={routes} onChange={values => { setRoutes(values); setErrors([]); setError(null); }} disabled={blocked} max={128} placeholder="例如 192.168.1.10" errors={errors} />
-        <p className="settings-explanation">一条填写一个设备地址，无需编写规则。只有管理员明确给出了整段网络时才粘贴网段，例如 10.0.0.0/8。通过网址访问时，可在“指定网站解析”中选择跟随系统或其他 VPN。</p>
-      </details>
-      {connected && <p className="form-note">当前正在使用 TUN，请先断开，再保存并重新连接。</p>}
-      <div className="settings-actions"><button type="button" className="button subtle" disabled={blocked} onClick={() => { setMtu("9000"); setManual(false); setRoutes([]); setErrors([]); setError(null); }}>恢复默认</button><button className="button primary" disabled={blocked || connected || mtuError || !dirty} type="submit">{saving && <Spinner />}保存兼容性设置</button></div>
-    </form>
-  </section>;
+  const isDefault =
+    preferences.mtu === 9000 && preferences.excludedRoutes.length === 0;
+
+  const commitTun = useCallback(
+    async (nextMtu: string, nextRoutes: string[]) => {
+      if (connected) return;
+      if (blocked) {
+        pendingCommitRef.current = true;
+        return;
+      }
+      const badMtu =
+        !/^\d+$/.test(nextMtu) || Number(nextMtu) < 1280 || Number(nextMtu) > 9000;
+      const routeErrors = nextRoutes.map((value) => {
+        const trimmed = value.trim();
+        if (!trimmed) return undefined;
+        return validAddress(trimmed)
+          ? undefined
+          : "请输入设备 IP，例如 192.168.1.10；整段网络请使用管理员提供的地址和范围。";
+      });
+      setErrors(routeErrors);
+      if (routeErrors.some(Boolean) || badMtu) {
+        pendingCommitRef.current = false;
+        return;
+      }
+
+      const cleanedRoutes = nextRoutes.map((s) => s.trim()).filter(Boolean);
+      const nextPayload: TunPreferences = {
+        mtu: Number(nextMtu),
+        excludedRoutes: cleanedRoutes,
+      };
+      const nextJson = JSON.stringify(nextPayload);
+      const currentSavedDisplay = JSON.stringify({
+        mtu: preferences.mtu,
+        excludedRoutes: preferences.excludedRoutes.map(displayAddress),
+      });
+      const candidateDisplay = JSON.stringify({
+        mtu: nextPayload.mtu,
+        excludedRoutes: cleanedRoutes.map(displayAddress),
+      });
+      if (
+        candidateDisplay === currentSavedDisplay ||
+        lastCommittedRef.current === nextJson
+      ) {
+        pendingCommitRef.current = false;
+        return;
+      }
+
+      const seq = localEditSeqRef.current;
+      dispatchedSeqRef.current = seq;
+      lastCommittedRef.current = nextJson;
+      pendingCommitRef.current = false;
+      setError(null);
+      setSaving(true);
+      let thrown = false;
+      try {
+        const ok = await onAction("tun-settings", async () => {
+          try {
+            return await api.setTunPreferences(nextPayload);
+          } catch (cause) {
+            thrown = true;
+            setError(String(cause));
+            lastCommittedRef.current = null;
+            throw cause;
+          }
+        });
+        if (ok) {
+          markSaved();
+        } else {
+          lastCommittedRef.current = null;
+          if (!thrown && !connected) {
+            pendingCommitRef.current = true;
+          } else if (!connected) {
+            requestAnimationFrame(() => errorRef.current?.focus());
+          }
+        }
+      } finally {
+        setSaving(false);
+      }
+    },
+    [blocked, connected, markSaved, onAction, preferences.excludedRoutes, preferences.mtu],
+  );
+
+  useEffect(() => {
+    if (!blocked && !connected && pendingCommitRef.current) {
+      pendingCommitRef.current = false;
+      void commitTun(mtuRef.current, routesRef.current);
+    }
+  }, [blocked, connected, commitTun]);
+
+  const explanation = manual
+    ? "仅在管理员或排障说明给出了数值时填写。不知道填什么时，返回上面的普通选项。"
+    : mtu === "9000"
+      ? "保持原来的连接方式，网络正常时选这个。"
+      : mtu === "1500"
+        ? "尝试用较小的数据包传输，适合能连上但网页或下载经常卡住的情况；下次重连生效。"
+        : "尝试更小的数据包，为另一条 VPN 连接留出空间；不能保证解决所有 VPN 冲突，下次重连生效。";
+
+  return (
+    <section className="setting-section tun-settings" hidden={hidden} data-setting-card="tun-compat">
+      <div className="settings-card-head">
+        <div>
+          <h2>连接兼容性</h2>
+          <p>仅在使用 TUN 遇到连接问题时调整；选择或修改完成即刻生效。</p>
+        </div>
+        <div className="settings-head-right">
+          <SavedIndicator saved={savedPulse} />
+          {!isDefault && (
+            <button
+              type="button"
+              className="button subtle small"
+              disabled={blocked || connected}
+              onClick={() => {
+                localEditSeqRef.current += 1;
+                setMtu("9000");
+                setManual(false);
+                setRoutes([]);
+                setErrors([]);
+                setError(null);
+                lastCommittedRef.current = null;
+                void commitTun("9000", []);
+              }}
+            >
+              恢复默认
+            </button>
+          )}
+        </div>
+      </div>
+
+      {connected && (
+        <p className="form-note">当前正在使用 TUN，请先断开连接后再调整兼容设置。</p>
+      )}
+      {error && (
+        <p className="form-error" role="alert" tabIndex={-1} ref={errorRef}>
+          {error}
+        </p>
+      )}
+
+      <div className="tun-fields-stack">
+        <div className="field">
+          <span>你遇到的是哪种情况</span>
+          <Select
+            ariaLabel="连接遇到的问题"
+            value={manual ? "custom" : mtu}
+            disabled={connected}
+            options={[
+              { value: "9000", label: "网络正常 · 保持默认" },
+              { value: "1500", label: "能连接，但网页或下载经常卡住" },
+              { value: "1400", label: "同时使用其他 VPN 时卡住" },
+              { value: "custom", label: "管理员提供了具体数值" },
+            ]}
+            onChange={(value) => {
+              const nextManual = value === "custom";
+              localEditSeqRef.current += 1;
+              setManual(nextManual);
+              setError(null);
+              if (!nextManual) {
+                setMtu(value);
+                lastCommittedRef.current = null;
+                void commitTun(value, routesRef.current);
+              }
+            }}
+          />
+          <small>{explanation}</small>
+        </div>
+
+        {manual && (
+          <label className="field">
+            <span>管理员提供的数据包大小（MTU）</span>
+            <input
+              aria-label="TUN MTU"
+              type="number"
+              min={1280}
+              max={9000}
+              value={mtu}
+              disabled={connected}
+              aria-invalid={mtuError}
+              aria-describedby="tun-mtu-help"
+              onChange={(event) => {
+                localEditSeqRef.current += 1;
+                setMtu(event.target.value);
+                lastCommittedRef.current = null;
+              }}
+              onBlur={(event) => {
+                void commitTun(event.currentTarget.value, routesRef.current);
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void commitTun(event.currentTarget.value, routesRef.current);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  setMtu(String(preferences.mtu));
+                  setManual(![9000, 1500, 1400].includes(preferences.mtu));
+                }
+              }}
+            />
+            <small id="tun-mtu-help">
+              {mtuError
+                ? "请输入 1280 至 9000 的整数。"
+                : "仅影响本机，下次 TUN 连接生效；按 Enter 或移开焦点生效。"}
+            </small>
+          </label>
+        )}
+
+        <div className="tun-addresses">
+          <div className="tun-addresses-head">
+            <span>
+              内网访问{routes.length ? ` · ${routes.filter((r) => r.trim()).length} 个地址` : ""}
+            </span>
+            <small>
+              若断开 Vela 才能访问某台内网设备（例如 NAS 192.168.1.10 或网段 10.0.0.0/8），填到这里让系统直连；留空或填好后移开焦点即生效。
+            </small>
+          </div>
+          <TextEntries
+            label="内网地址"
+            values={routes}
+            onChange={(values) => {
+              localEditSeqRef.current += 1;
+              routesRef.current = values;
+              setRoutes(values);
+              setErrors([]);
+              setError(null);
+              lastCommittedRef.current = null;
+            }}
+            onCommit={(nextValues) => {
+              void commitTun(mtuRef.current, nextValues);
+            }}
+            onRemoveCommit={(nextValues) => {
+              localEditSeqRef.current += 1;
+              routesRef.current = nextValues;
+              lastCommittedRef.current = null;
+              void commitTun(mtuRef.current, nextValues);
+            }}
+            disabled={connected}
+            addDisabled={connected}
+            max={128}
+            placeholder="例如 192.168.1.10"
+            errors={errors}
+          />
+        </div>
+      </div>
+    </section>
+  );
 }

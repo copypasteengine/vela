@@ -192,7 +192,7 @@ def main():
             ax('fill', input_label('WebDAV 专用目录地址'), f'http://127.0.0.1:{server.server_port}/library/')
             ax('fill', input_label('用户名'), 'native-fixture')
             ax('fill', input_label('WebDAV 登录密码'), 'synthetic-native-password')
-            ax('press', '保存同步设置')
+            ax('press', '连接并启用')
             wait(lambda: (find('云端历史') or {}).get('enabled'))
             delayed.set()
             ax('press', '云端历史')

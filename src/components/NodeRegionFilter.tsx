@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search } from "lucide-react";
 import type { NodeView } from "../types";
 import { countryName, cx } from "../utils";
+import { SearchClearButton, clearSearchOnEscape } from "./ui";
 
 const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
 const labelFor = (code: string) => code === "all" ? "全部地区" : code === "unscanned" ? "未识别" : countryName(code);
@@ -95,7 +96,10 @@ export default function NodeRegionFilter({ nodes, value, onChange }: {
         maxHeight }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); }
+        if (event.key === "Escape") {
+          if (clearSearchOnEscape(event, search, () => { setSearch(""); setActive(0); })) return;
+          event.preventDefault(); event.stopPropagation(); close(true);
+        }
         if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
           // Home/End retain normal text editing while a search is being entered.
           if (search && (event.key === "Home" || event.key === "End")) return;
@@ -106,9 +110,20 @@ export default function NodeRegionFilter({ nodes, value, onChange }: {
         if (event.key === "Enter") { event.preventDefault(); if (visible[activeIndex]) choose(visible[activeIndex].code); }
       }}>
       <div className="node-region-search"><Search size={15} aria-hidden="true" /><input ref={input}
+        type="search"
         role="combobox" aria-label="搜索地区" aria-autocomplete="list" aria-expanded="true"
         aria-controls={`${id}-list`} aria-activedescendant={`${id}-${activeIndex}`}
-        placeholder="搜索地区名称或代码" value={search} onChange={event => { setSearch(event.target.value); setActive(0); }} /></div>
+        placeholder="搜索地区名称或代码" value={search} onChange={event => { setSearch(event.target.value); setActive(0); }} />
+        <SearchClearButton
+          value={search}
+          label="清空地区搜索"
+          onClear={() => {
+            setSearch("");
+            setActive(0);
+            input.current?.focus();
+          }}
+        />
+      </div>
       <div id={`${id}-list`} className="node-region-options" role="listbox" aria-label="节点地区">
         {visible.map(({ code, count }, index) => <button key={code} id={`${id}-${index}`} type="button" role="option"
           title={labelFor(code)} tabIndex={-1} aria-selected={code === value} data-index={index}

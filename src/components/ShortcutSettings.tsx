@@ -7,8 +7,9 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import { Keyboard, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { ShortcutPreferences, ShortcutStatus } from "../types";
+import { SavedIndicator, useTransientSaved } from "./SettingsFields";
 
 const labels: [keyof ShortcutPreferences, string][] = [
   ["show", "显示主窗口"],
@@ -38,6 +39,31 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [saved, markSaved] = useTransientSaved();
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const commit = useCallback(
+    async (next: ShortcutPreferences) => {
+      setBusy(true);
+      setError(null);
+      setMessage(null);
+      try {
+        const value = await api.setShortcuts(next);
+        setStatus(value);
+        setDraft(value.preferences);
+        draftRef.current = value.preferences;
+        markSaved();
+        setMessage(`已生效，${value.activeCount} 个快捷键已启用`);
+      } catch (cause) {
+        setError(String(cause));
+        void api.shortcuts().then(setStatus).catch(() => {});
+      } finally {
+        setBusy(false);
+      }
+    },
+    [markSaved],
+  );
 
   // Serialize begin/end so a late begin cannot reactivate a cancelled recorder.
   // Tokens additionally keep an old component's cleanup from ending a new one.
@@ -61,13 +87,16 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
     (token: string, value: string) => {
       const current = capture.current;
       if (!current || current.token !== token) return;
-      setDraft((previous) => ({ ...previous, [current.key]: value }));
+      const next = { ...draftRef.current, [current.key]: value };
+      draftRef.current = next;
+      setDraft(next);
       setError(null);
       setMessage(null);
       finishRecording();
       document.getElementById(`shortcut-${current.key}`)?.blur();
+      void commit(next);
     },
-    [finishRecording],
+    [commit, finishRecording],
   );
 
   const beginRecording = (key: keyof ShortcutPreferences) => {
@@ -186,38 +215,33 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
     };
   }, []);
 
-  const save = async () => {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const value = await api.setShortcuts(draft);
-      setStatus(value);
-      setDraft(value.preferences);
-      setMessage(`已保存，${value.activeCount} 个快捷键生效`);
-    } catch (cause) {
-      setError(String(cause));
-      void api.shortcuts().then(setStatus).catch(() => {});
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <section className="setting-section shortcut-settings">
       <div className="settings-card-head">
-        <span className="settings-icon">
-          <Keyboard size={19} aria-hidden="true" />
-        </span>
         <div>
           <h2>全局快捷键</h2>
-          <p>窗口隐藏时也可使用，仅保存在本机。</p>
+          <p>点击配置框后按下组合键，录入即刻生效；按 Esc 取消录入。</p>
+        </div>
+        <div className="settings-head-right">
+          <SavedIndicator saved={saved} />
+          {(draft.show || draft.connection || draft.policy) && (
+            <button
+              type="button"
+              className="button subtle small"
+              disabled={busy || !status?.available}
+              onClick={() => {
+                finishRecording();
+                const empty = { show: "", connection: "", policy: "" };
+                draftRef.current = empty;
+                setDraft(empty);
+                void commit(empty);
+              }}
+            >
+              清空全部
+            </button>
+          )}
         </div>
       </div>
-      <p className="settings-explanation">
-        点击配置框，再按下组合键。按 Esc 取消录入，点击框内清除按钮可恢复未设置；保存后生效。
-      </p>
       {status?.backend === "desktop-portal" && (
         <p className="settings-explanation">
           当前桌面会在保存时请求系统授权，系统可能调整实际按键，以下方生效列表为准。
@@ -332,9 +356,12 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
                   disabled={busy || !status?.available}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
-                    setDraft((current) => ({ ...current, [key]: "" }));
+                    const next = { ...draftRef.current, [key]: "" };
+                    draftRef.current = next;
+                    setDraft(next);
                     setError(null);
                     setMessage(null);
+                    void commit(next);
                   }}
                 >
                   <X size={14} aria-hidden="true" />
@@ -344,26 +371,6 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
           </div>
         );
       })}
-      <div className="settings-actions">
-        <button
-          className="button primary"
-          disabled={busy || !status?.available}
-          onClick={() => void save()}
-        >
-          {busy ? "正在保存…" : "保存快捷键"}
-        </button>
-        <button
-          className="button subtle"
-          disabled={busy || !status?.available}
-          onClick={() => {
-            finishRecording();
-            setDraft({ show: "", connection: "", policy: "" });
-            setMessage("已清空草稿，保存后禁用快捷键");
-          }}
-        >
-          清空全部
-        </button>
-      </div>
     </section>
   );
 }

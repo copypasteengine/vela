@@ -312,6 +312,7 @@ export function Modal({
     }
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
         event.preventDefault();
         closeRef.current();
       }
@@ -434,6 +435,54 @@ export function ConfirmDialog({
     >
       {error ? <div className="form-error" role="alert">{error}</div> : <div className="confirm-spacer" />}
     </Modal>
+  );
+}
+
+export function clearSearchOnEscape(
+  event: ReactKeyboardEvent<HTMLElement>,
+  value: string,
+  onClear: () => void,
+): boolean {
+  if (
+    event.nativeEvent.isComposing ||
+    event.key !== "Escape" ||
+    !value
+  ) {
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  event.nativeEvent.stopPropagation();
+  onClear();
+  return true;
+}
+
+export function SearchClearButton({
+  value,
+  onClear,
+  label = "清空搜索",
+  className,
+  disabled,
+}: {
+  value: string;
+  onClear: () => void;
+  label?: string;
+  className?: string;
+  disabled?: boolean;
+}) {
+  if (!value) return null;
+  return (
+    <button
+      type="button"
+      className={cx("search-clear-btn", className)}
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onClear}
+    >
+      <X size={13} aria-hidden="true" />
+    </button>
   );
 }
 

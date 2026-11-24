@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Layers } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, RuleResource, RuleResourceInput } from "../types";
 import { dateTime } from "../utils";
@@ -33,7 +32,7 @@ export default function RuleResourceSettings({
   const [deleting, setDeleting] = useState<RuleResource | null>(null);
   const [cleaning, setCleaning] = useState<RuleResource[] | null>(null);
   const sequence = useRef(0);
-  const editorRef = useRef<HTMLDetailsElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const request = ++sequence.current;
@@ -107,24 +106,46 @@ export default function RuleResourceSettings({
   return (
     <section className="setting-section rule-resource-settings" data-setting-card="rule-resources">
       <div className="settings-card-head">
-        <span className="settings-icon">
-          <Layers size={19} aria-hidden="true" />
-        </span>
         <div>
           <h2>规则资源</h2>
-          <p>订阅带来的网站和地址清单会在这里自动管理，通常无需手动配置。</p>
+          <p>订阅带来的网站与地址清单在此集中管理，缓存按 30 天与 256 MiB 自动清理。</p>
+        </div>
+        <div className="settings-head-right">
+          <button
+            type="button"
+            className="button subtle tiny"
+            disabled={disabled || !!editing}
+            onClick={() => {
+              const next = !expanded;
+              setExpanded(next);
+              if (next) {
+                requestAnimationFrame(() => editorRef.current?.querySelector("input")?.focus());
+              }
+            }}
+          >
+            {expanded && !editing ? "收起导入" : "导入规则资源"}
+          </button>
+          <button
+            type="button"
+            className="button subtle tiny"
+            disabled={disabled}
+            onClick={() => setCleaning(resources.filter((r) => r.references === 0))}
+          >
+            清理未使用资源与下载缓存
+          </button>
         </div>
       </div>
+
       {error && (
         <div role="alert" className="form-error">
           {error}
         </div>
       )}
-      <p className="settings-explanation">
-        支持 YAML、Text 和 MRS（domain / ipcidr）。订阅刷新会按来源定义更新资源；编辑失败保留草稿与原配置。下载缓存自动按 30 天及 256 MiB 清理，不影响已保存的快照。
-      </p>
+
       {resources.length === 0 ? (
-        <p className="settings-explanation">尚未导入规则资源。</p>
+        <p className="settings-explanation">
+          尚未导入规则资源（支持 YAML、Text 与 MRS）；订阅导入规则时会自动生成。
+        </p>
       ) : (
         <ul className="rule-resource-list">
           {resources.map((resource) => (
@@ -141,23 +162,17 @@ export default function RuleResourceSettings({
                   {dateTime(resource.updatedAt)}
                 </small>
                 {resource.references > 0 && (
-                  <details>
-                    <summary>引用详情（{resource.references}）</summary>
-                    <ul>
-                      {resource.rules.slice(0, 50).map((rule) => (
-                        <li key={rule.id}>
-                          {rule.source} · {rule.enabled ? "启用" : "停用"} · {rule.value}
-                        </li>
-                      ))}
-                    </ul>
-                    {resource.references > 50 && <p>仅显示前 50 条</p>}
-                    <button
-                      className="button subtle small"
-                      onClick={() => onResourceRules(resource.id)}
-                    >
-                      在规则页查看
-                    </button>
-                  </details>
+                  <button
+                    type="button"
+                    className="text-button rule-resource-ref-btn"
+                    title={resource.rules
+                      .slice(0, 8)
+                      .map((rule) => `${rule.source} · ${rule.enabled ? "启用" : "停用"} · ${rule.value}`)
+                      .join("\n")}
+                    onClick={() => onResourceRules(resource.id)}
+                  >
+                    在规则页查看
+                  </button>
                 )}
               </div>
               <div className="settings-actions">
@@ -193,146 +208,133 @@ export default function RuleResourceSettings({
           ))}
         </ul>
       )}
-      <div className="settings-actions">
-        <button
-          className="button subtle"
-          disabled={disabled}
-          onClick={() => setCleaning(resources.filter((r) => r.references === 0))}
-        >
-          清理未使用资源与下载缓存
-        </button>
-      </div>
-      <details
-        ref={editorRef}
-        open={expanded}
-        onToggle={(event) => setExpanded(event.currentTarget.open)}
-      >
-        <summary>{editing ? "编辑规则资源" : "导入规则资源"}</summary>
-        {editing && (
-          <p className="settings-explanation">
-            保留资源标识与现有引用；保存前会重新验证并检查配置容量。网址资源将重新下载；粘贴内容则改为本地快照。
-          </p>
-        )}
-        <label className="field">
-          <span>名称</span>
-          <input
-            value={draft.name}
-            disabled={disabled}
-            maxLength={160}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              setDraft((current) => ({ ...current, name: value }));
-            }}
-          />
-        </label>
-        <label className="field">
-          <span>规则类型</span>
-          <Select
-            value={draft.behavior}
-            onChange={(behavior) =>
-              setDraft((current) => ({ ...current, behavior }))
-            }
-            disabled={disabled}
-            options={[
-              { value: "domain", label: "网站清单" },
-              { value: "ipcidr", label: "地址清单" },
-              { value: "classical", label: "混合规则" },
-            ]}
-          />
-          <small>
-            只有网站名称选“网站清单”；只有 IP 或网段选“地址清单”；包含多种匹配规则时选“混合规则”。订阅自动导入的资源无需在这里重填。
-          </small>
-        </label>
-        <details>
-          <summary>文件识别方式 · 通常保持自动</summary>
+
+      {(expanded || editing) && (
+        <div ref={editorRef} className="rule-resource-editor">
+          <div className="rule-resource-editor-head">
+            <strong>{editing ? "编辑规则资源" : "导入规则资源"}</strong>
+            {editing && (
+              <small>
+                保留资源标识与现有引用；网址资源将重新下载，粘贴内容改为本地快照。
+              </small>
+            )}
+          </div>
           <label className="field">
-            <span>资源格式</span>
-            <Select
-              value={draft.format}
-              onChange={(format) => setDraft((current) => ({ ...current, format }))}
+            <span>名称</span>
+            <input
+              value={draft.name}
               disabled={disabled}
-              options={[
-                { value: "yaml", label: "YAML · payload 列表" },
-                { value: "text", label: "Text · 每行一条" },
-                { value: "mrs", label: "MRS · 压缩规则集" },
-                { value: "auto", label: "自动识别" },
-              ]}
-            />
-          </label>
-          <p className="settings-explanation">
-            仅在提供资源的人明确要求时选择具体格式。
-          </p>
-        </details>
-        <label className="field">
-          <span>下载网址</span>
-          <input
-            value={draft.url ?? ""}
-            type="url"
-            disabled={disabled}
-            placeholder="https://…"
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              setDraft((current) => ({ ...current, url: value }));
-            }}
-          />
-        </label>
-        {draft.format !== "mrs" && (
-          <label className="field">
-            <span>或粘贴内容（优先使用粘贴内容）</span>
-            <textarea
-              rows={5}
-              value={draft.content ?? ""}
-              disabled={disabled}
-              placeholder={
-                draft.format === "yaml"
-                  ? "payload:\n  - '+.example.com'"
-                  : "+.example.com"
-              }
+              maxLength={160}
               onChange={(event) => {
                 const value = event.currentTarget.value;
-                setDraft((current) => ({ ...current, content: value }));
+                setDraft((current) => ({ ...current, name: value }));
               }}
             />
           </label>
-        )}
-        <div className="settings-actions">
-          <button
-            className="button primary"
-            disabled={
-              disabled ||
-              !draft.name.trim() ||
-              !(draft.url?.trim() || draft.content?.trim()) ||
-              (draft.format === "mrs" &&
-                (draft.behavior === "classical" || !draft.url?.trim()))
-            }
-            onClick={() => {
-              const input =
-                draft.format === "mrs" ? { ...draft, content: null } : draft;
-              void run(
-                () =>
-                  editing
-                    ? api.saveRuleResource(editing.id, editing.revision, input)
-                    : api.addRuleResource(input),
-                true,
-              );
-            }}
-          >
-            {working ? "正在验证…" : editing ? "验证并保存" : "验证并导入"}
-          </button>
-          {editing && (
+          <div className="form-grid">
+            <div className="field">
+              <span>规则类型</span>
+              <Select
+                value={draft.behavior}
+                onChange={(behavior) =>
+                  setDraft((current) => ({ ...current, behavior }))
+                }
+                disabled={disabled}
+                options={[
+                  { value: "domain", label: "网站清单" },
+                  { value: "ipcidr", label: "地址清单" },
+                  { value: "classical", label: "混合规则" },
+                ]}
+              />
+              <small>纯网站选“网站清单”，纯 IP 选“地址清单”，混合选“混合规则”。</small>
+            </div>
+            <div className="field">
+              <span>资源格式</span>
+              <Select
+                value={draft.format}
+                onChange={(format) => setDraft((current) => ({ ...current, format }))}
+                disabled={disabled}
+                options={[
+                  { value: "auto", label: "自动识别 · 默认" },
+                  { value: "yaml", label: "YAML · payload 列表" },
+                  { value: "text", label: "Text · 每行一条" },
+                  { value: "mrs", label: "MRS · 压缩规则集" },
+                ]}
+              />
+              <small>通常保持自动识别。</small>
+            </div>
+          </div>
+          <label className="field">
+            <span>下载网址</span>
+            <input
+              value={draft.url ?? ""}
+              type="url"
+              disabled={disabled}
+              placeholder="https://…"
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setDraft((current) => ({ ...current, url: value }));
+              }}
+            />
+          </label>
+          {draft.format !== "mrs" && (
+            <label className="field">
+              <span>或粘贴内容（优先使用粘贴内容）</span>
+              <textarea
+                rows={5}
+                value={draft.content ?? ""}
+                disabled={disabled}
+                placeholder={
+                  draft.format === "yaml"
+                    ? "payload:\n  - '+.example.com'"
+                    : "+.example.com"
+                }
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setDraft((current) => ({ ...current, content: value }));
+                }}
+              />
+            </label>
+          )}
+          <div className="settings-actions">
             <button
+              className="button primary"
+              disabled={
+                disabled ||
+                !draft.name.trim() ||
+                !(draft.url?.trim() || draft.content?.trim()) ||
+                (draft.format === "mrs" &&
+                  (draft.behavior === "classical" || !draft.url?.trim()))
+              }
+              onClick={() => {
+                const input =
+                  draft.format === "mrs" ? { ...draft, content: null } : draft;
+                void run(
+                  () =>
+                    editing
+                      ? api.saveRuleResource(editing.id, editing.revision, input)
+                      : api.addRuleResource(input),
+                  true,
+                );
+              }}
+            >
+              {working ? "正在验证…" : editing ? "验证并保存" : "验证并导入"}
+            </button>
+            <button
+              type="button"
               className="button ghost"
               disabled={disabled}
               onClick={() => {
                 setEditing(null);
                 setDraft(empty());
+                setExpanded(false);
               }}
             >
-              取消编辑
+              {editing ? "取消编辑" : "取消"}
             </button>
-          )}
+          </div>
         </div>
-      </details>
+      )}
       {deleting && (
         <ConfirmDialog
           title="删除规则资源"
