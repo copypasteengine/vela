@@ -1,6 +1,5 @@
 import ShortcutSettings from "./ShortcutSettings";
 import DiagnosticsLogs from "./DiagnosticsLogs";
-import BrandMark from "./BrandMark";
 import { interactionState } from "../experience";
 import { usePageState } from "../usePageState";
 import DataSettings from "./DataSettings";
@@ -15,7 +14,6 @@ import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Check,
   ChevronRight,
   Copy,
   Cpu,
@@ -57,7 +55,6 @@ interface NavGroup {
   items: {
     id: SettingsSection;
     name: string;
-    subtitle: string;
     icon: LucideIcon;
   }[];
 }
@@ -69,19 +66,16 @@ const NAV_GROUPS: NavGroup[] = [
       {
         id: "general",
         name: "通用",
-        subtitle: "界面外观、启动托盘与全局快捷键",
         icon: SlidersHorizontal,
       },
       {
         id: "proxy",
         name: "代理与连接",
-        subtitle: "代理端口、局域网共享、TUN 接管与终端环境",
         icon: Network,
       },
       {
         id: "dns",
         name: "DNS 与解析",
-        subtitle: "加密查询服务、分流解析、Hosts 与解析例外",
         icon: Globe2,
       },
     ],
@@ -92,13 +86,11 @@ const NAV_GROUPS: NavGroup[] = [
       {
         id: "core",
         name: "内核与更新",
-        subtitle: "Mihomo 内核管理、订阅自动刷新与出口定时复核",
         icon: Cpu,
       },
       {
         id: "resources",
         name: "规则与地理库",
-        subtitle: "Rule-Set 规则资源与 IP 归属地数据库",
         icon: Layers,
       },
     ],
@@ -109,13 +101,11 @@ const NAV_GROUPS: NavGroup[] = [
       {
         id: "data",
         name: "数据与同步",
-        subtitle: "本地快照、加密备份与多设备云同步",
         icon: HardDrive,
       },
       {
         id: "diagnostics",
         name: "诊断与日志",
-        subtitle: "代理冲突检查、助手运行日志与实时内核日志",
         icon: Activity,
       },
     ],
@@ -368,7 +358,6 @@ export default function SettingsPage({
   const connected = snapshot.connection.connected;
   const { routingBusy: controlsDisabled, resourceBusy } = interactionState(snapshot, busy);
   const core = snapshot.core;
-  const modKey = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
 
   const currentNav = ALL_NAV_ITEMS.find((item) => item.id === activeSection) ?? ALL_NAV_ITEMS[0];
 
@@ -544,43 +533,9 @@ export default function SettingsPage({
     }
   };
 
-  const sectionBadge = (() => {
-    if (activeSection === "general") {
-      return snapshot.theme === "light" ? "浅色外观" : snapshot.theme === "dark" ? "深色外观" : "跟随系统";
-    }
-    if (activeSection === "proxy") {
-      return `${snapshot.connectionMode === "tun" ? "TUN" : "系统代理"} · ${snapshot.proxyPort}`;
-    }
-    if (activeSection === "dns") {
-      return snapshot.dnsEnhanced ? "智能 DNS 开启" : "跟随系统 DNS";
-    }
-    if (activeSection === "core") {
-      return core.available ? (core.updateAvailable ? "内核可更新" : "内核就绪") : "内核缺失";
-    }
-    if (activeSection === "resources") {
-      return `${snapshot.subscriptions.length} 订阅`;
-    }
-    if (activeSection === "data") {
-      return `${snapshot.nodes.length} 条线路`;
-    }
-    return connected ? "内核已连接" : "未连接";
-  })();
-
   return (
     <div ref={pageRef} className="page settings-page" data-highlight={highlightedId || undefined}>
-      <PageHeader title="设置" description="配置外观、连接、解析、内核与数据同步。">
-        <button
-          className="button subtle small"
-          type="button"
-          disabled={busy !== null}
-          onClick={onCheckHelper}
-          title="检查助手状态"
-          aria-label="检查助手状态"
-        >
-          {busy === "helper-check" ? <Spinner size={14} /> : <RefreshCw size={14} />}
-          检查状态
-        </button>
-      </PageHeader>
+      <PageHeader title="设置" />
 
       {snapshot.connection.error && (
         <div className="settings-error-banner">
@@ -675,42 +630,21 @@ export default function SettingsPage({
               ))}
             </nav>
           )}
-
-          <div className="settings-nav-footer">
-            <span className="brand-mini">
-              <BrandMark className="title-brand" />
-              Vela v{snapshot.version}
-            </span>
-            <em>
-              <Check size={11} aria-hidden="true" />
-              本地优先
-            </em>
-          </div>
         </aside>
 
         <div className="settings-detail-pane">
           <header className="settings-detail-header">
-            <div>
-              <h2>{currentNav.name}</h2>
-              <p>{currentNav.subtitle}</p>
-            </div>
-            <span className="settings-detail-badge">{sectionBadge}</span>
+            <h2>{currentNav.name}</h2>
           </header>
 
           <div ref={detailScrollRef} className="settings-detail-scroll">
             <div className="settings-detail-content">
               {activeSection === "general" && (
                 <section className="setting-section general-appearance-card" data-setting-card="appearance">
-                  <div className="settings-card-head">
-                    <div>
-                      <h3>外观与窗口导航</h3>
-                      <p>选择界面配色模式；所有页面支持全键盘快速切换。</p>
-                    </div>
-                  </div>
                   <div className="settings-item-row">
                     <div>
-                      <span>界面主题</span>
-                      <small>即时切换深色、浅色或跟随 macOS 系统外观。</small>
+                      <span>外观主题</span>
+                      <small>即时切换深色、浅色或跟随系统外观。</small>
                     </div>
                     {onSetTheme && (
                       <div className="segmented" role="group" aria-label="设置页主题切换">
@@ -746,11 +680,6 @@ export default function SettingsPage({
                         </button>
                       </div>
                     )}
-                  </div>
-                  <div className="inline-kbd-bar" aria-label="窗口内快捷导航">
-                    <span><kbd>{modKey}1–6</kbd> 切换主页面</span>
-                    <span><kbd>{modKey}K</kbd> 展开 / 收起地区地图</span>
-                    <span><kbd>Esc</kbd> 关闭抽屉或弹窗</span>
                   </div>
                 </section>
               )}
@@ -981,6 +910,17 @@ export default function SettingsPage({
                     <button
                       className="button subtle tiny"
                       type="button"
+                      disabled={busy !== null}
+                      onClick={onCheckHelper}
+                      title="检查助手状态"
+                      aria-label="检查助手状态"
+                    >
+                      {busy === "helper-check" ? <Spinner size={13} /> : <RefreshCw size={13} />}
+                      检查状态
+                    </button>
+                    <button
+                      className="button subtle tiny"
+                      type="button"
                       disabled={resourceBusy || connected}
                       onClick={onInstallHelper}
                     >
@@ -1009,24 +949,6 @@ export default function SettingsPage({
                           : `v${snapshot.connection.helperVersion || "—"} 运行正常`
                         : "首次连接时安装"}
                     </strong>
-                  </div>
-                  <div>
-                    <span>接管方式</span>
-                    <strong>{snapshot.connectionMode === "tun" ? "TUN 虚拟网卡" : "系统代理"}</strong>
-                  </div>
-                  <div>
-                    <span>当前状态</span>
-                    <strong>
-                      {connected
-                        ? snapshot.connectionMode === "tun"
-                          ? "TUN 已接管系统流量"
-                          : "系统代理已生效"
-                        : "未连接"}
-                    </strong>
-                  </div>
-                  <div>
-                    <span>授权方式</span>
-                    <strong>系统管理员授权，助手更新时再次确认</strong>
                   </div>
                 </div>
               </section>
@@ -1243,16 +1165,6 @@ export default function SettingsPage({
                         >
                           <Copy size={14} />
                         </button>
-                      </div>
-                      <div className="settings-rows">
-                        <div>
-                          <span>订阅源</span>
-                          <strong>{snapshot.subscriptions.length} 个</strong>
-                        </div>
-                        <div>
-                          <span>节点总数</span>
-                          <strong>{snapshot.nodes.length} 个</strong>
-                        </div>
                       </div>
                     </div>
                   </section>

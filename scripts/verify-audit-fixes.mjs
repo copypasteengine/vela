@@ -306,7 +306,7 @@ try {
   // Current impact has a direct recovery action and clears when health returns.
   await invoke("fixture_connection", { connected: true, warning: "US 暂无已核验线路，相关代理请求已阻断。可在节点页核验或更换地区。" });
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('概览')).click()`);
-  await until(`document.querySelector('.overview-notice').textContent.includes('查看线路')`);
+  await until(`document.querySelector('.overview-notice')?.textContent.includes('查看线路')`);
   await evaluate(`document.querySelector('.overview-notice button').click()`);
   await until(`document.querySelector('.nodes-page')`);
   await invoke("fixture_connection", { connected: false });

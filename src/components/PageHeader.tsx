@@ -7,7 +7,7 @@ export default function PageHeader({
   children,
 }: {
   title: string;
-  description: string;
+  description?: string;
   status?: ReactNode;
   children?: ReactNode;
 }) {
@@ -18,7 +18,7 @@ export default function PageHeader({
           <h1>{title}</h1>
           {status}
         </div>
-        <p>{description}</p>
+        {description && <p>{description}</p>}
       </div>
       {children && <div className="page-actions">{children}</div>}
     </header>

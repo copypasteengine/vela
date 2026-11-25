@@ -16,7 +16,6 @@ import SubscriptionsPage from "./components/SubscriptionsPage";
 import SettingsPage from "./components/SettingsPage";
 import BrandMark from "./components/BrandMark";
 import { Modal, Toast } from "./components/ui";
-import { cx } from "./utils";
 import { KernelLiveProvider } from "./context/KernelLiveContext";
 import { useAppController } from "./hooks/useAppController";
 import { connectionNotice, routingNoticeDestination } from "./experience";
@@ -139,12 +138,14 @@ export default function App() {
           <span>VELA</span>
         </div>
         <div className="topbar-meta">
-          <span className={cx("topbar-dot", snapshot.coreAvailable && "ready")}>
-            <i /> {snapshot.coreAvailable ? "内核就绪" : "内核缺失"}
-          </span>
-          {snapshot.connection.helperInstalled && (
-            <span className={cx("topbar-dot", !snapshot.connection.helperOutdated && "ready")}>
-              <i /> {snapshot.connection.helperOutdated ? "TUN 可升级" : "TUN 就绪"}
+          {!snapshot.coreAvailable && (
+            <span className="topbar-dot">
+              <i /> 内核缺失
+            </span>
+          )}
+          {snapshot.connection.helperInstalled && snapshot.connection.helperOutdated && (
+            <span className="topbar-dot">
+              <i /> TUN 可升级
             </span>
           )}
           {snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled && (
@@ -220,7 +221,6 @@ export default function App() {
                   onNavigate={setPage}
                   onSetRoutingPolicy={controller.setRoutingPolicy}
                   onSetConnectionMode={controller.setConnectionMode}
-                  onSetTheme={controller.setTheme}
                   onRefreshNetworkExit={controller.refreshNetworkExit}
                   onToast={controller.showToast}
                   notice={connectionError || controller.startupError || warning}

@@ -16,7 +16,6 @@ import {
   Play,
   RadioTower,
   Search,
-  ShieldCheck,
   Waypoints,
 } from "lucide-react";
 import type {
@@ -199,35 +198,24 @@ export default function ConnectionsPage({
 
   return (
     <div className="page connections-page">
-      <PageHeader title="连接" description="查看请求命中的规则与实际出口。">
-        <div className="connection-header-meta">
-          <div className="connection-session">
-            <span>会话流量</span>
-            <strong>
-              ↑ {formatBytes(data?.uploadTotal || 0)}
-              <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
-            </strong>
+      <PageHeader title="连接">
+        {connected && (
+          <div className="connection-header-meta">
+            <div className="connection-session">
+              <span>会话流量</span>
+              <strong>
+                ↑ {formatBytes(data?.uploadTotal || 0)}
+                <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
+              </strong>
+            </div>
+            {error && (
+              <span className="connection-live-badge error">
+                <i />
+                推送中断
+              </span>
+            )}
           </div>
-          <div className="connection-live-state">
-            <span
-              className={cx(
-                "connection-live-badge",
-                connected && live.connectionsFresh && !error && "active",
-                error && "error",
-              )}
-            >
-              <i />
-              {!connected
-                ? "内核未连接"
-                : error
-                  ? "推送中断"
-                  : !data
-                    ? "等待内核推送"
-                    : `${connections.length} 个活动连接`}
-            </span>
-            <small>{connected ? "内核实时推送" : "连接后查看实时出口"}</small>
-          </div>
-        </div>
+        )}
       </PageHeader>
 
       <section className="connection-register">
@@ -298,23 +286,21 @@ export default function ConnectionsPage({
           </div>
         )}
 
-        {connected && (
+        {connected && rendered.length > 0 && (
           <div className="connection-batch-toolbar">
             <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={(!paused && !live.connectionsFresh) || batchBusy || !rendered.length}
               onChange={event => setSelected(current => event.target.checked ? [...new Set([...current, ...rendered.map(item => item.id)])].slice(0, 1000) : current.filter(id => !rendered.some(item => item.id === id)))} />选中本页</label>
             <span title="单次最多批量结束 1000 条连接">已选 {selected.length} 条</span>
-            {selected.length > 0 ? (
+            {selected.length > 0 && (
               <>
                 <button className="button subtle tiny" disabled={batchBusy} onClick={() => setSelected([])}>清除选择</button>
                 <button className="button subtle tiny destructive" disabled={batchBusy || (!paused && !live.connectionsFresh)} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
               </>
-            ) : (
-              <span className="connection-selection-hint">勾选后可批量结束连接</span>
             )}
             {connections.length > 0 && (
               <button
                 type="button"
-                className="button subtle tiny destructive"
+                className="button subtle tiny destructive connection-close-all"
                 disabled={batchBusy || (!paused && !live.connectionsFresh)}
                 onClick={() => void prepareClose({ kind: "selected", value: connections.slice(0, 1000).map((item) => item.id) })}
               >
@@ -342,15 +328,6 @@ export default function ConnectionsPage({
           </div>
         ) : (
           <>
-            <div className="connection-register-head" aria-hidden="true">
-              <span>来源</span>
-              <span>目标</span>
-              <span>实际出口</span>
-              <span>命中规则</span>
-              <span>累计流量</span>
-              <span />
-            </div>
-
             {!data ? (
               <div className="connection-loading">
                 <RadioTower size={22} />
@@ -370,43 +347,53 @@ export default function ConnectionsPage({
                 </p>
               </div>
             ) : (
-              <div className="connection-list" {...listScroll}>
-                {rendered.map((connection) => (
-                  <ConnectionRow
-                    key={connection.id}
-                    connection={connection}
-                    selected={selected.includes(connection.id)}
-                    selectDisabled={batchBusy || (!paused && !live.connectionsFresh)}
-                    actionsDisabled={routingBusy || batchBusy}
-                    onSelect={() => setSelected(current => current.includes(connection.id) ? current.filter(id => id !== connection.id) : [...current, connection.id].slice(0, 1000))}
-                    onCreateRule={createRule}
-                    onCloseGroup={scope => void prepareClose(scope)}
-                    snapshot={snapshot}
-                    expanded={expanded === connection.id}
-                    closing={closing === connection.id}
-                    onClose={async () => {
-                      const session = snapshot.connection.startedAt;
-                      if (!session || closing) return;
-                      setClosing(connection.id); setCloseError(null);
-                      try {
-                        await api.closeConnection(connection.id, session);
-                        setExpanded(null);
-                        setSelected((current) =>
-                          current.filter((id) => id !== connection.id),
-                        );
+              <>
+                <div className="connection-register-head" aria-hidden="true">
+                  <span>来源</span>
+                  <span>目标</span>
+                  <span>实际出口</span>
+                  <span>命中规则</span>
+                  <span>累计流量</span>
+                  <span />
+                </div>
+                <div className="connection-list" {...listScroll}>
+                  {rendered.map((connection) => (
+                    <ConnectionRow
+                      key={connection.id}
+                      connection={connection}
+                      selected={selected.includes(connection.id)}
+                      selectDisabled={batchBusy || (!paused && !live.connectionsFresh)}
+                      actionsDisabled={routingBusy || batchBusy}
+                      onSelect={() => setSelected(current => current.includes(connection.id) ? current.filter(id => id !== connection.id) : [...current, connection.id].slice(0, 1000))}
+                      onCreateRule={createRule}
+                      onCloseGroup={scope => void prepareClose(scope)}
+                      snapshot={snapshot}
+                      expanded={expanded === connection.id}
+                      closing={closing === connection.id}
+                      onClose={async () => {
+                        const session = snapshot.connection.startedAt;
+                        if (!session || closing) return;
+                        setClosing(connection.id); setCloseError(null);
+                        try {
+                          await api.closeConnection(connection.id, session);
+                          setExpanded(null);
+                          setSelected((current) =>
+                            current.filter((id) => id !== connection.id),
+                          );
+                        }
+                        catch (error) { setCloseError(String(error)); }
+                        finally { setClosing(null); }
+                      }}
+                      onToggle={() =>
+                        setExpanded((current) =>
+                          current === connection.id ? null : connection.id,
+                        )
                       }
-                      catch (error) { setCloseError(String(error)); }
-                      finally { setClosing(null); }
-                    }}
-                    onToggle={() =>
-                      setExpanded((current) =>
-                        current === connection.id ? null : connection.id,
-                      )
-                    }
-                    onToast={onToast}
-                  />
-                ))}
-              </div>
+                      onToast={onToast}
+                    />
+                  ))}
+                </div>
+              </>
             )}
 
             {filtered.length > MAX_RENDERED && (
@@ -594,10 +581,6 @@ function ConnectionRow({
             {(connection.processPath || connection.process) && <><button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule(connection.processPath ? "processPath" : "processName", connection.processPath || connection.process!)}>按进程创建规则</button>
               <button className="button subtle tiny destructive" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: connection.processPath ? "processPath" : "processName", value: connection.processPath || connection.process!})}>结束此进程的连接</button></>}
             {connection.exitNode && <button className="button subtle tiny destructive" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: "node", value: connection.exitNode!})}>结束此节点的连接</button>}
-          </div>
-          <div className="connection-detail-note">
-            <ShieldCheck size={14} />
-            代理节点取自此连接的内核链路；当前网络出口 IP 在概览核验。
           </div>
         </div>
       )}

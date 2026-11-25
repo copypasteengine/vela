@@ -8,15 +8,13 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
+  ChevronRight,
   Compass,
   Copy,
   Eraser,
-  Monitor,
-  Moon,
   RefreshCw,
   Rss,
   SlidersHorizontal,
-  Sun,
   Terminal,
   Zap,
 } from "lucide-react";
@@ -38,7 +36,6 @@ import type {
   KernelTraffic,
   RoutingPolicy,
   Snapshot,
-  ThemePreference,
 } from "../types";
 import {
   countryName,
@@ -46,6 +43,7 @@ import {
   formatBytes,
   formatRate,
   formatRelative,
+  latencyTone,
 } from "../utils";
 import type { Page } from "./CommandBar";
 import PageHeader from "./PageHeader";
@@ -59,7 +57,6 @@ export default function Overview({
   onNavigate,
   onSetRoutingPolicy,
   onSetConnectionMode,
-  onSetTheme,
   onRefreshNetworkExit,
   onToast,
   notice,
@@ -70,7 +67,6 @@ export default function Overview({
   onNavigate: (page: Page) => void;
   onSetRoutingPolicy: (policy: RoutingPolicy) => void;
   onSetConnectionMode: (mode: ConnectionMode) => void;
-  onSetTheme: (theme: ThemePreference) => Promise<boolean>;
   onRefreshNetworkExit: () => void;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
   notice?: string | null;
@@ -116,24 +112,6 @@ export default function Overview({
     : snapshot.globalProxy
       ? "global"
       : "split";
-  const themeLabel =
-    snapshot.theme === "light"
-      ? "浅色"
-      : snapshot.theme === "dark"
-        ? "深色"
-        : "跟随系统";
-  const ThemeIcon =
-    snapshot.theme === "light"
-      ? Sun
-      : snapshot.theme === "dark"
-        ? Moon
-        : Monitor;
-  const nextTheme: ThemePreference =
-    snapshot.theme === "system"
-      ? "light"
-      : snapshot.theme === "light"
-        ? "dark"
-        : "system";
   const network = connected ? snapshot.connection.exitGeo : snapshot.directExit;
   const checkingExit =
     starting || snapshot.connection.exitChecking || busy === "network-exit";
@@ -145,7 +123,6 @@ export default function Overview({
       : connected
         ? "已连接"
         : "未连接";
-  const modeLabel = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
   const networkDetail = starting
     ? "连接后重新核验"
     : checkingExit
@@ -171,18 +148,11 @@ export default function Overview({
       (live.traffic && !live.trafficFresh) ||
       (live.connections && !live.connectionsFresh),
     );
-  const liveLabel = !connected
-    ? "等待连接"
-    : liveReady
-      ? "实时"
-      : stale
-        ? "正在重连"
-        : "等待推送";
-  const policyDetail = snapshot.directOnly
-    ? "全部流量直连，代理与规则暂停"
-    : snapshot.globalProxy
-      ? "全部流量经过默认代理出口，分流规则暂停"
-      : `${snapshot.enabledRuleCount} 条规则启用，未命中${snapshot.fallback === "direct" ? "直连" : "走默认代理"}`;
+  const liveLabel = !connected || liveReady
+    ? null
+    : stale
+      ? "正在重连"
+      : "等待推送";
   const message =
     notice ||
     exitError ||
@@ -240,11 +210,26 @@ export default function Overview({
     );
   }
 
+  const regionTitle = starting
+    ? "连接中"
+    : network
+      ? countryName(network.countryCode)
+      : "等待核验";
+  const cityLabel =
+    !starting && network?.city && network.city !== regionTitle
+      ? network.city
+      : null;
+  const ispLabel =
+    !starting && network && (network.organization || network.asn)
+      ? network.asn
+        ? `AS${network.asn}${network.organization ? ` · ${network.organization}` : ""}`
+        : network.organization
+      : null;
+
   return (
     <div className="page network-overview">
       <PageHeader
         title="概览"
-        description="当前出口状态、代理模式与实时流量趋势。"
         status={
           <span className={cx("connection-status", connected && "online")}>
             <i />
@@ -269,16 +254,6 @@ export default function Overview({
             </div>
           </div>
         </div>
-        <button
-          className="icon-button"
-          type="button"
-          disabled={busy !== null}
-          onClick={() => void onSetTheme(nextTheme)}
-          title={`外观：${themeLabel}`}
-          aria-label={`外观：${themeLabel}，切换主题`}
-        >
-          <ThemeIcon size={17} aria-hidden="true" />
-        </button>
       </PageHeader>
 
       <div className="overview-workbench">
@@ -289,28 +264,36 @@ export default function Overview({
         <div className="overview-exit-main">
           <div className="overview-exit-identity">
             <strong className={cx("overview-country-code", (starting || !network?.countryCode) && "unknown")}>
-              {!starting && network?.countryCode ? network.countryCode.toUpperCase() : "—"}
+              {!starting && network?.countryCode ? network.countryCode.toUpperCase() : "--"}
             </strong>
-            <div className="overview-country-copy">
-              <div className="overview-exit-heading">
-                <span title={networkHelp}>{connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}</span>
-                <span className="overview-takeover">
-                  <i className={cx(connected && "online")} />
-                  {connected ? `${modeLabel}已接管` : starting ? `正在启动${modeLabel}` : "Vela 未接管"}
-                </span>
+            <div className="overview-country-copy" title={networkHelp}>
+              <div className="overview-region-line">
+                <h2>{regionTitle}</h2>
+                {cityLabel && <span className="overview-city">{cityLabel}</span>}
               </div>
-              <h2>{starting ? "连接中" : network ? countryName(network.countryCode) : "等待核验"}</h2>
-              {connected && !snapshot.directOnly && activeExit?.node && (
+              {connected && !snapshot.directOnly && activeExit?.node ? (
                 <button
                   type="button"
                   className="overview-exit-node overview-exit-node-btn"
                   title={`前往节点页查看或固定：${activeExit.node}`}
                   onClick={() => onNavigate("nodes")}
                 >
-                  当前线路：{activeExit.node}
-                  {activeExit.delayMs != null ? ` · ${activeExit.delayMs} ms` : ""}
+                  <span className="overview-exit-node-name">{activeExit.node}</span>
+                  {activeExit.delayMs != null && (
+                    <span className={cx("overview-exit-delay", latencyTone(activeExit.delayMs))}>
+                      {activeExit.delayMs} ms
+                    </span>
+                  )}
+                  <ChevronRight size={13} className="overview-exit-node-arrow" aria-hidden="true" />
                 </button>
-              )}
+              ) : ispLabel ? (
+                <span
+                  className="overview-exit-isp"
+                  title={network?.organization || (network?.asn ? `AS${network.asn}` : undefined)}
+                >
+                  {ispLabel}
+                </span>
+              ) : null}
             </div>
           </div>
           <div className="overview-exit-address">
@@ -346,47 +329,50 @@ export default function Overview({
               <span className={cx("overview-verification", exitError && "failed")} role="status">
                 {networkDetail}
               </span>
+              <span className="overview-meta-divider" aria-hidden="true" />
+              <div className="overview-local-proxy">
+                {snapshot.allowLan && snapshot.lanEndpoint && (
+                  <span className="overview-local-label">局域网</span>
+                )}
+                <span
+                  className="overview-endpoint"
+                  title={snapshot.allowLan && snapshot.lanEndpoint ? "局域网代理监听地址" : "本地代理监听地址"}
+                >
+                  {terminalEndpoint}
+                </span>
+                <OverviewTerminalCopy
+                  platform={snapshot.platform}
+                  endpoint={terminalEndpoint}
+                  port={proxyPort}
+                  allowLan={snapshot.allowLan}
+                  disabled={starting}
+                  onOpenSettings={() => onNavigate("settings")}
+                  onToast={onToast}
+                />
+              </div>
             </div>
           </div>
         </div>
-        <div className="overview-panel-footer">
-          <div className={cx("overview-notice", message && messageTone)}>
-            {message ? (
-              <>
-                <AlertCircle size={14} aria-hidden="true" />
-                <span>{message}</span>
-                <button type="button" onClick={() => message === snapshot.connection.routingWarning ? onNavigate(routingNoticeDestination(snapshot)) : setShowDetails(true)}>
-                  {message === snapshot.connection.routingWarning ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}` : "查看详情"}
-                </button>
-              </>
-            ) : (
-              <>
-                <Check size={13} aria-hidden="true" />
-                <span>
-                  {policyDetail}
-                  {!connected && !starting ? "；连接后生效" : ""}
-                </span>
-              </>
-            )}
+        {message && (
+          <div className="overview-panel-footer">
+            <div className={cx("overview-notice", messageTone)}>
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>{message}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  message === snapshot.connection.routingWarning
+                    ? onNavigate(routingNoticeDestination(snapshot))
+                    : setShowDetails(true)
+                }
+              >
+                {message === snapshot.connection.routingWarning
+                  ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}`
+                  : "查看详情"}
+              </button>
+            </div>
           </div>
-          <div className="overview-local-proxy">
-            <span className="overview-local-label">
-              {snapshot.allowLan && snapshot.lanEndpoint ? "局域网代理" : "本地代理"}
-            </span>
-            <span className="overview-endpoint" title="本地代理监听地址">
-              {terminalEndpoint}
-            </span>
-            <OverviewTerminalCopy
-              platform={snapshot.platform}
-              endpoint={terminalEndpoint}
-              port={proxyPort}
-              allowLan={snapshot.allowLan}
-              disabled={starting}
-              onOpenSettings={() => onNavigate("settings")}
-              onToast={onToast}
-            />
-          </div>
-        </div>
+        )}
       </section>
 
       <section className="overview-traffic" aria-label="实时网络反馈">
@@ -395,11 +381,14 @@ export default function Overview({
             <h2>
               <Activity size={15} aria-hidden="true" />
               实时流量
+              <span className="overview-traffic-window">60s</span>
             </h2>
-            <span className={cx("live-label", liveReady && "active")}>
-              <i />
-              {liveLabel}
-            </span>
+            {liveLabel && (
+              <span className="live-label">
+                <i />
+                {liveLabel}
+              </span>
+            )}
           </div>
           <div className="overview-rates">
             <div>
@@ -427,15 +416,6 @@ export default function Overview({
           connected={connected}
           fresh={live.trafficFresh}
         />
-        <div className="overview-chart-caption">
-          <span>最近 60 秒</span>
-          <span>
-            <i className="download-key" />
-            下载
-            <i className="upload-key" />
-            上传
-          </span>
-        </div>
         <div
           className={cx("overview-metrics", stale && "stale")}
           aria-label="网络统计"
@@ -459,7 +439,7 @@ export default function Overview({
           description="当前连接的检测与运行信息"
           onClose={() => setShowDetails(false)}
         >
-          <p className="overview-notice-details">{message || policyDetail}</p>
+          <p className="overview-notice-details">{message}</p>
         </Modal>
       )}
     </div>

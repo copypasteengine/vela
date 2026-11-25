@@ -180,7 +180,7 @@ export default function SubscriptionsPage({
 
   return (
     <div className="page subscriptions-page">
-      <PageHeader title="订阅" description="管理订阅来源和手动添加的节点。">
+      <PageHeader title="订阅">
         <button
           className="button subtle"
           type="button"
@@ -222,13 +222,9 @@ export default function SubscriptionsPage({
       <div className="sources-layout">
         <section className="source-ledger">
           <div className="ledger-heading">
-            <div>
-              <h2>订阅源</h2>
-              <p>差异更新节点与规则；刷新后分批核对真实出口。</p>
-            </div>
-            <span className="ledger-count">
-              {snapshot.subscriptions.length} 条
-            </span>
+            <h2>
+              订阅源 <span className="ledger-count">{snapshot.subscriptions.length}</span>
+            </h2>
           </div>
           {snapshot.subscriptions.length === 0 ? (
             <button
@@ -242,7 +238,10 @@ export default function SubscriptionsPage({
                 <strong>还没有订阅源</strong>
                 <small>支持 Clash/Mihomo YAML、Base64 与分享链接</small>
               </span>
-              <Plus size={17} />
+              <em className="ledger-empty-cta">
+                <Plus size={13} aria-hidden="true" />
+                添加订阅
+              </em>
             </button>
           ) : (
             <div className="source-list">
@@ -270,10 +269,11 @@ export default function SubscriptionsPage({
                         </span>
                       )}
                     </div>
-                    <div className="source-meta">
+                    <div className="source-meta" title={`创建于 ${dateTime(source.createdAt)}`}>
                       <span>更新于 {formatRelative(source.updatedAt)}</span>
-                      {source.checkedAt && <span>检查于 {formatRelative(source.checkedAt)}</span>}
-                      <span>创建于 {dateTime(source.createdAt)}</span>
+                      {source.checkedAt && formatRelative(source.checkedAt) !== formatRelative(source.updatedAt) && (
+                        <span>检查于 {formatRelative(source.checkedAt)}</span>
+                      )}
                     </div>
                     <span
                       className="source-url"
@@ -407,11 +407,9 @@ export default function SubscriptionsPage({
 
         <section className="manual-ledger">
           <div className="ledger-heading">
-            <div>
-              <h2>手动节点</h2>
-              <p>通过参数或分享链接单独维护。</p>
-            </div>
-            <span className="ledger-count">{manualNodes.length} 条</span>
+            <h2>
+              手动节点 <span className="ledger-count">{manualNodes.length}</span>
+            </h2>
           </div>
           <div className="manual-list">
             {manualNodes.length === 0 ? (
@@ -426,7 +424,10 @@ export default function SubscriptionsPage({
                   <strong>没有手动节点</strong>
                   <small>填写协议参数，或直接粘贴分享链接</small>
                 </span>
-                <Plus size={17} />
+                <em className="ledger-empty-cta">
+                  <Plus size={13} aria-hidden="true" />
+                  添加节点
+                </em>
               </button>
             ) : (
               manualNodes.map((node) => (

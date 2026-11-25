@@ -163,43 +163,38 @@ const CommandBar = memo(function CommandBar({
             ? "全局流量经过所选代理地区"
             : "开启后将忽略全部分流规则"
           : fallbackDirect
-            ? connected
-              ? "未命中规则直连 · 规则按目标转发"
-              : region
-                ? regionPinned
-                  ? `${region.pinnedNodeName || "当前线路"} · 不自动切换`
+            ? region
+              ? regionPinned
+                ? region.pinnedNodeName || "当前线路"
+                : connected
+                  ? `${region.nodeCount} 个节点`
                   : `${region.nodeCount} 个节点 · 供规则目标使用`
-                : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口"
+              : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口"
             : region
               ? regionPinned
-                ? `${region.pinnedNodeName || "当前线路"}`
+                ? region.pinnedNodeName || "当前线路"
                 : `${region.nodeCount} 个节点自动比速`
               : unavailable ? "所选地区暂无可用线路 · 请启用来源或核验节点" : "在地区列表选择代理出口";
-  const routeState = disconnecting
-    ? "断开中"
+  const routeBadge = disconnecting
+    ? { label: "断开中", tone: "connecting" }
     : connecting
-      ? "连接中"
-      : connected
-        ? directOnly
-          ? "直连"
-          : pinnedUnavailable || unavailable
-            ? "不可用"
-            : globalProxy
-              ? "全局"
-              : fallbackDirect
-                ? "规则"
-                : autoExit ? "自动" : region
-                  ? regionPinned
-                    ? "固定"
-                    : "自动"
-                  : "待设置"
-        : directOnly
-          ? "未连接"
-          : unavailable
-            ? "不可用"
-            : region || autoExit
-              ? "未连接"
-              : "待设置";
+      ? { label: "连接中", tone: "connecting" }
+      : unavailable
+        ? { label: "不可用", tone: "error" }
+        : !region && !autoExit && !directOnly
+          ? { label: "待设置", tone: "empty" }
+          : connected && !directOnly && !autoExit && region && regionPinned && !pinnedUnavailable
+            ? { label: "固定", tone: "fixed", title: "固定线路", icon: true }
+            : null;
+  const connectSub = disconnecting
+    ? "恢复系统设置"
+    : connecting
+      ? `正在启动${modeLabel}`
+      : !connected && blockingScan
+        ? "正在测速"
+        : !connected && scanning
+          ? "可先连接"
+          : null;
 
   const shortcutMod = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
 
@@ -247,9 +242,6 @@ const CommandBar = memo(function CommandBar({
               >
                 <Icon size={15.5} strokeWidth={1.9} aria-hidden="true" />
                 <span>{item.label}</span>
-                {item.id === "overview" && connected && (
-                  <span className="nav-live-dot" aria-hidden="true" />
-                )}
               </button>
             );
           })}
@@ -284,39 +276,18 @@ const CommandBar = memo(function CommandBar({
                 {panelError || (loadingPanel ? "正在准备地区选择…" : routeDetail)}
               </small>
             </div>
-            <span
-              title={
-                routeState === "固定"
-                  ? "固定线路"
-                  : pinnedUnavailable
-                    ? "固定线路暂不可用"
-                    : undefined
-              }
-              className={cx(
-                "route-mode",
-                controlBusy
-                  ? "connecting"
-                  : unavailable
-                    ? "error"
-                    : !connected && region
-                      ? "direct"
-                      : directOnly
-                        ? "direct"
-                        : globalProxy
-                          ? "fixed"
-                          : region
-                            ? regionPinned
-                              ? "fixed"
-                              : "auto"
-                            : "empty",
-              )}
-            >
-              {routeState === "固定" ? (
-                <Pin size={10} fill="currentColor" />
-              ) : (
-                routeState
-              )}
-            </span>
+            {routeBadge && (
+              <span
+                title={routeBadge.title}
+                className={cx("route-mode", routeBadge.tone)}
+              >
+                {routeBadge.icon ? (
+                  <Pin size={10} fill="currentColor" />
+                ) : (
+                  routeBadge.label
+                )}
+              </span>
+            )}
             {loadingPanel ? (
               <LoaderCircle size={14} className="spin" aria-hidden="true" />
             ) : (
@@ -329,6 +300,7 @@ const CommandBar = memo(function CommandBar({
           type="button"
           className={cx(
             "connect-control",
+            Boolean(connectSub) && "has-sub",
             connected && "connected",
             controlBusy && "starting",
             disconnecting && "disconnecting",
@@ -372,17 +344,7 @@ const CommandBar = memo(function CommandBar({
                     ? "断开"
                     : "连接"}
             </strong>
-            <small>
-              {disconnecting
-                  ? "恢复系统设置"
-                  : connecting
-                    ? `正在启动${modeLabel}`
-                  : connected
-                    ? `${modeLabel}已接管`
-                    : blockingScan
-                      ? "正在测速"
-                      : scanning ? "可先连接" : `启动${modeLabel}`}
-            </small>
+            {connectSub && <small>{connectSub}</small>}
           </span>
         </button>
       </div>

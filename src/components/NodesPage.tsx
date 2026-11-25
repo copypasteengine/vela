@@ -179,10 +179,7 @@ export default function NodesPage({
 
   return (
     <div className="page nodes-page">
-      <PageHeader
-        title="节点"
-        description="管理线路、核验真实归属地与固定地区节点。"
-      >
+      <PageHeader title="节点">
         <button
           className="button subtle"
           type="button"
@@ -266,7 +263,9 @@ export default function NodesPage({
               </button>
             )}
             <span className="node-filter-count">
-              {filtered.length} / {snapshot.nodes.length} 个节点
+              {filter === "all" && !query.trim()
+                ? `${snapshot.nodes.length} 个节点`
+                : `${filtered.length} / ${snapshot.nodes.length} 个节点`}
             </span>
           </div>
         </section>
@@ -526,8 +525,14 @@ function NodeRow({
             }
           >
             {exitIp
-              ? `${node.probeError || verifying ? "上次出口 IP" : "出口 IP"}：${exitIp}`
-              : `出口 IP：${verifying ? "核验中…" : node.probeError ? "未获取" : "待核验"}`}
+              ? node.probeError || verifying
+                ? `上次出口 IP：${exitIp}`
+                : exitIp
+              : verifying
+                ? "核验中…"
+                : node.probeError
+                  ? "未获取 IP"
+                  : "待核验"}
           </span>
           {node.geo && node.probeError && (
             <span className="node-history-time">上次成功：{formatRelative(node.geo.checkedAt)}</span>

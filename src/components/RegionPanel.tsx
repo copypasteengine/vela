@@ -219,9 +219,18 @@ function RegionPanel({
       move(event.key === "Home" ? 0 : filtered.length - 1, true);
     }
   };
+  const headingNote =
+    selected && !chosen
+      ? `${countryName(selected)} 暂无可用线路，所选地区已保留`
+      : selected && chosen?.pinnedNodeUnavailable
+        ? `${countryName(selected)} 固定线路不可用，可改为其他地区或自动选择`
+        : directOnly
+          ? "直连模式下仅预设代理地区"
+          : null;
+
   return (
     <section className="region-panel" id="global-region-panel" aria-label="选择默认出口">
-      <header className="region-panel-heading"><div><h2>默认出口</h2><span>{selected && !chosen ? `${countryName(selected)} 暂无可用线路，所选地区已保留` : selected && chosen?.pinnedNodeUnavailable ? `${countryName(selected)} 固定线路不可用，可改为其他地区或自动选择` : directOnly ? "直连模式下仅预设代理地区" : "所有启用来源共同提供线路"}</span></div>
+      <header className="region-panel-heading"><div><h2>默认出口</h2>{headingNote && <span>{headingNote}</span>}</div>
         <div className="region-panel-controls">
           <div className="region-sort-toggle" role="group" aria-label="地区排序">
             <button type="button" className={cx(sortBy === "latency" && "active")} aria-pressed={sortBy === "latency"} onClick={() => setSortBy("latency")}>延迟</button>
@@ -325,16 +334,18 @@ function RegionPanel({
           </div>
         )}
       </div>
-      <div
-        className={cx("region-dialog-footnote", error && "error")}
-        title={error || undefined}
-        role={error ? "alert" : "status"}
-      >
-        {error ||
-          (pending
-            ? pending === "auto" ? "正在启用全部节点自动选择…" : `正在切换至${countryName(pending)}…`
-            : "预览不会改变当前连接，点击地区即可切换")}
-      </div>
+      {(error || pending) && (
+        <div
+          className={cx("region-dialog-footnote", error && "error")}
+          title={error || undefined}
+          role={error ? "alert" : "status"}
+        >
+          {error ||
+            (pending === "auto"
+              ? "正在启用全部节点自动选择…"
+              : `正在切换至${countryName(pending!)}…`)}
+        </div>
+      )}
       </div>
       </div>
     </section>
@@ -554,9 +565,6 @@ const MapPreview = memo(function MapPreview({
             </g>
           )}
         </svg>
-        <span className="region-map-caption">
-          {point ? "点击星点切换地区" : "暂无定位参考"}
-        </span>
       </div>
     </div>
   );

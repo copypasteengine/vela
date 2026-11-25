@@ -276,7 +276,7 @@ export default function RulesPage({
 
   return (
     <div className="page rules-page">
-      <PageHeader title="规则" description="按匹配顺序，为不同请求设置出口。">
+      <PageHeader title="规则">
         <button
           className="button primary"
           type="button"
@@ -352,22 +352,20 @@ export default function RulesPage({
           </div>
 
           <div className="rule-routing-bar">
-            <div className="inline-control">
+            <div className="inline-control" title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
               <span>未命中规则</span>
               <div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
                 <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
                 <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
               </div>
-              <p title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
-                {directOnly ? "当前为直连模式，分流规则暂停" : globalProxy ? "当前为全局模式，分流规则暂停" : "本地优先 · 同条件仅首条生效"}
-              </p>
             </div>
             <div className="rule-summary-actions">
               <span className="rule-summary-stats">
                 {activeFilterCount > 0 && rulePage
                   ? `${rulePage.filteredTotal} / ${rulePage.total} 条`
                   : `${snapshot.ruleCount} 条规则`}
-                {rulePage ? ` · 本地 ${rulePage.localTotal} · 订阅 ${rulePage.subscriptionTotal} · 启用 ${rulePage.enabledTotal}` : ""}
+                {rulePage && rulePage.subscriptionTotal > 0 ? ` · 订阅 ${rulePage.subscriptionTotal}` : ""}
+                {rulePage && rulePage.enabledTotal !== rulePage.total ? ` · 启用 ${rulePage.enabledTotal}` : ""}
               </span>
               {loadingRules && <small>更新中</small>}
               {rulePage && pageCount > 1 && (
@@ -589,6 +587,13 @@ function RuleRow({
   const code =
     rule.target.kind === "region" ? rule.target.value?.toUpperCase() || "" : "";
   const target = targetLabel(rule.target, snapshot);
+  const caption = ruleRuntimeCaption(
+    rule,
+    runtime,
+    connected,
+    strategyError,
+    disabled,
+  );
 
   return (
     <div
@@ -616,18 +621,14 @@ function RuleRow({
         {code && <span className="target-flag">{countryMark(code)}</span>}
         <div>
           <strong title={target}>{target}</strong>
-          <small
-            className={cx("rule-runtime", runtime?.error && "has-error")}
-            title={rule.pauseReason || runtimeTitle(runtime)}
-          >
-            {ruleRuntimeCaption(
-              rule,
-              runtime,
-              connected,
-              strategyError,
-              disabled,
-            )}
-          </small>
+          {caption && (
+            <small
+              className={cx("rule-runtime", runtime?.error && "has-error")}
+              title={rule.pauseReason || runtimeTitle(runtime)}
+            >
+              {caption}
+            </small>
+          )}
         </div>
         {broken && (
           <span className="broken-target" title="目标已失效">
@@ -1215,41 +1216,19 @@ function ruleRuntimeCaption(
   connected: boolean,
   strategyError: string | null,
   routingSuspended: boolean,
-) {
+): string | null {
+  if (routingSuspended) return null;
   if ("pauseReason" in rule && typeof rule.pauseReason === "string") return rule.pauseReason;
-  if (!rule.enabled) return "已停用 · 不参与当前分流";
-  if (routingSuspended) return "当前模式未启用规则";
-  if (rule.target.kind === "direct") {
-    return connected ? "不经过代理节点" : "连接后生效";
+  if (!rule.enabled) return "已停用";
+  if (!connected) return null;
+  if (rule.target.kind === "direct" || rule.target.kind === "reject" || rule.target.kind === "node") {
+    return null;
   }
-  if (rule.target.kind === "reject") {
-    return connected ? "内核直接阻断" : "连接后生效";
-  }
-  if (!connected) return "未连接 · 暂无内核出口";
   if (strategyError) return "内核策略读取失败";
   if (!runtime) return "正在读取内核策略";
   if (runtime.error) return runtime.error;
   if (!runtime.activeNode) return "内核尚未选出节点";
-  if (rule.target.kind === "node") {
-    return "固定使用此节点";
-  }
   return runtime.activeNode;
-}
-
-function runtimeCaption(
-  runtime: StrategyExitView | undefined,
-  connected: boolean,
-  strategyError: string | null,
-) {
-  if (!connected) return "连接后读取内核实际选择";
-  if (strategyError) return "无法读取内核策略";
-  if (!runtime) return "正在读取内核策略";
-  if (runtime.error) return runtime.error;
-  const parts = [
-    runtime.countryCode,
-    runtime.delayMs ? `内核 ${runtime.delayMs} ms` : null,
-  ].filter(Boolean);
-  return parts.length ? parts.join(" · ") : "内核节点已选择";
 }
 
 function runtimeTitle(runtime?: StrategyExitView) {

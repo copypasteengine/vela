@@ -179,7 +179,7 @@ def main():
             def startup():
                 assert args.data.is_dir(), 'isolated production data directory missing'
                 assert not state().get('nodes') and not state().get('subscriptions')
-                assert text('内核就绪'), 'bundled core unavailable during production startup'
+                assert not text('内核缺失'), 'bundled core unavailable during production startup'
                 evidence('production-first-launch')
             case('Fresh production startup: real AppState, empty data, bundled core ready', startup)
 
