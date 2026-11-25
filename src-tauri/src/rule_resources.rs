@@ -16,7 +16,7 @@ const MAX_RESOURCE: usize = 12 * 1024 * 1024;
 const MAX_ENTRIES: usize = 200_000;
 pub const GEOSITE_URL: &str =
     "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat";
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Behavior {
     Domain,

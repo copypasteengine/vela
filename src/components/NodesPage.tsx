@@ -77,7 +77,8 @@ export default function NodesPage({
   const [chainDialog, setChainDialog] = useState<{ node?: NodeView } | null>(null);
   const scanning = snapshot.scan.running;
   const testingDelays = busy === "delay-test";
-  const { routingBusy: controlsDisabled, backgroundScan } = interactionState(snapshot, busy);
+  const { foregroundScan, routingBusy: controlsDisabled, backgroundScan } =
+    interactionState(snapshot, busy);
   const hasAvailableNodes = snapshot.nodes.some((node) => node.available);
   const regions = useMemo(
     () =>
@@ -195,7 +196,7 @@ export default function NodesPage({
         <button className="button subtle" type="button" disabled={controlsDisabled || snapshot.nodes.filter(node => node.available).length < 2} onClick={() => setChainDialog({})}>
           <Link2 size={16} aria-hidden="true" />链式代理
         </button>
-        {scanning ? (
+        {foregroundScan ? (
           <button
             className="icon-button"
             type="button"
@@ -343,10 +344,31 @@ export default function NodesPage({
                     <ChevronRight className="region-group-chevron" size={16} aria-hidden="true" />
                     <span className="region-sequence">{countryMark(group.code)}</span>
                     <span className="region-row-title"><strong>{label}<span>{group.nodes.length} 条</span></strong>
-                      {group.code === "unscanned" ? <small>核验后归入真实地区</small> : group.region?.pinnedNodeName && <small className="pinned-region-node"><Pin size={11} />{group.region.pinnedNodeName}</small>}
+                      {group.code === "unscanned" ? (
+                        <small>核验后归入真实地区</small>
+                      ) : group.region?.pinnedNodeName && (
+                        <small className={cx("pinned-region-node", group.region.pinnedNodeUnavailable && "unavailable")}>
+                          <Pin size={11} />
+                          {group.region.pinnedNodeUnavailable
+                            ? `${group.region.pinnedNodeName}（不可用）`
+                            : group.region.pinnedNodeName}
+                        </small>
+                      )}
                     </span>
                   </button>
                   <div className="region-actions">
+                    {group.code !== "unscanned" && group.region?.pinnedNodeUnavailable && (
+                      <button
+                        type="button"
+                        className="button subtle tiny"
+                        disabled={controlsDisabled}
+                        onClick={() => onSetRegionPin(group.code, null)}
+                        title={`取消 ${label} 的固定线路，恢复自动选择`}
+                      >
+                        {busy === `pin:${group.code}:auto` ? <Spinner size={12} /> : null}
+                        恢复自动
+                      </button>
+                    )}
                     {group.code !== "unscanned" && group.region?.bestLatencyMs != null && (
                       <span className={cx("region-latency-badge", latencyTone(group.region.bestLatencyMs))}>
                         {latencyLabel(group.region.bestLatencyMs)}
@@ -455,8 +477,9 @@ function NodeRow({
   onVerifyNodes: (nodeIds: string[]) => void;
 }) {
   const exitIp = node.geo?.ip?.trim();
+  const pinRegion = node.pinnedRegion || regionCode;
   const pinningRegion =
-    busy === `pin:${regionCode}:${node.regionPinned ? "auto" : node.id}`;
+    busy === `pin:${pinRegion}:${node.regionPinned ? "auto" : node.id}`;
   const networkMeta = node.geo?.asn
     ? `AS${node.geo.asn}${node.geo.organization ? ` · ${node.geo.organization}` : ""}`
     : `${node.server}:${node.port}`;
@@ -573,16 +596,16 @@ function NodeRow({
             className={cx("node-icon-action", node.regionPinned && "active")}
             disabled={disabled || ((!node.available || Boolean(node.probeError)) && !node.regionPinned)}
             onClick={() =>
-              onSetRegionPin(node.pinnedRegion || regionCode, node.regionPinned ? null : node.id)
+              onSetRegionPin(pinRegion, node.regionPinned ? null : node.id)
             }
             title={
               node.regionPinned
-                ? `${node.pinnedRegion || regionCode} 地区已固定到这条线路，点击恢复自动`
+                ? `${pinRegion} 地区已固定到这条线路，点击恢复自动`
                 : `将 ${regionCode} 地区的自动选择锁定到这条线路`
             }
             aria-label={
               node.regionPinned
-                ? `取消 ${node.pinnedRegion || regionCode} 地区固定线路`
+                ? `取消 ${pinRegion} 地区固定线路`
                 : `将 ${node.name} 固定为 ${regionCode} 地区线路`
             }
           >

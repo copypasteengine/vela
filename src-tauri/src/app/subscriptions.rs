@@ -51,6 +51,10 @@ impl AppInner {
         self: &Arc<Self>,
         input: SubscriptionInput,
     ) -> Result<ActionResult> {
+        let _refresh = self
+            .subscription_refresh
+            .try_lock()
+            .context("已有订阅正在处理，请稍候")?;
         self.import_subscription(input, false)
             .await?
             .context("导入结果缺失")
@@ -217,6 +221,18 @@ impl AppInner {
         }
         let node_ids = nodes.iter().map(|node| node.id.clone()).collect::<Vec<_>>();
         self.transact_routing_data(|data| {
+            if source.url.as_deref().is_some_and(|url| {
+                data.subscriptions
+                    .iter()
+                    .any(|item| item.url.as_deref() == Some(url))
+            }) {
+                bail!("这个订阅链接已经添加过了");
+            }
+            for node in &nodes {
+                if data.nodes.iter().any(|existing| existing.name == node.name) {
+                    bail!("节点名称「{}」已存在，请重试导入", node.name);
+                }
+            }
             crate::rule_resources::merge(data, parsed.resources);
             data.subscriptions.push(source);
             data.nodes.extend(nodes);
@@ -534,6 +550,11 @@ impl AppInner {
         self.validate_imported_nodes(&nodes).await?;
         let node_ids = nodes.iter().map(|node| node.id.clone()).collect();
         self.transact_routing_data(|data| {
+            for node in &nodes {
+                if data.nodes.iter().any(|existing| existing.name == node.name) {
+                    bail!("节点名称「{}」已存在，请重试添加", node.name);
+                }
+            }
             data.nodes.extend(nodes);
             data.normalize();
             Ok(())

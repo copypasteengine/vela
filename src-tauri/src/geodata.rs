@@ -144,8 +144,14 @@ impl AppInner {
     }
     pub async fn set_geo_preferences(
         self: &Arc<Self>,
-        preferences: GeoPreferences,
+        mut preferences: GeoPreferences,
     ) -> Result<ActionResult> {
+        let trimmed = preferences.url.trim();
+        preferences.url = if trimmed.is_empty() {
+            DEFAULT_URL.to_string()
+        } else {
+            trimmed.to_string()
+        };
         let url = url::Url::parse(&preferences.url).context("下载源网址无效")?;
         if !matches!(url.scheme(), "http" | "https") {
             bail!("下载源仅支持 HTTP / HTTPS");
@@ -214,9 +220,10 @@ impl AppInner {
                 // file and let the next connection apply the new one instead of
                 // failing an otherwise valid rule or region change.
                 if !(runtime_path.is_file()
-                    && error
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied))
+                    && error.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                        io.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(io.raw_os_error(), Some(5 | 32 | 1224))
+                    }))
                 {
                     return Err(error);
                 }

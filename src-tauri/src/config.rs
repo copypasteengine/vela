@@ -1,5 +1,5 @@
 use crate::models::{
-    DefaultExitMode, DefaultFallback, ManagedNode, MatchType, StoredState, TargetKind,
+    DefaultExitMode, DefaultFallback, ManagedNode, MatchType, RouteRule, StoredState, TargetKind,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_yaml::{Mapping, Value};
@@ -490,10 +490,75 @@ pub fn build_probe_config_with_interface(
     let proxies = state
         .nodes
         .iter()
-        .map(|node| runtime_proxy(node, false, file_base))
+        .map(|node| runtime_proxy(node, interface.is_some(), file_base))
         .collect::<Result<Vec<_>>>()?;
     root.insert(Value::String("proxies".into()), Value::Sequence(proxies));
     Ok(serde_yaml::to_string(&Value::Mapping(root))?)
+}
+
+fn validate_region_pin(state: &StoredState, code: &str) -> Result<()> {
+    let upper = code.to_ascii_uppercase();
+    if state
+        .region_pins
+        .get(&upper)
+        .and_then(|id| state.node(id))
+        .is_some_and(|n| {
+            !state.node_available(n)
+                || n.geo
+                    .as_ref()
+                    .is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&upper))
+                || n.probe_error.is_some()
+        })
+    {
+        bail!("{upper} 的固定线路暂不可用，请核验或更换线路");
+    }
+    Ok(())
+}
+
+fn validate_default_exit(state: &StoredState) -> Result<()> {
+    if state.nodes.is_empty() {
+        bail!("没有可用节点，请先导入订阅或手动添加节点");
+    }
+    let selection = selected_exit(state)?;
+    if selection.nodes.is_empty() {
+        bail!("默认出口暂无可用节点，请核验节点或启用订阅");
+    }
+    if let Some(code) = selection.code.as_deref() {
+        validate_region_pin(state, code)?;
+        if let Some(node) = pinned_node_for_region(state, code) {
+            if node.geo.is_none() {
+                bail!("默认地区固定节点还没有检测真实归属地");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_rule_target(state: &StoredState, rule: &RouteRule) -> Result<()> {
+    match rule.target.kind {
+        TargetKind::Region => {
+            let code = rule
+                .target
+                .value
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            validate_region_pin(state, &code)?;
+            if nodes_for_region(state, &code).is_empty() {
+                bail!("规则 {} 指向的 {} 地区暂无已检测节点", rule.value, code);
+            }
+        }
+        TargetKind::Node => {
+            let node_id = rule.target.value.as_deref().unwrap_or_default();
+            match state.node(node_id) {
+                Some(node) if node.geo.is_some() && node.probe_error.is_none() => {}
+                Some(_) => bail!("规则 {} 指向的节点还没有验证真实归属地", rule.value),
+                None => bail!("规则 {} 指向的节点不存在", rule.value),
+            }
+        }
+        TargetKind::Direct | TargetKind::Reject | TargetKind::Default => {}
+    }
+    Ok(())
 }
 
 pub fn validate_for_connect(state: &StoredState) -> Result<()> {
@@ -508,22 +573,7 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
         );
         return Ok(());
     }
-    if state.nodes.is_empty() {
-        bail!("没有可用节点，请先导入订阅或手动添加节点");
-    }
-    let selection = selected_exit(state)?;
-    if selection.nodes.is_empty() {
-        bail!("默认出口暂无可用节点，请核验节点或启用订阅");
-    }
-    if let Some(node) = selection
-        .code
-        .as_deref()
-        .and_then(|code| pinned_node_for_region(state, code))
-    {
-        if node.geo.is_none() {
-            bail!("默认地区固定节点还没有检测真实归属地");
-        }
-    }
+    validate_default_exit(state)?;
     if !state.direct_only && !state.global_proxy {
         let paused = state.rule_pause_reasons();
         for rule in rules_local_first(state)
@@ -531,41 +581,82 @@ pub fn validate_for_connect(state: &StoredState) -> Result<()> {
             .filter(|rule| !paused.contains_key(&rule.id))
         {
             rule.validate().map_err(|error| anyhow!(error))?;
-            match rule.target.kind {
-                TargetKind::Region => {
-                    let code = rule
-                        .target
-                        .value
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_ascii_uppercase();
-                    if state
-                        .region_pins
-                        .get(&code)
-                        .and_then(|id| state.node(id))
-                        .is_some_and(|n| {
-                            !state.node_available(n)
-                                || n.geo
-                                    .as_ref()
-                                    .is_none_or(|g| !g.country_code.eq_ignore_ascii_case(&code))
-                                || n.probe_error.is_some()
-                        })
-                    {
-                        bail!("{code} 的固定线路暂不可用，请核验或更换线路");
+            validate_rule_target(state, rule)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_live_routing_change(previous: &StoredState, next: &StoredState) -> Result<()> {
+    next.dns.validate()?;
+    if next.direct_only {
+        return Ok(());
+    }
+    if next.block_unavailable_regions {
+        anyhow::ensure!(
+            next.default_exit_mode == DefaultExitMode::Auto || next.selected_region.is_some(),
+            "请先选择默认出口"
+        );
+        return Ok(());
+    }
+    let default_target_changed = previous.direct_only != next.direct_only
+        || previous.default_exit_mode != next.default_exit_mode
+        || previous.selected_region != next.selected_region;
+    let active_pin_set_or_changed = next.default_exit_mode == DefaultExitMode::Region
+        && next.selected_region.as_deref().is_some_and(|code| {
+            let upper = code.to_ascii_uppercase();
+            let next_pin = next.region_pins.get(&upper);
+            next_pin.is_some() && previous.region_pins.get(&upper) != next_pin
+        });
+    if default_target_changed
+        || active_pin_set_or_changed
+        || validate_default_exit(previous).is_ok()
+    {
+        validate_default_exit(next)?;
+    } else if next.nodes.is_empty() {
+        bail!("没有可用节点，请先导入订阅或手动添加节点");
+    }
+
+    if !next.direct_only && !next.global_proxy {
+        let next_paused = next.rule_pause_reasons();
+        let prev_rules_active = !previous.direct_only && !previous.global_proxy;
+        let prev_paused = prev_rules_active
+            .then(|| previous.rule_pause_reasons())
+            .unwrap_or_default();
+        let prev_rules = rules_local_first(previous);
+        for rule in rules_local_first(next)
+            .into_iter()
+            .filter(|rule| !next_paused.contains_key(&rule.id))
+        {
+            rule.validate().map_err(|error| anyhow!(error))?;
+            if let Err(err) = validate_rule_target(next, rule) {
+                let pin_unchanged_or_cleared = match rule.target.kind {
+                    TargetKind::Region => {
+                        let code = rule
+                            .target
+                            .value
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_ascii_uppercase();
+                        next.region_pins.get(&code).is_none()
+                            || previous.region_pins.get(&code) == next.region_pins.get(&code)
                     }
-                    if nodes_for_region(state, &code).is_empty() {
-                        bail!("规则 {} 指向的 {} 地区暂无已检测节点", rule.value, code);
-                    }
+                    _ => true,
+                };
+                let already_failing = prev_rules_active
+                    && pin_unchanged_or_cleared
+                    && !prev_paused.contains_key(&rule.id)
+                    && prev_rules
+                        .iter()
+                        .find(|prev_rule| prev_rule.id == rule.id)
+                        .is_some_and(|prev_rule| {
+                            prev_rule.enabled
+                                && prev_rule.target == rule.target
+                                && validate_rule_target(previous, prev_rule).is_err()
+                        });
+                if !already_failing {
+                    return Err(err);
                 }
-                TargetKind::Node => {
-                    let node_id = rule.target.value.as_deref().unwrap_or_default();
-                    match state.node(node_id) {
-                        Some(node) if node.geo.is_some() && node.probe_error.is_none() => {}
-                        Some(_) => bail!("规则 {} 指向的节点还没有验证真实归属地", rule.value),
-                        None => bail!("规则 {} 指向的节点不存在", rule.value),
-                    }
-                }
-                TargetKind::Direct | TargetKind::Reject | TargetKind::Default => {}
             }
         }
     }
@@ -1511,5 +1602,67 @@ mod tests {
                 .yaml
                 .contains("GEOIP,CN")
         );
+    }
+
+    #[test]
+    fn live_routing_change_allows_escaping_broken_pin_and_keeps_invariants() {
+        let mut base = state_with_nodes();
+        base.selected_region = Some("US".into());
+        base.region_pins.insert("US".into(), "us1".into());
+        base.nodes[1].probe_error = Some("出口地区已变化".into());
+        base.rules.push(crate::models::RouteRule {
+            no_resolve: None,
+            id: "us-rule".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "ai.example".into(),
+            target: RuleTarget {
+                kind: TargetKind::Region,
+                value: Some("US".into()),
+            },
+            enabled: true,
+            subscription_id: None,
+        });
+
+        let mut switch_to_jp = base.clone();
+        switch_to_jp.default_exit_mode = DefaultExitMode::Region;
+        switch_to_jp.selected_region = Some("JP".into());
+        assert!(validate_live_routing_change(&base, &switch_to_jp).is_ok());
+
+        let mut switch_to_auto = base.clone();
+        switch_to_auto.default_exit_mode = DefaultExitMode::Auto;
+        switch_to_auto.selected_region = None;
+        assert!(validate_live_routing_change(&base, &switch_to_auto).is_ok());
+
+        let mut unpin_us = base.clone();
+        unpin_us.region_pins.remove("US");
+        assert!(validate_live_routing_change(&base, &unpin_us).is_ok());
+
+        let mut switch_to_broken = base.clone();
+        switch_to_broken.selected_region = Some("GB".into());
+        assert!(validate_live_routing_change(&base, &switch_to_broken).is_err());
+
+        let mut add_broken_rule = switch_to_jp.clone();
+        add_broken_rule.rules.push(crate::models::RouteRule {
+            no_resolve: None,
+            id: "uk-rule".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "bbc.example".into(),
+            target: RuleTarget {
+                kind: TargetKind::Region,
+                value: Some("GB".into()),
+            },
+            enabled: true,
+            subscription_id: None,
+        });
+        assert!(validate_live_routing_change(&switch_to_jp, &add_broken_rule).is_err());
+
+        let mut healthy = state_with_nodes();
+        healthy.subscriptions.push(serde_json::from_value(serde_json::json!({"id":"jp-sub","name":"JP","enabled":true,"url":null,"createdAt":Utc::now(),"updatedAt":null,"nodeCount":1,"lastError":null})).unwrap());
+        healthy.nodes[0].subscription_id = Some("jp-sub".into());
+        healthy.nodes[0].manual = false;
+        healthy.selected_region = Some("JP".into());
+        let mut disable_jp_sub = healthy.clone();
+        disable_jp_sub.subscriptions[0].enabled = false;
+        assert!(validate_live_routing_change(&healthy, &disable_jp_sub).is_err());
     }
 }

@@ -355,8 +355,8 @@ export default function Overview({
               <>
                 <AlertCircle size={14} aria-hidden="true" />
                 <span>{message}</span>
-                <button type="button" onClick={() => snapshot.connection.routingWarning ? onNavigate(routingNoticeDestination(snapshot)) : setShowDetails(true)}>
-                  {snapshot.connection.routingWarning ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}` : "查看详情"}
+                <button type="button" onClick={() => message === snapshot.connection.routingWarning ? onNavigate(routingNoticeDestination(snapshot)) : setShowDetails(true)}>
+                  {message === snapshot.connection.routingWarning ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}` : "查看详情"}
                 </button>
               </>
             ) : (

@@ -57,7 +57,13 @@ export default function App() {
       }
       if (document.querySelector(".modal-backdrop")) return;
       const target = event.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      const inRegionPanel = Boolean(target?.closest("#global-region-panel"));
+      if (
+        target?.closest("input, textarea, select, [contenteditable='true']") &&
+        !(inRegionPanel && event.key.toLowerCase() === "k")
+      ) {
+        return;
+      }
       const targetPage = pagesByKey[event.key];
       if (targetPage) {
         event.preventDefault();

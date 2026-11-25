@@ -72,6 +72,7 @@ pub struct AppInner {
     pub scan_cancel: AtomicBool,
     pub heartbeat_revision: AtomicU64,
     pub connect_revision: AtomicU64,
+    pub delay_test_running: AtomicBool,
     pub exit_check_lock: Mutex<()>,
     pub exit_check_revision: AtomicU64,
     pub scan_resume_connection: AtomicBool,
@@ -214,6 +215,7 @@ impl AppState {
                 scan_cancel: AtomicBool::new(false),
                 heartbeat_revision: AtomicU64::new(0),
                 connect_revision: AtomicU64::new(0),
+                delay_test_running: AtomicBool::new(false),
                 exit_check_lock: Mutex::new(()),
                 exit_check_revision: AtomicU64::new(0),
                 scan_resume_connection: AtomicBool::new(false),
@@ -462,9 +464,17 @@ impl AppInner {
                         .flatten(),
                     checked_at: node.checked_at,
                     probe_error: node.probe_error.clone(),
-                    selected: data.default_exit_mode == crate::models::DefaultExitMode::Region
+                    selected: !data.direct_only
+                        && data.default_exit_mode == crate::models::DefaultExitMode::Region
                         && region_pinned
-                        && pinned_region.as_deref() == data.selected_region.as_deref(),
+                        && pinned_region.as_deref() == data.selected_region.as_deref()
+                        && data.node_available(node)
+                        && node.probe_error.is_none()
+                        && node.geo.as_ref().is_some_and(|geo| {
+                            pinned_region
+                                .as_deref()
+                                .is_some_and(|code| geo.country_code.eq_ignore_ascii_case(code))
+                        }),
                     region_pinned,
                     pinned_region,
                 }
@@ -493,7 +503,9 @@ impl AppInner {
                 let pinned = data
                     .region_pins
                     .get(&code)
-                    .and_then(|node_id| nodes.iter().find(|node| node.id == *node_id));
+                    .and_then(|node_id| data.node(node_id));
+                let pinned_node_unavailable = pinned.is_some()
+                    && crate::config::pinned_node_for_region(data, &code).is_none();
                 RegionView {
                     selected: data.default_exit_mode == crate::models::DefaultExitMode::Region
                         && data.selected_region.as_deref() == Some(code.as_str()),
@@ -504,6 +516,7 @@ impl AppInner {
                     fastest_node_name: fastest.map(|node| node.name.clone()),
                     pinned_node_id: pinned.map(|node| node.id.clone()),
                     pinned_node_name: pinned.map(|node| node.name.clone()),
+                    pinned_node_unavailable,
                 }
             })
             .collect::<Vec<_>>();
@@ -748,5 +761,73 @@ mod tests {
             super::append_geoip_waiting_note(Some("导入 10 条\n第 1 行明细\n第 2 行明细"), 4).as_deref(),
             Some("导入 10 条；4 条 IP 归属国规则等待数据库，可先连接代理再到设置下载\n第 1 行明细\n第 2 行明细")
         );
+    }
+
+    #[tokio::test]
+    async fn pinned_region_unavailable_preserves_pin_identity_and_clears_selected_node() {
+        let mut data = crate::test_support::config();
+        let us_geo = crate::models::GeoInfo {
+            ip: "198.51.100.10".into(),
+            country_code: "US".into(),
+            country: "United States".into(),
+            city: None,
+            region: None,
+            asn: None,
+            organization: None,
+            source: "fixture".into(),
+            checked_at: chrono::Utc::now(),
+        };
+        data.nodes[0].geo = Some(us_geo.clone());
+        data.nodes[0].probe_error = None;
+        let us_id = data.nodes[0].id.clone();
+        let mut fallback = data.nodes[0].clone();
+        fallback.id = "us-fallback".into();
+        fallback.name = "US Fallback".into();
+        data.nodes.push(fallback);
+        data.default_exit_mode = crate::models::DefaultExitMode::Region;
+        data.selected_region = Some("US".into());
+        data.region_pins.insert("US".into(), us_id.clone());
+
+        let dir = crate::test_support::TestDir::new();
+        let app = crate::test_support::app(dir.path(), data);
+
+        let healthy = app.snapshot().await;
+        let us_region = healthy
+            .regions
+            .iter()
+            .find(|region| region.code == "US")
+            .expect("US region present");
+        assert_eq!(us_region.pinned_node_id.as_deref(), Some(us_id.as_str()));
+        assert!(!us_region.pinned_node_unavailable);
+        assert!(healthy
+            .nodes
+            .iter()
+            .find(|node| node.id == us_id)
+            .is_some_and(|node| node.selected));
+
+        {
+            let mut data = app.data.write().await;
+            if let Some(node) = data.nodes.iter_mut().find(|node| node.id == us_id) {
+                node.probe_error = Some("出口地区已变化".into());
+            }
+        }
+        app.invalidate_catalogue();
+        let broken = app.snapshot().await;
+        let us_region_broken = broken
+            .regions
+            .iter()
+            .find(|region| region.code == "US")
+            .expect("US region present when pinned node errored");
+        assert_eq!(
+            us_region_broken.pinned_node_id.as_deref(),
+            Some(us_id.as_str())
+        );
+        assert!(us_region_broken.pinned_node_name.is_some());
+        assert!(us_region_broken.pinned_node_unavailable);
+        assert!(broken
+            .nodes
+            .iter()
+            .find(|node| node.id == us_id)
+            .is_some_and(|node| !node.selected));
     }
 }

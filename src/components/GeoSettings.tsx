@@ -22,13 +22,25 @@ export default function GeoSettings({
   const [localBusy, setLocalBusy] = useState(false);
   const [savedPulse, markSaved] = useTransientSaved();
   const savedUrlRef = useRef("");
+  const statusRevisionRef = useRef(-1);
+  const urlDraftRef = useRef(urlDraft);
+  urlDraftRef.current = urlDraft;
+  const skipUrlBlurRef = useRef(false);
 
   const updateStatus = useCallback((next: GeoStatus) => {
-    setStatus((current) =>
-      current && next.revision < current.revision ? current : next,
-    );
+    if (next.revision < statusRevisionRef.current) return;
+    statusRevisionRef.current = next.revision;
+    setStatus(next);
+    const prevSaved = savedUrlRef.current;
     savedUrlRef.current = next.preferences.url;
-    setUrlDraft(next.preferences.url);
+    const draft = urlDraftRef.current;
+    if (
+      draft === prevSaved ||
+      draft.trim() === next.preferences.url ||
+      draft.trim() === ""
+    ) {
+      setUrlDraft(next.preferences.url);
+    }
   }, []);
 
   useEffect(() => {
@@ -115,7 +127,7 @@ export default function GeoSettings({
                 onChange={(v) =>
                   void savePreferences({
                     ...prefs,
-                    url: urlDraft.trim(),
+                    url: prefs.url,
                     enabled: v === "onDemand",
                   })
                 }
@@ -140,7 +152,7 @@ export default function GeoSettings({
                 onChange={(v) =>
                   void savePreferences({
                     ...prefs,
-                    url: urlDraft.trim(),
+                    url: prefs.url,
                     viaProxy: v === "proxy",
                   })
                 }
@@ -163,7 +175,7 @@ export default function GeoSettings({
               onChange={(v) =>
                 void savePreferences({
                   ...prefs,
-                  url: urlDraft.trim(),
+                  url: prefs.url,
                   autoUpdate: v,
                 })
               }
@@ -177,15 +189,23 @@ export default function GeoSettings({
             <input
               value={urlDraft}
               onChange={(e) => setUrlDraft(e.target.value)}
-              onBlur={(e) => commitUrl(e.currentTarget.value)}
+              onBlur={(e) => {
+                if (skipUrlBlurRef.current) {
+                  skipUrlBlurRef.current = false;
+                  return;
+                }
+                commitUrl(e.currentTarget.value);
+              }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
+                  skipUrlBlurRef.current = true;
                   commitUrl(e.currentTarget.value);
                   e.currentTarget.blur();
                 } else if (e.key === "Escape") {
                   e.preventDefault();
+                  skipUrlBlurRef.current = true;
                   setUrlDraft(savedUrlRef.current);
                   e.currentTarget.blur();
                 }

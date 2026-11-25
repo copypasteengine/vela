@@ -62,16 +62,21 @@ export default function TunSettings({
   const localEditSeqRef = useRef(0);
   const dispatchedSeqRef = useRef(0);
   const pendingCommitRef = useRef(false);
+  const ownCommitPendingRef = useRef(false);
+  const commitIdRef = useRef(0);
 
   useEffect(() => {
     const p = JSON.parse(savedJson) as TunPreferences;
-    if (localEditSeqRef.current > dispatchedSeqRef.current) {
+    const isEcho = ownCommitPendingRef.current;
+    ownCommitPendingRef.current = false;
+    if (localEditSeqRef.current > dispatchedSeqRef.current && isEcho) {
       return;
     }
     setMtu(String(p.mtu));
     setManual(![9000, 1500, 1400].includes(p.mtu));
     const currentLast = routesRef.current.at(-1);
     const keepTrailingBlank =
+      isEcho &&
       currentLast !== undefined &&
       currentLast.trim() === "" &&
       routesRef.current.length > p.excludedRoutes.length;
@@ -125,12 +130,18 @@ export default function TunSettings({
         candidateDisplay === currentSavedDisplay ||
         lastCommittedRef.current === nextJson
       ) {
+        if (candidateDisplay === currentSavedDisplay) {
+          dispatchedSeqRef.current = localEditSeqRef.current;
+        }
         pendingCommitRef.current = false;
         return;
       }
 
       const seq = localEditSeqRef.current;
+      const prevDispatched = dispatchedSeqRef.current;
+      const commitId = ++commitIdRef.current;
       dispatchedSeqRef.current = seq;
+      ownCommitPendingRef.current = true;
       lastCommittedRef.current = nextJson;
       pendingCommitRef.current = false;
       setError(null);
@@ -144,13 +155,22 @@ export default function TunSettings({
             thrown = true;
             setError(String(cause));
             lastCommittedRef.current = null;
+            ownCommitPendingRef.current = false;
+            dispatchedSeqRef.current = prevDispatched;
             throw cause;
           }
         });
         if (ok) {
           markSaved();
+          requestAnimationFrame(() => {
+            if (commitIdRef.current === commitId) {
+              ownCommitPendingRef.current = false;
+            }
+          });
         } else {
           lastCommittedRef.current = null;
+          ownCommitPendingRef.current = false;
+          dispatchedSeqRef.current = prevDispatched;
           if (!thrown && !connected) {
             pendingCommitRef.current = true;
           } else if (!connected) {

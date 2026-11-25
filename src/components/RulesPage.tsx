@@ -141,7 +141,8 @@ export default function RulesPage({
     snapshot.globalProxy,
     snapshot.selectedRegion, snapshot.defaultExitMode,
     ...snapshot.regions.map(
-      (region) => `${region.code}:${region.pinnedNodeId || ""}`,
+      (region) =>
+        `${region.code}:${region.pinnedNodeId || ""}:${region.pinnedNodeUnavailable}`,
     ),
     ...visibleRules.map(
       (rule) =>
@@ -179,6 +180,16 @@ export default function RulesPage({
           limit: RULE_PAGE_SIZE,
         });
         if (sequence !== requestSequence.current) return null;
+        if (next.items.length === 0 && next.filteredTotal > 0 && nextOffset > 0) {
+          const lastOffset = Math.max(
+            0,
+            Math.floor((next.filteredTotal - 1) / RULE_PAGE_SIZE) * RULE_PAGE_SIZE,
+          );
+          if (lastOffset !== nextOffset) {
+            setOffset(lastOffset);
+            return await fetchRules(lastOffset);
+          }
+        }
         setRulePage(next);
         if (next.offset !== nextOffset) setOffset(next.offset);
         setRulesError(null);
@@ -1040,16 +1051,20 @@ export function RuleModal({
                 ariaLabel="规则目标地区"
                 options={regions.map((region) => ({
                   value: region.code,
-                  label: region.pinnedNodeName
-                    ? `${countryMark(region.code)} ${countryName(region.code)} · 固定 ${region.pinnedNodeName}`
-                    : `${countryMark(region.code)} ${countryName(region.code)} · ${region.nodeCount} 节点 · 自动最快`,
+                  label: region.pinnedNodeUnavailable
+                    ? `${countryMark(region.code)} ${countryName(region.code)} · 固定不可用 ${region.pinnedNodeName || ""}`.trim()
+                    : region.pinnedNodeName
+                      ? `${countryMark(region.code)} ${countryName(region.code)} · 固定 ${region.pinnedNodeName}`
+                      : `${countryMark(region.code)} ${countryName(region.code)} · ${region.nodeCount} 节点 · 自动最快`,
                 }))}
               />
             )}
             <small>
-              {selectedRegionOption?.pinnedNodeName
-                ? `该地区已固定到「${selectedRegionOption.pinnedNodeName}」，命中后不会自动切换。`
-                : "命中后只使用该真实归属地的节点；最快节点变化或掉线时自动切换。"}
+              {selectedRegionOption?.pinnedNodeUnavailable
+                ? `该地区固定线路「${selectedRegionOption.pinnedNodeName || "已选节点"}」暂不可用，命中该地区的请求将被阻断；可在节点页重新核验或取消固定。`
+                : selectedRegionOption?.pinnedNodeName
+                  ? `该地区已固定到「${selectedRegionOption.pinnedNodeName}」，命中后不会自动切换。`
+                  : "命中后只使用该真实归属地的节点；最快节点变化或掉线时自动切换。"}
             </small>
           </div>
         )}

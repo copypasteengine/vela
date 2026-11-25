@@ -309,7 +309,7 @@ mod windows;
 
 #[cfg(target_os = "windows")]
 async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<()> {
-    let (token_path, _token_file) = private_token_file(token)?;
+    let (token_path, token_file) = private_token_file(token)?;
     windows::run_authorized(
         helper,
         &[
@@ -319,13 +319,14 @@ async fn run_windows_install(helper: &Path, core: &Path, token: &str) -> Result<
             "--token-file".into(),
             token_path.into(),
         ],
+        Some(Box::new(token_file)),
     )
     .await
 }
 
 #[cfg(target_os = "windows")]
 async fn run_windows_uninstall(helper: &Path) -> Result<()> {
-    windows::run_authorized(helper, &["--uninstall".into()]).await
+    windows::run_authorized(helper, &["--uninstall".into()], None).await
 }
 
 #[cfg(target_os = "linux")]

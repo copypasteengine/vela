@@ -356,6 +356,7 @@ export default function SettingsPage({
   const [portSaved, markPortSaved] = useTransientSaved();
   const [networkSaved, markNetworkSaved] = useTransientSaved();
   const portSavingRef = useRef<string | null>(null);
+  const skipPortBlurRef = useRef(false);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [confirmQuit, setConfirmQuit] = useState(false);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
@@ -833,15 +834,23 @@ export default function SettingsPage({
                       aria-describedby="proxy-port-note"
                       value={portDraft}
                       onChange={(event) => { setPortDraft(event.target.value); setPortError(null); }}
-                      onBlur={(event) => void saveProxyPort(event.currentTarget.value)}
+                      onBlur={(event) => {
+                        if (skipPortBlurRef.current) {
+                          skipPortBlurRef.current = false;
+                          return;
+                        }
+                        void saveProxyPort(event.currentTarget.value);
+                      }}
                       onKeyDown={(event) => {
                         if (event.nativeEvent.isComposing) return;
                         if (event.key === "Enter") {
                           event.preventDefault();
+                          skipPortBlurRef.current = true;
                           void saveProxyPort(event.currentTarget.value);
                           event.currentTarget.blur();
                         } else if (event.key === "Escape") {
                           event.preventDefault();
+                          skipPortBlurRef.current = true;
                           setPortDraft(String(snapshot.proxyPort));
                           setPortError(null);
                           event.currentTarget.blur();

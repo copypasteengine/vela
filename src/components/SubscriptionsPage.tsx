@@ -136,7 +136,7 @@ export default function SubscriptionsPage({
     id: string,
     enabled: boolean,
   ) => Promise<boolean>;
-  onSetSubscriptionEnabled: (id: string, enabled: boolean, pauseProxy?: boolean) => Promise<boolean>;
+  onSetSubscriptionEnabled: (id: string, enabled: boolean, pauseProxy?: boolean, onError?: ActionErrorHandler) => Promise<boolean>;
   onSetSubscriptionAutoUpdate: (id: string, enabled: boolean) => Promise<boolean>;
   onSaveNodeConfig: (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => Promise<boolean>;
   onAddManualLinks: (
@@ -169,8 +169,14 @@ export default function SubscriptionsPage({
     ? snapshot.subscriptions.find((source) => source.id === ruleDetailSourceId) ?? null
     : null;
   const ruleDetailNote = parseRuleImportNote(ruleDetailSource?.ruleImportNote);
+  useEffect(() => {
+    if (ruleDetailSourceId && !ruleDetailNote) {
+      setRuleDetailSourceId(null);
+    }
+  }, [ruleDetailNote, ruleDetailSourceId]);
   const manualNodes = snapshot.nodes.filter((node) => node.manual);
-  const { routingBusy: controlsDisabled, foregroundScan } = interactionState(snapshot, busy);
+  const { routingBusy, foregroundScan } = interactionState(snapshot, busy);
+  const controlsDisabled = routingBusy || refreshing !== null;
 
   return (
     <div className="page subscriptions-page">
@@ -209,7 +215,7 @@ export default function SubscriptionsPage({
         </div>
       )}
 
-      {refreshPreview && <Modal className="subscription-preview" title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={closeRefresh} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) closeRefresh(); }}>确认更新</button></>}>
+      {refreshPreview && <Modal className="subscription-preview" title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={() => { if (!busy) closeRefresh(); }} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) closeRefresh(); }}>确认更新</button></>}>
         <SubscriptionRefreshPreview preview={refreshPreview} />
         {refreshError && <p className="form-error" role="alert">{refreshError}</p>}
       </Modal>}
@@ -440,11 +446,17 @@ export default function SubscriptionsPage({
                   </div>
                   <div className="manual-location">
                     <strong>
-                      {node.geo ? locationLine(node) : node.probeError ? "核验失败" : "等待检测"}
+                      {node.geo
+                        ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}`
+                        : node.probeError
+                          ? "核验失败"
+                          : "等待检测"}
                     </strong>
-                    {!node.geo && <span title={node.probeError || undefined}>
-                      {node.probeError || "尚未核验真实归属地"}
-                    </span>}
+                    {(!node.geo || node.probeError) && (
+                      <span title={node.probeError || undefined}>
+                        {node.probeError || "尚未核验真实归属地"}
+                      </span>
+                    )}
                   </div>
                   <div className="manual-actions">
                     <button className="icon-button small" type="button" disabled={controlsDisabled} onClick={() => { setEditingNode(node.id); setManualModal(true); }} aria-label={`编辑${node.name}`}><Pencil size={15} /></button>
@@ -495,10 +507,16 @@ export default function SubscriptionsPage({
           onLinks={async (links, onError) => { const ok = await onAddManualLinks(links, undefined, onError); if (ok) setManualModal(false); return ok; }} /></Suspense>
       )}
 
-      {pausingSource && <Modal title="停用订阅来源？" description={`「${pausingSource.name}」的 ${pausingSource.nodeCount} 个节点和 ${pausingSource.ruleCount} 条来源规则会暂停，数据继续保留。`} onClose={() => setPausingSource(null)} footer={<>
-        <button className="button ghost" onClick={() => setPausingSource(null)}>取消</button>
-        <button className="button subtle" disabled={controlsDisabled} onClick={async () => { if (await onSetSubscriptionEnabled(pausingSource.id, false, true)) setPausingSource(null); else setPauseError("停用未完成，请检查提示后重试。"); }}>切换直连并停用</button>
-        <button className="button primary" disabled={controlsDisabled} onClick={async () => { if (await onSetSubscriptionEnabled(pausingSource.id, false)) setPausingSource(null); else setPauseError("当前出口或固定线路依赖此来源。请先更换线路，或选择切换直连后停用。"); }}>停用来源</button>
+      {pausingSource && <Modal title="停用订阅来源？" description={`「${pausingSource.name}」的 ${pausingSource.nodeCount} 个节点和 ${pausingSource.ruleCount} 条来源规则会暂停，数据继续保留。`} onClose={() => { if (!busy) setPausingSource(null); }} footer={<>
+        <button className="button ghost" disabled={Boolean(busy)} onClick={() => setPausingSource(null)}>取消</button>
+        <button className="button subtle" disabled={controlsDisabled} onClick={async () => {
+          setPauseError(null);
+          if (await onSetSubscriptionEnabled(pausingSource.id, false, true, setPauseError)) setPausingSource(null);
+        }}>切换直连并停用</button>
+        <button className="button primary" disabled={controlsDisabled} onClick={async () => {
+          setPauseError(null);
+          if (await onSetSubscriptionEnabled(pausingSource.id, false, false, setPauseError)) setPausingSource(null);
+        }}>停用来源</button>
       </>}><p className="settings-explanation">其它启用来源会继续提供同地区线路。若当前地区没有剩余线路，当前连接会保留并拒绝此操作；你也可以明确切换直连后停用。</p>{pauseError && <div className="form-error" role="alert">{pauseError}</div>}</Modal>}
       {deletingSource && (
         <ConfirmDialog

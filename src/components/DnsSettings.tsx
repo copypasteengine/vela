@@ -160,6 +160,7 @@ export default function DnsSettings({
   const customServiceRef = useRef(customService);
   customServiceRef.current = customService;
   const ownCommitPendingRef = useRef(false);
+  const commitIdRef = useRef(0);
   const lastSavedKeyRef = useRef(saved);
   const localEditSeqRef = useRef(0);
   const dispatchedSeqRef = useRef(0);
@@ -251,18 +252,30 @@ export default function DnsSettings({
         valid: (v: string) => boolean,
         hint: string,
       ) => {
-        const cleaned = pruneEmptySlots
-          ? values.map((v) => v.trim()).filter(Boolean)
-          : values.map((v) => v.trim());
-        const target = cleaned.length ? cleaned : values.map((v) => v.trim());
-        if (!cleaned.length) {
+        const cleaned = values.map((v) => v.trim());
+        const nonEmptyCount = cleaned.filter(Boolean).length;
+        if (!nonEmptyCount) {
           nextErrors[path] = "请至少添加一个地址。";
         }
-        return target.filter((v, i) => {
-          if (!v && cleaned.length > 0 && pruneEmptySlots) return false;
-          if (!valid(v)) nextErrors[`${path}-${i}`] = hint;
-          return Boolean(v);
+        const seen = new Set<string>();
+        const output: string[] = [];
+        cleaned.forEach((v, i) => {
+          if (!v) {
+            if (nonEmptyCount === 0 || !pruneEmptySlots) {
+              nextErrors[`${path}-${i}`] = hint;
+            }
+            return;
+          }
+          if (!valid(v)) {
+            nextErrors[`${path}-${i}`] = hint;
+            return;
+          }
+          if (!seen.has(v)) {
+            seen.add(v);
+            output.push(v);
+          }
         });
+        return output;
       };
 
       const bootstrap =
@@ -322,14 +335,18 @@ export default function DnsSettings({
 
       const fakeIpFilter =
         section === "exceptions"
-          ? sourceDraft.exceptions.flatMap((v, i) => {
-              if (!hasExceptionContent(v) && pruneEmptySlots) return [];
-              const value = normalizedDomain(v);
-              if (!validDomain(value)) {
-                nextErrors[`exception-${i}`] = "请填写网站域名。";
-              }
-              return [value];
-            })
+          ? Array.from(
+              new Set(
+                sourceDraft.exceptions.flatMap((v, i) => {
+                  if (!hasExceptionContent(v) && pruneEmptySlots) return [];
+                  const value = normalizedDomain(v);
+                  if (!validDomain(value)) {
+                    nextErrors[`exception-${i}`] = "请填写网站域名。";
+                  }
+                  return [value];
+                }),
+              ),
+            )
           : currentPrefs.fakeIpFilter || [];
 
       setErrors(nextErrors);
@@ -357,8 +374,14 @@ export default function DnsSettings({
       if (!next) return false;
 
       const candidateKey = JSON.stringify(draftOf(scopedPreferences(next, section)));
-      if (candidateKey === lastSavedKeyRef.current) return true;
+      if (candidateKey === lastSavedKeyRef.current) {
+        dispatchedSeqRef.current = localEditSeqRef.current;
+        ownCommitPendingRef.current = false;
+        return true;
+      }
 
+      const prevDispatched = dispatchedSeqRef.current;
+      const commitId = ++commitIdRef.current;
       dispatchedSeqRef.current = localEditSeqRef.current;
       ownCommitPendingRef.current = true;
       setWorking("save");
@@ -371,13 +394,20 @@ export default function DnsSettings({
             thrown = true;
             setError(String(cause));
             ownCommitPendingRef.current = false;
+            dispatchedSeqRef.current = prevDispatched;
             throw cause;
           }
         });
         if (ok) {
           markSaved();
+          requestAnimationFrame(() => {
+            if (commitIdRef.current === commitId) {
+              ownCommitPendingRef.current = false;
+            }
+          });
         } else {
           ownCommitPendingRef.current = false;
+          dispatchedSeqRef.current = prevDispatched;
           if (!thrown) {
             // Sibling action held the single controller lock; retry when idle.
             pendingCommitRef.current = { draft: draftRef.current, forceDefaults };
@@ -400,6 +430,28 @@ export default function DnsSettings({
       void commitDraft(pending.forceDefaults ? pending.draft : draftRef.current, pending.forceDefaults);
     }
   }, [blocked, commitDraft]);
+
+  const resetToRecommended = () => {
+    const prevDraft = draftRef.current;
+    const prevCustom = customServiceRef.current;
+    const nextDraft = {
+      ...prevDraft,
+      bootstrap: defaults.bootstrap,
+      upstreams: defaults.upstreams,
+    };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    setCustomService(false);
+    setErrors({});
+    setError(null);
+    void commitDraft(nextDraft, true).then((ok) => {
+      if (!ok && !pendingCommitRef.current) {
+        draftRef.current = prevDraft;
+        setDraft(prevDraft);
+        setCustomService(prevCustom);
+      }
+    });
+  };
 
   const test = async () => {
     if (blocked) return;
@@ -497,19 +549,7 @@ export default function DnsSettings({
                 type="button"
                 className="button subtle small"
                 disabled={blocked}
-                onClick={() => {
-                  const nextDraft = {
-                    ...draftRef.current,
-                    bootstrap: defaults.bootstrap,
-                    upstreams: defaults.upstreams,
-                  };
-                  draftRef.current = nextDraft;
-                  setDraft(nextDraft);
-                  setCustomService(false);
-                  setErrors({});
-                  setError(null);
-                  void commitDraft(nextDraft, true);
-                }}
+                onClick={resetToRecommended}
               >
                 恢复推荐服务
               </button>
@@ -590,18 +630,10 @@ export default function DnsSettings({
                 ]}
                 onChange={(value) => {
                   const isCustom = value === "custom";
-                  setCustomService(isCustom);
-                  if (!isCustom) {
-                    const nextDraft = {
-                      ...draftRef.current,
-                      bootstrap: defaults.bootstrap,
-                      upstreams: defaults.upstreams,
-                    };
-                    draftRef.current = nextDraft;
-                    setDraft(nextDraft);
-                    setErrors({});
-                    setError(null);
-                    void commitDraft(nextDraft, true);
+                  if (isCustom) {
+                    setCustomService(true);
+                  } else {
+                    resetToRecommended();
                   }
                 }}
               />

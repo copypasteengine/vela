@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Download, Pause, Play, RefreshCw, Search, Trash2 } from "lucide-react";
 import { api } from "../api";
@@ -7,6 +7,15 @@ import { cx } from "../utils";
 import { SearchClearButton, Select, Spinner, clearSearchOnEscape } from "./ui";
 
 type DiagnosticsTab = "file" | "kernel";
+
+let logDemandQueue: Promise<unknown> = Promise.resolve();
+const setLogDemand = (enabled: boolean) => {
+  const result = logDemandQueue
+    .catch(() => undefined)
+    .then(() => api.setLogDemand(enabled));
+  logDemandQueue = result;
+  return result;
+};
 
 export default function DiagnosticsLogs({
   connected = false,
@@ -30,11 +39,13 @@ export default function DiagnosticsLogs({
   const [kernelLevel, setKernelLevel] = useState("all");
   const [kernelQuery, setKernelQuery] = useState("");
   const [kernelPaused, setKernelPaused] = useState(false);
+  const kernelPausedRef = useRef(kernelPaused);
+  kernelPausedRef.current = kernelPaused;
 
   useEffect(() => {
     if (tab !== "kernel") return;
     let active = true;
-    void api.setLogDemand(true).catch(() => undefined);
+    void setLogDemand(true).catch(() => undefined);
     void api
       .kernelLogs()
       .then((initial) => {
@@ -44,15 +55,15 @@ export default function DiagnosticsLogs({
         if (active) setError(String(cause));
       });
     const stop = listen<KernelLogEntry>("kernel-log", (event) => {
-      if (!active || kernelPaused) return;
+      if (!active || kernelPausedRef.current) return;
       setKernelLogs((current) => [...current.slice(-499), event.payload]);
     });
     return () => {
       active = false;
       void stop.then((unlisten) => unlisten()).catch(() => undefined);
-      void api.setLogDemand(false).catch(() => undefined);
+      void setLogDemand(false).catch(() => undefined);
     };
-  }, [tab, kernelPaused]);
+  }, [tab]);
 
   const events = useMemo(() => {
     let group = "运行日志";

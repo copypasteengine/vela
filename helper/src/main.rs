@@ -1288,7 +1288,8 @@ fn install_geo_chunk(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .map_err(|_| "Invalid GeoIP encoding")?;
-    let temp = state.paths.data_dir.join("Country.mmdb.pending");
+    let upload = state.paths.data_dir.join("Country.mmdb.upload");
+    let pending = state.paths.data_dir.join("Country.mmdb.pending");
     let mut options = OpenOptions::new();
     options.write(true).create(true);
     #[cfg(unix)]
@@ -1302,11 +1303,13 @@ fn install_geo_chunk(
         options.append(true);
     }
     // Root-owned directory; reject any externally substituted link.
-    if fs::symlink_metadata(&temp).is_ok_and(|m| m.file_type().is_symlink()) {
+    if fs::symlink_metadata(&upload).is_ok_and(|m| m.file_type().is_symlink())
+        || fs::symlink_metadata(&pending).is_ok_and(|m| m.file_type().is_symlink())
+    {
         return Err("Invalid GeoIP target".into());
     }
-    let mut file = options.open(&temp).map_err(io_error)?;
-    restrict_file(&temp)?;
+    let mut file = options.open(&upload).map_err(io_error)?;
+    restrict_file(&upload)?;
     if file.metadata().map_err(io_error)?.len() != offset {
         return Err("Unexpected GeoIP offset".into());
     }
@@ -1317,26 +1320,28 @@ fn install_geo_chunk(
     if final_chunk {
         file.sync_all().map_err(io_error)?;
         drop(file);
-        let data = fs::read(&temp).map_err(io_error)?;
+        let data = fs::read(&upload).map_err(io_error)?;
         if format!("{:x}", Sha256::digest(&data)) != sha256 {
-            let _ = fs::remove_file(&temp);
+            let _ = fs::remove_file(&upload);
             return Err("GeoIP digest mismatch".into());
         }
         if maxminddb::Reader::from_source(data).is_err() {
-            let _ = fs::remove_file(&temp);
+            let _ = fs::remove_file(&upload);
             return Err("Invalid MMDB database".into());
         }
         let target = state.paths.data_dir.join("Country.mmdb");
-        if let Err(error) = fs::rename(&temp, &target) {
-            // Windows keeps the running core's database mapped. Keep the
-            // validated file and swap it when the core is next (re)started.
+        if let Err(error) = fs::rename(&upload, &target) {
+            // Windows keeps the running core's database mapped. Move the
+            // validated upload to .pending and swap it when the core restarts.
             if target.is_file() && windows_sharing_violation(&error) {
+                fs::rename(&upload, &pending).map_err(io_error)?;
                 helper_log(
                     state,
                     "Country.mmdb is in use; update will apply on next start",
                 );
                 return Ok(());
             }
+            let _ = fs::remove_file(&upload);
             return Err(io_error(error));
         }
     }
@@ -1346,7 +1351,7 @@ fn install_geo_chunk(
 fn windows_sharing_violation(error: &std::io::Error) -> bool {
     #[cfg(windows)]
     {
-        matches!(error.raw_os_error(), Some(32) | Some(5))
+        matches!(error.raw_os_error(), Some(5 | 32 | 1224))
     }
     #[cfg(not(windows))]
     {
@@ -1357,9 +1362,19 @@ fn windows_sharing_violation(error: &std::io::Error) -> bool {
 
 fn apply_pending_geo(state: &State) {
     let pending = state.paths.data_dir.join("Country.mmdb.pending");
-    if pending.is_file() {
-        let _ = fs::rename(&pending, state.paths.data_dir.join("Country.mmdb"));
+    if !pending.is_file()
+        || fs::symlink_metadata(&pending).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return;
     }
+    let valid = fs::read(&pending)
+        .ok()
+        .is_some_and(|data| maxminddb::Reader::from_source(data).is_ok());
+    if !valid {
+        let _ = fs::remove_file(&pending);
+        return;
+    }
+    let _ = fs::rename(&pending, state.paths.data_dir.join("Country.mmdb"));
 }
 
 #[cfg(test)]
@@ -1671,7 +1686,13 @@ mod resource_tests {
         let digest = format!("{:x}", Sha256::digest(b"not-a-database"));
         assert!(install_geo_chunk(&state, &data, 0, true, &digest).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"old-resource");
+        assert!(!state.paths.data_dir.join("Country.mmdb.pending").exists());
+        assert!(!state.paths.data_dir.join("Country.mmdb.upload").exists());
         assert!(install_geo_chunk(&state, "not-base64", 0, true, &digest).is_err());
+        fs::write(state.paths.data_dir.join("Country.mmdb.pending"), b"corrupt-pending").unwrap();
+        apply_pending_geo(&state);
+        assert_eq!(fs::read(&path).unwrap(), b"old-resource");
+        assert!(!state.paths.data_dir.join("Country.mmdb.pending").exists());
         let dir = state.paths.data_dir.clone();
         drop(state);
         fs::remove_dir_all(dir).unwrap();

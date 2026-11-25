@@ -61,9 +61,21 @@ impl LocalCore {
 
     /// Wait for the listener while reaping the child, so a crash is reported
     /// immediately instead of being masked by the zombie's live PID.
+    #[cfg(test)]
     pub fn wait_until_ready(&mut self, port: u16) -> Result<()> {
+        self.wait_until_ready_cancellable(port, || false)
+    }
+
+    pub fn wait_until_ready_cancellable(
+        &mut self,
+        port: u16,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(12);
         loop {
+            if cancelled() {
+                bail!("连接已取消");
+            }
             if let Some(status) = self.child.try_wait()? {
                 bail!("Mihomo 启动后立即退出（{status}），请查看运行日志");
             }
@@ -73,7 +85,15 @@ impl LocalCore {
             if Instant::now() >= deadline {
                 return Err(anyhow!("Mihomo 启动超时"));
             }
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn remove_pid_if_owned(&self) {
+        if let Ok(text) = std::fs::read_to_string(&self.pid_path) {
+            if text.trim().parse::<u32>() == Ok(self.pid) {
+                let _ = std::fs::remove_file(&self.pid_path);
+            }
         }
     }
 
@@ -82,7 +102,7 @@ impl LocalCore {
         if let Some(pumps) = self.log_pumps.take() {
             pumps.finish();
         }
-        let _ = std::fs::remove_file(&self.pid_path);
+        self.remove_pid_if_owned();
         Ok(())
     }
 }
@@ -94,7 +114,7 @@ impl Drop for LocalCore {
         if let Some(pumps) = self.log_pumps.take() {
             pumps.finish();
         }
-        let _ = std::fs::remove_file(&self.pid_path);
+        self.remove_pid_if_owned();
     }
 }
 
@@ -165,6 +185,10 @@ fn process_matches(pid: u32, config_path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
+        let expected = config_path
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_ascii_lowercase();
         let script = format!(
             "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); [Console]::Write($p.CommandLine) }}"
         );
@@ -174,7 +198,8 @@ fn process_matches(pid: u32, config_path: &Path) -> bool {
             .map(|out| {
                 out.status.success()
                     && String::from_utf8_lossy(&out.stdout)
-                        .contains(config_path.to_string_lossy().as_ref())
+                        .to_ascii_lowercase()
+                        .contains(&expected)
             })
             .unwrap_or(false)
     }

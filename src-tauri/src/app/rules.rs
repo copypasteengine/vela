@@ -87,8 +87,14 @@ impl AppInner {
             })
             .collect::<Vec<_>>();
         let filtered_total = filtered.len();
-        let offset = query.offset.min(filtered_total);
         let limit = query.limit.clamp(1, 200);
+        let offset = if filtered_total == 0 {
+            0
+        } else if query.offset >= filtered_total {
+            ((filtered_total - 1) / limit) * limit
+        } else {
+            query.offset
+        };
         RulePage {
             items: filtered.into_iter().skip(offset).take(limit).collect(),
             total,
@@ -397,6 +403,42 @@ mod tests {
                 "sub.example",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn rules_query_clamps_out_of_range_offset_to_last_non_empty_page() {
+        let dir = crate::test_support::TestDir::new();
+        let app = crate::test_support::app(dir.path(), crate::test_support::config());
+        {
+            let mut data = app.data.write().await;
+            data.rules = (0..12)
+                .map(|index| RouteRule {
+                    no_resolve: None,
+                    id: format!("r-{index}"),
+                    match_type: MatchType::Domain,
+                    value: format!("r{index}.example"),
+                    target: RuleTarget {
+                        kind: TargetKind::Direct,
+                        value: None,
+                    },
+                    enabled: true,
+                    subscription_id: None,
+                })
+                .collect();
+        }
+        let page = app
+            .rules(crate::models::RuleQuery {
+                query: String::new(),
+                source: crate::models::RuleSourceFilter::All,
+                enabled: None,
+                match_type: None,
+                offset: 20,
+                limit: 10,
+            })
+            .await;
+        assert_eq!(page.filtered_total, 12);
+        assert_eq!(page.offset, 10);
+        assert_eq!(page.items.len(), 2);
     }
 }
 

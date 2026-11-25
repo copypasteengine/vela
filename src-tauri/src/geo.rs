@@ -79,25 +79,35 @@ async fn probe_with_providers(
     let geo = match first_result {
         Ok(geo) => Some(geo),
         Err(err) => {
+            let mut transport_failures = usize::from(
+                first_provider.url.starts_with("https://")
+                    && matches!(err, ProviderError::Transport(_)),
+            );
             errors.push(err.message().to_string());
-            let dead_node = latency.is_err()
-                && first_provider.url.starts_with("https://")
-                && matches!(err, ProviderError::Transport(_));
-            if dead_node {
-                None
-            } else {
-                let mut found = None;
-                for provider in rest {
-                    match query_provider_detailed(&client, provider).await {
-                        Ok(geo) => {
-                            found = Some(geo);
-                            break;
+            let mut found = None;
+            for provider in rest {
+                // Only abort the remaining providers after latency failed AND
+                // two separate HTTPS endpoints hit transport errors, so a single
+                // blocked GeoIP host (or blocked gstatic.com) tries fallbacks.
+                if latency.is_err() && transport_failures >= 2 {
+                    break;
+                }
+                match query_provider_detailed(&client, provider).await {
+                    Ok(geo) => {
+                        found = Some(geo);
+                        break;
+                    }
+                    Err(err) => {
+                        if provider.url.starts_with("https://")
+                            && matches!(err, ProviderError::Transport(_))
+                        {
+                            transport_failures += 1;
                         }
-                        Err(err) => errors.push(err.message().to_string()),
+                        errors.push(err.message().to_string());
                     }
                 }
-                found
             }
+            found
         }
     };
     let elapsed = started.elapsed();
@@ -309,6 +319,84 @@ mod incremental_tests {
             4,
             "same IP does not cache country data forever"
         );
+        core.stop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and local sockets"]
+    async fn single_lane_sequential_keepalive_probes_do_not_bleed_exit_country() {
+        let dir = TestDir::new();
+        let keepalive = |ip: &'static str, code: &'static str| {
+            let body = serde_json::json!({"ip": ip, "country_code": code}).to_string();
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_bytes()
+        };
+        let us_fixture = HttpFixture::new(move |_| keepalive("203.0.113.10", "US")).await;
+        let jp_fixture = HttpFixture::new(move |_| keepalive("198.51.100.20", "JP")).await;
+        let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let make_node = |name: &str, port: u16| {
+            let proxy = serde_yaml::from_str(&format!(
+                "name: {name}\ntype: http\nserver: 127.0.0.1\nport: {port}\n"
+            ))
+            .unwrap();
+            crate::nodes::build_manual_node(crate::manual::parsed_from_config(proxy).unwrap(), &[], None)
+        };
+        let nodes = vec![
+            make_node("US-KeepAlive", us_fixture.port),
+            make_node("JP-KeepAlive", jp_fixture.port),
+            make_node("Dead-Node", dead_port),
+        ];
+        let state = crate::models::StoredState {
+            nodes: nodes.clone(),
+            ..Default::default()
+        };
+        let ports = ProbePorts::allocate().unwrap();
+        let yaml = crate::config::build_probe_config(
+            &state,
+            ports.proxy_port,
+            ports.controller_port,
+            &ports.secret,
+            dir.path(),
+        )
+        .unwrap();
+        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        let (core, routes) = ProbeCore::start_parallel(&binary, dir.path(), &yaml, ports, 1)
+            .await
+            .unwrap();
+        let providers = [Provider {
+            name: "fixture",
+            url: "http://lookup.example/geo",
+            parse: parse_ipsb,
+        }];
+
+        let us = probe_with_providers(&routes[0], &nodes[0], &providers).await;
+        let us_geo = us.geo.expect("US node should succeed");
+        assert_eq!((us_geo.ip.as_str(), us_geo.country_code.as_str()), ("203.0.113.10", "US"));
+
+        let jp = probe_with_providers(&routes[0], &nodes[1], &providers).await;
+        let jp_geo = jp.geo.expect("JP node should succeed");
+        assert_eq!(
+            (jp_geo.ip.as_str(), jp_geo.country_code.as_str()),
+            ("198.51.100.20", "JP"),
+            "JP node must not inherit US keep-alive tunnel"
+        );
+
+        let dead = probe_with_providers(&routes[0], &nodes[2], &providers).await;
+        assert!(
+            dead.geo.is_none(),
+            "dead node must fail instead of borrowing previous keep-alive tunnel: {:?}",
+            dead.geo
+        );
+
         core.stop().await;
     }
 
@@ -571,6 +659,7 @@ pub async fn check_exit_via_proxy(
     let client = reqwest::Client::builder()
         .no_proxy()
         .proxy(proxy)
+        .pool_max_idle_per_host(0)
         .timeout(Duration::from_secs(14))
         .user_agent("Vela/0.1")
         .build()?;
@@ -589,6 +678,7 @@ pub async fn check_exit_via_proxy(
 pub async fn check_direct_exit() -> Result<GeoInfo> {
     let client = reqwest::Client::builder()
         .no_proxy()
+        .pool_max_idle_per_host(0)
         .timeout(Duration::from_secs(12))
         .user_agent("Vela/0.1")
         .build()?;

@@ -258,6 +258,141 @@ mod validation_tests {
     }
 
     #[tokio::test]
+    async fn probe_route_does_not_reuse_keepalive_tunnel_across_node_switches() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let active_node = Arc::new(Mutex::new(String::from("US-Node")));
+        let ctrl_node = active_node.clone();
+        let ctrl_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ctrl_port = ctrl_listener.local_addr().unwrap().port();
+        let ctrl_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = ctrl_listener.accept().await else {
+                    break;
+                };
+                let ctrl_node = ctrl_node.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut byte = [0u8; 1024];
+                    loop {
+                        let Ok(n) = socket.read(&mut byte).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&byte[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..pos]);
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= pos + 4 + len {
+                                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(
+                                    &buf[pos + 4..pos + 4 + len],
+                                ) {
+                                    if let Some(name) = v.get("name").and_then(|n| n.as_str()) {
+                                        *ctrl_node.lock().unwrap() = name.to_string();
+                                    }
+                                }
+                                let _ = socket
+                                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                    .await;
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        // Emulate Mihomo: a pooled keep-alive connection keeps the exit node
+        // selected at dial time even after PUT /proxies/{group} switches nodes.
+        let proxy_node = active_node.clone();
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = proxy_listener.accept().await else {
+                    break;
+                };
+                let bound_node = proxy_node.lock().unwrap().clone();
+                tokio::spawn(async move {
+                    loop {
+                        let mut head = Vec::new();
+                        while !head.ends_with(b"\r\n\r\n") {
+                            let Ok(b) = socket.read_u8().await else {
+                                return;
+                            };
+                            head.push(b);
+                            if head.len() > 8192 {
+                                return;
+                            }
+                        }
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                            bound_node.len(),
+                            bound_node
+                        );
+                        if socket.write_all(response.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        let route = ProbeRoute {
+            proxy_port,
+            controller_port: ctrl_port,
+            secret: "fixture".into(),
+            api: crate::mihomo_api::client().unwrap(),
+            group: "PIN-PROBE-0".into(),
+            selected: Default::default(),
+            selection_gate: Default::default(),
+        };
+
+        route.select_global("US-Node").await.unwrap();
+        let first = route
+            .proxied_client()
+            .unwrap()
+            .get("http://lookup.example/geo")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(first, "US-Node");
+
+        route.select_global("JP-Node").await.unwrap();
+        let second = route
+            .proxied_client()
+            .unwrap()
+            .get("http://lookup.example/geo")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(
+            second, "JP-Node",
+            "second probe must open a fresh proxy tunnel instead of reusing US-Node's keep-alive connection"
+        );
+
+        ctrl_task.abort();
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
     #[ignore = "requires the prepared Mihomo core"]
     async fn rejects_invalid_node_credentials_before_they_can_poison_a_running_config() {
         let binary_name = if cfg!(windows) {
@@ -600,7 +735,6 @@ impl ProbeCore {
             group: "GLOBAL".into(),
             selected: Default::default(),
             selection_gate: Default::default(),
-            client_cache: Default::default(),
         }
     }
     #[cfg(test)]
@@ -867,7 +1001,6 @@ pub struct ProbeRoute {
     group: String,
     selected: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     selection_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
-    client_cache: std::sync::Arc<std::sync::OnceLock<reqwest::Client>>,
 }
 impl ProbeRoute {
     pub fn allocate(
@@ -890,7 +1023,6 @@ impl ProbeRoute {
                 group: format!("PIN-PROBE-{}", uuid::Uuid::new_v4().simple()),
                 selected: Default::default(),
                 selection_gate: selection_gate.clone(),
-                client_cache: Default::default(),
             });
             reservations.push(socket);
         }
@@ -956,7 +1088,6 @@ impl ProbeRoute {
                 group: format!("PIN-PROBE-{i:032x}"),
                 selected: Default::default(),
                 selection_gate: Default::default(),
-                client_cache: Default::default(),
             })
             .collect::<Vec<_>>();
         Self::attach(yaml, &routes)
@@ -967,19 +1098,19 @@ impl ProbeRoute {
     }
 
     pub fn proxied_client(&self) -> Result<reqwest::Client> {
-        if let Some(client) = self.client_cache.get() {
-            return Ok(client.clone());
-        }
+        // Never reuse a reqwest Client or idle connection pool across node switches:
+        // Mihomo's PUT /proxies/{group} only affects new connections, so a pooled
+        // HTTP/2 or keep-alive CONNECT tunnel would keep exiting through an earlier
+        // node and misattribute its IP/country to subsequent nodes on this lane.
         let proxy = reqwest::Proxy::all(self.proxy_url())?;
-        let client = reqwest::Client::builder()
+        Ok(reqwest::Client::builder()
             .no_proxy()
             .proxy(proxy)
+            .pool_max_idle_per_host(0)
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(10))
             .user_agent("Vela/0.1")
-            .build()?;
-        let _ = self.client_cache.set(client.clone());
-        Ok(self.client_cache.get().cloned().unwrap_or(client))
+            .build()?)
     }
 
     pub async fn select_global(&self, node_name: &str) -> Result<()> {
@@ -1022,6 +1153,7 @@ impl ProbeRoute {
             .api
             .get(url)
             .bearer_auth(&self.secret)
+            .timeout(Duration::from_millis(8000))
             .send()
             .await
             .context("延迟检测请求失败")?;
@@ -1032,6 +1164,7 @@ impl ProbeRoute {
         value
             .get("delay")
             .and_then(serde_json::Value::as_u64)
+            .filter(|&delay| delay > 0)
             .map(|value| value as u32)
             .ok_or_else(|| anyhow!("节点没有返回延迟数据"))
     }

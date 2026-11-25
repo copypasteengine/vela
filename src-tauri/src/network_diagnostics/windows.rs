@@ -220,7 +220,18 @@ fn analyze(
     }
     let effective_routes = routed_interfaces(&facts);
     for adapter in &facts.adapters {
-        let own = own_tun_running && adapter.name.eq_ignore_ascii_case("Vela");
+        let own_name = adapter.name.trim();
+        let own = own_tun_running
+            && (own_name.eq_ignore_ascii_case("Vela")
+                || (own_name
+                    .get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("vela"))
+                    && own_name
+                        .get(4..)
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .is_some_and(|suffix| {
+                            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                        })));
         let identity = format!("{} {}", adapter.name, adapter.description).to_ascii_lowercase();
         let virtual_proxy = !adapter.physical
             && [

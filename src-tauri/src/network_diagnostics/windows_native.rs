@@ -171,18 +171,13 @@ fn dns_fingerprint() -> Result<Vec<String>> {
                         // SOCKET_ADDRESS is only as large as its address
                         // family, so copy the matching struct, not the union.
                         let mut value = SOCKADDR_INET::default();
+                        let sock_len = usize::try_from(socket.iSockaddrLength).unwrap_or(0);
                         match family {
-                            AF_INET
-                                if socket.iSockaddrLength as usize
-                                    >= std::mem::size_of::<SOCKADDR_IN>() =>
-                            {
-                                value.Ipv4 = *socket.lpSockaddr.cast::<SOCKADDR_IN>()
+                            AF_INET if sock_len >= std::mem::size_of::<SOCKADDR_IN>() => {
+                                value.Ipv4 = std::ptr::read_unaligned(socket.lpSockaddr.cast())
                             }
-                            AF_INET6
-                                if socket.iSockaddrLength as usize
-                                    >= std::mem::size_of::<SOCKADDR_IN6>() =>
-                            {
-                                value.Ipv6 = *socket.lpSockaddr.cast::<SOCKADDR_IN6>()
+                            AF_INET6 if sock_len >= std::mem::size_of::<SOCKADDR_IN6>() => {
+                                value.Ipv6 = std::ptr::read_unaligned(socket.lpSockaddr.cast())
                             }
                             _ => bail!("Windows 返回无效的 DNS 地址"),
                         }

@@ -179,8 +179,11 @@ impl AppInner {
         use tauri::Manager;
         let mode = if self.app_handle.as_ref().and_then(|app| app.get_webview_window("main")).is_some_and(|window| !window.is_visible().unwrap_or(false)) { 0 } else { mode };
         anyhow::ensure!(mode <= 2, "无效的实时数据订阅");
-        if self.telemetry_demand.swap(mode, Ordering::SeqCst) != mode {
-            if mode == 0 { self.kernel_status.lock_recover().connections = None; }
+        let prev = self.telemetry_demand.swap(mode, Ordering::SeqCst);
+        if prev != mode {
+            if mode == 0 || (prev == 1 && mode == 2) {
+                self.kernel_status.lock_recover().connections = None;
+            }
             self.telemetry_notify.notify_one();
         }
         Ok(())

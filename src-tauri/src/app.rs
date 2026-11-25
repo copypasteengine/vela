@@ -25,10 +25,10 @@ use crate::manual::parsed_from_manual;
 use crate::mihomo_api::{self, ControllerInfo};
 use crate::models::{
     ActionResult, ConnectionMode, ConnectionState, ConnectionsSnapshot, DefaultExitMode,
-    DefaultFallback, ManagedNode, ManualNodeInput, RegionPinInput, RouteRule, RoutingPolicy,
-    RuleInput, RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState, SelectRegionInput,
-    StoredState, StrategyExitSnapshot, StrategyExitView, SubscriptionInput, SubscriptionSource,
-    TargetKind, ThemePreference,
+    DefaultFallback, GeoInfo, ManagedNode, ManualNodeInput, RegionPinInput, RouteRule,
+    RoutingPolicy, RuleInput, RuleListItem, RulePage, RuleQuery, RuleSourceFilter, ScanState,
+    SelectRegionInput, StoredState, StrategyExitSnapshot, StrategyExitView, SubscriptionInput,
+    SubscriptionSource, TargetKind, ThemePreference,
 };
 use crate::nodes::{
     apply_geo, build_manual_node, build_manual_nodes, build_subscription_nodes, stable_id,
@@ -176,7 +176,7 @@ impl AppInner {
         let selected_ids = rule_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
         let mut default_exit = StrategyExitView {
             rule_id: None,
-            group_name: (has_default && !routing_suspended).then(|| "PIN-CURRENT".to_string()),
+            group_name: (has_default && !data.direct_only).then(|| "PIN-CURRENT".to_string()),
             active_node: None,
             country_code: None,
             last_verified_ip: None,
@@ -184,8 +184,6 @@ impl AppInner {
             delay_ms: None,
             error: if data.direct_only {
                 Some("全部直连模式下未启用".into())
-            } else if data.global_proxy {
-                Some("全局代理模式下未启用规则默认出口".into())
             } else {
                 (!has_default).then(|| "尚未选择默认出口".to_string())
             },
@@ -370,12 +368,26 @@ impl AppInner {
             )
             .await;
             after_node = self.active_default_node().await;
-            if before_node == after_node || attempts == 1 {
+            if (before_node == after_node
+                && (after_node.is_some() || context.expected_country.is_none()))
+                || attempts == 1
+            {
                 break;
             }
             before_node = after_node;
             attempts += 1;
         }
+        self.apply_network_exit_outcome(&context, before_node, after_node, result)
+            .await
+    }
+
+    async fn apply_network_exit_outcome(
+        self: &Arc<Self>,
+        context: &ExitCheckContext,
+        before_node: Option<String>,
+        after_node: Option<String>,
+        result: Result<GeoInfo>,
+    ) -> Result<()> {
         let attributed = attributed_exit_node(before_node.as_deref(), after_node.as_deref());
         let config_guard = self.config_apply.lock().await;
         let mut connection = self.connection.lock().await;
@@ -399,7 +411,7 @@ impl AppInner {
                             actual.country_code, actual.ip, expected,
                         );
                         drop(connection);
-                        let ids = {
+                        let (ids, has_fallback) = {
                             let data = self.data.read().await;
                             let ids = data
                                 .nodes
@@ -407,7 +419,15 @@ impl AppInner {
                                 .filter(|n| attributed == Some(n.name.as_str()))
                                 .map(|n| n.id.clone())
                                 .collect::<Vec<_>>();
-                            ids
+                            let has_fallback = !data.direct_only
+                                && crate::config::nodes_for_region(&data, expected)
+                                    .iter()
+                                    .any(|n| !ids.contains(&n.id))
+                                && data
+                                    .region_pins
+                                    .get(&expected.to_ascii_uppercase())
+                                    .is_none_or(|pinned_id| !ids.contains(pinned_id));
+                            (ids, has_fallback)
                         };
                         self.quarantine_nodes_locked(&ids, &reason).await;
                         let mut queue = self.verification_queue.lock().await;
@@ -417,9 +437,18 @@ impl AppInner {
                             }
                         }
                         drop(queue);
-                        // Re-check the fallback route instead of leaving the
-                        // overview stuck on the previous exit result.
-                        self.trigger_exit_check();
+                        self.maintenance_notify.notify_one();
+                        let mut connection = self.connection.lock().await;
+                        if connection.connected && connection.started_at == context.session_id {
+                            connection.exit_geo = None;
+                            connection.exit_error = Some(reason.clone());
+                        }
+                        drop(connection);
+                        if has_fallback {
+                            // Re-check the fallback route instead of leaving the
+                            // overview stuck on the previous exit result.
+                            self.trigger_exit_check();
+                        }
                         bail!("{reason}");
                     }
                 }
@@ -462,8 +491,12 @@ impl AppInner {
                 })
                 .map(|node| node.id.clone());
             if let Some(id) = &changed_id {
-                self.quarantine_nodes_locked(&[id.clone()], "出口地区已变化")
-                    .await;
+                if !self
+                    .quarantine_nodes_locked(&[id.clone()], "出口地区已变化")
+                    .await
+                {
+                    return result;
+                }
             }
             let mut data = self.data.write().await;
             if let Some(node) = data.nodes.iter_mut().find(|node| node.name == name) {
@@ -1273,5 +1306,139 @@ mod tests {
             .find(|rule| rule.id == keep_id)
             .expect("stable rule should remain");
         assert!(!kept.enabled);
+    }
+
+    #[tokio::test]
+    async fn pinned_region_mismatch_preserves_exit_error_and_queues_reverification() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = crate::test_support::TestDir::new();
+        let app = crate::test_support::app(dir.path(), crate::test_support::config());
+        let started_at = chrono::Utc::now();
+        let (us_id, us_name) = {
+            let mut data = app.data.write().await;
+            let us_node = &mut data.nodes[0];
+            us_node.geo = Some(crate::models::GeoInfo {
+                ip: "198.51.100.10".into(),
+                country_code: "US".into(),
+                country: "United States".into(),
+                city: None,
+                region: None,
+                asn: None,
+                organization: None,
+                source: "fixture".into(),
+                checked_at: chrono::Utc::now(),
+            });
+            us_node.probe_error = None;
+            let us_id = us_node.id.clone();
+            let us_name = us_node.name.clone();
+            data.direct_only = false;
+            data.connection_mode = crate::models::ConnectionMode::SystemProxy;
+            data.default_exit_mode = crate::models::DefaultExitMode::Region;
+            data.selected_region = Some("US".into());
+            data.region_pins.insert("US".into(), us_id.clone());
+            (us_id, us_name)
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ctrl_port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end = loop {
+                        let n = socket.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break None;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    };
+                    if let Some(end) = header_end {
+                        let headers = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        while buf.len() < end + content_len {
+                            let n = socket.read(&mut chunk).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let first_line = req.lines().next().unwrap_or_default();
+                    let response = if first_line.starts_with("PUT /configs") {
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    } else {
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"connections\":[]}"
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        {
+            let mut connection = app.connection.lock().await;
+            connection.connected = true;
+            connection.started_at = Some(started_at);
+            connection.proxy_port = Some(17890);
+            connection.exit_checking = true;
+        }
+        app.runtime_proxy_port.store(17890, std::sync::atomic::Ordering::SeqCst);
+        app.runtime_exit_probe_port.store(17891, std::sync::atomic::Ordering::SeqCst);
+        *app.runtime_controller.lock().unwrap() = Some(crate::mihomo_api::ControllerInfo {
+            port: ctrl_port,
+            secret: "fixture".into(),
+        });
+        let context = ExitCheckContext {
+            revision: 0,
+            session_id: Some(started_at),
+            proxy_port: 17890,
+            expected_country: Some("US".into()),
+            probe_port: 17891,
+        };
+        let mismatched = crate::models::GeoInfo {
+            ip: "203.0.113.8".into(),
+            country_code: "HK".into(),
+            country: "Hong Kong".into(),
+            city: None,
+            region: None,
+            asn: None,
+            organization: None,
+            source: "fixture".into(),
+            checked_at: chrono::Utc::now(),
+        };
+        let err = app
+            .apply_network_exit_outcome(
+                &context,
+                Some(us_name.clone()),
+                Some(us_name.clone()),
+                Ok(mismatched),
+            )
+            .await
+            .expect_err("country mismatch on pinned region should error");
+        server.abort();
+        let message = err.to_string();
+        assert!(message.contains("HK") && message.contains("US"));
+        let connection = app.connection.lock().await;
+        assert!(connection.connected, "error={:?}", connection.error);
+        assert!(connection.exit_geo.is_none());
+        assert_eq!(connection.exit_error.as_deref(), Some(message.as_str()));
+        drop(connection);
+        let data = app.data.read().await;
+        let pinned_node = data.node(&us_id).expect("us node exists");
+        assert_eq!(pinned_node.probe_error.as_deref(), Some(message.as_str()));
+        drop(data);
+        let queue = app.verification_queue.lock().await;
+        assert!(queue.contains(&us_id));
     }
 }

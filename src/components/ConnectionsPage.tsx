@@ -147,6 +147,14 @@ export default function ConnectionsPage({
       }),
     [data?.connections, sortBy],
   );
+  useEffect(() => {
+    if (paused || !live.connections) return;
+    const liveIds = new Set(live.connections.connections.map((item) => item.id));
+    setSelected((current) => {
+      const next = current.filter((id) => liveIds.has(id));
+      return next.length === current.length ? current : next;
+    });
+  }, [live.connections, paused]);
   const togglePaused = () => {
     if (paused) {
       setPaused(false);
@@ -380,7 +388,13 @@ export default function ConnectionsPage({
                       const session = snapshot.connection.startedAt;
                       if (!session || closing) return;
                       setClosing(connection.id); setCloseError(null);
-                      try { await api.closeConnection(connection.id, session); setExpanded(null); }
+                      try {
+                        await api.closeConnection(connection.id, session);
+                        setExpanded(null);
+                        setSelected((current) =>
+                          current.filter((id) => id !== connection.id),
+                        );
+                      }
                       catch (error) { setCloseError(String(error)); }
                       finally { setClosing(null); }
                     }}

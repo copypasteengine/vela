@@ -86,6 +86,7 @@ export interface RegionView {
   fastestNodeName?: string | null;
   pinnedNodeId?: string | null;
   pinnedNodeName?: string | null;
+  pinnedNodeUnavailable: boolean;
   selected: boolean;
 }
 

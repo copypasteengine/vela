@@ -133,7 +133,10 @@ impl AppInner {
         crate::core::ProbeRoute::attach_value(&mut doc, &probe_routes)?;
         *self.runtime_probe_routes.lock_recover() = probe_routes;
         self.ensure_connect_current(revision)?;
-        system_proxy::restore(&self.data_dir)?;
+        let data_dir = self.data_dir.clone();
+        tokio::task::spawn_blocking(move || system_proxy::restore(&data_dir))
+            .await
+            .map_err(|error| anyhow!("恢复系统代理任务失败：{error}"))??;
         if enable_tun {
             let readiness = crate::core_readiness::CoreReadiness::attach_value(&mut doc)?;
             let yaml = serde_yaml::to_string(&doc)?;
@@ -180,19 +183,42 @@ impl AppInner {
             self.connection.lock().await.core_pid = Some(pid);
             let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(core)));
             let waiter = slot.clone();
-            self.connect_stage(revision, async move {
-                tokio::task::spawn_blocking(move || {
-                    let mut guard = waiter.lock_recover();
-                    guard
-                        .as_mut()
-                        .ok_or_else(|| anyhow!("本地内核已停止"))?
-                        .wait_until_ready(proxy_port)
+            let state = Arc::clone(self);
+            let mut wait_task = tokio::task::spawn_blocking(move || {
+                let mut guard = waiter.lock_recover();
+                guard
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("本地内核已停止"))?
+                    .wait_until_ready_cancellable(proxy_port, || {
+                        state.shutting_down.load(Ordering::SeqCst)
+                            || state.connect_revision.load(Ordering::SeqCst) != revision
+                    })
+            });
+            let mut wait_completed = false;
+            let wait_result = self
+                .connect_stage(revision, async {
+                    let result = (&mut wait_task).await;
+                    wait_completed = true;
+                    result.map_err(|error| anyhow!("等待本地内核失败：{error}"))?
                 })
-                .await
-                .map_err(|error| anyhow!("等待本地内核失败：{error}"))?
-            })
-            .await?;
-            self.connect_stage(revision, readiness.wait()).await?;
+                .await;
+            if let Err(error) = wait_result {
+                if !wait_completed {
+                    let _ = wait_task.await;
+                }
+                let core = slot.lock_recover().take();
+                if let Some(core) = core {
+                    let _ = tokio::task::spawn_blocking(move || core.stop()).await;
+                }
+                return Err(error);
+            }
+            if let Err(error) = self.connect_stage(revision, readiness.wait()).await {
+                let core = slot.lock_recover().take();
+                if let Some(core) = core {
+                    let _ = tokio::task::spawn_blocking(move || core.stop()).await;
+                }
+                return Err(error);
+            }
             let core = slot
                 .lock_recover()
                 .take()
@@ -208,7 +234,10 @@ impl AppInner {
         let proxy_services = if enable_tun {
             0
         } else {
-            system_proxy::apply(proxy_port, &self.data_dir)?
+            let data_dir = self.data_dir.clone();
+            tokio::task::spawn_blocking(move || system_proxy::apply(proxy_port, &data_dir))
+                .await
+                .map_err(|error| anyhow!("应用系统代理任务失败：{error}"))??
         };
         self.ensure_connect_current(revision)?;
         {
@@ -394,8 +423,11 @@ impl AppInner {
         let proxy_port = self.runtime_proxy_port.swap(0, Ordering::SeqCst);
         self.runtime_exit_probe_port.store(0, Ordering::SeqCst);
         let mut errors = Vec::new();
-        if let Err(error) = system_proxy::restore(&self.data_dir) {
-            errors.push(format!("恢复系统代理失败：{error}"));
+        let data_dir = self.data_dir.clone();
+        match tokio::task::spawn_blocking(move || system_proxy::restore(&data_dir)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => errors.push(format!("恢复系统代理失败：{error}")),
+            Err(error) => errors.push(format!("恢复系统代理任务失败：{error}")),
         }
         let local_core = self.local_core.lock_recover().take();
         if let Some(core) = local_core {

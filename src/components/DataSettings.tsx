@@ -166,11 +166,13 @@ export default function DataSettings({
     ? [...snapshots].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     : [];
   const snapshotBytes = orderedSnapshots.reduce((sum, snapshot) => sum + snapshot.size, 0);
-  const credentialsReady = Boolean(
-    status?.credentials?.encryptionPasswordSaved &&
-      (provider !== "webdav" || status?.credentials?.webdavPasswordSaved) &&
-      !status?.credentials?.error,
-  );
+  const credentialsReadyFor = (target: SyncProvider) =>
+    Boolean(
+      status?.credentials?.encryptionPasswordSaved &&
+        (target !== "webdav" || status?.credentials?.webdavPasswordSaved) &&
+        !status?.credentials?.error,
+    );
+  const credentialsReady = credentialsReadyFor(provider);
 
   useEffect(() => setConnectionTest(null), [
     prefs.webdavUrl,
@@ -179,11 +181,13 @@ export default function DataSettings({
   ]);
 
   const closeBackup = () => {
+    if (busy || operation !== null) return;
     setBackupMode(null);
     setPassword("");
     setConfirmation("");
   };
   const closePreview = () => {
+    if (busy || operation !== null) return;
     if (preview) {
       void api.discardRestore(preview.token).catch((e) => setError(String(e)));
     }
@@ -389,6 +393,7 @@ export default function DataSettings({
                         );
                         updateStatus(next);
                         setPrefs(next.preferences);
+                        setWebdavPassword("");
                         setEncryptionPassword("");
                         markSyncSaved();
                       }
@@ -437,7 +442,9 @@ export default function DataSettings({
                 };
                 setPrefs(nextPrefs);
                 if (
-                  credentialsReady &&
+                  (v === "off"
+                    ? Boolean(status?.credentials?.encryptionPasswordSaved && !status?.credentials?.error)
+                    : credentialsReadyFor(v as SyncProvider)) &&
                   !webdavPassword &&
                   !encryptionPassword &&
                   (v === "off" ||
@@ -617,7 +624,11 @@ export default function DataSettings({
           onClose={closeBackup}
           footer={
             <>
-              <button className="button ghost" onClick={closeBackup}>
+              <button
+                className="button ghost"
+                disabled={busy || operation !== null}
+                onClick={closeBackup}
+              >
                 取消
               </button>
               <button
@@ -798,7 +809,11 @@ export default function DataSettings({
           onClose={closePreview}
           footer={
             <>
-              <button className="button ghost" onClick={closePreview}>
+              <button
+                className="button ghost"
+                disabled={busy || operation !== null}
+                onClick={closePreview}
+              >
                 取消
               </button>
               <button
@@ -856,6 +871,11 @@ export default function DataSettings({
                   <span>{warning}</span>
                 </p>
               ))}
+            </div>
+          )}
+          {error && (
+            <div className="form-error" role="alert">
+              {error}
             </div>
           )}
         </Modal>

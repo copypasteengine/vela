@@ -17,7 +17,7 @@ import {
   Settings,
   Waypoints,
 } from "lucide-react";
-import type { Snapshot } from "../types";
+import type { ActionErrorHandler, Snapshot } from "../types";
 import { countryMark, countryName, cx, selectedRegion } from "../utils";
 import { interactionState } from "../experience";
 
@@ -68,8 +68,8 @@ const CommandBar = memo(function CommandBar({
   onDisconnect: () => void;
   regionsOpen: boolean;
   onRegionsOpenChange: (open: boolean) => void;
-  onSelectRegion: (code: string) => Promise<boolean>;
-  onSelectAuto: () => Promise<boolean>;
+  onSelectRegion: (code: string, onError?: ActionErrorHandler) => Promise<boolean>;
+  onSelectAuto: (onError?: ActionErrorHandler) => Promise<boolean>;
 }) {
   const dockRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -127,9 +127,10 @@ const CommandBar = memo(function CommandBar({
   const autoCount = snapshot.nodes.filter(node => node.available).length;
   const region = selectedRegion(snapshot);
   const regionPinned = Boolean(region?.pinnedNodeId);
+  const pinnedUnavailable = Boolean(region?.pinnedNodeUnavailable);
   const directOnly = snapshot.directOnly;
   const code = autoExit ? undefined : region?.code || snapshot.selectedRegion || undefined;
-  const unavailable = !autoExit && Boolean(snapshot.selectedRegion && !region);
+  const unavailable = !autoExit && Boolean(snapshot.selectedRegion && (!region || pinnedUnavailable));
   const connected = snapshot.connection.connected;
   const globalProxy = snapshot.globalProxy;
   const fallbackDirect =
@@ -145,7 +146,7 @@ const CommandBar = memo(function CommandBar({
   const routeTitle = autoExit ? `全部节点 · 自动${directOnly ? " · 预设" : ""}` : directOnly
     ? code ? `${countryName(code)} · 预设` : "代理地区尚未预设"
     : region
-      ? `${countryName(region.code)} · ${regionPinned ? "固定" : "自动"}`
+      ? `${countryName(region.code)} · ${pinnedUnavailable ? "固定不可用" : regionPinned ? "固定" : "自动"}`
       : code ? `${countryName(code)} · 暂不可用` : "尚未选择地区";
   const routeDetail = disconnecting
     ? "正在停止内核并恢复系统设置"
@@ -155,6 +156,8 @@ const CommandBar = memo(function CommandBar({
         ? "当前全部直连 · 代理地区仅作预设"
         : autoExit
           ? `${autoCount} 个启用节点 · 出口地区可变`
+          : region && pinnedUnavailable
+            ? `${region.pinnedNodeName || "固定节点"} 暂不可用 · 请在节点页核验或取消固定`
           : globalProxy
           ? connected
             ? "全局流量经过所选代理地区"
@@ -179,18 +182,24 @@ const CommandBar = memo(function CommandBar({
       : connected
         ? directOnly
           ? "直连"
-          : globalProxy
-            ? "全局"
-            : fallbackDirect
-              ? "规则"
-              : autoExit ? "自动" : region
-                ? regionPinned
-                  ? "固定"
-                  : "自动"
-                : "待设置"
-        : directOnly || region || autoExit
+          : pinnedUnavailable || unavailable
+            ? "不可用"
+            : globalProxy
+              ? "全局"
+              : fallbackDirect
+                ? "规则"
+                : autoExit ? "自动" : region
+                  ? regionPinned
+                    ? "固定"
+                    : "自动"
+                  : "待设置"
+        : directOnly
           ? "未连接"
-          : unavailable ? "不可用" : "待设置";
+          : unavailable
+            ? "不可用"
+            : region || autoExit
+              ? "未连接"
+              : "待设置";
 
   const shortcutMod = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
 
@@ -276,22 +285,30 @@ const CommandBar = memo(function CommandBar({
               </small>
             </div>
             <span
-              title={routeState === "固定" ? "固定线路" : undefined}
+              title={
+                routeState === "固定"
+                  ? "固定线路"
+                  : pinnedUnavailable
+                    ? "固定线路暂不可用"
+                    : undefined
+              }
               className={cx(
                 "route-mode",
                 controlBusy
                   ? "connecting"
-                  : !connected && region
-                    ? "direct"
-                    : directOnly
+                  : unavailable
+                    ? "error"
+                    : !connected && region
                       ? "direct"
-                      : globalProxy
-                        ? "fixed"
-                        : region
-                          ? regionPinned
-                            ? "fixed"
-                            : "auto"
-                          : "empty",
+                      : directOnly
+                        ? "direct"
+                        : globalProxy
+                          ? "fixed"
+                          : region
+                            ? regionPinned
+                              ? "fixed"
+                              : "auto"
+                            : "empty",
               )}
             >
               {routeState === "固定" ? (

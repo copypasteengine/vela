@@ -53,6 +53,7 @@ fn needs_core_config_validation(previous: &StoredState, next: &StoredState) -> b
             .all(|((k1, r1), (k2, r2))| {
                 k1 == k2
                     && r1.name == r2.name
+                    && r1.behavior == r2.behavior
                     && r1.url == r2.url
                     && r1.updated_at == r2.updated_at
                     && r1.payload == r2.payload
@@ -178,12 +179,11 @@ impl AppInner {
         );
         let mut next = self.effective_routing_state(&next);
         if connected {
-            // `block_unavailable_regions` makes validate_for_connect accept a
-            // live session that currently has no usable region. That is right
-            // for background quarantine, but a user routing change must still
-            // prove it can produce a valid configuration before it is applied.
-            next.block_unavailable_regions = false;
-            validate_for_connect(&next).context("无法应用更改，请先调整默认地区或断开连接")?;
+            // Live routing edits still validate any changed or newly enabled
+            // exit/rule, while letting unrelated pre-existing broken rules stay
+            // safely blocked (REJECT) so switching default exit or unpinning works.
+            crate::config::validate_live_routing_change(&previous, &next)
+                .context("无法应用更改，请先调整默认地区或断开连接")?;
         }
         next.block_unavailable_regions = connected;
         self.check_capacity(&next).await?;

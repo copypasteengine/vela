@@ -42,9 +42,10 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
   const [saved, markSaved] = useTransientSaved();
   const draftRef = useRef(draft);
   draftRef.current = draft;
+  const lastBackendErrorRef = useRef<string | null>(null);
 
   const commit = useCallback(
-    async (next: ShortcutPreferences) => {
+    async (next: ShortcutPreferences, previous: ShortcutPreferences) => {
       setBusy(true);
       setError(null);
       setMessage(null);
@@ -53,11 +54,23 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
         setStatus(value);
         setDraft(value.preferences);
         draftRef.current = value.preferences;
+        lastBackendErrorRef.current = value.error ?? null;
         markSaved();
         setMessage(`已生效，${value.activeCount} 个快捷键已启用`);
       } catch (cause) {
         setError(String(cause));
-        void api.shortcuts().then(setStatus).catch(() => {});
+        draftRef.current = previous;
+        setDraft(previous);
+        void api
+          .shortcuts()
+          .then((latest) => {
+            if (!mounted.current) return;
+            setStatus(latest);
+            draftRef.current = latest.preferences;
+            setDraft(latest.preferences);
+            lastBackendErrorRef.current = latest.error ?? null;
+          })
+          .catch(() => {});
       } finally {
         setBusy(false);
       }
@@ -87,14 +100,15 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
     (token: string, value: string) => {
       const current = capture.current;
       if (!current || current.token !== token) return;
-      const next = { ...draftRef.current, [current.key]: value };
+      const previous = draftRef.current;
+      const next = { ...previous, [current.key]: value };
       draftRef.current = next;
       setDraft(next);
       setError(null);
       setMessage(null);
       finishRecording();
       document.getElementById(`shortcut-${current.key}`)?.blur();
-      void commit(next);
+      void commit(next, previous);
     },
     [commit, finishRecording],
   );
@@ -181,6 +195,7 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
         if (active) {
           setStatus(value);
           setDraft(value.preferences);
+          lastBackendErrorRef.current = value.error ?? null;
           setError(value.error);
         }
       })
@@ -200,7 +215,10 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
         const next = await api.shortcuts();
         if (active) {
           setStatus(next);
-          if (next.error) setError(next.error);
+          if (next.error !== lastBackendErrorRef.current) {
+            lastBackendErrorRef.current = next.error ?? null;
+            setError(next.error ?? null);
+          }
         }
       } catch {
         /* explicit save reports errors */
@@ -231,10 +249,11 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
               disabled={busy || !status?.available}
               onClick={() => {
                 finishRecording();
+                const previous = draftRef.current;
                 const empty = { show: "", connection: "", policy: "" };
                 draftRef.current = empty;
                 setDraft(empty);
-                void commit(empty);
+                void commit(empty, previous);
               }}
             >
               清空全部
@@ -356,12 +375,14 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
                   disabled={busy || !status?.available}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
-                    const next = { ...draftRef.current, [key]: "" };
+                    finishRecording();
+                    const previous = draftRef.current;
+                    const next = { ...previous, [key]: "" };
                     draftRef.current = next;
                     setDraft(next);
                     setError(null);
                     setMessage(null);
-                    void commit(next);
+                    void commit(next, previous);
                   }}
                 >
                   <X size={14} aria-hidden="true" />

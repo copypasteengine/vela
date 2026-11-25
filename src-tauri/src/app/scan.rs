@@ -68,8 +68,13 @@ impl AppInner {
             }
             connection.connected
         };
+        let (connection_mode, direct_only) = {
+            let data = self.data.read().await;
+            (data.connection_mode, data.direct_only)
+        };
         let resume_connection = connected
-            && self.data.read().await.connection_mode == ConnectionMode::Tun
+            && connection_mode == ConnectionMode::Tun
+            && !direct_only
             && self.runtime_probe_routes.lock_recover().is_empty();
         // Scheduled and incremental checks must never interrupt a live TUN session.
         if background && resume_connection {
@@ -346,22 +351,34 @@ impl AppInner {
         result: crate::geo::ProbeResult,
         background: bool,
     ) {
+        let old_geo = self
+            .data
+            .read()
+            .await
+            .nodes
+            .iter()
+            .find(|n| n.id == node.id)
+            .and_then(|n| n.geo.clone());
         // Confirm location before treating a rotating IP as a routing fault.
-        if node.geo.as_ref().is_some_and(|old| {
+        if old_geo.as_ref().is_some_and(|old| {
             result
                 .geo
                 .as_ref()
                 .is_none_or(|new| !old.country_code.eq_ignore_ascii_case(&new.country_code))
         }) {
-            self.quarantine_node(
-                &node.id,
-                if result.geo.is_some() {
-                    "出口地区已变化"
-                } else {
-                    "出口核验未通过"
-                },
-            )
-            .await;
+            if !self
+                .quarantine_node(
+                    &node.id,
+                    if result.geo.is_some() {
+                        "出口地区已变化"
+                    } else {
+                        "出口核验未通过"
+                    },
+                )
+                .await
+            {
+                return;
+            }
         }
         let mut data = self.data.write().await;
         if let Some(current) = data.nodes.iter_mut().find(|n| n.id == node.id) {
@@ -390,12 +407,12 @@ impl AppInner {
         Ok(())
     }
 
-    pub(crate) async fn quarantine_node(&self, id: &str, reason: &str) {
+    pub(crate) async fn quarantine_node(&self, id: &str, reason: &str) -> bool {
         let _guard = self.config_apply.lock().await;
-        self.quarantine_nodes_locked(&[id.to_owned()], reason).await;
+        self.quarantine_nodes_locked(&[id.to_owned()], reason).await
     }
 
-    pub(super) async fn quarantine_nodes_locked(&self, ids: &[String], reason: &str) {
+    pub(super) async fn quarantine_nodes_locked(&self, ids: &[String], reason: &str) -> bool {
         let (names, mode) = {
             let mut data = self.data.write().await;
             let names = data
@@ -411,7 +428,7 @@ impl AppInner {
             (names, data.default_exit_mode)
         };
         if names.is_empty() {
-            return;
+            return true;
         }
         self.record_network_event(&format!("暂停线路 {}：{reason}", names.join("、")));
         if self.connection.lock().await.connected {
@@ -447,11 +464,13 @@ impl AppInner {
                     "无法隔离出口发生变化的节点，已断开以防跨地区：{error}"
                 ))
                 .await;
+                return false;
             } else {
                 self.refresh_routing_warning().await;
             }
         }
         let _ = self.persist().await;
+        true
     }
 
     pub(super) async fn clear_route_apply_warning(&self) {
@@ -527,9 +546,27 @@ impl AppInner {
         self: &Arc<Self>,
         node_ids: Option<Vec<String>>,
     ) -> Result<ActionResult> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            bail!("应用正在退出");
+        }
         if self.scan.lock().await.running {
             bail!("节点检测进行中，请等待检测完成后再测速");
         }
+        if self
+            .delay_test_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            bail!("正在测速，请等待当前测速完成");
+        }
+        struct DelayTestGuard<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for DelayTestGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _delay_guard = DelayTestGuard(&self.delay_test_running);
+
         let state = self.effective_routing_state(&*self.data.read().await);
         let wanted = node_ids.map(|ids| ids.into_iter().collect::<HashSet<_>>());
         let targets = state
@@ -545,10 +582,23 @@ impl AppInner {
                 message: Some("没有可测速的节点".into()),
             });
         }
-        let connected = self.connection.lock().await.connected;
+        let (connected, connect_revision) = {
+            let connection = self.connection.lock().await;
+            if connection.starting {
+                bail!("正在建立连接，请稍后再测速");
+            }
+            (
+                connection.connected,
+                self.connect_revision.load(Ordering::SeqCst),
+            )
+        };
+        if connected && state.direct_only && state.connection_mode == ConnectionMode::Tun {
+            bail!("全部直连（TUN）模式下暂不支持测速");
+        }
         let live_controller = (connected && !state.direct_only)
             .then(|| self.runtime_controller.lock_recover().clone())
             .flatten();
+        let using_live_controller = live_controller.is_some();
         let (controller, temp_core) = if let Some(controller) = live_controller {
             (controller, None)
         } else {
@@ -582,7 +632,7 @@ impl AppInner {
                 &config,
                 ports,
                 1,
-                None,
+                Some(&self.shutting_down),
             )
             .await
             .context("启动测速内核失败")?;
@@ -614,6 +664,17 @@ impl AppInner {
         };
         if let Some(core) = temp_core {
             core.stop().await;
+        }
+        if self.shutting_down.load(Ordering::SeqCst) {
+            bail!("应用正在退出");
+        }
+        if using_live_controller {
+            let connection = self.connection.lock().await;
+            if !connection.connected
+                || self.connect_revision.load(Ordering::SeqCst) != connect_revision
+            {
+                bail!("连接状态已变更，请重新测速");
+            }
         }
 
         let mut succeeded = 0usize;

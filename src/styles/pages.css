@@ -1274,6 +1274,11 @@ button.node-book-empty { cursor: pointer; }
   white-space: nowrap;
 }
 
+.pinned-region-node.unavailable,
+.region-list-name small.region-pin-unavailable {
+  color: var(--red);
+}
+
 .node-rows {
   width: 100%;
   border-top: 1px solid var(--line-subtle);

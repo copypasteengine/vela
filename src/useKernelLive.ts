@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type { ConnectionsSnapshot, KernelStatus, KernelTraffic } from "./types";
@@ -6,6 +6,8 @@ import type { ConnectionsSnapshot, KernelStatus, KernelTraffic } from "./types";
 type LiveState = KernelStatus & { history: KernelTraffic[] };
 type Update =
   | { type: "reset" }
+  | { type: "clear-live" }
+  | { type: "clear-connections" }
   | { type: "traffic"; value: KernelTraffic }
   | { type: "history"; value: KernelTraffic[] }
   | { type: "connections"; value: ConnectionsSnapshot };
@@ -24,6 +26,8 @@ const TIMER_JUMP_MS = 3500;
 
 function reduce(state: LiveState, update: Update): LiveState {
   if (update.type === "reset") return empty;
+  if (update.type === "clear-live") return { ...state, traffic: null, connections: null };
+  if (update.type === "clear-connections") return { ...state, connections: null };
   if (update.type === "connections") {
     if (
       state.connections &&
@@ -53,21 +57,30 @@ function reduce(state: LiveState, update: Update): LiveState {
 
 export function useKernelLive(connected: boolean, sessionId?: string | null, page = "overview") {
   const [visible, setVisible] = useState(() => !document.hidden);
+  const [visibilityEpoch, setVisibilityEpoch] = useState(0);
   useEffect(() => {
     const nativeVisible = { current: true };
-    const sync = () => setVisible(nativeVisible.current && !document.hidden);
-    document.addEventListener("visibilitychange", sync);
+    const sync = (bump = false) => {
+      const next = nativeVisible.current && !document.hidden;
+      setVisible(next);
+      if (next && bump) {
+        setVisibilityEpoch((epoch) => epoch + 1);
+      }
+    };
+    const onVisibilityChange = () => sync(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     const stop = listen<boolean>("vela://visibility", (event) => {
       nativeVisible.current = event.payload;
-      sync();
+      sync(Boolean(event.payload));
     });
-    return () => { document.removeEventListener("visibilitychange", sync); void stop.then(fn => fn()).catch(() => undefined); };
+    return () => { document.removeEventListener("visibilitychange", onVisibilityChange); void stop.then(fn => fn()).catch(() => undefined); };
   }, []);
   const demand = visible ? (page === "connections" ? 2 : page === "overview" ? 1 : 0) : 0;
   const [state, dispatch] = useReducer(reduce, empty);
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const [resumeUntil, setResumeUntil] = useState(0);
+  const prevDemandRef = useRef(0);
 
   useEffect(() => {
     dispatch({ type: "reset" });
@@ -152,6 +165,13 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
   useEffect(() => {
     let active = true;
     const mode = connected && sessionId ? demand : 0;
+    const prevMode = prevDemandRef.current;
+    prevDemandRef.current = mode;
+    if (mode === 0) {
+      dispatch({ type: "clear-live" });
+    } else if (prevMode === 1 && mode === 2) {
+      dispatch({ type: "clear-connections" });
+    }
     if (mode > 0) {
       setResumeUntil((prev) => Math.max(prev, Date.now() + RESUME_GRACE_MS));
     }
@@ -164,12 +184,13 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
       if (history.length) dispatch({ type: "history", value: history });
       if (initial.traffic && matches(initial.traffic.sessionId)) dispatch({ type: "traffic", value: initial.traffic });
       if (initial.connections && matches(initial.connections.sessionId)) dispatch({ type: "connections", value: initial.connections });
+      setError(null);
       setNow(Date.now());
     }).catch(cause => { if (active) setError(String(cause)); });
     // Navigation between pages only changes the mode; it must not briefly
     // stop (and restart) the backend telemetry stream.
     return () => { active = false; };
-  }, [connected, sessionId, demand]);
+  }, [connected, sessionId, demand, visibilityEpoch]);
   useEffect(() => () => { void setDemand(0).catch(() => undefined); }, []);
 
   const sameSession = (id?: string | null) =>

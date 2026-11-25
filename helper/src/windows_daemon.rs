@@ -37,15 +37,16 @@ pub fn uninstall() -> Result<(), String> {
         }
         Err(error) => return Err(format!("无法访问 Vela 服务：{error}")),
     };
-    if service
-        .query_status()
-        .map_err(|e| e.to_string())?
-        .current_state
-        != ServiceState::Stopped
-    {
-        service
-            .stop()
-            .map_err(|e| format!("无法停止 Vela 服务：{e}"))?;
+    let status = service.query_status().map_err(|e| e.to_string())?;
+    if status.current_state != ServiceState::Stopped {
+        if status.current_state != ServiceState::StopPending {
+            match service.stop() {
+                Ok(_) => {}
+                Err(windows_service::Error::Winapi(error))
+                    if error.raw_os_error() == Some(1062) => {}
+                Err(error) => return Err(format!("无法停止 Vela 服务：{error}")),
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(15);
         while service
             .query_status()

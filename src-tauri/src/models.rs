@@ -485,7 +485,7 @@ pub enum TargetKind {
     Default,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleTarget {
     pub kind: TargetKind,
@@ -795,6 +795,8 @@ pub struct RegionView {
     pub fastest_node_name: Option<String>,
     pub pinned_node_id: Option<String>,
     pub pinned_node_name: Option<String>,
+    #[serde(default)]
+    pub pinned_node_unavailable: bool,
     pub selected: bool,
 }
 

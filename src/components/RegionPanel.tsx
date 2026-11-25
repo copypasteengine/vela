@@ -10,7 +10,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Check, ChevronRight, Globe2, Pin, Search, X } from "lucide-react";
-import type { RegionView } from "../types";
+import type { ActionErrorHandler, RegionView } from "../types";
 import { countryMark, countryName, cx, latencyLabel, latencyTone } from "../utils";
 import { REGION_COORDINATES } from "../data/regionCoordinates";
 import { WORLD_LAND_PATH } from "../data/worldLand";
@@ -36,11 +36,11 @@ function RegionPanel({
   selected?: string | null;
   autoExit: boolean;
   autoCount: number;
-  onSelectAuto: () => Promise<boolean>;
+  onSelectAuto: (onError?: ActionErrorHandler) => Promise<boolean>;
   active: boolean;
   busy: boolean;
   directOnly: boolean;
-  onSelect: (code: string) => Promise<boolean>;
+  onSelect: (code: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onClosed: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -148,14 +148,25 @@ function RegionPanel({
       if (code !== "auto") setActiveCode(code);
       setPending(code);
       setError(null);
+      let backendError: string | null = null;
+      const onError: ActionErrorHandler = (message) => {
+        backendError = message;
+      };
       try {
-        const applied = await (code === "auto" ? onSelectAuto() : onSelect(code));
+        const applied = await (code === "auto"
+          ? onSelectAuto(onError)
+          : onSelect(code, onError));
         if (!mounted.current) return;
         if (applied) close();
-        else setError("出口切换未完成，请重试或在节点页检查线路。");
-      } catch {
-        if (mounted.current)
-          setError("出口切换未完成，请重试或在节点页检查线路。");
+        else setError(backendError || "出口切换未完成，请重试或在节点页检查线路。");
+      } catch (cause) {
+        if (mounted.current) {
+          setError(
+            backendError ||
+              (cause instanceof Error ? cause.message : String(cause)) ||
+              "出口切换未完成，请重试或在节点页检查线路。",
+          );
+        }
       } finally {
         requestInFlight.current = false;
         if (mounted.current) setPending(null);
@@ -210,7 +221,7 @@ function RegionPanel({
   };
   return (
     <section className="region-panel" id="global-region-panel" aria-label="选择默认出口">
-      <header className="region-panel-heading"><div><h2>默认出口</h2><span>{selected && !chosen ? `${countryName(selected)} 暂无可用线路，所选地区已保留` : directOnly ? "直连模式下仅预设代理地区" : "所有启用来源共同提供线路"}</span></div>
+      <header className="region-panel-heading"><div><h2>默认出口</h2><span>{selected && !chosen ? `${countryName(selected)} 暂无可用线路，所选地区已保留` : selected && chosen?.pinnedNodeUnavailable ? `${countryName(selected)} 固定线路不可用，可改为其他地区或自动选择` : directOnly ? "直连模式下仅预设代理地区" : "所有启用来源共同提供线路"}</span></div>
         <div className="region-panel-controls">
           <div className="region-sort-toggle" role="group" aria-label="地区排序">
             <button type="button" className={cx(sortBy === "latency" && "active")} aria-pressed={sortBy === "latency"} onClick={() => setSortBy("latency")}>延迟</button>
@@ -383,8 +394,24 @@ const RegionOption = memo(function RegionOption({
         <strong title={countryName(region.code)}>
           {countryName(region.code)}
         </strong>
-        <small title={region.pinnedNodeName || undefined}>
-          {region.nodeCount} 个节点 · {region.pinnedNodeName ? <><Pin size={10} aria-hidden="true" />固定线路</> : "自动选择"}
+        <small
+          className={cx(region.pinnedNodeUnavailable && "region-pin-unavailable")}
+          title={region.pinnedNodeName || undefined}
+        >
+          {region.nodeCount} 个节点 ·{" "}
+          {region.pinnedNodeUnavailable ? (
+            <>
+              <Pin size={10} aria-hidden="true" />
+              固定不可用
+            </>
+          ) : region.pinnedNodeName ? (
+            <>
+              <Pin size={10} aria-hidden="true" />
+              固定线路
+            </>
+          ) : (
+            "自动选择"
+          )}
         </small>
       </span>
       <span
@@ -461,7 +488,9 @@ const MapPreview = memo(function MapPreview({
           {preview ? countryName(preview.code) : "选择地区"}
         </strong>
         <small>
-          {preview ? `${preview.nodeCount} 个可用节点` : "暂无可用地区"}
+          {preview
+            ? `${preview.nodeCount} 个可用节点${preview.pinnedNodeUnavailable ? " · 固定不可用" : ""}`
+            : "暂无可用地区"}
         </small>
       </div>
       <div

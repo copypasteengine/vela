@@ -139,6 +139,9 @@ export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {
     case "region": {
       const code = target.value?.toUpperCase() || "";
       const region = snapshot.regions.find((item) => item.code === code);
+      if (region?.pinnedNodeUnavailable) {
+        return `${countryName(code)} · 固定不可用`;
+      }
       return `${countryName(code)} · ${region?.pinnedNodeId ? "固定" : "自动"}`;
     }
     case "node": {

@@ -66,6 +66,12 @@ export function useAppController() {
   }, [page]);
 
   useEffect(() => {
+    if (dismissedError && snapshot?.connection.error !== dismissedError) {
+      setDismissedError(null);
+    }
+  }, [dismissedError, snapshot?.connection.error]);
+
+  useEffect(() => {
     const preference = snapshot?.theme ?? "system";
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const applyTheme = () => {
@@ -257,6 +263,7 @@ export function useAppController() {
 
   const connect = useCallback(async () => {
     if (!snapshot) return;
+    setDismissedError(null);
     const result = await runAction("connect", api.connect);
     if (result) {
       await refresh();
@@ -328,10 +335,12 @@ export function useAppController() {
           ? "global"
           : "split";
       if (!snapshot || current === policy) return;
-      if (snapshot.connection.connected) {
-        showToast("正在应用分流设置…", "neutral");
-      }
-      await runAction("routing-policy", () => api.setRoutingPolicy(policy));
+      await runAction("routing-policy", () => {
+        if (snapshot.connection.connected) {
+          showToast("正在应用分流设置…", "neutral");
+        }
+        return api.setRoutingPolicy(policy);
+      });
     },
     [runAction, showToast, snapshot],
   );
@@ -414,11 +423,13 @@ export function useAppController() {
   }, [runAction]);
 
   const selectRegion = useCallback(
-    async (code: string) => runAction(`region:${code}`, () => api.selectRegion(code)),
+    async (code: string, onError?: ActionErrorHandler) =>
+      runAction(`region:${code}`, () => api.selectRegion(code), { onError }),
     [runAction],
   );
   const selectAutoExit = useCallback(
-    () => runAction("exit:auto", () => api.setDefaultExitMode("auto")),
+    (onError?: ActionErrorHandler) =>
+      runAction("exit:auto", () => api.setDefaultExitMode("auto"), { onError }),
     [runAction],
   );
   const setRegionPin = useCallback(
@@ -450,9 +461,16 @@ export function useAppController() {
     [runAction],
   );
   const setSubscriptionEnabled = useCallback(
-    async (id: string, enabled: boolean, pauseProxy = false) =>
-      runAction(`source:${id}`, () =>
-        api.setSubscriptionEnabled(id, enabled, pauseProxy),
+    async (
+      id: string,
+      enabled: boolean,
+      pauseProxy = false,
+      onError?: ActionErrorHandler,
+    ) =>
+      runAction(
+        `source:${id}`,
+        () => api.setSubscriptionEnabled(id, enabled, pauseProxy),
+        { onError },
       ),
     [runAction],
   );
@@ -539,10 +557,14 @@ export function useAppController() {
     [runAction],
   );
 
-  const installHelper = useCallback(async () => {
-    showToast("等待系统管理员授权…", "neutral");
-    return runAction("helper", api.installHelper);
-  }, [runAction, showToast]);
+  const installHelper = useCallback(
+    async () =>
+      runAction("helper", () => {
+        showToast("等待系统管理员授权…", "neutral");
+        return api.installHelper();
+      }),
+    [runAction, showToast],
+  );
   const uninstallHelper = useCallback(
     async () => runAction("helper", api.uninstallHelper),
     [runAction],

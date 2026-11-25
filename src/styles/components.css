@@ -50,6 +50,12 @@
   color: var(--orange);
 }
 
+.route-mode.error {
+  border-color: rgba(255, 125, 118, 0.28);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
 .connect-control.connected {
   border-color: rgba(var(--accent-rgb), 0.32);
   background: rgba(var(--accent-rgb), 0.08);
