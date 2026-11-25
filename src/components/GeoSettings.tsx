@@ -104,12 +104,12 @@ export default function GeoSettings({
       <div className="settings-card-head">
         <div>
           <h2>IP 归属地资料</h2>
-          <p>为“IP 归属国”规则提供归属信息；调整后即刻生效，节点出口核验不依赖此库。</p>
+          <p>供“IP 归属国”规则使用，节点出口核验不依赖此库。</p>
         </div>
         <SavedIndicator saved={savedPulse} />
       </div>
       <p className="settings-explanation">
-        缺少数据库时，订阅和节点仍可正常导入，IP 归属国规则会保留并暂停。先连接代理，再选择“当前 Vela 连接”下载；失败自动保留有效旧文件。
+        缺少数据库时仅暂停“IP 归属国”规则，不影响订阅与节点；下载失败自动保留旧库。
       </p>
       {!prefs ? (
         <p role="status">{error || "正在读取数据库状态…"}</p>
@@ -118,7 +118,7 @@ export default function GeoSettings({
           <div className="settings-item-row">
             <div>
               <span>使用方式</span>
-              <small>启用按需使用会在匹配 IP 归属国规则时自动加载数据库。</small>
+              <small>有“IP 归属国”规则时自动加载。</small>
             </div>
             <div className="settings-row-select">
               <Select
@@ -143,7 +143,7 @@ export default function GeoSettings({
           <div className="settings-item-row">
             <div>
               <span>下载通道</span>
-              <small>遇到下载超时或网络阻断时可切换为当前 Vela 连接。</small>
+              <small>直连超时时可切为当前 Vela 连接。</small>
             </div>
             <div className="settings-row-select">
               <Select
@@ -168,7 +168,7 @@ export default function GeoSettings({
           <div className="settings-item-row">
             <div>
               <span>自动更新</span>
-              <small>每 7 天检查更新一次；下载失败保留有效旧库。</small>
+              <small>每 7 天检查一次，失败保留旧库。</small>
             </div>
             <Switch
               checked={prefs.autoUpdate}
@@ -214,7 +214,7 @@ export default function GeoSettings({
               disabled={blocked}
               spellCheck={false}
             />
-            <small>默认来源通常无需修改；填写或修改后按 Enter 或移开焦点生效。</small>
+            <small>留空使用默认来源。</small>
           </label>
 
           <div className="settings-rows">

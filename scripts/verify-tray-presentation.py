@@ -55,7 +55,7 @@ with (native.OUT / 'app.log').open('w') as log:
             image = sample['nativePresentation']
             assert image['template'] is True, (mode, image)
             assert image['imageHash']
-            assert len(sample['items']) == 11
+            assert len(sample['items']) == 13
             assert image['width'] <= 260, image
             samples.append(dict(mode=mode, **image))
             (native.OUT / f'{mode}.json').write_text(json.dumps(sample, ensure_ascii=False, indent=2))
@@ -67,7 +67,7 @@ with (native.OUT / 'app.log').open('w') as log:
         assert native.state()['nativePresentation']['width'] <= 260
         checks = ['open AppKit menu updates connection, action binding and retry state without dismissal or geometry changes',
                   'four different native images retain template rendering through status transitions',
-                  'root has 11 rows, stays compact across statuses, and long errors do not widen it']
+                  'root has 13 rows, stays compact across statuses, and long errors do not widen it']
         report = dict(result='PASS', transitionSeconds=transition_seconds, samples=samples, checks=checks,
                       scope='Actual NSStatusItem NSImage.isTemplate and NSMenu.size; actual AppKit popup tracking with backend state transitions; no simulated mouse clicks or screenshots.')
         (native.OUT / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))

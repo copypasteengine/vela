@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -8,17 +10,24 @@ import {
 import { AlertTriangle, Power, ShieldCheck, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import CommandBar, { type Page } from "./components/CommandBar";
-import ConnectionsPage from "./components/ConnectionsPage";
 import Overview from "./components/Overview";
-import NodesPage from "./components/NodesPage";
-import RulesPage from "./components/RulesPage";
-import SubscriptionsPage from "./components/SubscriptionsPage";
-import SettingsPage from "./components/SettingsPage";
 import BrandMark from "./components/BrandMark";
-import { Modal, Toast } from "./components/ui";
+import { Modal, Spinner, Toast } from "./components/ui";
 import { KernelLiveProvider } from "./context/KernelLiveContext";
 import { useAppController } from "./hooks/useAppController";
 import { connectionNotice, routingNoticeDestination } from "./experience";
+
+const loadNodesPage = () => import("./components/NodesPage");
+const loadConnectionsPage = () => import("./components/ConnectionsPage");
+const loadRulesPage = () => import("./components/RulesPage");
+const loadSubscriptionsPage = () => import("./components/SubscriptionsPage");
+const loadSettingsPage = () => import("./components/SettingsPage");
+
+const NodesPage = lazy(loadNodesPage);
+const ConnectionsPage = lazy(loadConnectionsPage);
+const RulesPage = lazy(loadRulesPage);
+const SubscriptionsPage = lazy(loadSubscriptionsPage);
+const SettingsPage = lazy(loadSettingsPage);
 
 export default function App() {
   const controller = useAppController();
@@ -78,6 +87,24 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [controller.setRegionsOpen, setPage]);
+
+  const ready = Boolean(snapshot);
+  useEffect(() => {
+    if (!ready) return;
+    const preload = () => {
+      void loadNodesPage().catch(() => {});
+      void loadRulesPage().catch(() => {});
+      void loadConnectionsPage().catch(() => {});
+      void loadSubscriptionsPage().catch(() => {});
+      void loadSettingsPage().catch(() => {});
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(preload, { timeout: 600 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = window.setTimeout(preload, 300);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
 
   const beginWindowDrag = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.button !== 0) return;
@@ -214,96 +241,106 @@ export default function App() {
             page={page}
           >
             <div key={page} className="page-transition">
-              {page === "overview" && (
-                <Overview
-                  snapshot={snapshot}
-                  busy={controller.busy}
-                  onNavigate={setPage}
-                  onSetRoutingPolicy={controller.setRoutingPolicy}
-                  onSetConnectionMode={controller.setConnectionMode}
-                  onRefreshNetworkExit={controller.refreshNetworkExit}
-                  onToast={controller.showToast}
-                  notice={connectionError || controller.startupError || warning}
-                  noticeTone={
-                    connectionError || controller.startupError
-                      ? "error"
-                      : "warning"
-                  }
-                />
-              )}
-              {page === "nodes" && (
-                <NodesPage
-                  snapshot={snapshot}
-                  busy={controller.busy}
-                  onSetRegionPin={controller.setRegionPin}
-                  onScan={controller.scanAll}
-                  onVerifyNodes={controller.verifyNodes}
-                  onTestNodeDelays={controller.testNodeDelays}
-                  onCancelScan={controller.cancelScan}
-                  onSaveNodeConfig={controller.saveNodeConfig}
-                  onSaveChain={controller.saveProxyChain}
-                  onUseChain={controller.useChain}
-                  onUseNodeExit={controller.useChain}
-                  onNavigateSubscriptions={navigateSubscriptions}
-                />
-              )}
-              {page === "connections" && (
-                <ConnectionsPage
-                  snapshot={snapshot}
-                  busy={controller.busy}
-                  onConnect={controller.requestConnect}
-                  onSaveRule={controller.saveRule}
-                  onToast={controller.showToast}
-                />
-              )}
-              {page === "rules" && (
-                <RulesPage
-                  resourceFilter={controller.resourceRules}
-                  onResourceFilterUsed={() => controller.setResourceRules(null)}
-                  snapshot={snapshot}
-                  busy={controller.busy}
-                  onSetFallback={controller.setFallback}
-                  onSaveRule={controller.saveRule}
-                  onDeleteRule={controller.deleteRule}
-                  onReorderRule={controller.reorderRule}
-                />
-              )}
-              {page === "subscriptions" && (
-                <SubscriptionsPage
-                  snapshot={snapshot}
-                  busy={controller.busy}
-                  onRefreshSubscription={controller.refreshSubscription}
-                  onDeleteSubscription={controller.deleteSubscription}
-                  onSetSubscriptionRuleImport={controller.setSubscriptionRuleImport}
-                  onSetSubscriptionEnabled={controller.setSubscriptionEnabled}
-                  onSetSubscriptionAutoUpdate={controller.setSubscriptionAutoUpdate}
-                  onSaveNodeConfig={controller.saveNodeConfig}
-                  onAddManualLinks={controller.addManualLinks}
-                  onDeleteManualNode={controller.deleteManualNode}
-                />
-              )}
-              {page === "settings" && (
-                <SettingsPage
-                  onResourceRules={openResourceRules}
-                  snapshot={snapshot}
-                  busy={controller.busy}
-                  coreUpdating={controller.coreUpdating}
-                  onAction={controller.runAction}
-                  onInstallHelper={controller.installHelper}
-                  onUninstallHelper={controller.uninstallHelper}
-                  onLoadLogs={controller.loadLogs}
-                  onCheckHelper={controller.checkHelper}
-                  onSetAllowLan={controller.setAllowLan}
-                  onSetDnsEnhanced={controller.setDnsEnhanced}
-                  onSetIpv6Enabled={controller.setIpv6Enabled}
-                  onSetTheme={controller.setTheme}
-                  onCheckCoreUpdate={controller.checkCoreUpdate}
-                  onInstallCoreUpdate={controller.installCoreUpdate}
-                  onRecheckCore={controller.recheckCore}
-                  onSetCoreUpdatePreferences={controller.setCoreUpdatePreferences}
-                  onToast={controller.showToast}
-                />
-              )}
+              <Suspense
+                fallback={
+                  <div className="page page-loading" aria-busy="true">
+                    <Spinner size={18} />
+                  </div>
+                }
+              >
+                {page === "overview" && (
+                  <Overview
+                    snapshot={snapshot}
+                    busy={controller.busy}
+                    onNavigate={setPage}
+                    onSetRoutingPolicy={controller.setRoutingPolicy}
+                    onSetConnectionMode={controller.setConnectionMode}
+                    onRefreshNetworkExit={controller.refreshNetworkExit}
+                    onToast={controller.showToast}
+                    notice={connectionError || controller.startupError || warning}
+                    noticeTone={
+                      connectionError || controller.startupError
+                        ? "error"
+                        : "warning"
+                    }
+                  />
+                )}
+                {page === "nodes" && (
+                  <NodesPage
+                    snapshot={snapshot}
+                    busy={controller.busy}
+                    onSetRegionPin={controller.setRegionPin}
+                    onScan={controller.scanAll}
+                    onVerifyNodes={controller.verifyNodes}
+                    onTestNodeDelays={controller.testNodeDelays}
+                    onCancelScan={controller.cancelScan}
+                    onSaveNodeConfig={controller.saveNodeConfig}
+                    onSaveChain={controller.saveProxyChain}
+                    onUseChain={controller.useChain}
+                    onUseNodeExit={controller.useChain}
+                    onNavigateSubscriptions={navigateSubscriptions}
+                  />
+                )}
+                {page === "connections" && (
+                  <ConnectionsPage
+                    snapshot={snapshot}
+                    busy={controller.busy}
+                    onConnect={controller.requestConnect}
+                    onSaveRule={controller.saveRule}
+                    onToast={controller.showToast}
+                  />
+                )}
+                {page === "rules" && (
+                  <RulesPage
+                    resourceFilter={controller.resourceRules}
+                    onResourceFilterUsed={() => controller.setResourceRules(null)}
+                    snapshot={snapshot}
+                    busy={controller.busy}
+                    onSetFallback={controller.setFallback}
+                    onSaveRule={controller.saveRule}
+                    onDeleteRule={controller.deleteRule}
+                    onReorderRule={controller.reorderRule}
+                    onMoveRule={controller.moveRule}
+                  />
+                )}
+                {page === "subscriptions" && (
+                  <SubscriptionsPage
+                    snapshot={snapshot}
+                    busy={controller.busy}
+                    onRefreshSubscription={controller.refreshSubscription}
+                    onDeleteSubscription={controller.deleteSubscription}
+                    onSetSubscriptionRuleImport={controller.setSubscriptionRuleImport}
+                    onSetSubscriptionEnabled={controller.setSubscriptionEnabled}
+                    onSetSubscriptionAutoUpdate={controller.setSubscriptionAutoUpdate}
+                    onSetSubscriptionNodeFilter={controller.setSubscriptionNodeFilter}
+                    onSaveNodeConfig={controller.saveNodeConfig}
+                    onAddManualLinks={controller.addManualLinks}
+                    onDeleteManualNode={controller.deleteManualNode}
+                  />
+                )}
+                {page === "settings" && (
+                  <SettingsPage
+                    onResourceRules={openResourceRules}
+                    snapshot={snapshot}
+                    busy={controller.busy}
+                    coreUpdating={controller.coreUpdating}
+                    onAction={controller.runAction}
+                    onInstallHelper={controller.installHelper}
+                    onUninstallHelper={controller.uninstallHelper}
+                    onLoadLogs={controller.loadLogs}
+                    onCheckHelper={controller.checkHelper}
+                    onSetAllowLan={controller.setAllowLan}
+                    onSetDnsEnhanced={controller.setDnsEnhanced}
+                    onSetIpv6Enabled={controller.setIpv6Enabled}
+                    onSetTheme={controller.setTheme}
+                    onCheckCoreUpdate={controller.checkCoreUpdate}
+                    onInstallCoreUpdate={controller.installCoreUpdate}
+                    onRecheckCore={controller.recheckCore}
+                    onSetCoreUpdatePreferences={controller.setCoreUpdatePreferences}
+                    onToast={controller.showToast}
+                  />
+                )}
+              </Suspense>
             </div>
           </KernelLiveProvider>
         </div>

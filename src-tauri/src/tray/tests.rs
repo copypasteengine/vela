@@ -34,7 +34,7 @@ async fn auto_exit_is_exclusive_persists_and_region_selection_restores_pins() {
     execute(&inner, Action::AutoExit).await.unwrap();
     let snapshot = inner.snapshot().await;
     let menu = model::menu(&snapshot, false, None, Utc::now());
-    assert_eq!(menu.len(), 11);
+    assert_eq!(menu.len(), 13);
     assert_eq!(entry(&menu, "exit-auto").checked, Some(true));
     assert_eq!(entry(&menu, "region:US").checked, Some(false));
     assert!(snapshot.selected_region_pin.is_none());
@@ -361,7 +361,7 @@ async fn long_notices_and_ipv6_stay_out_of_the_compact_root_menu() {
         None,
         Utc::now(),
     );
-    assert_eq!(menu.len(), 11);
+    assert_eq!(menu.len(), 13);
     assert!(
         menu.iter()
             .filter_map(|e| e.children.as_ref())
@@ -408,4 +408,46 @@ async fn cancel_connect_preempts_startup_and_ignores_its_late_completion() {
     assert!(operations.begin(&Action::CancelConnect).is_none());
     assert!(operations.finish(cancel));
     assert!(!operations.busy().any());
+}
+
+#[tokio::test]
+async fn tray_mode_submenu_reflects_and_commits_connection_mode() {
+    let dir = TestDir::new();
+    let inner = app(dir.path(), config());
+    let menu = model::menu(&inner.snapshot().await, false, None, Utc::now());
+    assert_eq!(entry(&menu, "mode-system").checked, Some(true));
+    assert_eq!(entry(&menu, "mode-tun").checked, Some(false));
+    assert!(entry(&menu, "modes").text.contains("系统代理"));
+
+    execute(&inner, Action::ConnectionMode(crate::models::ConnectionMode::Tun))
+        .await
+        .unwrap();
+    let snapshot = inner.snapshot().await;
+    assert_eq!(snapshot.connection_mode, crate::models::ConnectionMode::Tun);
+    let menu = model::menu(&snapshot, false, None, Utc::now());
+    assert_eq!(entry(&menu, "mode-system").checked, Some(false));
+    assert_eq!(entry(&menu, "mode-tun").checked, Some(true));
+    assert!(entry(&menu, "modes").text.contains("TUN"));
+}
+
+#[tokio::test]
+async fn tray_terminal_proxy_command_tracks_platform_and_active_port() {
+    let dir = TestDir::new();
+    let mut data = config();
+    data.proxy_port = 8899;
+    let inner = app(dir.path(), data);
+    let mut snapshot = inner.snapshot().await;
+    let menu = model::menu(&snapshot, false, None, Utc::now());
+    let copy_item = entry(&menu, "copy-terminal-proxy");
+    assert!(copy_item.enabled);
+    assert_eq!(copy_item.action, Some(Action::CopyTerminalProxy));
+
+    snapshot.platform = "macos".into();
+    assert!(model::terminal_proxy_command(&snapshot).contains("export http_proxy=\"http://127.0.0.1:8899\""));
+
+    snapshot.connection.proxy_port = Some(9911);
+    snapshot.platform = "windows".into();
+    let win_cmd = model::terminal_proxy_command(&snapshot);
+    assert!(win_cmd.contains("$env:http_proxy=\"http://127.0.0.1:9911\""));
+    assert!(win_cmd.contains("$env:all_proxy=\"socks5h://127.0.0.1:9911\""));
 }

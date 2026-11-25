@@ -1,0 +1,843 @@
+use super::{ParsedProxy, decode_base64_text};
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::Value as JsonValue;
+use serde_yaml::{Mapping, Value};
+use std::collections::HashMap;
+use url::Url;
+
+pub fn parse_share_links(text: &str) -> Result<Vec<ParsedProxy>> {
+    let mut nodes = Vec::new();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        match parse_share_link(line) {
+            Ok(Some(node)) => nodes.push(
+                crate::manual::parsed_from_config(node.proxy)
+                    .with_context(|| format!("第 {} 行节点参数无效，未导入任何节点", index + 1))?,
+            ),
+            Ok(None) => {
+                return Err(anyhow!(
+                    "第 {} 行：未识别的分享格式，未导入任何节点",
+                    index + 1
+                ));
+            }
+            Err(error) => {
+                return Err(anyhow!("第 {} 行：{error}", index + 1));
+            }
+        }
+    }
+    if nodes.is_empty() {
+        bail!("没有识别到可用的分享链接");
+    }
+    Ok(nodes)
+}
+
+pub fn parse_share_link(line: &str) -> Result<Option<ParsedProxy>> {
+    let lower = line.to_ascii_lowercase();
+    if lower.starts_with("ss://") {
+        return parse_ss(line).map(Some);
+    }
+    if lower.starts_with("ssr://") {
+        return parse_ssr(line).map(Some);
+    }
+    if lower.starts_with("vmess://") {
+        return parse_vmess(line).map(Some);
+    }
+    if lower.starts_with("vless://") {
+        return parse_url_proxy(line, "vless").map(Some);
+    }
+    if lower.starts_with("trojan://") {
+        return parse_url_proxy(line, "trojan").map(Some);
+    }
+    if lower.starts_with("hysteria2://") || lower.starts_with("hy2://") {
+        return parse_hysteria2(line).map(Some);
+    }
+    if lower.starts_with("hysteria://") {
+        return parse_hysteria(line).map(Some);
+    }
+    if lower.starts_with("tuic://") {
+        return parse_tuic(line).map(Some);
+    }
+    if lower.starts_with("anytls://") {
+        return parse_anytls(line).map(Some);
+    }
+    if lower.starts_with("snell://") {
+        return parse_snell(line).map(Some);
+    }
+    if lower.starts_with("socks5://") || lower.starts_with("socks://") {
+        return parse_socks_like(line, "socks5").map(Some);
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return parse_socks_like(line, "http").map(Some);
+    }
+    Ok(None)
+}
+
+fn parse_ss(line: &str) -> Result<ParsedProxy> {
+    let body = line.strip_prefix("ss://").unwrap_or_default();
+    let (body, fragment) = split_fragment(body);
+    let name = decode_component(fragment)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "Shadowsocks".into());
+    let (main, query) = body
+        .split_once('?')
+        .map(|(main, query)| (main, parse_query(query)))
+        .unwrap_or((body, HashMap::new()));
+    let (method, password, server, port) = if let Some((userinfo, hostport)) = main.rsplit_once('@')
+    {
+        let decoded_userinfo = if userinfo.contains(':') {
+            decode_component(userinfo).unwrap_or_else(|| userinfo.to_string())
+        } else {
+            decode_base64_text(userinfo)
+                .ok_or_else(|| anyhow!("Shadowsocks 用户信息 Base64 无效"))?
+        };
+        let (method, password) = decoded_userinfo
+            .split_once(':')
+            .ok_or_else(|| anyhow!("Shadowsocks 缺少加密方式或密码"))?;
+        let (server, port) = split_host_port(hostport)?;
+        (method.to_string(), password.to_string(), server, port)
+    } else {
+        let decoded =
+            decode_base64_text(main).ok_or_else(|| anyhow!("Shadowsocks Base64 内容无效"))?;
+        let (userinfo, hostport) = decoded
+            .rsplit_once('@')
+            .ok_or_else(|| anyhow!("Shadowsocks 节点缺少服务器地址"))?;
+        let (method, password) = userinfo
+            .split_once(':')
+            .ok_or_else(|| anyhow!("Shadowsocks 缺少加密方式或密码"))?;
+        let (server, port) = split_host_port(hostport)?;
+        (method.to_string(), password.to_string(), server, port)
+    };
+    let mut proxy = base_proxy("ss", &name, &server, port);
+    insert_str(&mut proxy, "cipher", &method);
+    insert_str(&mut proxy, "password", &password);
+    insert_bool(&mut proxy, "udp", true);
+    if let Some(plugin) = query.get("plugin") {
+        apply_ss_plugin(&mut proxy, plugin);
+    }
+    finish(name, "ss", server, port, proxy)
+}
+
+fn apply_ss_plugin(proxy: &mut Mapping, plugin: &str) {
+    let parts: Vec<&str> = plugin.split(';').collect();
+    let plugin_name = parts
+        .first()
+        .copied()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut options = HashMap::new();
+    for part in parts.iter().skip(1) {
+        let (key, value) = part.split_once('=').unwrap_or((part, "true"));
+        options.insert(key.to_ascii_lowercase(), value.to_string());
+    }
+    if plugin_name.contains("v2ray") {
+        insert_str(proxy, "plugin", "v2ray-plugin");
+        let mut opts = Mapping::new();
+        insert_str(
+            &mut opts,
+            "mode",
+            options
+                .get("mode")
+                .map(String::as_str)
+                .unwrap_or("websocket"),
+        );
+        if options.get("tls").is_some_and(|value| value == "true") {
+            insert_bool(&mut opts, "tls", true);
+        }
+        if let Some(host) = options.get("host") {
+            insert_str(&mut opts, "host", host);
+        }
+        if let Some(path) = options.get("path") {
+            insert_str(&mut opts, "path", path);
+        }
+        proxy.insert(Value::String("plugin-opts".into()), Value::Mapping(opts));
+    } else if plugin_name.contains("obfs") {
+        insert_str(proxy, "plugin", "obfs");
+        let mut opts = Mapping::new();
+        insert_str(
+            &mut opts,
+            "mode",
+            options.get("obfs").map(String::as_str).unwrap_or("http"),
+        );
+        if let Some(host) = options.get("obfs-host") {
+            insert_str(&mut opts, "host", host);
+        }
+        proxy.insert(Value::String("plugin-opts".into()), Value::Mapping(opts));
+    }
+}
+
+fn parse_ssr(line: &str) -> Result<ParsedProxy> {
+    let body = line.strip_prefix("ssr://").unwrap_or_default();
+    let decoded = decode_base64_text(body).ok_or_else(|| anyhow!("SSR Base64 内容无效"))?;
+    let (main, params) = decoded
+        .split_once("/?")
+        .map(|(main, params)| (main, parse_query(params)))
+        .unwrap_or((decoded.as_str(), HashMap::new()));
+    let parts: Vec<&str> = main.split(':').collect();
+    if parts.len() < 6 {
+        bail!("SSR 节点字段不完整");
+    }
+    let port = parts[parts.len() - 5]
+        .parse::<u16>()
+        .context("SSR 端口无效")?;
+    let protocol = parts[parts.len() - 4].to_string();
+    let cipher = parts[parts.len() - 3].to_string();
+    let obfs = parts[parts.len() - 2].to_string();
+    let server = parts[..parts.len() - 5].join(":");
+    let password =
+        decode_base64_text(parts[parts.len() - 1]).ok_or_else(|| anyhow!("SSR 密码无效"))?;
+    let name = params
+        .get("remarks")
+        .and_then(|value| decode_base64_text(value))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "ShadowsocksR".into());
+    let mut proxy = base_proxy("ssr", &name, &server, port);
+    insert_str(&mut proxy, "cipher", &cipher);
+    insert_str(&mut proxy, "password", &password);
+    insert_str(&mut proxy, "protocol", &protocol);
+    insert_str(&mut proxy, "obfs", &obfs);
+    if let Some(value) = params
+        .get("protoparam")
+        .and_then(|value| decode_base64_text(value))
+    {
+        insert_str(&mut proxy, "protocol-param", &value);
+    }
+    if let Some(value) = params
+        .get("obfsparam")
+        .and_then(|value| decode_base64_text(value))
+    {
+        insert_str(&mut proxy, "obfs-param", &value);
+    }
+    insert_bool(&mut proxy, "udp", true);
+    finish(name, "ssr", server, port, proxy)
+}
+
+fn parse_vmess(line: &str) -> Result<ParsedProxy> {
+    let body = line.strip_prefix("vmess://").unwrap_or_default();
+    let decoded = decode_base64_text(body).ok_or_else(|| anyhow!("VMess Base64 内容无效"))?;
+    let json: JsonValue = serde_json::from_str(&decoded).context("VMess 配置不是有效 JSON")?;
+    let get = |key: &str| -> String {
+        match json.get(key) {
+            Some(JsonValue::String(value)) => value.clone(),
+            Some(value) if !value.is_null() => value.to_string(),
+            _ => String::new(),
+        }
+    };
+    let server = get("add");
+    let port = get("port").parse::<u16>().context("VMess 端口无效")?;
+    let uuid = get("id");
+    if server.is_empty() || uuid.is_empty() {
+        bail!("VMess 缺少服务器或 UUID");
+    }
+    let mut name = get("ps");
+    if name.is_empty() {
+        name = format!("VMess {server}");
+    }
+    let network = get("net");
+    let tls = get("tls").eq_ignore_ascii_case("tls")
+        || get("tls").eq_ignore_ascii_case("reality")
+        || get("security").eq_ignore_ascii_case("tls");
+    let mut proxy = base_proxy("vmess", &name, &server, port);
+    insert_str(&mut proxy, "uuid", &uuid);
+    let alter_id = get("aid").parse::<u32>().unwrap_or(0);
+    insert_num(&mut proxy, "alterId", alter_id);
+    let cipher = get("scy");
+    insert_str(
+        &mut proxy,
+        "cipher",
+        if cipher.is_empty() { "auto" } else { &cipher },
+    );
+    insert_bool(&mut proxy, "udp", true);
+    if tls {
+        insert_bool(&mut proxy, "tls", true);
+        let sni = {
+            let value = get("sni");
+            if value.is_empty() { get("host") } else { value }
+        };
+        if !sni.is_empty() {
+            insert_str(&mut proxy, "servername", &sni);
+        }
+    }
+    apply_network(
+        &mut proxy,
+        &network,
+        &get("host"),
+        &get("path"),
+        &get("type"),
+        tls,
+    )?;
+    let alpn = get("alpn");
+    if !alpn.is_empty() {
+        insert_alpn(&mut proxy, &alpn);
+    }
+    if !get("fp").is_empty() {
+        insert_str(&mut proxy, "client-fingerprint", &get("fp"));
+    }
+    finish(name, "vmess", server, port, proxy)
+}
+
+fn parse_url_proxy(line: &str, protocol: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("分享链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let name = fragment_name(&url);
+    let username = decode_component(url.username()).unwrap_or_default();
+    let tls = query
+        .get("security")
+        .is_some_and(|value| value == "tls" || value == "reality" || value == "xtls")
+        || protocol == "trojan";
+    let mut proxy = base_proxy(protocol, &name, &server, port);
+    match protocol {
+        "vless" => {
+            if username.is_empty() {
+                bail!("VLESS 缺少 UUID");
+            }
+            insert_str(&mut proxy, "uuid", &username);
+            insert_bool(&mut proxy, "udp", true);
+            if let Some(flow) = query.get("flow").filter(|value| !value.is_empty()) {
+                insert_str(&mut proxy, "flow", flow);
+            }
+        }
+        "trojan" => {
+            if username.is_empty() {
+                bail!("Trojan 缺少密码");
+            }
+            insert_str(&mut proxy, "password", &username);
+            insert_bool(&mut proxy, "udp", true);
+        }
+        _ => {}
+    }
+    if tls {
+        insert_bool(&mut proxy, "tls", true);
+    }
+    if let Some(sni) = query
+        .get("sni")
+        .or_else(|| query.get("peer"))
+        .filter(|value| !value.is_empty())
+    {
+        insert_str(
+            &mut proxy,
+            if protocol == "trojan" {
+                "sni"
+            } else {
+                "servername"
+            },
+            sni,
+        );
+    }
+    if query
+        .get("allowInsecure")
+        .or_else(|| query.get("insecure"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        insert_bool(&mut proxy, "skip-cert-verify", true);
+    }
+    if let Some(alpn) = query.get("alpn").filter(|value| !value.is_empty()) {
+        insert_alpn(&mut proxy, alpn);
+    }
+    if let Some(fp) = query.get("fp").filter(|value| !value.is_empty()) {
+        insert_str(&mut proxy, "client-fingerprint", fp);
+    }
+    if query
+        .get("security")
+        .is_some_and(|value| value == "reality")
+    {
+        let mut reality = Mapping::new();
+        if let Some(public_key) = query.get("pbk").filter(|value| !value.is_empty()) {
+            insert_str(&mut reality, "public-key", public_key);
+        }
+        if let Some(short_id) = query.get("sid") {
+            insert_str(&mut reality, "short-id", short_id);
+        }
+        proxy.insert(
+            Value::String("reality-opts".into()),
+            Value::Mapping(reality),
+        );
+    }
+    let network = query.get("type").map(String::as_str).unwrap_or("tcp");
+    let host = query.get("host").map(String::as_str).unwrap_or("");
+    let path = query
+        .get("path")
+        .or_else(|| query.get("serviceName"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let header_type = query.get("headerType").map(String::as_str).unwrap_or("");
+    apply_network(&mut proxy, network, host, path, header_type, tls)?;
+    if network.eq_ignore_ascii_case("xhttp") {
+        anyhow::ensure!(protocol == "vless", "XHTTP 分享链接只支持 VLESS");
+        anyhow::ensure!(
+            query.get("extra").is_none_or(|value| value.is_empty()),
+            "XHTTP extra 参数暂不支持自动转换，请使用完整 Mihomo YAML 导入"
+        );
+        if let Some(mode) = query.get("mode") {
+            anyhow::ensure!(
+                matches!(
+                    mode.as_str(),
+                    "auto" | "packet-up" | "stream-up" | "stream-one"
+                ),
+                "不支持的 XHTTP mode：{mode}"
+            );
+            proxy.get_mut(Value::String("xhttp-opts".into())).unwrap()["mode"] =
+                mode.clone().into();
+        }
+    }
+    if protocol == "vless" {
+        if let Some(packet_encoding) = query.get("packetEncoding") {
+            insert_str(&mut proxy, "packet-encoding", packet_encoding);
+        }
+    }
+    finish(name, protocol, server, port, proxy)
+}
+
+fn parse_hysteria2(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("Hysteria2 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let password = if !url.username().is_empty() {
+        let username = decode_component(url.username()).context("Hysteria2 认证编码无效")?;
+        match url.password() {
+            Some(password) => format!(
+                "{username}:{}",
+                decode_component(password).context("Hysteria2 认证编码无效")?
+            ),
+            None => username,
+        }
+    } else {
+        query.get("auth").cloned().unwrap_or_default()
+    };
+    if password.is_empty() {
+        bail!("Hysteria2 缺少密码");
+    }
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("hysteria2", &name, &server, port);
+    insert_str(&mut proxy, "password", &password);
+    apply_tls_query(&mut proxy, &query);
+    if let Some(obfs) = query.get("obfs").filter(|value| !value.is_empty()) {
+        insert_str(&mut proxy, "obfs", obfs);
+        if let Some(value) = query
+            .get("obfs-password")
+            .or_else(|| query.get("obfs_password"))
+        {
+            insert_str(&mut proxy, "obfs-password", value);
+        }
+    }
+    if let Some(ports) = query.get("mport").or_else(|| query.get("ports")) {
+        insert_str(&mut proxy, "ports", ports);
+    }
+    if let Some(up) = query.get("up") {
+        insert_str(&mut proxy, "up", up);
+    }
+    if let Some(down) = query.get("down") {
+        insert_str(&mut proxy, "down", down);
+    }
+    finish(name, "hysteria2", server, port, proxy)
+}
+
+fn parse_hysteria(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("Hysteria 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let auth = if !url.username().is_empty() {
+        decode_component(url.username()).unwrap_or_default()
+    } else {
+        query.get("auth").cloned().unwrap_or_default()
+    };
+    if auth.is_empty() {
+        bail!("Hysteria 缺少认证信息");
+    }
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("hysteria", &name, &server, port);
+    insert_str(&mut proxy, "auth-str", &auth);
+    apply_tls_query(&mut proxy, &query);
+    if let Some(value) = query
+        .get("protocol")
+        .or_else(|| query.get("protocol"))
+        .filter(|value| !value.is_empty())
+    {
+        insert_str(&mut proxy, "protocol", value);
+    }
+    if let Some(up) = query.get("upmbps").or_else(|| query.get("up")) {
+        insert_str(&mut proxy, "up", up);
+    }
+    if let Some(down) = query.get("downmbps").or_else(|| query.get("down")) {
+        insert_str(&mut proxy, "down", down);
+    }
+    if let Some(ports) = query.get("mport").or_else(|| query.get("ports")) {
+        insert_str(&mut proxy, "ports", ports);
+    }
+    if let Some(obfs) = query.get("obfs").filter(|value| !value.is_empty()) {
+        insert_str(&mut proxy, "obfs", obfs);
+    }
+    finish(name, "hysteria", server, port, proxy)
+}
+
+fn parse_tuic(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("TUIC 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let uuid = decode_component(url.username()).unwrap_or_default();
+    let password = url
+        .password()
+        .and_then(decode_component)
+        .unwrap_or_default();
+    if uuid.is_empty() || password.is_empty() {
+        bail!("TUIC 缺少 UUID 或密码");
+    }
+    if uuid::Uuid::parse_str(&uuid).is_err() {
+        bail!("TUIC UUID 格式无效，请输入有效 UUID");
+    }
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("tuic", &name, &server, port);
+    insert_str(&mut proxy, "uuid", &uuid);
+    insert_str(&mut proxy, "password", &password);
+    apply_tls_query(&mut proxy, &query);
+    if let Some(value) = query
+        .get("congestion_control")
+        .or_else(|| query.get("congestion-controller"))
+    {
+        insert_str(&mut proxy, "congestion-controller", value);
+    }
+    if let Some(value) = query
+        .get("udp_relay_mode")
+        .or_else(|| query.get("udp-relay-mode"))
+    {
+        insert_str(&mut proxy, "udp-relay-mode", value);
+    }
+    if query
+        .get("reduce_rtt")
+        .or_else(|| query.get("reduce-rtt"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        insert_bool(&mut proxy, "reduce-rtt", true);
+    }
+    insert_bool(&mut proxy, "udp", true);
+    finish(name, "tuic", server, port, proxy)
+}
+
+fn parse_anytls(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("AnyTLS 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let password = if !url.username().is_empty() {
+        decode_component(url.username()).unwrap_or_default()
+    } else {
+        query.get("password").cloned().unwrap_or_default()
+    };
+    if password.is_empty() {
+        bail!("AnyTLS 缺少密码");
+    }
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("anytls", &name, &server, port);
+    insert_str(&mut proxy, "password", &password);
+    apply_tls_query(&mut proxy, &query);
+    finish(name, "anytls", server, port, proxy)
+}
+
+fn parse_snell(line: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("Snell 链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url.port().ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let psk = decode_component(url.username()).unwrap_or_default();
+    if psk.is_empty() {
+        bail!("Snell 缺少 PSK");
+    }
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy("snell", &name, &server, port);
+    insert_str(&mut proxy, "psk", &psk);
+    insert_num(
+        &mut proxy,
+        "version",
+        query
+            .get("version")
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(4),
+    );
+    if let Some(obfs) = query.get("obfs").filter(|value| !value.is_empty()) {
+        let mut opts = Mapping::new();
+        insert_str(&mut opts, "mode", obfs);
+        if let Some(host) = query.get("obfs-host") {
+            insert_str(&mut opts, "host", host);
+        }
+        proxy.insert(Value::String("obfs-opts".into()), Value::Mapping(opts));
+    }
+    finish(name, "snell", server, port, proxy)
+}
+
+fn parse_socks_like(line: &str, protocol: &str) -> Result<ParsedProxy> {
+    let url = Url::parse(line).context("代理链接格式不正确")?;
+    let server = url
+        .host_str()
+        .ok_or_else(|| anyhow!("节点缺少服务器地址"))?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| anyhow!("节点缺少端口"))?;
+    let username = decode_component(url.username()).unwrap_or_default();
+    let password = url
+        .password()
+        .and_then(decode_component)
+        .unwrap_or_default();
+    let name = fragment_name(&url);
+    let mut proxy = base_proxy(protocol, &name, &server, port);
+    if !username.is_empty() {
+        insert_str(&mut proxy, "username", &username);
+    }
+    if !password.is_empty() {
+        insert_str(&mut proxy, "password", &password);
+    }
+    if protocol == "http" && url.scheme() == "https" {
+        insert_bool(&mut proxy, "tls", true);
+    }
+    let query = url.query_pairs().into_owned().collect();
+    apply_tls_query(&mut proxy, &query);
+    finish(name, protocol, server, port, proxy)
+}
+
+fn apply_tls_query(proxy: &mut Mapping, query: &HashMap<String, String>) {
+    if let Some(sni) = query
+        .get("sni")
+        .or_else(|| query.get("peer"))
+        .filter(|value| !value.is_empty())
+    {
+        insert_str(proxy, "sni", sni);
+    }
+    if query
+        .get("insecure")
+        .or_else(|| query.get("allowInsecure"))
+        .or_else(|| query.get("allow_insecure"))
+        .or_else(|| query.get("skip-cert-verify"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        insert_bool(proxy, "skip-cert-verify", true);
+    }
+    if let Some(alpn) = query.get("alpn").filter(|value| !value.is_empty()) {
+        insert_alpn(proxy, alpn);
+    }
+    if let Some(value) = query.get("fingerprint").filter(|value| !value.is_empty()) {
+        insert_str(proxy, "fingerprint", value);
+    }
+}
+
+fn apply_network(
+    proxy: &mut Mapping,
+    network: &str,
+    host: &str,
+    path: &str,
+    header_type: &str,
+    _tls: bool,
+) -> Result<()> {
+    let network = network.to_ascii_lowercase();
+    let network =
+        if matches!(network.as_str(), "" | "tcp") && header_type.eq_ignore_ascii_case("http") {
+            "http"
+        } else {
+            network.as_str()
+        };
+    match network {
+        "" | "tcp" => {}
+        "ws" => {
+            insert_str(proxy, "network", "ws");
+            let mut opts = Mapping::new();
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
+            if !host.is_empty() {
+                let mut headers = Mapping::new();
+                insert_str(&mut headers, "Host", host);
+                opts.insert(Value::String("headers".into()), Value::Mapping(headers));
+            }
+            proxy.insert(Value::String("ws-opts".into()), Value::Mapping(opts));
+        }
+        "grpc" => {
+            insert_str(proxy, "network", "grpc");
+            let mut opts = Mapping::new();
+            insert_str(&mut opts, "grpc-service-name", path);
+            proxy.insert(Value::String("grpc-opts".into()), Value::Mapping(opts));
+        }
+        "h2" => {
+            insert_str(proxy, "network", "h2");
+            let mut opts = Mapping::new();
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
+            if !host.is_empty() {
+                let hosts = Value::Sequence(vec![Value::String(host.into())]);
+                opts.insert(Value::String("host".into()), hosts);
+            }
+            proxy.insert(Value::String("h2-opts".into()), Value::Mapping(opts));
+        }
+        "http" => {
+            insert_str(proxy, "network", "http");
+            let mut opts = Mapping::new();
+            opts.insert(
+                Value::String("path".into()),
+                Value::Sequence(vec![Value::String(
+                    if path.is_empty() { "/" } else { path }.into(),
+                )]),
+            );
+            if !host.is_empty() {
+                let mut headers = Mapping::new();
+                headers.insert(
+                    Value::String("Host".into()),
+                    Value::Sequence(vec![Value::String(host.into())]),
+                );
+                opts.insert(Value::String("headers".into()), Value::Mapping(headers));
+            }
+            proxy.insert(Value::String("http-opts".into()), Value::Mapping(opts));
+        }
+        "httpupgrade" => {
+            insert_str(proxy, "network", "ws");
+            let mut opts = Mapping::new();
+            insert_bool(&mut opts, "v2ray-http-upgrade", true);
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
+            if !host.is_empty() {
+                let mut headers = Mapping::new();
+                insert_str(&mut headers, "Host", host);
+                opts.insert(Value::String("headers".into()), Value::Mapping(headers));
+            }
+            proxy.insert(Value::String("ws-opts".into()), Value::Mapping(opts));
+        }
+        "xhttp" => {
+            insert_str(proxy, "network", "xhttp");
+            let mut opts = Mapping::new();
+            insert_str(&mut opts, "path", if path.is_empty() { "/" } else { path });
+            if !host.is_empty() {
+                insert_str(&mut opts, "host", host);
+            }
+            proxy.insert(Value::String("xhttp-opts".into()), Value::Mapping(opts));
+        }
+        _ => bail!("不支持的分享链接传输方式：{network}；请使用完整 Mihomo YAML 导入"),
+    }
+    Ok(())
+}
+
+fn base_proxy(protocol: &str, name: &str, server: &str, port: u16) -> Mapping {
+    let mut proxy = Mapping::new();
+    insert_str(&mut proxy, "name", name);
+    insert_str(&mut proxy, "type", protocol);
+    insert_str(&mut proxy, "server", server);
+    insert_num(&mut proxy, "port", port as u64);
+    proxy
+}
+
+fn finish(
+    name: String,
+    protocol: &str,
+    server: String,
+    port: u16,
+    proxy: Mapping,
+) -> Result<ParsedProxy> {
+    Ok(ParsedProxy {
+        name,
+        protocol: protocol.to_string(),
+        server,
+        port,
+        proxy: Value::Mapping(proxy),
+    })
+}
+
+fn insert_str(mapping: &mut Mapping, key: &str, value: &str) {
+    mapping.insert(Value::String(key.into()), Value::String(value.to_string()));
+}
+
+fn insert_bool(mapping: &mut Mapping, key: &str, value: bool) {
+    mapping.insert(Value::String(key.into()), Value::Bool(value));
+}
+
+fn insert_num(mapping: &mut Mapping, key: &str, value: impl Into<u64>) {
+    mapping.insert(
+        Value::String(key.into()),
+        Value::Number(serde_yaml::Number::from(value.into())),
+    );
+}
+
+fn insert_alpn(mapping: &mut Mapping, value: &str) {
+    let protocols = value
+        .split(|ch: char| ch == ',' || ch == '\n')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| Value::String(value.to_string()))
+        .collect::<Vec<_>>();
+    if !protocols.is_empty() {
+        mapping.insert(Value::String("alpn".into()), Value::Sequence(protocols));
+    }
+}
+
+fn split_fragment(value: &str) -> (&str, &str) {
+    value.split_once('#').unwrap_or((value, ""))
+}
+
+fn parse_query(value: &str) -> HashMap<String, String> {
+    url::form_urlencoded::parse(value.as_bytes())
+        .into_owned()
+        .collect()
+}
+
+fn fragment_name(url: &Url) -> String {
+    url.fragment()
+        .map(|value| decode_component(value).unwrap_or_else(|| value.to_string()))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            url.host_str()
+                .map(|host| format!("{} {}", url.scheme().to_ascii_uppercase(), host))
+                .unwrap_or_else(|| url.scheme().to_ascii_uppercase())
+        })
+}
+
+fn decode_component(value: &str) -> Option<String> {
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .ok()
+        .map(|value| value.into_owned())
+}
+
+fn split_host_port(value: &str) -> Result<(String, u16)> {
+    let value = value.trim_end_matches('/');
+    if let Some(rest) = value.strip_prefix('[') {
+        let (host, tail) = rest
+            .split_once(']')
+            .ok_or_else(|| anyhow!("IPv6 地址格式不正确"))?;
+        let port = tail
+            .strip_prefix(':')
+            .ok_or_else(|| anyhow!("节点缺少端口"))?
+            .parse::<u16>()
+            .context("节点端口无效")?;
+        return Ok((host.to_string(), port));
+    }
+    let (host, port) = value
+        .rsplit_once(':')
+        .ok_or_else(|| anyhow!("节点缺少端口"))?;
+    Ok((
+        host.to_string(),
+        port.parse::<u16>().context("节点端口无效")?,
+    ))
+}

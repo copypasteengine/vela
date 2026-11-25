@@ -389,7 +389,7 @@ def run():
             if WINDOWS:
                 verify_windows_themes(exe, env, log)
                 verify_windows_core_directories()
-            assert len(state()['items']) == 11
+            assert len(state()['items']) == 13
             command('presentation', mode='working')
             wait(lambda: '正在连接' in item('status')['text'], 'connecting before popup')
             open_root()
@@ -419,7 +419,7 @@ def run():
             wait(lambda: rect('status', ''), 'actual status heading')
             screenshot('long-notice-root')
             escape()
-            passed('compact root keeps 11 rows; long notices cannot resize the open menu')
+            passed('compact root keeps 13 rows; long notices cannot resize the open menu')
             for policy in ['global', 'direct', 'split']:
                 click('policy-' + policy, 'policies', 'policy-' + policy, path=['policies'])
                 def synced():

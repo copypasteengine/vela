@@ -1,6 +1,6 @@
 use super::operations::Busy;
 use crate::models::StrategyExitView;
-use crate::models::{AppSnapshot, DefaultExitMode, RoutingPolicy};
+use crate::models::{AppSnapshot, ConnectionMode, DefaultExitMode, RoutingPolicy};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
@@ -22,8 +22,24 @@ pub enum Action {
     AutoExit,
     Pin(String, Option<String>),
     Policy(RoutingPolicy),
+    ConnectionMode(ConnectionMode),
+    CopyTerminalProxy,
     Show(Page),
     Quit,
+}
+
+pub fn terminal_proxy_command(s: &AppSnapshot) -> String {
+    let port = s.connection.proxy_port.unwrap_or(s.proxy_port);
+    let endpoint = format!("127.0.0.1:{port}");
+    if s.platform.to_ascii_lowercase().starts_with("windows") {
+        format!(
+            "$env:http_proxy=\"http://{endpoint}\"; $env:https_proxy=\"http://{endpoint}\"; $env:all_proxy=\"socks5h://{endpoint}\""
+        )
+    } else {
+        format!(
+            "export http_proxy=\"http://{endpoint}\" https_proxy=\"http://{endpoint}\" all_proxy=\"socks5h://{endpoint}\" HTTP_PROXY=\"http://{endpoint}\" HTTPS_PROXY=\"http://{endpoint}\" ALL_PROXY=\"socks5h://{endpoint}\""
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,6 +348,11 @@ pub fn menu(
     }
     lines.push(Entry::show("lines-manage", "管理与核验节点…", Page::Nodes));
 
+    let mode_label = match s.connection_mode {
+        ConnectionMode::SystemProxy => "系统代理",
+        ConnectionMode::Tun => "TUN",
+    };
+
     let mut entries = live_entries(s, busy, feedback, now);
     entries.extend([
         Entry::separator("routing-separator"),
@@ -382,6 +403,32 @@ pub fn menu(
                     Action::Policy(RoutingPolicy::Direct),
                 ),
             ],
+        ),
+        Entry::group(
+            "modes",
+            format!("接管方式 · {mode_label}"),
+            vec![
+                Entry::check(
+                    "mode-system",
+                    "系统代理",
+                    can_route,
+                    s.connection_mode == ConnectionMode::SystemProxy,
+                    Action::ConnectionMode(ConnectionMode::SystemProxy),
+                ),
+                Entry::check(
+                    "mode-tun",
+                    "TUN 虚拟网卡",
+                    can_route,
+                    s.connection_mode == ConnectionMode::Tun,
+                    Action::ConnectionMode(ConnectionMode::Tun),
+                ),
+            ],
+        ),
+        Entry::item(
+            "copy-terminal-proxy",
+            "复制终端代理命令",
+            true,
+            Some(Action::CopyTerminalProxy),
         ),
         Entry::separator("window-separator"),
         Entry::show("show", "打开主窗口", Page::Overview),

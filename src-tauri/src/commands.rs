@@ -400,6 +400,28 @@ pub async fn reorder_rule(
 }
 
 #[tauri::command]
+pub async fn move_rule(
+    state: State<'_, AppState>,
+    rule_id: String,
+    target_rule_id: Option<String>,
+    to_top: Option<bool>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .move_rule(rule_id, target_rule_id, to_top.unwrap_or(false))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn test_rule_match(
+    state: State<'_, AppState>,
+    input: crate::rule_matcher::RuleTestInput,
+) -> CommandResult<crate::rule_matcher::RuleTestResult> {
+    state.inner.test_rule_match(input).await.map_err(err)
+}
+
+#[tauri::command]
 pub async fn set_default_exit_mode(
     state: State<'_, AppState>,
     mode: crate::models::DefaultExitMode,
@@ -641,8 +663,25 @@ pub async fn test_dns(
 }
 
 #[tauri::command]
+pub async fn set_subscription_node_filter(
+    state: State<'_, AppState>,
+    subscription_id: String,
+    filter: crate::models::NodeFilter,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_subscription_node_filter(subscription_id, filter)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn preview_subscription(state: State<'_, AppState>, subscription_id: String, operation_id: Option<String>) -> CommandResult<crate::maintenance::SubscriptionPreview> {
     state.inner.subscription_job.run(operation_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()), state.inner.preview_subscription(subscription_id)).await.map_err(err)
+}
+#[tauri::command]
+pub async fn preview_all_subscriptions(state: State<'_, AppState>, operation_id: Option<String>) -> CommandResult<crate::maintenance::SubscriptionPreview> {
+    state.inner.subscription_job.run(operation_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()), state.inner.preview_all_subscriptions()).await.map_err(err)
 }
 #[tauri::command]
 pub async fn apply_subscription_preview(state: State<'_, AppState>, token: String) -> CommandResult<ActionResult> {

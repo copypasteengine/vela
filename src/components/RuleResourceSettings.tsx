@@ -108,7 +108,7 @@ export default function RuleResourceSettings({
       <div className="settings-card-head">
         <div>
           <h2>规则资源</h2>
-          <p>订阅带来的网站与地址清单在此集中管理，缓存按 30 天与 256 MiB 自动清理。</p>
+          <p>管理订阅与手动导入的规则集，缓存按 30 天 / 256 MiB 自动清理。</p>
         </div>
         <div className="settings-head-right">
           <button
@@ -144,7 +144,7 @@ export default function RuleResourceSettings({
 
       {resources.length === 0 ? (
         <p className="settings-explanation">
-          尚未导入规则资源（支持 YAML、Text 与 MRS）；订阅导入规则时会自动生成。
+          暂无规则资源（支持 YAML / Text / MRS）。
         </p>
       ) : (
         <ul className="rule-resource-list">
@@ -246,7 +246,6 @@ export default function RuleResourceSettings({
                   { value: "classical", label: "混合规则" },
                 ]}
               />
-              <small>纯网站选“网站清单”，纯 IP 选“地址清单”，混合选“混合规则”。</small>
             </div>
             <div className="field">
               <span>资源格式</span>
@@ -261,7 +260,6 @@ export default function RuleResourceSettings({
                   { value: "mrs", label: "MRS · 压缩规则集" },
                 ]}
               />
-              <small>通常保持自动识别。</small>
             </div>
           </div>
           <label className="field">

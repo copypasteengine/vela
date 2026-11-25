@@ -34,7 +34,7 @@ export default function NetworkDiagnosticsCard({ session }: { session?: string |
       <div className="settings-card-head">
         <div>
           <h2>代理冲突检查</h2>
-          <p>检查其他代理或 VPN 是否也在接管网络；仅安装其他软件不会阻止连接。</p>
+          <p>检测活动中的系统代理或 VPN 冲突。</p>
         </div>
         <button className="button subtle tiny" type="button" onClick={() => void check()} disabled={loading}>
           {loading ? <Spinner /> : <RefreshCw size={14} />}
@@ -48,7 +48,7 @@ export default function NetworkDiagnosticsCard({ session }: { session?: string |
               <Check size={16} />
               <span>检查于{formatRelative(report.checkedAt)}{report.outboundInterface ? ` · 检测使用网卡：${report.outboundInterface}` : ""}</span>
             </p>
-            {!report.issues.length && <p className="network-diagnostic"><span>未发现活动代理冲突。仅安装过其他客户端不会阻止连接。</span></p>}
+            {!report.issues.length && <p className="network-diagnostic"><span>未发现活动代理冲突。</span></p>}
             {report.issues.map((issue, index) => (
               <p className={`network-diagnostic ${issue.level}`} key={`${index}:${issue.message}`}>
                 {issue.level === "info" ? <ShieldCheck size={16} /> : <TriangleAlert size={16} />}

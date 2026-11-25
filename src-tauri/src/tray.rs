@@ -27,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, tray::TrayIconBuilder};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::Notify;
 
 struct TrayState {
@@ -194,6 +195,9 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                 snapshot.connection.starting,
                 snapshot.connection.helper_installed,
                 snapshot.connection.helper_outdated,
+                snapshot.connection_mode,
+                snapshot.proxy_port,
+                snapshot.connection.proxy_port,
             );
             if changed
                 || previous_key != Some(key)
@@ -252,6 +256,19 @@ fn handle_event(app: &AppHandle, id: &str) {
                 detail.map(|f| f.message.clone()),
                 detail.is_some_and(|f| f.error),
             );
+        }
+        Action::CopyTerminalProxy => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let snapshot = app.state::<AppState>().inner.snapshot().await;
+                let command = model::terminal_proxy_command(&snapshot);
+                let result = app
+                    .clipboard()
+                    .write_text(command)
+                    .map(|_| "终端代理命令已复制".to_string())
+                    .map_err(|error| anyhow::anyhow!("写入剪贴板失败：{error}"));
+                feedback(&app, result);
+            });
         }
         Action::Quit => app.exit(0),
         action => {
@@ -314,7 +331,10 @@ async fn execute(inner: &Arc<AppInner>, action: Action) -> Result<String> {
                 .await?
         }
         Action::Policy(policy) => inner.set_routing_policy(policy).await?,
-        Action::Show(_) | Action::Quit => anyhow::bail!("无效的后台托盘操作"),
+        Action::ConnectionMode(mode) => inner.set_connection_mode(mode).await?,
+        Action::Show(_) | Action::Quit | Action::CopyTerminalProxy => {
+            anyhow::bail!("无效的后台托盘操作")
+        }
     };
     Ok(result.message.unwrap_or_else(|| "设置已更新".into()))
 }

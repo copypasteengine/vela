@@ -192,19 +192,19 @@ export default function TunSettings({
   }, [blocked, connected, commitTun]);
 
   const explanation = manual
-    ? "仅在管理员或排障说明给出了数值时填写。不知道填什么时，返回上面的普通选项。"
+    ? "仅在管理员提供具体数值时填写。"
     : mtu === "9000"
-      ? "保持原来的连接方式，网络正常时选这个。"
+      ? "默认数据包大小，网络正常时保持此项。"
       : mtu === "1500"
-        ? "尝试用较小的数据包传输，适合能连上但网页或下载经常卡住的情况；下次重连生效。"
-        : "尝试更小的数据包，为另一条 VPN 连接留出空间；不能保证解决所有 VPN 冲突，下次重连生效。";
+        ? "较小数据包，缓解能连上但网页或下载卡顿（重连生效）。"
+        : "更小数据包，兼容其他 VPN 并存场景（重连生效）。";
 
   return (
     <section className="setting-section tun-settings" hidden={hidden} data-setting-card="tun-compat">
       <div className="settings-card-head">
         <div>
           <h2>连接兼容性</h2>
-          <p>仅在使用 TUN 遇到连接问题时调整；选择或修改完成即刻生效。</p>
+          <p>仅在 TUN 连接异常时调整，修改后自动保存。</p>
         </div>
         <div className="settings-head-right">
           <SavedIndicator saved={savedPulse} />
@@ -302,7 +302,7 @@ export default function TunSettings({
             <small id="tun-mtu-help">
               {mtuError
                 ? "请输入 1280 至 9000 的整数。"
-                : "仅影响本机，下次 TUN 连接生效；按 Enter 或移开焦点生效。"}
+                : "仅影响本机，下次 TUN 连接生效。"}
             </small>
           </label>
         )}
@@ -313,7 +313,7 @@ export default function TunSettings({
               内网访问{routes.length ? ` · ${routes.filter((r) => r.trim()).length} 个地址` : ""}
             </span>
             <small>
-              若断开 Vela 才能访问某台内网设备（例如 NAS 192.168.1.10 或网段 10.0.0.0/8），填到这里让系统直连；留空或填好后移开焦点即生效。
+              需要绕过 TUN 直连的内网设备 IP 或网段（如 192.168.1.10、10.0.0.0/8）。
             </small>
           </div>
           <TextEntries

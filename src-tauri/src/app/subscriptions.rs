@@ -85,6 +85,9 @@ impl AppInner {
     ) -> Result<Option<ActionResult>> {
         self.prepare_user_edit().await?;
         let import_rules = input.import_rules.unwrap_or(true);
+        let node_filter = crate::subscription::validate_node_filter(
+            &input.node_filter.unwrap_or_default(),
+        )?;
         let inline = input
             .content
             .as_deref()
@@ -135,13 +138,15 @@ impl AppInner {
             import_rules,
         )
         .await?;
+        let (kept_proxies, filtered_names) =
+            crate::subscription::filter_proxies(parsed.proxies.clone(), &node_filter)?;
         let (imported_rules, invalid_rules) = if import_rules {
             build_imported_rules(&source_id, &parsed.rules, &HashMap::new())
         } else {
             (Vec::new(), 0)
         };
         let imported_rule_count = imported_rules.len();
-        let node_count = parsed.proxies.len();
+        let node_count = kept_proxies.len();
         let rule_import_note = import_rules
             .then(|| subscription_rule_note(&parsed, imported_rules.len(), invalid_rules))
             .flatten();
@@ -169,6 +174,7 @@ impl AppInner {
                 has_resources: crate::rule_resources::has_dependencies(&content),
                 ..Default::default()
             },
+            node_filter,
         };
         let nodes = {
             let data = self.data.read().await;
@@ -179,7 +185,7 @@ impl AppInner {
             }) {
                 bail!("这个订阅链接已经添加过了");
             }
-            build_subscription_nodes(&source_id, &[], &data.nodes, parsed.proxies)?
+            build_subscription_nodes(&source_id, &[], &data.nodes, kept_proxies)?
         };
         if preview_only {
             self.subscription_job.phase("校验节点与前置代理");
@@ -189,21 +195,28 @@ impl AppInner {
             let current = self.data.read().await.clone();
             let baseline = serde_json::to_vec(&current)?;
             self.subscription_job.phase("检查完整配置容量");
+            let filtered_hint = if filtered_names.is_empty() {
+                String::new()
+            } else {
+                format!("（已过滤 {} 个）", filtered_names.len())
+            };
             let mut view = crate::maintenance::SubscriptionPreview {
                 token: Uuid::new_v4().to_string(),
                 source_name: source.name.clone(),
                 added: nodes.iter().map(|n| n.name.clone()).collect(),
                 removed: Vec::new(),
                 changed: Vec::new(),
+                filtered: filtered_names,
                 rules_before: 0,
                 rules_after: imported_rules.len(),
                 rule_note: source.rule_import_note.clone(),
                 capacity: None,
                 note: format!(
-                    "即将导入 {} 个节点、{} 条规则；确认后才保存并检测出口",
+                    "即将导入 {} 个节点{filtered_hint}、{} 条规则；确认后才保存并检测出口",
                     nodes.len(),
                     imported_rules.len()
                 ),
+                sources: Vec::new(),
             };
             let next = routing::prepare_routing_change(&current, false, |data| {
                 crate::rule_resources::merge(data, parsed.resources);
@@ -411,6 +424,48 @@ impl AppInner {
             } else {
                 "已停止导入该订阅的规则".into()
             }),
+        })
+    }
+
+    pub async fn set_subscription_node_filter(
+        self: &Arc<Self>,
+        subscription_id: String,
+        filter: crate::models::NodeFilter,
+    ) -> Result<ActionResult> {
+        let filter = crate::subscription::validate_node_filter(&filter)?;
+        let _guard = self.config_apply.lock().await;
+        let previous = {
+            let mut data = self.data.write().await;
+            let source = data
+                .subscriptions
+                .iter_mut()
+                .find(|source| source.id == subscription_id)
+                .ok_or_else(|| anyhow!("订阅不存在"))?;
+            let old = (source.node_filter.clone(), source.refresh.clone());
+            source.node_filter = filter;
+            // Clear conditional cache validators so the next refresh re-parses and applies the new filter.
+            source.refresh.etag = None;
+            source.refresh.last_modified = None;
+            source.refresh.content_hash = None;
+            old
+        };
+        if let Err(error) = self.persist().await {
+            if let Some(source) = self
+                .data
+                .write()
+                .await
+                .subscriptions
+                .iter_mut()
+                .find(|source| source.id == subscription_id)
+            {
+                source.node_filter = previous.0;
+                source.refresh = previous.1;
+            }
+            return Err(error);
+        }
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some("节点过滤规则已保存，刷新订阅后生效".into()),
         })
     }
 

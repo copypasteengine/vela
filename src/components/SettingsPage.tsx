@@ -688,7 +688,7 @@ export default function SettingsPage({
                 <div className="settings-card-head">
                   <div>
                     <h3>启动与托盘</h3>
-                    <p>关闭主窗口仅隐藏到托盘；需要彻底退出时使用下方按钮或托盘菜单。</p>
+                    <p>关闭窗口最小化到托盘。</p>
                   </div>
                 </div>
                 <div className="settings-item-row">
@@ -737,7 +737,7 @@ export default function SettingsPage({
                 <div className="settings-card-head">
                   <div>
                     <h3>代理监听与行为</h3>
-                    <p>本机混合监听端口、局域网共享及切线行为；输入端口后按 Enter 或移开焦点生效。</p>
+                    <p>本机混合端口、局域网共享与切线行为。</p>
                   </div>
                   <SavedIndicator saved={portSaved} />
                 </div>
@@ -853,7 +853,7 @@ export default function SettingsPage({
                 <div className="settings-card-head">
                   <div>
                     <h3>解析与协议</h3>
-                    <p>DNS、IPv6 与局域网共享修改即刻生效，热更新当前连接。</p>
+                    <p>修改后热更新当前连接。</p>
                   </div>
                   <SavedIndicator saved={networkSaved} />
                 </div>
@@ -965,7 +965,7 @@ export default function SettingsPage({
                 <div className="settings-card-head">
                   <div>
                     <h3>终端代理命令</h3>
-                    <p>生成并复制常用 Shell 的临时代理环境变量，仅作用于当前终端会话。</p>
+                    <p>复制当前终端会话的临时代理环境变量。</p>
                   </div>
                 </div>
                 <TerminalProxySettings

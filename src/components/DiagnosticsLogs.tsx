@@ -132,7 +132,7 @@ export default function DiagnosticsLogs({
       <div className="settings-card-head">
         <div>
           <h2>诊断日志</h2>
-          <p>按时间、来源与级别查看最近事件；日志仅保留在本机。</p>
+          <p>查看运行日志与实时内核日志（仅保存在本机）。</p>
         </div>
       </div>
 
@@ -187,7 +187,7 @@ export default function DiagnosticsLogs({
             </button>
           </div>
           <p className="settings-explanation">
-            导出包含版本、平台、功能状态、数量统计和事件时间分类。原始日志、节点名称、地址、订阅链接及密码不进入报告。内核与助手日志单文件最多 2 MiB，保留 3 份归档，7 天后清理。
+            脱敏报告仅含版本、状态与计数，不含节点、订阅或密码；日志单文件上限 2 MiB（保留 7 天）。
           </p>
           {logs && (
             <>

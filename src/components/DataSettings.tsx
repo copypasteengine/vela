@@ -235,7 +235,7 @@ export default function DataSettings({
         <div className="settings-card-head">
           <div>
             <h2>备份与恢复</h2>
-            <p>订阅、节点参数、规则顺序与地区偏好；变更自动保留最近 20 份本地快照。</p>
+            <p>备份订阅、节点、规则与偏好；变更自动保留 20 份本地快照。</p>
           </div>
           <div className="settings-head-right">
             <button
@@ -267,7 +267,7 @@ export default function DataSettings({
           </div>
         </div>
         <p className="settings-explanation">
-          支持导出加密 `.velabackup` 或导入旧 `.prbackup`；本机凭据与临时缓存不会进入同步或备份。
+          支持 `.velabackup` 与旧 `.prbackup`，不含本机凭据与缓存。
         </p>
       </section>
 
@@ -338,9 +338,7 @@ export default function DataSettings({
                   spellCheck={false}
                   disabled={blocked}
                 />
-                <small>
-                  可使用坚果云、NAS 或自建服务；此目录用于 Vela 配置版本。
-                </small>
+                <small>坚果云、NAS 或自建 WebDAV 的专用目录。</small>
               </label>
               <label className="field">
                 <span>用户名</span>
@@ -404,9 +402,7 @@ export default function DataSettings({
                   选择目录
                 </button>
               </div>
-              <small>
-                选定目录即刻生效；新库将创建 Vela-configuration 子目录。
-              </small>
+              <small>新库将在所选目录下创建 Vela-configuration。</small>
             </div>
           )}
           <label className="field full">
@@ -466,9 +462,7 @@ export default function DataSettings({
               ]}
               disabled={blocked}
             />
-            <small>
-              自动同步仅上传本机修改；发现另一台设备新配置时会先让你预览确认。
-            </small>
+            <small>仅自动上传本机修改，远端新版本需预览确认。</small>
           </div>
         </div>
         <div className="settings-actions">
@@ -546,7 +540,7 @@ export default function DataSettings({
         </div>
         {provider === "webdav" && (
           <p className="settings-explanation">
-            测试连接使用当前输入建立并清理临时目录，不会上传配置或保存密码。
+            测试仅验证目录读写并自动清理，不上传配置。
           </p>
         )}
         {connectionTest && (

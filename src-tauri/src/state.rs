@@ -576,6 +576,7 @@ impl AppInner {
                     traffic,
                     checked_at: source.refresh.checked_at,
                     refresh_note: source.refresh.note.clone(),
+                    node_filter: source.node_filter.clone(),
                 }
             })
             .collect::<Vec<_>>();

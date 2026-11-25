@@ -196,7 +196,7 @@ try {
         const result = await (await fetch('http://127.0.0.1:${backendPort}', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command, args }) })).json();
         if (result?.fixtureError) throw new Error(result.fixtureError);
         if (command === 'discard_subscription_preview') window.subscriptionDiscarded.push(args.token);
-        if (command === 'preview_subscription' || command === 'preview_new_subscription') {
+        if (command === 'preview_subscription' || command === 'preview_new_subscription' || command === 'preview_all_subscriptions') {
           window.subscriptionPreviewTokens.push(result.token);
           if (window.holdSubscriptionPreview) {
             window.holdSubscriptionPreview = false;
@@ -511,6 +511,19 @@ try {
     const saved = await invoke("get_rules", { query: { query: value, offset: 0, limit: 50 } });
     assert(saved.items.some(item => item.value === value && item.matchType === matchType && item.target.kind === 'reject'));
   }
+  // Pin-to-top moves a local rule to priority 1; offline rule match tester evaluates targets live.
+  const pinnedValue = await evaluate(`(() => { const rows = [...document.querySelectorAll('.rule-row')]; const last = rows[rows.length - 1]; const val = last.querySelector('.rule-match strong').textContent; last.querySelector('[aria-label="置顶规则"]').click(); return val; })()`);
+  await evaluate(`document.querySelector('[aria-label="上一页"]').click()`);
+  await until(`document.querySelector('.rule-row')?.textContent.includes(${JSON.stringify(pinnedValue)})`);
+  const topRules = await invoke("get_rules", { query: { query: "", offset: 0, limit: 50 } });
+  assert.equal(topRules.items[0].value, pinnedValue);
+  await evaluate(`document.querySelector('.rule-tester-toggle').click()`);
+  await until(`document.querySelector('[aria-label="测试目标"]')`);
+  await evaluate(`(() => { const input = document.querySelector('[aria-label="测试目标"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(pinnedValue)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await evaluate(`document.querySelector('.rule-tester-form button[type="submit"]').click()`);
+  await until(`document.querySelector('.rule-tester-result')?.textContent.includes('直连')`);
+  await evaluate(`document.querySelector('.rule-tester-toggle').click()`);
+  await until(`!document.querySelector('.rule-tester-panel')`);
 
   // Connecting is explicitly cancellable from the main control.
   await invoke("fixture_connection", { starting: true });
@@ -809,6 +822,13 @@ try {
   await until(`document.querySelector('.region-group-toggle')`);
   await evaluate(`if (document.querySelector('.region-group-toggle').getAttribute('aria-expanded') !== 'true') document.querySelector('.region-group-toggle').click()`);
   await until(`document.querySelector('.node-row')?.textContent.includes('上次成功：')`);
+  assert(await evaluate(`[...document.querySelectorAll('.nodes-page .page-heading button')].some(el => el.textContent.includes('重检异常 (1)'))`));
+  await choose('节点状态', '核验失败');
+  await until(`document.querySelector('.node-row')`);
+  await choose('节点状态', '可用');
+  await until(`document.querySelector('.node-book-empty')`);
+  await click('.node-empty-actions', '查看全部状态');
+  await until(`document.querySelector('.node-row')`);
   assert(await evaluate(`document.querySelector('.node-delay').textContent.includes('核验失败') && document.querySelector('.node-delay').textContent.includes('最近尝试：') && !document.querySelector('.node-delay').textContent.includes('40')`));
   await writeFile(join(evidenceDir, "failed-node-history.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   console.log("PASS: private DNS validation, draft tests and save/reset; terminal commands for all shells remain copyable while disconnected; failed nodes show history without stale latency");
@@ -976,6 +996,16 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('Provider import')`);
   assert((await invoke('get_snapshot')).nodes.some(n => n.name === 'Provider preview node'));
   assert.equal((await invoke('get_rule_resources')).length, resourceCount + 1);
+  await until(`[...document.querySelectorAll('.source-row')].find(r => r.textContent.includes('Provider import'))?.querySelector('.source-filter-tag')`);
+  assert.equal((await invoke('get_snapshot')).subscriptions.find(s => s.name === 'Provider import')?.nodeFilter?.excludeInfoNodes, true);
+  assert.equal(await evaluate(`[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '全部刷新')`), false);
+  await evaluate(`document.querySelector('[aria-label="节点过滤"]').click()`);
+  await until(`document.querySelector('[aria-label="自定义排除规则"]')`);
+  await evaluate(`(() => { const input = document.querySelector('[aria-label="自定义排除规则"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '倍率'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '仅保存').click()`);
+  await until(`!document.querySelector('[role="dialog"]') && document.querySelector('.source-filter-tag[title*="自定义排除：倍率"]')`);
+  const savedSub = (await invoke('get_snapshot')).subscriptions.find(s => s.nodeFilter?.excludePattern === '倍率');
+  assert(savedSub, 'node filter excludePattern persisted in snapshot');
   await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '规则与地理库').click()`);

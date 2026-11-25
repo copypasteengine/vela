@@ -59,19 +59,19 @@ const scopedPreferences = (
 const sections: Record<Section, { title: string; description: string }> = {
   service: {
     title: "网站解析",
-    description: "设置域名查询服务；更改或离开输入框即刻生效。",
+    description: "自定义加密域名查询服务。",
   },
   policies: {
     title: "指定网站解析",
-    description: "让特定域名跟随系统、其他 VPN 或指定 DNS；填完离开该行即刻生效。",
+    description: "让指定域名跟随系统、其他 VPN 或特定 DNS。",
   },
   hosts: {
     title: "设备网址",
-    description: "为已知 IP 的内网设备映射域名（例如 nas.home）；填完离开该行即刻生效。",
+    description: "将内网域名直接映射到固定 IP（如 nas.home）。",
   },
   exceptions: {
     title: "解析兼容性",
-    description: "个别网站或游戏在智能 DNS 下异常时，改用真实地址；离开输入框即刻生效。",
+    description: "对智能 DNS 不兼容的网站或游戏改用真实 IP。",
   },
 };
 
@@ -602,7 +602,7 @@ export default function DnsSettings({
 
       {!enhanced && section === "service" && (
         <p className="form-note">
-          智能 DNS 已关闭：当前连接跟随系统 DNS；下列设置仍用于节点核验，开启后即刻生效。
+          智能 DNS 已关闭，当前跟随系统 DNS；下列配置仍用于节点核验。
         </p>
       )}
 
@@ -673,9 +673,7 @@ export default function DnsSettings({
           <div className="dns-test">
             <div className="dns-test-head">
               <strong>检查网站能否找到地址</strong>
-              <small>
-                使用已保存的网站/设备规则与当前上方查询服务设置测试，不会保存未提交草稿。
-              </small>
+              <small>按上方查询服务与已保存规则测试解析，不保存草稿。</small>
             </div>
             <div className="dns-test-bar">
               <input
@@ -751,9 +749,7 @@ export default function DnsSettings({
       {section === "policies" && (
         <div className="dns-section-body">
           {!draft.policies.length ? (
-            <p className="settings-explanation">
-              暂未添加指定网站。需要让公司内网或其他 VPN 站点单独走系统 DNS 时点击右上角添加。
-            </p>
+            <p className="settings-explanation">暂未添加指定网站。</p>
           ) : (
             draft.policies.map((row, i) => (
               <div className="settings-form-row" key={i} onBlur={handleRowBlur}>
@@ -836,7 +832,7 @@ export default function DnsSettings({
         <div className="dns-section-body">
           {!draft.hosts.length ? (
             <p className="settings-explanation">
-              暂未添加设备网址。填写已知的设备 IP（如 192.168.1.10），Vela 不会自动扫描局域网设备。
+              暂未添加设备网址（Vela 不会扫描局域网）。
             </p>
           ) : (
             draft.hosts.map((row, i) => (
@@ -883,7 +879,7 @@ export default function DnsSettings({
         <div className="dns-section-body">
           {!draft.exceptions.length ? (
             <p className="settings-explanation">
-              暂未添加解析例外。“指定网站解析”和“设备网址”已自动使用真实地址，无需重复添加。
+              暂未添加解析例外；上方两项已自动使用真实 IP。
             </p>
           ) : (
             draft.exceptions.map((value, i) => (

@@ -25,7 +25,7 @@ export default function MaintenanceSettings({
       <div className="settings-card-head">
         <div>
           <h2>订阅与出口更新</h2>
-          <p>自动检查订阅并定期核对节点真实出口；同地区 IP 变化静默更新，异常线路自动暂停。</p>
+          <p>后台定期更新订阅并复核节点真实出口。</p>
         </div>
         <SavedIndicator saved={saved} />
       </div>
@@ -44,7 +44,7 @@ export default function MaintenanceSettings({
       <div className="settings-item-row">
         <div>
           <span>订阅检查间隔</span>
-          <small>后台检查周期，手动刷新不受限制。</small>
+          <small>后台检查周期。</small>
         </div>
         <div className="settings-row-select">
           <Select
@@ -61,7 +61,7 @@ export default function MaintenanceSettings({
       <div className="settings-item-row">
         <div>
           <span>定时复核出口</span>
-          <small>周期性核对出口地区与 IP 变化；关闭后连接与切换时仍会自动核验。</small>
+          <small>定期核对出口地区与 IP；关闭后连接时仍会核验。</small>
         </div>
         <Switch
           checked={preferences.verificationEnabled}
@@ -73,7 +73,7 @@ export default function MaintenanceSettings({
       <div className="settings-item-row">
         <div>
           <span>出口复核间隔</span>
-          <small>后台检测时已核验线路可正常使用，跨区或失效节点会自动避让。</small>
+          <small>后台复核不影响使用，异常节点自动避让。</small>
         </div>
         <div className="settings-row-select">
           <Select

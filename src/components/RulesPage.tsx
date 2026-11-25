@@ -13,9 +13,12 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  ArrowUpToLine,
   ChevronLeft,
   ChevronRight,
   CopyPlus,
+  FlaskConical,
+  GripVertical,
   ListFilter,
   LockKeyhole,
   Pencil,
@@ -36,6 +39,7 @@ import type {
   RuleListItem,
   RulePage,
   RuleSourceFilter,
+  RuleTestResult,
   Snapshot,
   StrategyExitSnapshot,
   StrategyExitView,
@@ -96,6 +100,7 @@ export default function RulesPage({
   onSaveRule,
   onDeleteRule,
   onReorderRule,
+  onMoveRule,
 }: {
   resourceFilter: string | null;
   onResourceFilterUsed: () => void;
@@ -109,6 +114,10 @@ export default function RulesPage({
   ) => Promise<boolean>;
   onDeleteRule: (ruleId: string) => Promise<boolean>;
   onReorderRule: (ruleId: string, direction: number) => Promise<boolean>;
+  onMoveRule: (
+    ruleId: string,
+    options: { targetRuleId?: string | null; toTop?: boolean },
+  ) => Promise<boolean>;
 }) {
   const [editing, setEditing] = useState<RuleModalState | null>(null);
   const [deleting, setDeleting] = useState<RuleListItem | null>(null);
@@ -129,6 +138,16 @@ export default function RulesPage({
   const [strategyExits, setStrategyExits] =
     useState<StrategyExitSnapshot | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
+  const [testerOpen, setTesterOpen] = useState(false);
+  const [testQuery, setTestQuery] = useState("");
+  const [testIp, setTestIp] = useState("");
+  const [testProcess, setTestProcess] = useState("");
+  const [showTestExtras, setShowTestExtras] = useState(false);
+  const [testingMatch, setTestingMatch] = useState(false);
+  const [testResult, setTestResult] = useState<RuleTestResult | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState<{ id: string; position: "before" | "after" } | null>(null);
   const requestSequence = useRef(0);
   const globalProxy = snapshot.globalProxy;
   const directOnly = snapshot.directOnly;
@@ -155,6 +174,32 @@ export default function RulesPage({
     Number(matchTypeFilter !== "all");
   const activeFilterCount =
     Number(Boolean(query.trim())) + dropdownFilterCount;
+  const canDragRules =
+    !controlsDisabled &&
+    activeFilterCount === 0 &&
+    (sourceFilter === "all" || sourceFilter === "local") &&
+    (rulePage?.localTotal ?? 0) > 1;
+
+  const runRuleTest = async () => {
+    if (testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())) {
+      return;
+    }
+    setTestingMatch(true);
+    setTestError(null);
+    try {
+      const result = await api.testRuleMatch({
+        query: testQuery,
+        ip: testIp.trim() || null,
+        process: testProcess.trim() || null,
+      });
+      setTestResult(result);
+    } catch (error) {
+      setTestResult(null);
+      setTestError(errorText(error));
+    } finally {
+      setTestingMatch(false);
+    }
+  };
   const pageCount = Math.max(
     1,
     Math.ceil((rulePage?.filteredTotal || 0) / RULE_PAGE_SIZE),
@@ -352,12 +397,23 @@ export default function RulesPage({
           </div>
 
           <div className="rule-routing-bar">
-            <div className="inline-control" title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
-              <span>未命中规则</span>
-              <div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
-                <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
-                <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
+            <div className="rule-routing-left">
+              <div className="inline-control" title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
+                <span>未命中规则</span>
+                <div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
+                  <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
+                  <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
+                </div>
               </div>
+              <button
+                type="button"
+                className={cx("button subtle tiny rule-tester-toggle", testerOpen && "active")}
+                aria-expanded={testerOpen}
+                onClick={() => setTesterOpen((open) => !open)}
+              >
+                <FlaskConical size={13} aria-hidden="true" />
+                命中测试
+              </button>
             </div>
             <div className="rule-summary-actions">
               <span className="rule-summary-stats">
@@ -399,6 +455,125 @@ export default function RulesPage({
               )}
             </div>
           </div>
+
+          {testerOpen && (
+            <div className="rule-tester-panel">
+              <form
+                className="rule-tester-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void runRuleTest();
+                }}
+              >
+                <div className="rule-tester-input">
+                  <FlaskConical size={14} aria-hidden="true" />
+                  <input
+                    type="text"
+                    value={testQuery}
+                    onChange={(event) => {
+                      setTestQuery(event.target.value);
+                      setTestError(null);
+                    }}
+                    placeholder="输入域名、URL、IP 或进程名，例如 api.github.com"
+                    aria-label="测试目标"
+                  />
+                </div>
+                <button
+                  type="button"
+                  className={cx("button subtle small", showTestExtras && "active")}
+                  onClick={() => setShowTestExtras((v) => !v)}
+                >
+                  附加 IP/进程
+                </button>
+                <button
+                  type="submit"
+                  className="button primary small"
+                  disabled={testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())}
+                >
+                  {testingMatch ? <Spinner size={13} /> : null}
+                  测试
+                </button>
+              </form>
+              {showTestExtras && (
+                <div className="rule-tester-extras">
+                  <input
+                    type="text"
+                    value={testIp}
+                    onChange={(event) => {
+                      setTestIp(event.target.value);
+                      setTestError(null);
+                    }}
+                    placeholder="附加目标 IP（可选），例如 1.1.1.1"
+                    aria-label="附加测试 IP"
+                  />
+                  <input
+                    type="text"
+                    value={testProcess}
+                    onChange={(event) => {
+                      setTestProcess(event.target.value);
+                      setTestError(null);
+                    }}
+                    placeholder="附加进程名或路径（可选），例如 curl"
+                    aria-label="附加测试进程"
+                  />
+                </div>
+              )}
+              {testError && (
+                <p className="rule-tester-error" role="alert">
+                  <TriangleAlert size={13} aria-hidden="true" />
+                  {testError}
+                </p>
+              )}
+              {testResult && (
+                <div className="rule-tester-result" role="status">
+                  <div className="rule-tester-summary">
+                    <span className="rule-tester-outcome">
+                      <strong>{targetLabel(testResult.effectiveTarget, snapshot)}</strong>
+                      <small>{testResult.effectiveReason}</small>
+                    </span>
+                    {testResult.geoipCountry && (
+                      <span className="rule-tester-chip">GeoIP {testResult.geoipCountry}</span>
+                    )}
+                    {testResult.matchedRule && (
+                      <span className="rule-tester-hit">
+                        <em>#{testResult.matchedRule.priority}</em>
+                        <span>{matchTypeLabels[testResult.matchedRule.matchType]}</span>
+                        <code>{testResult.matchedRule.value}</code>
+                        {testResult.matchedRule.matchedEntry && (
+                          <code title={testResult.matchedRule.matchedEntry}>
+                            ↳ {testResult.matchedRule.matchedEntry}
+                          </code>
+                        )}
+                        {testResult.matchedRule.sourceName && (
+                          <small>（{testResult.matchedRule.sourceName}）</small>
+                        )}
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => {
+                            setSourceFilter("all");
+                            setEnabledFilter("all");
+                            setMatchTypeFilter("all");
+                            setQuery(testResult.matchedRule!.value);
+                            setOffset(0);
+                          }}
+                        >
+                          定位
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                  {testResult.notes.length > 0 && (
+                    <div className="rule-tester-notes">
+                      {testResult.notes.map((note, idx) => (
+                        <small key={idx}>{note}</small>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {(directOnly || globalProxy) && snapshot.ruleCount > 0 && (
             <div className="inline-notice">
@@ -459,7 +634,7 @@ export default function RulesPage({
                 )}
                 {...listScroll}
               >
-                {rulePage.items.map((rule) => (
+                {rulePage.items.map((rule, rowIndex) => (
                   <RuleRow
                     key={rule.id}
                     rule={rule}
@@ -469,6 +644,47 @@ export default function RulesPage({
                     runtime={runtimeByRule.get(rule.id)}
                     connected={snapshot.connection.connected}
                     strategyError={strategyError}
+                    canDrag={canDragRules && !rule.subscriptionId}
+                    isDragging={draggingId === rule.id}
+                    dragPosition={dragOver?.id === rule.id ? dragOver.position : null}
+                    onDragStart={(event) => {
+                      if (!canDragRules || rule.subscriptionId) return;
+                      setDraggingId(rule.id);
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData("text/plain", rule.id);
+                    }}
+                    onDragOver={(event) => {
+                      if (!draggingId || draggingId === rule.id || rule.subscriptionId || !canDragRules) {
+                        return;
+                      }
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                      const fromIdx = rulePage.items.findIndex((item) => item.id === draggingId);
+                      const position = fromIdx > rowIndex ? "before" : "after";
+                      setDragOver((current) =>
+                        current?.id === rule.id && current.position === position
+                          ? current
+                          : { id: rule.id, position },
+                      );
+                    }}
+                    onDragLeave={() => {
+                      setDragOver((current) => (current?.id === rule.id ? null : current));
+                    }}
+                    onDrop={async (event) => {
+                      event.preventDefault();
+                      const fromId = draggingId;
+                      setDraggingId(null);
+                      setDragOver(null);
+                      if (!fromId || fromId === rule.id || rule.subscriptionId || !canDragRules) {
+                        return;
+                      }
+                      const ok = await onMoveRule(fromId, { targetRuleId: rule.id });
+                      if (ok) await refreshCurrentPage();
+                    }}
+                    onDragEnd={() => {
+                      setDraggingId(null);
+                      setDragOver(null);
+                    }}
                     onEdit={() => setEditing({ mode: "edit", rule })}
                     onDerive={() => setEditing({ mode: "fromRule", source: rule })}
                     onDelete={() => setDeleting(rule)}
@@ -484,6 +700,10 @@ export default function RulesPage({
                     }}
                     onMove={async (direction) => {
                       const ok = await onReorderRule(rule.id, direction);
+                      if (ok) await refreshCurrentPage();
+                    }}
+                    onPinTop={async () => {
+                      const ok = await onMoveRule(rule.id, { toTop: true });
                       if (ok) await refreshCurrentPage();
                     }}
                   />
@@ -556,11 +776,20 @@ function RuleRow({
   runtime,
   connected,
   strategyError,
+  canDrag,
+  isDragging,
+  dragPosition,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
   onEdit,
   onDerive,
   onDelete,
   onToggle,
   onMove,
+  onPinTop,
 }: {
   rule: RuleListItem;
   snapshot: Snapshot;
@@ -569,11 +798,20 @@ function RuleRow({
   runtime?: StrategyExitView;
   connected: boolean;
   strategyError: string | null;
+  canDrag: boolean;
+  isDragging: boolean;
+  dragPosition: "before" | "after" | null;
+  onDragStart: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDragOver: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDragLeave: () => void;
+  onDrop: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDragEnd: () => void;
   onEdit: () => void;
   onDerive: () => void;
   onDelete: () => void;
   onToggle: () => void;
   onMove: (direction: number) => void;
+  onPinTop: () => void;
 }) {
   const imported = Boolean(rule.subscriptionId);
   const sourceLabel = rule.sourceName || "订阅";
@@ -597,9 +835,24 @@ function RuleRow({
 
   return (
     <div
-      className={cx("rule-row", (disabled || !rule.effective) && "inactive", !rule.enabled && "off")}
+      className={cx(
+        "rule-row",
+        (disabled || !rule.effective) && "inactive",
+        !rule.enabled && "off",
+        canDrag && "draggable",
+        isDragging && "dragging",
+        dragPosition === "before" && "drag-over-before",
+        dragPosition === "after" && "drag-over-after",
+      )}
+      draggable={canDrag}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
     >
       <span className="rule-number">
+        {canDrag && <GripVertical size={12} className="rule-drag-grip" aria-hidden="true" />}
         {String(rule.priority).padStart(2, "0")}
       </span>
       <div className="rule-match">
@@ -658,6 +911,16 @@ function RuleRow({
           </button>
         ) : (
           <>
+            <button
+              className="icon-button small"
+              type="button"
+              disabled={!rule.canMoveUp || controlsDisabled}
+              onClick={onPinTop}
+              aria-label="置顶规则"
+              title="置顶到最前"
+            >
+              <ArrowUpToLine size={14} />
+            </button>
             <button
               className="icon-button small"
               type="button"

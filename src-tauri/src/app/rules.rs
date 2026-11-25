@@ -264,6 +264,58 @@ impl AppInner {
         })
     }
 
+    pub async fn move_rule(
+        self: &Arc<Self>,
+        rule_id: String,
+        target_rule_id: Option<String>,
+        to_top: bool,
+    ) -> Result<ActionResult> {
+        self.transact_routing_data(|data| {
+            let Some(from_index) = data.rules.iter().position(|rule| rule.id == rule_id) else {
+                bail!("规则不存在");
+            };
+            if data.rules[from_index].subscription_id.is_some() {
+                bail!("订阅规则保持订阅顺序，不能单独移动");
+            }
+            let local_count = data
+                .rules
+                .iter()
+                .filter(|rule| rule.subscription_id.is_none())
+                .count();
+            let dest_index = if to_top {
+                0
+            } else if let Some(target_id) = target_rule_id.as_deref() {
+                let Some(target_idx) = data.rules.iter().position(|rule| rule.id == target_id) else {
+                    bail!("目标规则不存在");
+                };
+                if data.rules[target_idx].subscription_id.is_some() {
+                    bail!("不能将本地规则移到订阅规则之后");
+                }
+                target_idx.min(local_count.saturating_sub(1))
+            } else {
+                return Ok(());
+            };
+            if dest_index != from_index {
+                let rule = data.rules.remove(from_index);
+                data.rules.insert(dest_index.min(local_count.saturating_sub(1)), rule);
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: None,
+        })
+    }
+
+    pub async fn test_rule_match(
+        &self,
+        input: crate::rule_matcher::RuleTestInput,
+    ) -> Result<crate::rule_matcher::RuleTestResult> {
+        let data = self.data.read().await;
+        crate::rule_matcher::evaluate(&data, &self.data_dir, input)
+    }
+
 }
 
 fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> String {
@@ -313,6 +365,7 @@ mod tests {
             rule_import_note: None,
             usage: None,
             refresh: Default::default(),
+            node_filter: Default::default(),
         }];
         data.rules = vec![
             RouteRule {
@@ -439,6 +492,83 @@ mod tests {
         assert_eq!(page.filtered_total, 12);
         assert_eq!(page.offset, 10);
         assert_eq!(page.items.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn move_rule_pins_to_top_reorders_between_local_and_rejects_subscription_rules() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.subscriptions = vec![SubscriptionSource {
+            enabled: true,
+            auto_update: true,
+            id: "sub-src".into(),
+            name: "Test Sub".into(),
+            url: Some("https://sub.example".into()),
+            content: None,
+            created_at: Utc::now(),
+            updated_at: None,
+            node_count: 0,
+            last_error: None,
+            import_rules: true,
+            rule_count: 1,
+            rule_import_note: None,
+            usage: None,
+            refresh: Default::default(),
+            node_filter: Default::default(),
+        }];
+        data.rules = vec![
+            RouteRule {
+                id: "l1".into(),
+                match_type: MatchType::Domain,
+                value: "one.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "l2".into(),
+                match_type: MatchType::Domain,
+                value: "two.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "l3".into(),
+                match_type: MatchType::Domain,
+                value: "three.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "s1".into(),
+                match_type: MatchType::Domain,
+                value: "sub.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: Some("sub-src".into()),
+            },
+        ];
+        let app = test_support::app(dir.path(), data);
+
+        fn ids(data: &StoredState) -> Vec<&str> {
+            data.rules.iter().map(|r| r.id.as_str()).collect()
+        }
+
+        app.move_rule("l3".into(), None, true).await.unwrap();
+        assert_eq!(ids(&*app.data.read().await), vec!["l3", "l1", "l2", "s1"]);
+
+        app.move_rule("l3".into(), Some("l2".into()), false).await.unwrap();
+        assert_eq!(ids(&*app.data.read().await), vec!["l1", "l2", "l3", "s1"]);
+
+        assert!(app.move_rule("s1".into(), None, true).await.is_err());
+        assert!(app.move_rule("l1".into(), Some("s1".into()), false).await.is_err());
+        assert_eq!(ids(&*app.data.read().await), vec!["l1", "l2", "l3", "s1"]);
     }
 }
 

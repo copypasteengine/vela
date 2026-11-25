@@ -39,6 +39,7 @@ mod protocol_tests;
 mod reliability_tests;
 #[cfg(test)]
 mod round2_tests;
+mod rule_matcher;
 mod rule_resources;
 mod shortcuts;
 mod state;
@@ -228,12 +229,14 @@ pub fn run() {
             commands::cancel_operation,
             commands::refresh_subscription,
             commands::preview_subscription,
+            commands::preview_all_subscriptions,
             commands::apply_subscription_preview,
             commands::discard_subscription_preview,
             commands::set_maintenance_preferences,
             commands::delete_subscription,
             commands::set_subscription_rule_import,
             commands::set_subscription_auto_update,
+            commands::set_subscription_node_filter,
             commands::add_manual_node,
             commands::add_manual_links,
             commands::delete_manual_node,
@@ -245,6 +248,8 @@ pub fn run() {
             commands::save_rule,
             commands::delete_rule,
             commands::reorder_rule,
+            commands::move_rule,
+            commands::test_rule_match,
             commands::set_connection_mode,
             commands::set_allow_lan,
             commands::set_proxy_port,

@@ -35,6 +35,7 @@ const NodeEditor = lazy(() => import("./NodeEditor"));
 const ProxyChainDialog = lazy(() => import("./ProxyChainDialog"));
 
 type NodeSortMode = "latency" | "name" | "default";
+type NodeStatusFilter = "all" | "healthy" | "failed" | "unscanned" | "pinned" | "chain";
 
 export default function NodesPage({
   snapshot,
@@ -65,6 +66,7 @@ export default function NodesPage({
 }) {
   const [query, setQuery] = usePageState("nodes.query", "");
   const [filter, setFilter] = usePageState<string>("nodes.filter", "all");
+  const [statusFilter, setStatusFilter] = usePageState<NodeStatusFilter>("nodes.statusFilter", "all");
   const [sortBy, setSortBy] = usePageState<NodeSortMode>("nodes.sortBy", "latency");
   const [expanded, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
   const [pages, setPages] = usePageState<Record<string, number>>("nodes.pages", {});
@@ -80,6 +82,13 @@ export default function NodesPage({
   const { foregroundScan, routingBusy: controlsDisabled, backgroundScan } =
     interactionState(snapshot, busy);
   const hasAvailableNodes = snapshot.nodes.some((node) => node.available);
+  const attentionNodeIds = useMemo(
+    () =>
+      snapshot.nodes
+        .filter((node) => node.available && (Boolean(node.probeError) || !node.geo))
+        .map((node) => node.id),
+    [snapshot.nodes],
+  );
   const regions = useMemo(
     () =>
       [...snapshot.regions].sort(
@@ -105,6 +114,15 @@ export default function NodesPage({
       ) {
         return false;
       }
+      if (statusFilter === "healthy" && (!node.available || !node.geo || Boolean(node.probeError))) {
+        return false;
+      }
+      if (statusFilter === "failed" && !node.probeError) return false;
+      if (statusFilter === "unscanned" && (Boolean(node.geo) || Boolean(node.probeError))) {
+        return false;
+      }
+      if (statusFilter === "pinned" && !node.regionPinned) return false;
+      if (statusFilter === "chain" && !node.dialerProxy) return false;
       if (!normalized) return true;
       return [
         node.name,
@@ -118,7 +136,7 @@ export default function NodesPage({
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(normalized));
     });
-  }, [filter, query, snapshot.nodes]);
+  }, [filter, query, snapshot.nodes, statusFilter]);
 
   const grouped = useMemo(() => {
     const groups = new Map<string, NodeView[]>();
@@ -193,6 +211,18 @@ export default function NodesPage({
         <button className="button subtle" type="button" disabled={controlsDisabled || snapshot.nodes.filter(node => node.available).length < 2} onClick={() => setChainDialog({})}>
           <Link2 size={16} aria-hidden="true" />链式代理
         </button>
+        {!foregroundScan && attentionNodeIds.length > 0 && (
+          <button
+            className="button subtle"
+            type="button"
+            disabled={controlsDisabled}
+            onClick={() => onVerifyNodes(attentionNodeIds)}
+            title="仅重新核验失败或尚未识别真实出口的节点"
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            重检异常 ({attentionNodeIds.length})
+          </button>
+        )}
         {foregroundScan ? (
           <button
             className="icon-button"
@@ -237,6 +267,24 @@ export default function NodesPage({
             />
           </div>
           <div className="node-toolbar-controls">
+            <div className="node-status-control">
+              <Select
+                ariaLabel="节点状态"
+                value={statusFilter}
+                onChange={(value) => {
+                  setStatusFilter(value as NodeStatusFilter);
+                  setPages({});
+                }}
+                options={[
+                  { value: "all", label: "全部状态" },
+                  { value: "healthy", label: "可用" },
+                  { value: "failed", label: "核验失败" },
+                  { value: "unscanned", label: "待核验" },
+                  { value: "pinned", label: "已固定" },
+                  { value: "chain", label: "链式代理" },
+                ]}
+              />
+            </div>
             <div className="node-sort-control">
               <Select
                 ariaLabel="节点排序"
@@ -263,7 +311,7 @@ export default function NodesPage({
               </button>
             )}
             <span className="node-filter-count">
-              {filter === "all" && !query.trim()
+              {filter === "all" && statusFilter === "all" && !query.trim()
                 ? `${snapshot.nodes.length} 个节点`
                 : `${filtered.length} / ${snapshot.nodes.length} 个节点`}
             </span>
@@ -311,10 +359,11 @@ export default function NodesPage({
           <div className="node-book-empty">
             <Search size={24} />
             <strong>没有匹配的节点</strong>
-            <span>换个关键词或地区试试。</span>
+            <span>换个关键词、地区或状态试试。</span>
             <div className="node-empty-actions">
               {query && <button className="button subtle" onClick={() => { setQuery(""); setPages({}); }}>清空关键词</button>}
               {filter !== "all" && <button className="button subtle" onClick={() => chooseFilter("all")}>查看全部地区</button>}
+              {statusFilter !== "all" && <button className="button subtle" onClick={() => { setStatusFilter("all"); setPages({}); }}>查看全部状态</button>}
             </div>
           </div>
         ) : (

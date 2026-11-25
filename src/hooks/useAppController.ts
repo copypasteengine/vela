@@ -481,6 +481,19 @@ export function useAppController() {
       ),
     [runAction],
   );
+  const setSubscriptionNodeFilter = useCallback(
+    async (
+      id: string,
+      filter: import("../types").NodeFilter,
+      onError?: ActionErrorHandler,
+    ) =>
+      runAction(
+        `source-filter:${id}`,
+        () => api.setSubscriptionNodeFilter(id, filter),
+        { onError },
+      ),
+    [runAction],
+  );
 
   const saveNodeConfig = useCallback(
     async (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) =>
@@ -552,6 +565,16 @@ export function useAppController() {
   const reorderRule = useCallback(
     async (ruleId: string, direction: number) =>
       runAction("rule", () => api.reorderRule(ruleId, direction), {
+        silent: true,
+      }),
+    [runAction],
+  );
+  const moveRule = useCallback(
+    async (
+      ruleId: string,
+      options: { targetRuleId?: string | null; toTop?: boolean },
+    ) =>
+      runAction("rule", () => api.moveRule(ruleId, options), {
         silent: true,
       }),
     [runAction],
@@ -644,6 +667,7 @@ export function useAppController() {
     setSubscriptionRuleImport,
     setSubscriptionEnabled,
     setSubscriptionAutoUpdate,
+    setSubscriptionNodeFilter,
     saveNodeConfig,
     saveProxyChain,
     useChain,
@@ -652,6 +676,7 @@ export function useAppController() {
     saveRule,
     deleteRule,
     reorderRule,
+    moveRule,
     installHelper,
     uninstallHelper,
     checkHelper,

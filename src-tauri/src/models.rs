@@ -283,6 +283,35 @@ pub fn default_enabled() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NodeFilter {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude_info_nodes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude_pattern: Option<String>,
+}
+
+impl NodeFilter {
+    pub fn is_default(&self) -> bool {
+        !self.exclude_info_nodes
+            && self
+                .exclude_pattern
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.exclude_pattern = self
+            .exclude_pattern
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionSource {
@@ -309,6 +338,8 @@ pub struct SubscriptionSource {
     pub usage: Option<SubscriptionUsage>,
     #[serde(default)]
     pub refresh: crate::maintenance::RefreshMetadata,
+    #[serde(default, skip_serializing_if = "NodeFilter::is_default")]
+    pub node_filter: NodeFilter,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -644,6 +675,8 @@ pub struct SubscriptionInput {
     pub content: Option<String>,
     pub import_rules: Option<bool>,
     pub auto_update: Option<bool>,
+    #[serde(default)]
+    pub node_filter: Option<NodeFilter>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -771,6 +804,7 @@ pub struct SubscriptionView {
     pub traffic: Option<SubscriptionTrafficView>,
     pub checked_at: Option<DateTime<Utc>>,
     pub refresh_note: Option<String>,
+    pub node_filter: NodeFilter,
 }
 
 #[derive(Debug, Clone, Serialize)]

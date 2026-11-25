@@ -50,6 +50,11 @@ export interface NodeView {
   pinnedRegion?: string | null;
 }
 
+export interface NodeFilter {
+  excludeInfoNodes: boolean;
+  excludePattern?: string | null;
+}
+
 export interface SubscriptionView {
   autoUpdate: boolean;
   checkedAt?: string | null;
@@ -66,6 +71,7 @@ export interface SubscriptionView {
   ruleCount: number;
   ruleImportNote?: string | null;
   traffic?: SubscriptionTraffic | null;
+  nodeFilter: NodeFilter;
 }
 
 export interface SubscriptionTraffic {
@@ -206,6 +212,36 @@ export interface RulePage {
   limit: number;
 }
 
+export interface RuleTestInput {
+  query: string;
+  ip?: string | null;
+  process?: string | null;
+}
+
+export interface RuleTestMatch {
+  ruleId: string;
+  priority: number;
+  matchType: MatchType;
+  value: string;
+  target: RuleTarget;
+  sourceName?: string | null;
+  matchedEntry?: string | null;
+}
+
+export interface RuleTestResult {
+  normalizedDomain?: string | null;
+  normalizedIp?: string | null;
+  normalizedProcess?: string | null;
+  routingMode: string;
+  effectiveTarget: RuleTarget;
+  effectiveReason: string;
+  matchedRule?: RuleTestMatch | null;
+  skippedIpRules: number;
+  geoipCountry?: string | null;
+  geoipAvailable: boolean;
+  notes: string[];
+}
+
 export interface ScanState {
   running: boolean;
   background: boolean;
@@ -324,6 +360,7 @@ export interface SubscriptionInput {
   url?: string | null;
   content?: string | null;
   importRules?: boolean | null;
+  nodeFilter?: NodeFilter;
 }
 
 export interface ManualNodeInput {
@@ -372,7 +409,35 @@ export type SnapshotUpdate =
 
 export interface DnsTestResult { recordType: "A" | "AAAA"; matchedRule: string | null; kind: string; server: string; domain: string; elapsedMs: number; addresses: string[]; error: string | null; }
 
-export interface SubscriptionPreview { capacity?: ConfigurationCapacity | null; token: string; sourceName: string; added: string[]; removed: string[]; changed: string[]; rulesBefore: number; rulesAfter: number; ruleNote: string | null; note: string; }
+export interface SubscriptionPreviewSource {
+  sourceId: string;
+  sourceName: string;
+  status: "updated" | "unchanged" | "failed" | string;
+  added: string[];
+  removed: string[];
+  changed: string[];
+  filtered: string[];
+  rulesBefore: number;
+  rulesAfter: number;
+  ruleNote?: string | null;
+  note?: string | null;
+  error?: string | null;
+}
+
+export interface SubscriptionPreview {
+  capacity?: ConfigurationCapacity | null;
+  token: string;
+  sourceName: string;
+  added: string[];
+  removed: string[];
+  changed: string[];
+  filtered?: string[];
+  rulesBefore: number;
+  rulesAfter: number;
+  ruleNote: string | null;
+  note: string;
+  sources?: SubscriptionPreviewSource[];
+}
 
 export type CloseScope = { kind: "selected"; value: string[] } | { kind: "processPath" | "processName" | "node"; value: string };
 export interface ClosePreview { token: string; count: number; session: string; examples: string[]; }

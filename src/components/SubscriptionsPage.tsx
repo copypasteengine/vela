@@ -8,6 +8,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Filter,
   Pencil,
   Link2,
   Plus,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import type {
   ActionErrorHandler,
+  NodeFilter,
   NodeView,
   NodeConfig,
   Snapshot,
@@ -124,6 +126,7 @@ export default function SubscriptionsPage({
   onSetSubscriptionRuleImport,
   onSetSubscriptionEnabled,
   onSetSubscriptionAutoUpdate,
+  onSetSubscriptionNodeFilter,
   onSaveNodeConfig,
   onAddManualLinks,
   onDeleteManualNode,
@@ -138,6 +141,11 @@ export default function SubscriptionsPage({
   ) => Promise<boolean>;
   onSetSubscriptionEnabled: (id: string, enabled: boolean, pauseProxy?: boolean, onError?: ActionErrorHandler) => Promise<boolean>;
   onSetSubscriptionAutoUpdate: (id: string, enabled: boolean) => Promise<boolean>;
+  onSetSubscriptionNodeFilter: (
+    id: string,
+    filter: NodeFilter,
+    onError?: ActionErrorHandler,
+  ) => Promise<boolean>;
   onSaveNodeConfig: (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => Promise<boolean>;
   onAddManualLinks: (
     links: string,
@@ -154,9 +162,16 @@ export default function SubscriptionsPage({
     try { await prepare(job => api.previewSubscription(id, job)); }
     finally { setRefreshing(null); }
   };
+  const previewRefreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing("__all__");
+    try { await prepare(job => api.previewAllSubscriptions(job)); }
+    finally { setRefreshing(null); }
+  };
   const [subscriptionModal, setSubscriptionModal] = useState(false);
   const [manualModal, setManualModal] = useState(false);
   const [editingNode, setEditingNode] = useState<string | null>(null);
+  const [filteringSource, setFilteringSource] = useState<SubscriptionView | null>(null);
   const [pausingSource, setPausingSource] = useState<SubscriptionView | null>(null);
   const [pauseError, setPauseError] = useState<string | null>(null);
   const [deletingSource, setDeletingSource] = useState<SubscriptionView | null>(
@@ -175,12 +190,25 @@ export default function SubscriptionsPage({
     }
   }, [ruleDetailNote, ruleDetailSourceId]);
   const manualNodes = snapshot.nodes.filter((node) => node.manual);
+  const refreshableCount = snapshot.subscriptions.filter((s) => s.enabled && Boolean(s.url)).length;
   const { routingBusy, foregroundScan } = interactionState(snapshot, busy);
   const controlsDisabled = routingBusy || refreshing !== null;
 
   return (
     <div className="page subscriptions-page">
       <PageHeader title="订阅">
+        {refreshableCount >= 2 && (
+          <button
+            className="button subtle"
+            type="button"
+            onClick={() => void previewRefreshAll()}
+            disabled={controlsDisabled}
+            title="下载并预览全部已启用的远端订阅更新"
+          >
+            {refreshing === "__all__" ? <Spinner size={15} /> : <RefreshCw size={15} />}
+            全部刷新
+          </button>
+        )}
         <button
           className="button subtle"
           type="button"
@@ -215,10 +243,40 @@ export default function SubscriptionsPage({
         </div>
       )}
 
-      {refreshPreview && <Modal className="subscription-preview" title="订阅更新预览" description={`${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`} onClose={() => { if (!busy) closeRefresh(); }} footer={<><button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button><button className="button primary" disabled={controlsDisabled} onClick={async () => { const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError); if (ok) closeRefresh(); }}>确认更新</button></>}>
-        <SubscriptionRefreshPreview preview={refreshPreview} />
-        {refreshError && <p className="form-error" role="alert">{refreshError}</p>}
-      </Modal>}
+      {refreshPreview && (
+        <Modal
+          className="subscription-preview"
+          title={refreshPreview.sources?.length ? "全部订阅更新预览" : "订阅更新预览"}
+          description={
+            refreshPreview.sources?.length
+              ? `${refreshPreview.note} · 5 分钟内有效。`
+              : `${refreshPreview.sourceName} · 确认后应用本次下载内容，5 分钟内有效。`
+          }
+          onClose={() => { if (!busy) closeRefresh(); }}
+          footer={
+            <>
+              <button className="button ghost" disabled={Boolean(busy)} onClick={closeRefresh}>取消</button>
+              <button
+                className="button primary"
+                disabled={
+                  controlsDisabled ||
+                  (Boolean(refreshPreview.sources?.length) &&
+                    refreshPreview.sources!.every((s) => s.status === "failed"))
+                }
+                onClick={async () => {
+                  const ok = await onRefreshSubscription(refreshPreview.token, setRefreshError);
+                  if (ok) closeRefresh();
+                }}
+              >
+                确认更新
+              </button>
+            </>
+          }
+        >
+          <SubscriptionRefreshPreview preview={refreshPreview} />
+          {refreshError && <p className="form-error" role="alert">{refreshError}</p>}
+        </Modal>
+      )}
       <div className="sources-layout">
         <section className="source-ledger">
           <div className="ledger-heading">
@@ -262,6 +320,18 @@ export default function SubscriptionsPage({
                         {source.nodeCount} 节点
                         {source.importRules ? ` · ${source.ruleCount} 规则` : ""}
                       </span>
+                      {(source.nodeFilter?.excludeInfoNodes || source.nodeFilter?.excludePattern) && (
+                        <span
+                          className="source-filter-tag"
+                          title={[
+                            source.nodeFilter.excludeInfoNodes ? "已开启信息节点过滤" : null,
+                            source.nodeFilter.excludePattern ? `自定义排除：${source.nodeFilter.excludePattern}` : null,
+                          ].filter(Boolean).join(" · ")}
+                        >
+                          <Filter size={11} aria-hidden="true" />
+                          已设过滤
+                        </span>
+                      )}
                       {source.lastError && (
                         <span className="error-badge">
                           <TriangleAlert size={12} />
@@ -373,6 +443,16 @@ export default function SubscriptionsPage({
                     </div>
                   </div>
                   <div className="source-actions">
+                    <button
+                      className="icon-button small"
+                      type="button"
+                      disabled={controlsDisabled}
+                      onClick={() => setFilteringSource(source)}
+                      title="节点过滤规则"
+                      aria-label="节点过滤"
+                    >
+                      <Filter size={15} />
+                    </button>
                     <button
                       className="icon-button small"
                       type="button"
@@ -564,6 +644,23 @@ export default function SubscriptionsPage({
           onClose={() => setRuleDetailSourceId(null)}
         />
       )}
+
+      {filteringSource && (
+        <NodeFilterModal
+          source={filteringSource}
+          busy={controlsDisabled || busy === `source-filter:${filteringSource.id}`}
+          onClose={() => setFilteringSource(null)}
+          onSave={async (filter, onError, refreshAfter) => {
+            const ok = await onSetSubscriptionNodeFilter(filteringSource.id, filter, onError);
+            if (!ok) return;
+            const id = filteringSource.id;
+            setFilteringSource(null);
+            if (refreshAfter) {
+              void previewRefresh(id);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -640,6 +737,8 @@ function SubscriptionModal({
   const [content, setContent] = useState("");
   const [importRules, setImportRules] = useState(true);
   const [autoUpdate, setAutoUpdate] = useState(true);
+  const [excludeInfoNodes, setExcludeInfoNodes] = useState(true);
+  const [excludePattern, setExcludePattern] = useState("");
   const errorId = useId();
 
   const submit = async () => {
@@ -662,6 +761,10 @@ function SubscriptionModal({
         content: mode === "content" ? content : null,
         importRules,
         autoUpdate: mode === "url" && autoUpdate,
+        nodeFilter: {
+          excludeInfoNodes,
+          excludePattern: excludePattern.trim() || null,
+        },
       }, job,
     ));
   };
@@ -697,6 +800,12 @@ function SubscriptionModal({
             <span>新增节点</span>
             <strong>+{preview.added.length}</strong>
           </div>
+          {Boolean(preview.filtered?.length) && (
+            <div className="preview-stat muted">
+              <span>已过滤</span>
+              <strong>{preview.filtered!.length}</strong>
+            </div>
+          )}
           <div className="preview-stat info">
             <span>订阅规则</span>
             <strong>{preview.rulesBefore}<i>→</i>{preview.rulesAfter}</strong>
@@ -716,6 +825,19 @@ function SubscriptionModal({
             </ul>
             {preview.added.length > 100 && <p>仅展示前 100 个节点</p>}
           </details>
+          {Boolean(preview.filtered?.length) && (
+            <details className="preview-change">
+              <summary>
+                <span>已过滤节点</span>
+                <em>{preview.filtered!.length}</em>
+                <ChevronRight size={14} aria-hidden="true" />
+              </summary>
+              <ul>
+                {preview.filtered!.slice(0, 100).map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}
+              </ul>
+              {preview.filtered!.length > 100 && <p>仅展示前 100 个节点</p>}
+            </details>
+          )}
           {preview.ruleNote && <RuleImportLog note={preview.ruleNote} label="规则与资源导入详情" />}
         </div>
         <p className="preview-note">预览有效期为 5 分钟。配置变化后需返回重新预览。</p>
@@ -820,6 +942,28 @@ function SubscriptionModal({
             label="导入订阅规则"
           />
         </div>
+        <div className="field full inline-field">
+          <div>
+            <span>过滤信息提示节点</span>
+            <small>自动跳过“剩余流量 / 到期 / 官网 / 群组”等非线路提示条目。</small>
+          </div>
+          <Switch
+            checked={excludeInfoNodes}
+            onChange={setExcludeInfoNodes}
+            label="过滤信息提示节点"
+          />
+        </div>
+        <label className="field full">
+          <span>
+            自定义排除规则 <em>可选</em>
+          </span>
+          <input
+            value={excludePattern}
+            onChange={(event) => setExcludePattern(event.target.value)}
+            placeholder="关键词用 | 或逗号分隔，或使用 /正则/"
+            aria-label="自定义排除规则"
+          />
+        </label>
         <div className="format-note">
           <strong>支持格式</strong>
           <span>Clash/Mihomo YAML · Base64 URI 列表 · 纯文本分享链接</span>
@@ -951,13 +1095,121 @@ function RuleImportLog({ note, label }: { note: string; label: string }) {
   );
 }
 
+function NodeFilterModal({
+  source,
+  busy,
+  onClose,
+  onSave,
+}: {
+  source: SubscriptionView;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (
+    filter: NodeFilter,
+    onError: ActionErrorHandler,
+    refreshAfter: boolean,
+  ) => Promise<void>;
+}) {
+  const [excludeInfoNodes, setExcludeInfoNodes] = useState(
+    source.nodeFilter?.excludeInfoNodes ?? false,
+  );
+  const [excludePattern, setExcludePattern] = useState(
+    source.nodeFilter?.excludePattern ?? "",
+  );
+  const [error, setError] = useState<string | null>(null);
+  const payload = (): NodeFilter => ({
+    excludeInfoNodes,
+    excludePattern: excludePattern.trim() || null,
+  });
+
+  return (
+    <Modal
+      title="节点过滤规则"
+      description={`${source.name} · 保存后可在下次刷新或立即刷新时应用。`}
+      onClose={() => { if (!busy) onClose(); }}
+      footer={
+        <>
+          <button className="button ghost" type="button" disabled={busy} onClick={onClose}>
+            取消
+          </button>
+          <button
+            className="button subtle"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              void onSave(payload(), setError, false);
+            }}
+          >
+            仅保存
+          </button>
+          <button
+            className="button primary"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              void onSave(payload(), setError, true);
+            }}
+          >
+            {busy ? <Spinner size={14} /> : null}
+            保存并刷新预览
+          </button>
+        </>
+      }
+    >
+      <div className="form-grid subscription-input">
+        <div className="field full inline-field">
+          <div>
+            <span>过滤信息提示节点</span>
+            <small>自动排除“剩余流量 / 到期 / 官网 / 群组”等提示条目。</small>
+          </div>
+          <Switch
+            checked={excludeInfoNodes}
+            onChange={(value) => {
+              setExcludeInfoNodes(value);
+              setError(null);
+            }}
+            disabled={busy}
+            label="过滤信息提示节点"
+          />
+        </div>
+        <label className="field full">
+          <span>自定义排除规则（可选）</span>
+          <input
+            value={excludePattern}
+            disabled={busy}
+            onChange={(event) => {
+              setExcludePattern(event.target.value);
+              setError(null);
+            }}
+            placeholder="关键词用 | 或逗号分隔（如 倍率|测试），或使用 /正则/"
+            aria-label="自定义排除规则"
+          />
+          <small>支持多关键词分隔或 `/正则/i`；若匹配全部节点会拒绝应用以防误清空。</small>
+        </label>
+        {error && (
+          <p className="form-error field full" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function SubscriptionRefreshPreview({ preview }: { preview: SubscriptionPreview }) {
   const groups = [
     { key: "added", label: "新增节点", names: preview.added, tone: "success", sign: "+" },
     { key: "changed", label: "参数变化", names: preview.changed, tone: "warning", sign: "" },
     { key: "removed", label: "移除节点", names: preview.removed, tone: "danger", sign: "−" },
   ] as const;
-  const hasChanges = groups.some((group) => group.names.length) || Boolean(preview.ruleNote);
+  const filteredNames = preview.filtered ?? [];
+  const hasChanges =
+    groups.some((group) => group.names.length) ||
+    filteredNames.length > 0 ||
+    Boolean(preview.ruleNote);
+  const batchSources = preview.sources ?? [];
   return <>
     <div className="preview-summary">
       {groups.map((group) => (
@@ -966,11 +1218,42 @@ function SubscriptionRefreshPreview({ preview }: { preview: SubscriptionPreview 
           <strong>{group.names.length ? `${group.sign}${group.names.length}` : "0"}</strong>
         </div>
       ))}
+      {filteredNames.length > 0 && (
+        <div className="preview-stat muted">
+          <span>已过滤</span>
+          <strong>{filteredNames.length}</strong>
+        </div>
+      )}
       <div className="preview-stat info">
         <span>订阅规则</span>
         <strong>{preview.rulesBefore}<i>→</i>{preview.rulesAfter}</strong>
       </div>
     </div>
+    {batchSources.length > 0 && (
+      <div className="preview-source-list">
+        {batchSources.map((src) => {
+          const statusLabel =
+            src.status === "updated" ? "已更新" : src.status === "failed" ? "失败" : "无变化";
+          return (
+            <div className="preview-source-item" key={src.sourceId}>
+              <div className="preview-source-head">
+                <strong>{src.sourceName}</strong>
+                <span className={cx("preview-source-status", src.status)}>{statusLabel}</span>
+              </div>
+              {src.error ? (
+                <p className="form-error" role="alert">{src.error}</p>
+              ) : (
+                <small className="preview-source-meta">
+                  +{src.added.length} / ~{src.changed.length} / −{src.removed.length}
+                  {src.filtered.length > 0 ? ` · 过滤 ${src.filtered.length}` : ""}
+                  {` · 规则 ${src.rulesBefore}→${src.rulesAfter}`}
+                </small>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    )}
     {preview.capacity && <CapacitySummary capacity={preview.capacity} />}
     {hasChanges && <div className="preview-changes">
       {groups.filter((group) => group.names.length).map((group) => (
@@ -986,6 +1269,19 @@ function SubscriptionRefreshPreview({ preview }: { preview: SubscriptionPreview 
           {group.names.length > 100 && <p>仅展示前 100 个节点</p>}
         </details>
       ))}
+      {filteredNames.length > 0 && (
+        <details className="preview-change">
+          <summary>
+            <span>已过滤节点</span>
+            <em>{filteredNames.length}</em>
+            <ChevronRight size={14} aria-hidden="true" />
+          </summary>
+          <ul>
+            {filteredNames.slice(0, 100).map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}
+          </ul>
+          {filteredNames.length > 100 && <p>仅展示前 100 个节点</p>}
+        </details>
+      )}
       {preview.ruleNote && <RuleImportLog note={preview.ruleNote} label="规则导入详情" />}
     </div>}
     <p className="preview-note">仅开启自动更新的订阅会按计划更新。预览期间若配置发生变化，需重新刷新。</p>

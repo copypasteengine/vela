@@ -335,12 +335,14 @@ async fn browser_backend() {
         if !header.starts_with("options ") {
             let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let command = request["command"].as_str().unwrap();
-            if matches!(command, "preview_new_subscription" | "preview_subscription") {
+            if matches!(command, "preview_new_subscription" | "preview_subscription" | "preview_all_subscriptions") {
                 let app = app.clone();
                 tokio::spawn(async move {
                     let id=request["args"]["operationId"].as_str().map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                     let result=if request["command"] == "preview_new_subscription" {
                         app.subscription_job.run(id, app.preview_new_subscription(serde_json::from_value(request["args"]["input"].clone()).unwrap())).await
+                    } else if request["command"] == "preview_all_subscriptions" {
+                        app.subscription_job.run(id, app.preview_all_subscriptions()).await
                     } else {
                         app.subscription_job.run(id, app.preview_subscription(request["args"]["subscriptionId"].as_str().unwrap().into())).await
                     };
@@ -423,6 +425,12 @@ async fn browser_backend() {
                 "preview_subscription" => match app.preview_subscription(request["args"]["subscriptionId"].as_str().unwrap().into()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
+                "set_subscription_node_filter" => match app.set_subscription_node_filter(
+                    request["args"]["subscriptionId"].as_str().unwrap().into(),
+                    serde_json::from_value(request["args"]["filter"].clone()).unwrap(),
+                ).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
                 "apply_subscription_preview" => match app.apply_subscription_preview(request["args"]["token"].as_str().unwrap().into()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
@@ -443,6 +451,16 @@ async fn browser_backend() {
                 "fixture_report" => app.diagnostic_report().await,
                 "get_sync_status" => serde_json::to_value(app.sync_status().await).unwrap(),
                 "save_rule" => match app.save_rule(request["args"]["ruleId"].as_str().map(str::to_owned), serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
+                },
+                "move_rule" => match app.move_rule(
+                    request["args"]["ruleId"].as_str().unwrap().into(),
+                    request["args"]["targetRuleId"].as_str().map(str::to_owned),
+                    request["args"]["toTop"].as_bool().unwrap_or(false),
+                ).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
+                },
+                "test_rule_match" => match app.test_rule_match(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
                 },
                 "get_launch_settings" => {

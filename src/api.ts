@@ -16,6 +16,7 @@ import type {
   ManualNodeInput,
   NetworkDiagnostics,
   NodeConfig,
+  NodeFilter,
   OperationStatus,
   RegionView,
   RestorePreview,
@@ -25,6 +26,8 @@ import type {
   RuleQuery,
   RuleResource,
   RuleResourceInput,
+  RuleTestInput,
+  RuleTestResult,
   ShortcutPreferences,
   ShortcutStatus,
   Snapshot,
@@ -62,6 +65,7 @@ export const api = {
   setMaintenancePreferences: (preferences: MaintenancePreferences) => invoke<ActionResult>("set_maintenance_preferences", { preferences }),
   setSubscriptionEnabled: (subscriptionId: string, enabled: boolean, pauseProxy = false) => invoke<ActionResult>("set_subscription_enabled", { subscriptionId, enabled, pauseProxy }),
   setSubscriptionAutoUpdate: (subscriptionId: string, enabled: boolean) => invoke<ActionResult>("set_subscription_auto_update", { subscriptionId, enabled }),
+  setSubscriptionNodeFilter: (subscriptionId: string, filter: NodeFilter) => invoke<ActionResult>("set_subscription_node_filter", { subscriptionId, filter }),
   nodeConfig: (nodeId: string) => invoke<NodeConfig>("get_node_config", { nodeId }),
   saveNodeConfig: (nodeId: string | null, value: NodeConfig) => invoke<ActionResult>("save_node_config", { nodeId, value }),
   useNodeExit: (nodeId: string) => invoke<ActionResult>("use_node_exit", { nodeId }),
@@ -114,6 +118,7 @@ export const api = {
   addSubscription: (input: SubscriptionInput) =>
     invoke<ActionResult>("add_subscription", { input }),
   previewSubscription: (subscriptionId: string, operationId?: string) => invoke<import("./types").SubscriptionPreview>("preview_subscription", { subscriptionId, operationId }),
+  previewAllSubscriptions: (operationId?: string) => invoke<import("./types").SubscriptionPreview>("preview_all_subscriptions", { operationId }),
   applySubscriptionPreview: (token: string) => invoke<ActionResult>("apply_subscription_preview", { token }),
   discardSubscriptionPreview: (token: string) => invoke<void>("discard_subscription_preview", { token }),
   refreshSubscription: (subscriptionId: string) =>
@@ -169,6 +174,17 @@ export const api = {
     invoke<ActionResult>("delete_rule", { ruleId }),
   reorderRule: (ruleId: string, direction: number) =>
     invoke<ActionResult>("reorder_rule", { ruleId, direction }),
+  moveRule: (
+    ruleId: string,
+    options: { targetRuleId?: string | null; toTop?: boolean },
+  ) =>
+    invoke<ActionResult>("move_rule", {
+      ruleId,
+      targetRuleId: options.targetRuleId ?? null,
+      toTop: options.toTop ?? false,
+    }),
+  testRuleMatch: (input: RuleTestInput) =>
+    invoke<RuleTestResult>("test_rule_match", { input }),
   startScan: (nodeIds?: string[]) =>
     invoke<Snapshot>("start_scan", { nodeIds: nodeIds ?? null }),
   testNodeDelays: (nodeIds?: string[]) =>
