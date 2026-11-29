@@ -63,15 +63,24 @@ export default function NodeRegionFilter({ nodes, value, onChange }: {
     const scroll = (event: Event) => {
       if (!menu.current?.contains(event.target as Node)) setOpen(false);
     };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (!menu.current?.contains(event.target as Node)) {
+        event.preventDefault();
+        close(true);
+      }
+    };
     const dismiss = () => setOpen(false);
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);
+    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("scroll", scroll, true);
     window.addEventListener("resize", dismiss);
     window.addEventListener("blur", dismiss);
     return () => {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
+      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", scroll, true);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);

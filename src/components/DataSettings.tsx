@@ -5,6 +5,7 @@ import {
   Cloud,
   Download,
   FolderOpen,
+  HardDrive,
   History,
   ShieldAlert,
   Upload,
@@ -23,7 +24,7 @@ import type {
   SyncStatus,
 } from "../types";
 import { cx, dateTime, formatBytes, formatRelative } from "../utils";
-import { ConfirmDialog, Modal, Select, Spinner, Switch } from "./ui";
+import { ConfirmDialog, GlidingGroup, Modal, Select, Spinner, Switch } from "./ui";
 
 const EMPTY: SyncPreferences = {
   active: null,
@@ -233,6 +234,9 @@ export default function DataSettings({
     <>
       <section className="setting-section data-settings">
         <div className="settings-card-head">
+          <span className="settings-card-icon" aria-hidden="true">
+            <HardDrive size={15} />
+          </span>
           <div>
             <h2>备份与恢复</h2>
             <p>备份订阅、节点、规则与偏好；变更自动保留 20 份本地快照。</p>
@@ -267,12 +271,15 @@ export default function DataSettings({
           </div>
         </div>
         <p className="settings-explanation">
-          支持 `.velabackup` 与旧 `.prbackup`，不含本机凭据与缓存。
+          支持 <code>.velabackup</code> 与旧 <code>.prbackup</code>，不含本机凭据与缓存。
         </p>
       </section>
 
       <section className="setting-section sync-settings">
         <div className="settings-card-head">
+          <span className="settings-card-icon" aria-hidden="true">
+            <Cloud size={15} />
+          </span>
           <div>
             <h2>云同步</h2>
             <p>
@@ -283,7 +290,7 @@ export default function DataSettings({
           </div>
           <div className="settings-head-right">
             <SavedIndicator saved={syncSaved} />
-            <div className="segmented sync-provider-tabs" role="group" aria-label="同步服务">
+            <GlidingGroup activeKey={provider} className="segmented sync-provider-tabs" ariaLabel="同步服务">
               <button
                 type="button"
                 className={cx(provider === "webdav" && "active")}
@@ -304,7 +311,7 @@ export default function DataSettings({
                   iCloud Drive
                 </button>
               )}
-            </div>
+            </GlidingGroup>
           </div>
         </div>
         {status?.state === "conflict" && (

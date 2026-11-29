@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api";
 import type { SyncStatus } from "../types";
 import { cx } from "../utils";
-import { Modal, Spinner } from "./ui";
+import { GlidingGroup, Modal, Spinner } from "./ui";
 
 export default function SyncRecovery({
   onClose,
@@ -39,7 +39,7 @@ export default function SyncRecovery({
         if (!busy) onClose();
       }}
     >
-      <div className="segmented" role="group" aria-label="同步恢复操作">
+      <GlidingGroup activeKey={tab} className="segmented" ariaLabel="同步恢复操作">
         <button
           type="button"
           className={cx(tab === "recovery" && "active")}
@@ -64,7 +64,7 @@ export default function SyncRecovery({
         >
           更换同步密钥
         </button>
-      </div>
+      </GlidingGroup>
 
       {tab === "recovery" ? (
         <div className="sync-recovery-pane">

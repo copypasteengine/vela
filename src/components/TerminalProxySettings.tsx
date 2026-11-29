@@ -8,6 +8,7 @@ import {
   type TerminalShellId,
 } from "../terminalProxy";
 import { cx } from "../utils";
+import { GlidingGroup } from "./ui";
 
 function inferPort(endpoint: string | null, fallback = 7890): number {
   if (!endpoint) return fallback;
@@ -22,12 +23,14 @@ export default function TerminalProxySettings({
   port,
   shared,
   platform = "",
+  visible = true,
   onToast,
 }: {
   endpoint: string | null;
   port?: number;
   shared: boolean;
   platform?: string;
+  visible?: boolean;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const [copying, setCopying] = useState(false);
@@ -86,7 +89,7 @@ export default function TerminalProxySettings({
         </p>
       )}
 
-      <div className="segmented terminal-shell-tabs" role="group" aria-label="终端环境选择">
+      <GlidingGroup activeKey={`${shell}:${visible}`} className="segmented terminal-shell-tabs" ariaLabel="终端环境选择">
         {options.map((opt) => (
           <button
             key={opt.id}
@@ -99,7 +102,7 @@ export default function TerminalProxySettings({
             {opt.shortLabel}
           </button>
         ))}
-      </div>
+      </GlidingGroup>
 
       {active.note && <p className="settings-explanation">{active.note}</p>}
 

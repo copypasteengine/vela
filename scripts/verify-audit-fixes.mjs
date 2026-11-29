@@ -220,13 +220,13 @@ try {
       }
     };` });
   await cdp("Page.navigate", { url: `http://127.0.0.1:${server.address().port}` });
-  await until(`document.querySelector('.command-nav-item')`);
-  await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('节点')`);
+  await until(`document.querySelector('.hz4-dock-nav-btn')`);
+  await until(`document.querySelector('.hz4-dock-nav-btn.active')?.textContent.includes('节点')`);
   await until(`document.body.textContent.includes('托盘启动跳转已保留')`);
   await evaluate(`window.pendingTrayNotice = { id: 2, page: 'rules', message: '托盘操作失败测试', error: true }; window.callbacks[window.eventHandlers['vela://tray']]({ event: 'vela://tray', payload: null, id: 1 });`);
-  await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('规则')`);
+  await until(`document.querySelector('.hz4-dock-nav-btn.active')?.textContent.includes('规则')`);
   await until(`document.body.textContent.includes('托盘操作失败测试')`);
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('规则')).click()`);
   await until(`document.body.textContent.includes('old-0.example')`);
   await evaluate(`document.querySelector('[aria-label="下一页"]').click()`);
   await until(`document.body.textContent.includes('old-50.example')`);
@@ -254,10 +254,10 @@ try {
   assert.equal(await evaluate(`document.querySelector('.connect-control').disabled`), false, "background checks must allow connecting with verified nodes");
   // Background maintenance leaves safe everyday actions available on all pages.
   for (const [page, selector] of [
-    ["概览", '.policy-switch button'], ["连接", 'input'], ["节点", '[aria-label="搜索节点"]'],
-    ["规则", '.page-heading button'], ["订阅", '[aria-label="手动添加节点"]'], ["设置", '[aria-label="设置分类"] button'],
+    ["概览", '.policy-switch button'], ["连接", '.connections-page button'], ["节点", '[aria-label="搜索节点"]'],
+    ["规则", '.rules-page .hz-hero-actions button'], ["订阅", '[aria-label="手动添加节点"]'], ["设置", '[aria-label="设置分类"] button'],
   ]) {
-    await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
+    await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
     await until(`document.querySelector(${JSON.stringify(selector)})`);
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(selector)}).disabled`), false, `${page} must remain usable during maintenance`);
     assert.equal(await evaluate(`!!document.querySelector('.app-banner.warning')`), false);
@@ -265,12 +265,12 @@ try {
   await invoke("fixture_background_scan", { running: false });
   await until(`!document.querySelector('.connect-control').textContent.includes('可先连接')`);
   assert.equal(await evaluate(`!!document.querySelector('.toast')`), false, "background batch must not toast on completion");
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('规则')).click()`);
   await until(`document.body.textContent.includes('latest-50.example')`);
   assert.deepEqual(errors, []);
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
   await writeFile(join(evidenceDir, "2026-11-03-rules.png"), Buffer.from(screenshot.data, "base64"));
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('规则与地理库')).click()`);
   await until(`document.body.textContent.includes('缺少数据库时')`);
@@ -305,7 +305,7 @@ try {
 
   // Current impact has a direct recovery action and clears when health returns.
   await invoke("fixture_connection", { connected: true, warning: "US 暂无已核验线路，相关代理请求已阻断。可在节点页核验或更换地区。" });
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('概览')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('概览')).click()`);
   await until(`document.querySelector('.overview-notice')?.textContent.includes('查看线路')`);
   await evaluate(`document.querySelector('.overview-notice button').click()`);
   await until(`document.querySelector('.nodes-page')`);
@@ -319,7 +319,7 @@ try {
   await evaluate(`document.querySelector('.toast-close').click()`);
 
   // Inspect all six screens at the supported minimum and standard desktop sizes.
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('内核与更新')).click()`);
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '打开当前内核位置' && !el.disabled)`);
@@ -339,7 +339,7 @@ try {
     await until(`document.documentElement.dataset.theme === '${theme}'`);
     await cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     for (const [page, name] of [["概览","overview"],["连接","connections"],["节点","nodes"],["规则","rules"],["订阅","subscriptions"],["设置","settings"]]) {
-      await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
+      await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes(${JSON.stringify(page)})).click()`);
       await until(`document.querySelector('[data-page="${name}"]')`);
       await pause(120);
       assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, `${name} ${theme} overflow`);
@@ -369,38 +369,37 @@ try {
   console.log("PASS: real React controls switch auto/region through Rust and keep checked states exclusive");
   // A larger node group stays bounded and every last-page item remains reachable.
   await invoke("fixture_nodes", { count: 215 });
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('节点')).click()`);
-  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('215')`);
-  await evaluate(`if (document.querySelector('.region-group-toggle').getAttribute('aria-expanded') !== 'true') document.querySelector('.region-group-toggle').click()`);
-  await until(`document.querySelectorAll('.node-row').length === 100`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('节点')).click()`);
+  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('215')`);
+  await until(`document.querySelectorAll('.node-pass').length === 100`);
   await evaluate(`[...document.querySelectorAll('.nodes-page .list-pagination button')].find(el => el.textContent.includes('下一页')).click()`);
   await until(`document.body.textContent.includes('Node 100')`);
   await evaluate(`[...document.querySelectorAll('.nodes-page .list-pagination button')].find(el => el.textContent.includes('下一页')).click()`);
-  await until(`document.querySelectorAll('.node-row').length === 15 && document.body.textContent.includes('Node 214')`);
+  await until(`document.querySelectorAll('.node-pass').length === 15 && document.body.textContent.includes('Node 214')`);
   await evaluate(`document.querySelector('.nodes-page .list-pagination').scrollIntoView({block:'end'})`);
   assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, "large node catalogue overflow");
   await writeFile(join(evidenceDir, "nodes-pagination.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索节点"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Node 00'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
-  await until(`document.querySelectorAll('.node-row').length === 10 && document.body.textContent.includes('Node 000')`);
+  await until(`document.querySelectorAll('.node-pass').length === 10 && document.body.textContent.includes('Node 000')`);
   await evaluate(`document.querySelector('[aria-label="清除搜索"]').click()`);
-  await until(`document.querySelectorAll('.node-row').length === 100 && document.body.textContent.includes('Node 000')`);
+  await until(`document.querySelectorAll('.node-pass').length === 100 && document.body.textContent.includes('Node 000')`);
 
   const largeStarted = performance.now();
   await invoke("fixture_nodes", { count: 5001 });
-  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('5001')`);
-  assert.equal(await evaluate(`document.querySelectorAll('.node-row').length`),100,'5001-node catalogue keeps DOM bounded');
+  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('5001')`);
+  assert.equal(await evaluate(`document.querySelectorAll('.node-pass').length`),100,'5001-node catalogue keeps DOM bounded');
   await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索节点"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Node 5000'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
-  await until(`document.querySelectorAll('.node-row').length === 1 && document.querySelector('.node-row').textContent.includes('Node 5000')`);
+  await until(`document.querySelectorAll('.node-pass').length === 1 && document.querySelector('.node-pass').textContent.includes('Node 5000')`);
   await writeFile(join(evidenceDir,'nodes-5001.json'),JSON.stringify({nodes:5001,renderedPageSize:100,lastNodeSearch:true,loadAndSearchMs:performance.now()-largeStarted},null,2));
   await evaluate(`document.querySelector('[aria-label="清除搜索"]').click()`);
   await invoke("fixture_nodes", { count: 215 });
-  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('215')`);
+  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('215')`);
 
   // Chain creation uses the real save/validation pipeline. Exit-verification state
   // is supplied separately: these loopback nodes deliberately cannot reach a proxy.
   await invoke('fixture_nodes', { count: 3, chain: true });
-  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('3')`);
-  await click('.nodes-page .page-heading', '链式代理');
+  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('3')`);
+  await click('.nodes-page .hz-hero-actions', '链式代理');
   await until(`document.querySelector('.proxy-chain-dialog')`);
   assert.equal(await evaluate(`document.querySelector('.proxy-chain-dialog .modal-footer .primary').disabled`), true);
   const chainPick = async (title, name) => {
@@ -458,7 +457,8 @@ try {
   await invoke('fixture_chain_verified', { nodeId: chain.id });
   await click('.proxy-chain-dialog .modal-footer', '完成');
   await until(`!document.querySelector('[role="dialog"]')`);
-  await until(`document.querySelector('[aria-label="编辑链路 Node 001 · 经 Node 000"]')`);
+  await until(`(() => { const b = document.querySelector('[aria-label="编辑链路 Node 001 · 经 Node 000"]'); return b && !b.disabled; })()`);
+  await pause(250);
   await evaluate(`document.querySelector('[aria-label="编辑链路 Node 001 · 经 Node 000"]').click()`);
   await until(`document.querySelector('.chain-fixed-exit')`);
   await chainPick('入口节点', '不使用前置节点');
@@ -470,12 +470,12 @@ try {
   await until(`!document.querySelector('[role="dialog"]')`);
   console.log('PASS: searchable visual chain builder, hop order, no YAML, persisted creation/editing, original node preservation, cycle prevention, verified-only atomic exit selection, light/dark desktop layouts');
   await invoke('fixture_nodes', { count: 215, resetChain: true });
-  await until(`document.querySelector('.region-group-toggle')?.textContent.includes('215')`);
+  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('215')`);
 
   // The DNS option is editable and persisted by the production Rust method.
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('规则')).click()`);
-  await until(`document.querySelector('.rules-page .page-heading button')`);
-  await evaluate(`document.querySelector('.rules-page .page-heading button').click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('规则')).click()`);
+  await until(`document.querySelector('.rules-page .hz-hero-actions button')`);
+  await evaluate(`document.querySelector('.rules-page .hz-hero-actions button').click()`);
   await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
   await evaluate(`document.querySelector('[role="dialog"] input').focus()`);
   await cdp('Input.insertText', { text: 'https://www.example.com/path?q=1' });
@@ -498,7 +498,7 @@ try {
   assert(dnsRules.items.some(item => item.value === '203.0.113.0/24' && item.noResolve === true), 'DNS option must be persisted');
 
   for (const [label, matchType, value] of [["指定应用", "processName", "ExampleApp"], ["进程路径", "processPath", "/Applications/Example App.app/Contents/MacOS/App"]]) {
-    await evaluate(`document.querySelector('.rules-page .page-heading button').click()`);
+    await evaluate(`document.querySelector('.rules-page .hz-hero-actions button').click()`);
     await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
     if (matchType === "processPath") await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('更多匹配方式')).click()`);
     await choose('匹配方式', label);
@@ -512,18 +512,17 @@ try {
     assert(saved.items.some(item => item.value === value && item.matchType === matchType && item.target.kind === 'reject'));
   }
   // Pin-to-top moves a local rule to priority 1; offline rule match tester evaluates targets live.
-  const pinnedValue = await evaluate(`(() => { const rows = [...document.querySelectorAll('.rule-row')]; const last = rows[rows.length - 1]; const val = last.querySelector('.rule-match strong').textContent; last.querySelector('[aria-label="置顶规则"]').click(); return val; })()`);
+  const pinnedValue = await evaluate(`(() => { const rows = [...document.querySelectorAll('.rule-pass')]; const last = rows[rows.length - 1]; const val = last.querySelector('.rule-pass-pattern').textContent; last.querySelector('[aria-label="置顶规则"]').click(); return val; })()`);
   await evaluate(`document.querySelector('[aria-label="上一页"]').click()`);
-  await until(`document.querySelector('.rule-row')?.textContent.includes(${JSON.stringify(pinnedValue)})`);
+  await until(`document.querySelector('.rule-pass')?.textContent.includes(${JSON.stringify(pinnedValue)})`);
   const topRules = await invoke("get_rules", { query: { query: "", offset: 0, limit: 50 } });
   assert.equal(topRules.items[0].value, pinnedValue);
-  await evaluate(`document.querySelector('.rule-tester-toggle').click()`);
   await until(`document.querySelector('[aria-label="测试目标"]')`);
   await evaluate(`(() => { const input = document.querySelector('[aria-label="测试目标"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(pinnedValue)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
-  await evaluate(`document.querySelector('.rule-tester-form button[type="submit"]').click()`);
+  await evaluate(`document.querySelector('.rules-spotlight-tester button[type="submit"]').click()`);
   await until(`document.querySelector('.rule-tester-result')?.textContent.includes('直连')`);
-  await evaluate(`document.querySelector('.rule-tester-toggle').click()`);
-  await until(`!document.querySelector('.rule-tester-panel')`);
+  await evaluate(`document.querySelector('.rule-tester-dismiss').click()`);
+  await until(`!document.querySelector('.rule-tester-result')`);
 
   // Connecting is explicitly cancellable from the main control.
   await invoke("fixture_connection", { starting: true });
@@ -534,41 +533,43 @@ try {
   assert.equal((await invoke("get_snapshot")).connection.starting, false);
 
   // More than 200 connections remain inspectable through the last page.
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('连接')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('连接')).click()`);
   await until(`document.querySelector('.connections-page')`);
   await invoke("fixture_connection", { connected: true, count: 405 });
-  await until(`document.querySelectorAll('.connection-entry').length === 200`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="连接分页"] button')].find(el => el.textContent.includes('下一页')).click()`);
+  await until(`document.querySelectorAll('.conn-pass').length === 200`);
+  await evaluate(`document.querySelector('[aria-label="连接分页"] [aria-label="下一页"]').click()`);
   await until(`document.body.textContent.includes('fixture-200.example')`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="连接分页"] button')].find(el => el.textContent.includes('下一页')).click()`);
-  await until(`document.querySelectorAll('.connection-entry').length === 5 && document.body.textContent.includes('fixture-404.example')`);
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('节点')).click()`);
+  await evaluate(`document.querySelector('[aria-label="连接分页"] [aria-label="下一页"]').click()`);
+  await until(`document.querySelectorAll('.conn-pass').length === 5 && document.body.textContent.includes('fixture-404.example')`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('节点')).click()`);
   await until(`document.querySelector('.nodes-page')`);
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('连接')).click()`);
-  await until(`document.querySelectorAll('.connection-entry').length === 5 && document.body.textContent.includes('fixture-404.example')`);
-  await evaluate(`[...document.querySelectorAll('.connection-row')].find(el => el.textContent.includes('fixture-404.example')).click()`);
-  await until(`document.querySelector('.connection-entry.expanded')?.textContent.includes('fixture-404.example')`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('连接')).click()`);
+  await until(`document.querySelectorAll('.conn-pass').length === 5 && document.body.textContent.includes('fixture-404.example')`);
+  await evaluate(`[...document.querySelectorAll('.conn-pass-trigger')].find(el => el.textContent.includes('fixture-404.example')).click()`);
+  await until(`document.querySelector('.conn-pass.expanded')?.textContent.includes('fixture-404.example')`);
   assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, "large connection catalogue overflow");
   assert.equal(await evaluate(`(() => { const r = document.querySelector('[aria-label="连接分页"]').getBoundingClientRect(); return r.bottom <= innerHeight && r.top >= 0; })()`), true, "connection pagination must remain visible");
   await writeFile(join(evidenceDir, "connections-pagination.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索活动连接"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'fixture-0.example'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
-  await until(`document.querySelectorAll('.connection-entry').length === 1 && document.body.textContent.includes('fixture-0.example')`);
+  await until(`document.querySelectorAll('.conn-pass').length === 1 && document.body.textContent.includes('fixture-0.example')`);
   assert.equal(await invoke('fixture_telemetry'), 2, 'connection page requests detailed telemetry');
   await evaluate(`window.callbacks[window.eventHandlers['vela://visibility']]({payload:false})`);
   await pause(150); assert.equal(await invoke('fixture_telemetry'), 0, 'hidden window stops detailed stream');
   await evaluate(`window.callbacks[window.eventHandlers['vela://visibility']]({payload:true})`);
-  await until(`document.querySelectorAll('.connection-entry').length === 1`);
+  await until(`document.querySelectorAll('.conn-pass').length === 1`);
   for (let i = 0; i < 100 && await invoke('fixture_telemetry') !== 2; i++) await pause(50);
   assert.equal(await invoke('fixture_telemetry'), 2, 'showing the page restores its demand');
-  await evaluate(`document.querySelector('.connection-row').click()`);
-  await until(`document.querySelector('.connection-entry.expanded')`);
-  await evaluate(`[...document.querySelectorAll('.connection-entry.expanded button')].find(el => el.textContent.includes('按域名创建规则')).click()`);
+  await evaluate(`document.querySelector('.conn-pass-trigger').click()`);
+  await until(`document.querySelector('.conn-pass.expanded')`);
+  await evaluate(`[...document.querySelectorAll('.conn-pass.expanded button')].find(el => el.textContent.includes('按域名创建规则')).click()`);
   await until(`document.querySelector('[role="dialog"] input')?.value === 'fixture-0.example'`);
   assert.equal(await evaluate(`document.querySelector('[aria-label="置于本地规则首位"]').getAttribute('aria-checked')`), 'true');
   await writeFile(join(evidenceDir, "connection-rule-draft.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent === '取消').click()`);
   await until(`!document.querySelector('[role="dialog"]')`);
-  await evaluate(`document.querySelector('.connection-select input').click()`);
+  await evaluate(`[...document.querySelectorAll('.conn-hero-telemetry button')].find(el => el.textContent.includes('批量')).click()`);
+  await until(`document.querySelector('.conn-pass-check input')`);
+  await evaluate(`document.querySelector('.conn-pass-check input').click()`);
   await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent === '结束选中连接').click()`);
   await until(`document.querySelector('[role="dialog"]')?.textContent.includes('结束这 1 条连接')`);
   assert.equal((await invoke('fixture_closed')).length, 0, 'preview cannot close connections');
@@ -577,7 +578,7 @@ try {
   assert.equal((await invoke('fixture_closed')).length, 1, 'confirmation uses production controller DELETE');
   await invoke("fixture_connection", { connected: false });
   await until(`document.querySelector('.connect-control').textContent.includes('连接') && !document.querySelector('.connect-control').textContent.includes('断开')`);
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('数据与同步')).click()`);
   const davFiles = new Map();
@@ -818,23 +819,22 @@ try {
   await evaluate(`document.querySelector('.terminal-proxy').scrollIntoView({block:'start'})`);
   await writeFile(join(evidenceDir, 'terminal-commands.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await invoke("fixture_nodes", { failed: true });
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('节点')).click()`);
-  await until(`document.querySelector('.region-group-toggle')`);
-  await evaluate(`if (document.querySelector('.region-group-toggle').getAttribute('aria-expanded') !== 'true') document.querySelector('.region-group-toggle').click()`);
-  await until(`document.querySelector('.node-row')?.textContent.includes('上次成功：')`);
-  assert(await evaluate(`[...document.querySelectorAll('.nodes-page .page-heading button')].some(el => el.textContent.includes('重检异常 (1)'))`));
-  await choose('节点状态', '核验失败');
-  await until(`document.querySelector('.node-row')`);
-  await choose('节点状态', '可用');
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('节点')).click()`);
+  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('1')`);
+  await until(`document.querySelector('.node-pass')?.textContent.includes('· 历史')`);
+  assert(await evaluate(`[...document.querySelectorAll('.nodes-page .hz-hero-actions button')].some(el => el.textContent.includes('重检异常 (1)'))`));
+  await click('[aria-label="节点状态"]', '异常');
+  await until(`document.querySelector('.node-pass')`);
+  await click('[aria-label="节点状态"]', '可用');
   await until(`document.querySelector('.node-book-empty')`);
   await click('.node-empty-actions', '查看全部状态');
-  await until(`document.querySelector('.node-row')`);
-  assert(await evaluate(`document.querySelector('.node-delay').textContent.includes('核验失败') && document.querySelector('.node-delay').textContent.includes('最近尝试：') && !document.querySelector('.node-delay').textContent.includes('40')`));
+  await until(`document.querySelector('.node-pass')`);
+  assert(await evaluate(`document.querySelector('.node-pass-delay').textContent.includes('异常') && document.querySelector('.node-pass').textContent.includes('· 历史') && !document.querySelector('.node-pass-delay').textContent.includes('40')`));
   await writeFile(join(evidenceDir, "failed-node-history.png"), Buffer.from((await cdp("Page.captureScreenshot", {format:"png"})).data, "base64"));
   console.log("PASS: private DNS validation, draft tests and save/reset; terminal commands for all shells remain copyable while disconnected; failed nodes show history without stale latency");
   console.log("PASS: process name/path rules preserve exact values; custom DNS rejects invalid input, saves through Rust, resets explicitly, fits both themes");
   // Real backend cache + production hook: navigation must not restart the graph.
-  const navigate = async name => { await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('${name}')).click()`); await until(`document.querySelector('.command-nav-item.active')?.textContent.includes('${name}')`); };
+  const navigate = async name => { await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('${name}')).click()`); await until(`document.querySelector('.hz4-dock-nav-btn.active')?.textContent.includes('${name}')`); };
   await invoke('fixture_connection', { connected: true });
   assert.equal((await invoke('get_strategy_exits', {ruleIds: []})).connected, true, 'connected rule pages can query the production strategy state');
   await invoke('fixture_traffic', { count: 8 }); await navigate('概览');
@@ -862,7 +862,7 @@ try {
   await invoke('fixture_connection', {connected:false});
   console.log('PASS: graph survives every page, replenishes background samples, keeps gaps and resets only for a new connection');
 
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '通用').click()`);
   // The card mounts before the asynchronous desktop capability query finishes.
@@ -886,7 +886,7 @@ try {
   assert.equal(await evaluate(`document.querySelectorAll('.shortcut-settings input').length`), 3);
   assert.equal(await evaluate(`document.querySelectorAll('.shortcut-settings [role="combobox"]').length`), 0);
 
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('订阅')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('订阅')).click()`);
   await until(`document.querySelector('[aria-label="手动添加节点"]')`);
   await evaluate(`document.querySelector('[aria-label="手动添加节点"]').click()`);
   await until(`document.querySelector('.node-editor textarea')`);
@@ -897,7 +897,7 @@ try {
   await evaluate(`document.querySelector('[role="dialog"] [aria-label="关闭"]').click()`);
   await until(`!document.querySelector('[role="dialog"]')`);
   await invoke("fixture_subscription");
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('订阅')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('订阅')).click()`);
   await until(`document.body.textContent.includes('Preview fixture')`);
   // A finished backend response can arrive after page cleanup even when cancel
   // reports that the job has already ended. Its token must still be discarded.
@@ -996,7 +996,7 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await until(`!document.querySelector('[role="dialog"]') && document.body.textContent.includes('Provider import')`);
   assert((await invoke('get_snapshot')).nodes.some(n => n.name === 'Provider preview node'));
   assert.equal((await invoke('get_rule_resources')).length, resourceCount + 1);
-  await until(`[...document.querySelectorAll('.source-row')].find(r => r.textContent.includes('Provider import'))?.querySelector('.source-filter-tag')`);
+  await until(`[...document.querySelectorAll('.source-pass-card')].find(r => r.textContent.includes('Provider import'))?.querySelector('.source-filter-tag')`);
   assert.equal((await invoke('get_snapshot')).subscriptions.find(s => s.name === 'Provider import')?.nodeFilter?.excludeInfoNodes, true);
   assert.equal(await evaluate(`[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '全部刷新')`), false);
   await evaluate(`document.querySelector('[aria-label="节点过滤"]').click()`);
@@ -1006,7 +1006,7 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await until(`!document.querySelector('[role="dialog"]') && document.querySelector('.source-filter-tag[title*="自定义排除：倍率"]')`);
   const savedSub = (await invoke('get_snapshot')).subscriptions.find(s => s.nodeFilter?.excludePattern === '倍率');
   assert(savedSub, 'node filter excludePattern persisted in snapshot');
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '规则与地理库').click()`);
   await until(`document.querySelector('.rule-resource-list')?.textContent.includes('sites')`);
@@ -1040,8 +1040,8 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await invoke('add_rule_resource', {input:{name:'Background resource',behavior:'domain',format:'text',content:'+.background.example'}});
   await until(`document.querySelector('[aria-label="编辑 Background resource"]')`);
   await evaluate(`[...document.querySelectorAll('.rule-resource-list button')].find(el => el.textContent === '在规则页查看').click()`);
-  await until(`document.querySelector('.rules-page') && document.querySelector('.rule-row')`);
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await until(`document.querySelector('.rules-page') && document.querySelector('.rule-pass')`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="删除 Background resource"]')`);
   await evaluate(`[...document.querySelectorAll('.rule-resource-settings button')].find(el => el.textContent === '清理未使用资源与下载缓存').click()`);
   await until(`document.querySelector('[role="dialog"]')?.textContent.includes('Background resource')`);
@@ -1049,7 +1049,7 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await until(`!document.querySelector('[role="dialog"]') && !document.querySelector('[aria-label="删除 Background resource"]')`);
   assert(await evaluate(`Boolean(document.querySelector('[aria-label="删除 sites"]')?.disabled)`),'cleanup preserves referenced snapshots');
   console.log('PASS: initial provider import preview preserves draft and defers all state changes; resource edit, background refresh, reference navigation and confirmed cleanup');
-  await evaluate(`[...document.querySelectorAll('.command-nav-item')].find(el => el.textContent.includes('设置')).click()`);
+  await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('设置')).click()`);
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent === '诊断与日志').click()`);
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent === '读取日志')`);
@@ -1069,7 +1069,7 @@ rules: ['RULE-SET,sites,DIRECT']`;
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
     await evaluate('window.beforeThemeReload = true');
     await cdp('Page.reload');
-    await until(`!window.beforeThemeReload && document.querySelector('.command-nav-item')`);
+    await until(`!window.beforeThemeReload && document.querySelector('.hz4-dock-nav-btn')`);
     await until(`document.documentElement.dataset.theme === '${preference === 'system' ? 'light' : preference}'`);
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
     await until(`document.documentElement.dataset.theme === '${preference === 'system' ? 'dark' : preference}'`);

@@ -1,6 +1,5 @@
 import { interactionState } from "../experience";
 import { usePageState, usePageScroll } from "../usePageState";
-import PageHeader from "./PageHeader";
 import {
   useCallback,
   useEffect,
@@ -16,6 +15,7 @@ import {
   ArrowUpToLine,
   ChevronLeft,
   ChevronRight,
+  Copy,
   CopyPlus,
   FlaskConical,
   GripVertical,
@@ -53,7 +53,7 @@ import {
   matchTypeLabels,
   targetLabel,
 } from "../utils";
-import { ConfirmDialog, Modal, SearchClearButton, Select, Spinner, Switch, clearSearchOnEscape } from "./ui";
+import { ConfirmDialog, GlidingGroup, Modal, SearchClearButton, Select, Spinner, Switch, clearSearchOnEscape } from "./ui";
 
 const matchTypes: MatchType[] = [
   "domainSuffix",
@@ -96,16 +96,19 @@ export default function RulesPage({
   resourceFilter, onResourceFilterUsed,
   snapshot,
   busy,
+  onHoverRegion,
   onSetFallback,
   onSaveRule,
   onDeleteRule,
   onReorderRule,
   onMoveRule,
+  onToast,
 }: {
   resourceFilter: string | null;
   onResourceFilterUsed: () => void;
   snapshot: Snapshot;
   busy: string | null;
+  onHoverRegion?: (code: string | null) => void;
   onSetFallback: (fallback: DefaultFallback) => void;
   onSaveRule: (
     ruleId: string | null,
@@ -118,6 +121,7 @@ export default function RulesPage({
     ruleId: string,
     options: { targetRuleId?: string | null; toTop?: boolean },
   ) => Promise<boolean>;
+  onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const [editing, setEditing] = useState<RuleModalState | null>(null);
   const [deleting, setDeleting] = useState<RuleListItem | null>(null);
@@ -138,7 +142,6 @@ export default function RulesPage({
   const [strategyExits, setStrategyExits] =
     useState<StrategyExitSnapshot | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
-  const [testerOpen, setTesterOpen] = useState(false);
   const [testQuery, setTestQuery] = useState("");
   const [testIp, setTestIp] = useState("");
   const [testProcess, setTestProcess] = useState("");
@@ -321,398 +324,447 @@ export default function RulesPage({
 
   return (
     <div className="page rules-page">
-      <PageHeader title="规则">
-        <button
-          className="button primary"
-          type="button"
-          onClick={() => setEditing({ mode: "new" })}
-          disabled={controlsDisabled}
-        >
-          <Plus size={16} /> 添加规则
-        </button>
-      </PageHeader>
-
-      <div className="rules-console">
-        <section className="rule-stream">
-          <div className="rule-filter-bar">
-            <label className="rule-search">
-              <Search size={14} />
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
-                placeholder="搜索域名、IP 或订阅来源"
-                aria-label="搜索规则"
-              />
-              <SearchClearButton value={query} onClear={() => setQuery("")} />
-            </label>
-            <div className="rule-filter-control">
-              <Select
-                value={sourceFilter}
-                onChange={setSourceFilter}
-                ariaLabel="规则来源"
-                options={[
-                  { value: "all", label: "全部来源" },
-                  { value: "local", label: "本地规则" },
-                  { value: "subscription", label: "订阅规则" },
-                ]}
-              />
-            </div>
-            <div className="rule-filter-control">
-              <Select
-                value={enabledFilter}
-                onChange={setEnabledFilter}
-                ariaLabel="规则状态"
-                options={[
-                  { value: "all", label: "全部状态" },
-                  { value: "enabled", label: "已启用" },
-                  { value: "disabled", label: "已停用" },
-                ]}
-              />
-            </div>
-            <div className="rule-filter-control">
-              <Select
-                value={matchTypeFilter}
-                onChange={setMatchTypeFilter}
-                ariaLabel="匹配方式"
-                options={[
-                  { value: "all", label: "全部类型" },
-                  ...matchTypes.map((type) => ({
-                    value: type,
-                    label: matchTypeLabels[type],
-                  })),
-                ]}
-              />
-            </div>
-            {dropdownFilterCount > 0 && (
-              <button
-                className="rule-filter-reset"
-                type="button"
-                onClick={resetFilters}
-              >
-                重置筛选
-              </button>
-            )}
-          </div>
-
-          <div className="rule-routing-bar">
-            <div className="rule-routing-left">
-              <div className="inline-control" title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
-                <span>未命中规则</span>
-                <div className="segmented compact-mode" role="group" aria-label="未命中规则时的出口">
-                  <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
-                  <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
-                </div>
-              </div>
-              <button
-                type="button"
-                className={cx("button subtle tiny rule-tester-toggle", testerOpen && "active")}
-                aria-expanded={testerOpen}
-                onClick={() => setTesterOpen((open) => !open)}
-              >
-                <FlaskConical size={13} aria-hidden="true" />
-                命中测试
-              </button>
-            </div>
-            <div className="rule-summary-actions">
-              <span className="rule-summary-stats">
-                {activeFilterCount > 0 && rulePage
-                  ? `${rulePage.filteredTotal} / ${rulePage.total} 条`
-                  : `${snapshot.ruleCount} 条规则`}
-                {rulePage && rulePage.subscriptionTotal > 0 ? ` · 订阅 ${rulePage.subscriptionTotal}` : ""}
-                {rulePage && rulePage.enabledTotal !== rulePage.total ? ` · 启用 ${rulePage.enabledTotal}` : ""}
+      <div className="hz-panorama-head rules-panorama-head">
+        <div className="hz-hero-bar">
+          <div className="hz-hero-left">
+            <div className="hz-hero-kicker">
+              <i className={cx("hz-kicker-dot", !directOnly && !globalProxy && "live")} aria-hidden="true" />
+              <span>
+                {directOnly
+                  ? "全部直连模式 · 规则已暂停"
+                  : globalProxy
+                    ? "全局代理模式 · 规则已暂停"
+                    : `分流生效 · 本地 ${rulePage ? rulePage.localTotal : "—"} · 订阅 ${rulePage ? rulePage.subscriptionTotal : snapshot.ruleCount}`}
               </span>
-              {loadingRules && <small>更新中</small>}
-              {rulePage && pageCount > 1 && (
-                <>
-                  <span className="rule-page-indicator">
-                    {pageNumber} / {pageCount}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={pageNumber <= 1 || loadingRules}
-                    onClick={() => {
-                      const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
-                      setOffset(nextOffset);
-                    }}
-                    aria-label="上一页"
-                  >
-                    <ChevronLeft size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={pageNumber >= pageCount || loadingRules}
-                    onClick={() => {
-                      const nextOffset = offset + RULE_PAGE_SIZE;
-                      setOffset(nextOffset);
-                    }}
-                    aria-label="下一页"
-                  >
-                    <ChevronRight size={13} />
-                  </button>
-                </>
-              )}
+            </div>
+
+            <div className="hz-hero-headline">
+              <h1>规则</h1>
             </div>
           </div>
 
-          {testerOpen && (
-            <div className="rule-tester-panel">
-              <form
-                className="rule-tester-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void runRuleTest();
-                }}
-              >
-                <div className="rule-tester-input">
-                  <FlaskConical size={14} aria-hidden="true" />
-                  <input
-                    type="text"
-                    value={testQuery}
-                    onChange={(event) => {
-                      setTestQuery(event.target.value);
-                      setTestError(null);
-                    }}
-                    placeholder="输入域名、URL、IP 或进程名，例如 api.github.com"
-                    aria-label="测试目标"
-                  />
-                </div>
-                <button
-                  type="button"
-                  className={cx("button subtle small", showTestExtras && "active")}
-                  onClick={() => setShowTestExtras((v) => !v)}
-                >
-                  附加 IP/进程
-                </button>
-                <button
-                  type="submit"
-                  className="button primary small"
-                  disabled={testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())}
-                >
-                  {testingMatch ? <Spinner size={13} /> : null}
-                  测试
-                </button>
-              </form>
-              {showTestExtras && (
-                <div className="rule-tester-extras">
-                  <input
-                    type="text"
-                    value={testIp}
-                    onChange={(event) => {
-                      setTestIp(event.target.value);
-                      setTestError(null);
-                    }}
-                    placeholder="附加目标 IP（可选），例如 1.1.1.1"
-                    aria-label="附加测试 IP"
-                  />
-                  <input
-                    type="text"
-                    value={testProcess}
-                    onChange={(event) => {
-                      setTestProcess(event.target.value);
-                      setTestError(null);
-                    }}
-                    placeholder="附加进程名或路径（可选），例如 curl"
-                    aria-label="附加测试进程"
-                  />
-                </div>
+          <div className="hz-hero-actions">
+            <button
+              className="button primary"
+              type="button"
+              onClick={() => setEditing({ mode: "new" })}
+              disabled={controlsDisabled}
+            >
+              <Plus size={16} /> 添加规则
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div className="rules-pipeline-wrap">
+        <div className="rules-pipeline">
+          <form
+            className="rules-spotlight-tester"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runRuleTest();
+            }}
+          >
+            <FlaskConical size={14} className="rules-tester-icon" aria-hidden="true" />
+            <input
+              type="text"
+              value={testQuery}
+              onChange={(event) => {
+                setTestQuery(event.target.value);
+                setTestError(null);
+              }}
+              placeholder="输入域名、URL、IP 或进程即时测命中，如 api.github.com"
+              aria-label="测试目标"
+            />
+            <button
+              type="button"
+              className={cx("button subtle tiny", showTestExtras && "active")}
+              onClick={() => setShowTestExtras((v) => !v)}
+            >
+              IP/进程
+            </button>
+            <button
+              type="submit"
+              className="button primary tiny"
+              disabled={testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())}
+            >
+              {testingMatch ? <Spinner size={12} /> : null}
+              测试
+            </button>
+          </form>
+
+          <ArrowRight size={14} className="rules-pipe-arrow" aria-hidden="true" />
+
+          <div className="rule-fallback-inline" title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
+            <span>未命中</span>
+            <GlidingGroup
+              activeKey={fallbackDirect ? "direct" : "proxy"}
+              className="segmented compact-mode"
+              role="group"
+              ariaLabel="未命中规则时的出口"
+            >
+              <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
+              <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
+            </GlidingGroup>
+          </div>
+        </div>
+
+        {showTestExtras && (
+          <div className="rule-tester-extras">
+            <input
+              type="text"
+              value={testIp}
+              onChange={(event) => {
+                setTestIp(event.target.value);
+                setTestError(null);
+              }}
+              placeholder="附加目标 IP（可选），例如 1.1.1.1"
+              aria-label="附加测试 IP"
+            />
+            <input
+              type="text"
+              value={testProcess}
+              onChange={(event) => {
+                setTestProcess(event.target.value);
+                setTestError(null);
+              }}
+              placeholder="附加进程名或路径（可选），例如 curl"
+              aria-label="附加测试进程"
+            />
+          </div>
+        )}
+        {testError && (
+          <p className="rule-tester-error" role="alert">
+            <TriangleAlert size={13} aria-hidden="true" />
+            {testError}
+          </p>
+        )}
+        {testResult && (
+          <div className="rule-tester-result" role="status">
+            <div className="rule-tester-summary">
+              <span className="rule-tester-outcome">
+                <strong>{targetLabel(testResult.effectiveTarget, snapshot)}</strong>
+                <small>{testResult.effectiveReason}</small>
+              </span>
+              {testResult.geoipCountry && (
+                <span className="rule-tester-chip">GeoIP {testResult.geoipCountry}</span>
               )}
-              {testError && (
-                <p className="rule-tester-error" role="alert">
-                  <TriangleAlert size={13} aria-hidden="true" />
-                  {testError}
-                </p>
-              )}
-              {testResult && (
-                <div className="rule-tester-result" role="status">
-                  <div className="rule-tester-summary">
-                    <span className="rule-tester-outcome">
-                      <strong>{targetLabel(testResult.effectiveTarget, snapshot)}</strong>
-                      <small>{testResult.effectiveReason}</small>
-                    </span>
-                    {testResult.geoipCountry && (
-                      <span className="rule-tester-chip">GeoIP {testResult.geoipCountry}</span>
-                    )}
-                    {testResult.matchedRule && (
-                      <span className="rule-tester-hit">
-                        <em>#{testResult.matchedRule.priority}</em>
-                        <span>{matchTypeLabels[testResult.matchedRule.matchType]}</span>
-                        <code>{testResult.matchedRule.value}</code>
-                        {testResult.matchedRule.matchedEntry && (
-                          <code title={testResult.matchedRule.matchedEntry}>
-                            ↳ {testResult.matchedRule.matchedEntry}
-                          </code>
-                        )}
-                        {testResult.matchedRule.sourceName && (
-                          <small>（{testResult.matchedRule.sourceName}）</small>
-                        )}
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => {
-                            setSourceFilter("all");
-                            setEnabledFilter("all");
-                            setMatchTypeFilter("all");
-                            setQuery(testResult.matchedRule!.value);
-                            setOffset(0);
-                          }}
-                        >
-                          定位
-                        </button>
-                      </span>
-                    )}
-                  </div>
-                  {testResult.notes.length > 0 && (
-                    <div className="rule-tester-notes">
-                      {testResult.notes.map((note, idx) => (
-                        <small key={idx}>{note}</small>
-                      ))}
-                    </div>
+              {testResult.matchedRule && (
+                <span className="rule-tester-hit">
+                  <em>#{testResult.matchedRule.priority}</em>
+                  <span>{matchTypeLabels[testResult.matchedRule.matchType]}</span>
+                  <code>{testResult.matchedRule.value}</code>
+                  {testResult.matchedRule.matchedEntry && (
+                    <code title={testResult.matchedRule.matchedEntry}>
+                      ↳ {testResult.matchedRule.matchedEntry}
+                    </code>
                   )}
-                </div>
+                  {testResult.matchedRule.sourceName && (
+                    <small>（{testResult.matchedRule.sourceName}）</small>
+                  )}
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      setSourceFilter("all");
+                      setEnabledFilter("all");
+                      setMatchTypeFilter("all");
+                      setQuery(testResult.matchedRule!.value);
+                      setOffset(0);
+                    }}
+                  >
+                    定位
+                  </button>
+                </span>
               )}
-            </div>
-          )}
-
-          {(directOnly || globalProxy) && snapshot.ruleCount > 0 && (
-            <div className="inline-notice">
-              <TriangleAlert size={15} />
-              {directOnly
-                ? "当前为全部直连模式，以下规则不会生效。"
-                : "当前为全局代理模式，以下规则不会参与分流。"}
-            </div>
-          )}
-
-          {rulesError && (
-            <div className="rule-load-error">
-              <TriangleAlert size={14} />
-              读取规则失败：{rulesError}
-            </div>
-          )}
-
-          {snapshot.ruleCount === 0 ? (
-            <div className="rule-empty">
-              <ListFilter size={24} />
-              <strong>还没有分流规则</strong>
-              <p>
-                本地规则始终优先，也可以从 Clash/Mihomo 订阅中选择导入规则。
-              </p>
               <button
-                className="button subtle"
                 type="button"
-                disabled={controlsDisabled}
-                onClick={() => setEditing({ mode: "new" })}
+                className="icon-button tiny rule-tester-dismiss"
+                aria-label="收起测试结果"
+                onClick={() => setTestResult(null)}
               >
-                <Plus size={15} /> 添加第一条规则
+                <X size={13} />
               </button>
             </div>
-          ) : rulePage && rulePage.filteredTotal === 0 ? (
-            <div className="rule-empty filtered">
-              <Search size={23} />
-              <strong>没有匹配的规则</strong>
-              <p>调整搜索内容或来源、状态、类型筛选。</p>
-              <button
-                className="button subtle"
-                type="button"
-                onClick={resetFilters}
-              >
-                <X size={14} /> 清除筛选
-              </button>
-            </div>
-          ) : !rulePage ? (
-            <div className="rule-empty filtered">
-              <Spinner />
-              <strong>正在读取规则</strong>
-            </div>
-          ) : (
-            <>
-              <div
-                className={cx(
-                  "rule-list scrollable",
-                  (directOnly || globalProxy) && "muted",
-                )}
-                {...listScroll}
-              >
-                {rulePage.items.map((rule, rowIndex) => (
-                  <RuleRow
-                    key={rule.id}
-                    rule={rule}
-                    snapshot={snapshot}
-                    disabled={directOnly || globalProxy}
-                    controlsDisabled={controlsDisabled}
-                    runtime={runtimeByRule.get(rule.id)}
-                    connected={snapshot.connection.connected}
-                    strategyError={strategyError}
-                    canDrag={canDragRules && !rule.subscriptionId}
-                    isDragging={draggingId === rule.id}
-                    dragPosition={dragOver?.id === rule.id ? dragOver.position : null}
-                    onDragStart={(event) => {
-                      if (!canDragRules || rule.subscriptionId) return;
-                      setDraggingId(rule.id);
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData("text/plain", rule.id);
-                    }}
-                    onDragOver={(event) => {
-                      if (!draggingId || draggingId === rule.id || rule.subscriptionId || !canDragRules) {
-                        return;
-                      }
-                      event.preventDefault();
-                      event.dataTransfer.dropEffect = "move";
-                      const fromIdx = rulePage.items.findIndex((item) => item.id === draggingId);
-                      const position = fromIdx > rowIndex ? "before" : "after";
-                      setDragOver((current) =>
-                        current?.id === rule.id && current.position === position
-                          ? current
-                          : { id: rule.id, position },
-                      );
-                    }}
-                    onDragLeave={() => {
-                      setDragOver((current) => (current?.id === rule.id ? null : current));
-                    }}
-                    onDrop={async (event) => {
-                      event.preventDefault();
-                      const fromId = draggingId;
-                      setDraggingId(null);
-                      setDragOver(null);
-                      if (!fromId || fromId === rule.id || rule.subscriptionId || !canDragRules) {
-                        return;
-                      }
-                      const ok = await onMoveRule(fromId, { targetRuleId: rule.id });
-                      if (ok) await refreshCurrentPage();
-                    }}
-                    onDragEnd={() => {
-                      setDraggingId(null);
-                      setDragOver(null);
-                    }}
-                    onEdit={() => setEditing({ mode: "edit", rule })}
-                    onDerive={() => setEditing({ mode: "fromRule", source: rule })}
-                    onDelete={() => setDeleting(rule)}
-                    onToggle={async () => {
-                      const ok = await onSaveRule(rule.id, {
-                        matchType: rule.matchType,
-                        noResolve: rule.noResolve,
-                        value: rule.value,
-                        target: rule.target,
-                        enabled: !rule.enabled,
-                      });
-                      if (ok) await refreshCurrentPage();
-                    }}
-                    onMove={async (direction) => {
-                      const ok = await onReorderRule(rule.id, direction);
-                      if (ok) await refreshCurrentPage();
-                    }}
-                    onPinTop={async () => {
-                      const ok = await onMoveRule(rule.id, { toTop: true });
-                      if (ok) await refreshCurrentPage();
-                    }}
-                  />
+            {testResult.notes.length > 0 && (
+              <div className="rule-tester-notes">
+                {testResult.notes.map((note, idx) => (
+                  <small key={idx}>{note}</small>
                 ))}
               </div>
-            </>
-          )}
-        </section>
+            )}
+          </div>
+        )}
       </div>
+
+      <div className="hz0-float-bar rules-filter-strip">
+        <label className="hz0-search-pill rule-search-pill">
+          <Search size={14} aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
+            placeholder="搜索域名、IP 或订阅来源"
+            aria-label="搜索规则"
+          />
+          <SearchClearButton value={query} onClear={() => setQuery("")} />
+        </label>
+
+        <GlidingGroup
+          activeKey={sourceFilter}
+          className="segmented compact-mode rule-source-glide"
+          role="group"
+          ariaLabel="规则来源"
+        >
+          <button
+            type="button"
+            className={cx(sourceFilter === "all" && "active")}
+            aria-pressed={sourceFilter === "all"}
+            onClick={() => setSourceFilter("all")}
+          >
+            全部
+          </button>
+          <button
+            type="button"
+            className={cx(sourceFilter === "local" && "active")}
+            aria-pressed={sourceFilter === "local"}
+            onClick={() => setSourceFilter("local")}
+          >
+            本地
+          </button>
+          <button
+            type="button"
+            className={cx(sourceFilter === "subscription" && "active")}
+            aria-pressed={sourceFilter === "subscription"}
+            onClick={() => setSourceFilter("subscription")}
+          >
+            订阅
+          </button>
+        </GlidingGroup>
+
+        <div className="rule-filter-control">
+          <Select
+            value={enabledFilter}
+            onChange={setEnabledFilter}
+            ariaLabel="规则状态"
+            options={[
+              { value: "all", label: "全部状态" },
+              { value: "enabled", label: "已启用" },
+              { value: "disabled", label: "已停用" },
+            ]}
+          />
+        </div>
+        <div className="rule-filter-control">
+          <Select
+            value={matchTypeFilter}
+            onChange={setMatchTypeFilter}
+            ariaLabel="匹配方式"
+            options={[
+              { value: "all", label: "全部类型" },
+              ...matchTypes.map((type) => ({
+                value: type,
+                label: matchTypeLabels[type],
+              })),
+            ]}
+          />
+        </div>
+        {dropdownFilterCount > 0 && (
+          <button
+            className="rule-filter-reset"
+            type="button"
+            onClick={resetFilters}
+          >
+            重置
+          </button>
+        )}
+      </div>
+
+      {(directOnly || globalProxy) && snapshot.ruleCount > 0 && (
+        <div className="rules-floating-notice">
+          <TriangleAlert size={14} />
+          <span>
+            {directOnly
+              ? "当前为全部直连模式，以下规则暂时休眠。"
+              : "当前为全局代理模式，以下规则暂不参与分流。"}
+          </span>
+        </div>
+      )}
+
+      {rulesError && (
+        <div className="rules-floating-notice error" role="alert">
+          <TriangleAlert size={14} />
+          <span>读取规则失败：{rulesError}</span>
+        </div>
+      )}
+
+      <div
+        className={cx(
+          "rules-deck-scroll",
+          (directOnly || globalProxy) && "muted",
+        )}
+        {...listScroll}
+      >
+        {snapshot.ruleCount === 0 ? (
+          <div className="rule-empty-card">
+            <ListFilter size={24} />
+            <strong>还没有分流规则</strong>
+            <p>
+              本地规则始终优先，也可以从 Clash/Mihomo 订阅中选择导入规则。
+            </p>
+            <button
+              className="button subtle"
+              type="button"
+              disabled={controlsDisabled}
+              onClick={() => setEditing({ mode: "new" })}
+            >
+              <Plus size={15} /> 添加第一条规则
+            </button>
+          </div>
+        ) : rulePage && rulePage.filteredTotal === 0 ? (
+          <div className="rule-empty-card">
+            <Search size={23} />
+            <strong>没有匹配的规则</strong>
+            <p>调整搜索内容或来源、状态、类型筛选。</p>
+            <button
+              className="button subtle"
+              type="button"
+              onClick={resetFilters}
+            >
+              <X size={14} /> 清除筛选
+            </button>
+          </div>
+        ) : !rulePage ? (
+          <div className="rule-empty-card">
+            <Spinner />
+            <strong>正在读取规则</strong>
+          </div>
+        ) : (
+          <div className="rules-card-grid">
+            {rulePage.items.map((rule, rowIndex) => (
+              <RulePassCard
+                key={rule.id}
+                rule={rule}
+                snapshot={snapshot}
+                disabled={directOnly || globalProxy}
+                controlsDisabled={controlsDisabled}
+                runtime={runtimeByRule.get(rule.id)}
+                connected={snapshot.connection.connected}
+                strategyError={strategyError}
+                onHoverRegion={onHoverRegion}
+                canDrag={canDragRules && !rule.subscriptionId}
+                isDragging={draggingId === rule.id}
+                dragPosition={dragOver?.id === rule.id ? dragOver.position : null}
+                onDragStart={(event) => {
+                  if (!canDragRules || rule.subscriptionId) return;
+                  setDraggingId(rule.id);
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData("text/plain", rule.id);
+                }}
+                onDragOver={(event) => {
+                  if (!draggingId || draggingId === rule.id || rule.subscriptionId || !canDragRules) {
+                    return;
+                  }
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                  const fromIdx = rulePage.items.findIndex((item) => item.id === draggingId);
+                  const position = fromIdx > rowIndex ? "before" : "after";
+                  setDragOver((current) =>
+                    current?.id === rule.id && current.position === position
+                      ? current
+                      : { id: rule.id, position },
+                  );
+                }}
+                onDragLeave={() => {
+                  setDragOver((current) => (current?.id === rule.id ? null : current));
+                }}
+                onDrop={async (event) => {
+                  event.preventDefault();
+                  const fromId = draggingId;
+                  setDraggingId(null);
+                  setDragOver(null);
+                  if (!fromId || fromId === rule.id || rule.subscriptionId || !canDragRules) {
+                    return;
+                  }
+                  const ok = await onMoveRule(fromId, { targetRuleId: rule.id });
+                  if (ok) await refreshCurrentPage();
+                }}
+                onDragEnd={() => {
+                  setDraggingId(null);
+                  setDragOver(null);
+                }}
+                onEdit={() => setEditing({ mode: "edit", rule })}
+                onDerive={() => setEditing({ mode: "fromRule", source: rule })}
+                onDelete={() => setDeleting(rule)}
+                onToggle={async () => {
+                  const ok = await onSaveRule(rule.id, {
+                    matchType: rule.matchType,
+                    noResolve: rule.noResolve,
+                    value: rule.value,
+                    target: rule.target,
+                    enabled: !rule.enabled,
+                  });
+                  if (ok) await refreshCurrentPage();
+                }}
+                onMove={async (direction) => {
+                  const ok = await onReorderRule(rule.id, direction);
+                  if (ok) await refreshCurrentPage();
+                }}
+                onPinTop={async () => {
+                  const ok = await onMoveRule(rule.id, { toTop: true });
+                  if (ok) await refreshCurrentPage();
+                }}
+                onToast={onToast}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {rulePage && (
+        <footer className="hz-floating-pager rules-floating-pager">
+          <div className="hz-floating-pager-stats">
+            <span>
+              {activeFilterCount > 0
+                ? `筛选 ${rulePage.filteredTotal} / ${rulePage.total} 条`
+                : `共 ${snapshot.ruleCount} 条规则`}
+              {rulePage.enabledTotal !== rulePage.total ? ` · 启用 ${rulePage.enabledTotal}` : ""}
+            </span>
+            {loadingRules && <small>更新中</small>}
+          </div>
+          {pageCount > 1 && (
+            <div className="hz-floating-pager-controls">
+              <span className="hz-floating-pager-indicator">
+                {pageNumber} / {pageCount}
+              </span>
+              <button
+                type="button"
+                className="hz-floating-pager-btn"
+                disabled={pageNumber <= 1 || loadingRules}
+                onClick={() => {
+                  const nextOffset = Math.max(0, offset - RULE_PAGE_SIZE);
+                  setOffset(nextOffset);
+                }}
+                aria-label="上一页"
+              >
+                <ChevronLeft size={13} />
+              </button>
+              <button
+                type="button"
+                className="hz-floating-pager-btn"
+                disabled={pageNumber >= pageCount || loadingRules}
+                onClick={() => {
+                  const nextOffset = offset + RULE_PAGE_SIZE;
+                  setOffset(nextOffset);
+                }}
+                aria-label="下一页"
+              >
+                <ChevronRight size={13} />
+              </button>
+            </div>
+          )}
+        </footer>
+      )}
 
       {editing && (
         <RuleModal
@@ -768,7 +820,7 @@ export default function RulesPage({
   );
 }
 
-function RuleRow({
+function RulePassCard({
   rule,
   snapshot,
   disabled,
@@ -776,6 +828,7 @@ function RuleRow({
   runtime,
   connected,
   strategyError,
+  onHoverRegion,
   canDrag,
   isDragging,
   dragPosition,
@@ -790,6 +843,7 @@ function RuleRow({
   onToggle,
   onMove,
   onPinTop,
+  onToast,
 }: {
   rule: RuleListItem;
   snapshot: Snapshot;
@@ -798,13 +852,14 @@ function RuleRow({
   runtime?: StrategyExitView;
   connected: boolean;
   strategyError: string | null;
+  onHoverRegion?: (code: string | null) => void;
   canDrag: boolean;
   isDragging: boolean;
   dragPosition: "before" | "after" | null;
-  onDragStart: (event: React.DragEvent<HTMLDivElement>) => void;
-  onDragOver: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDragStart: (event: React.DragEvent<HTMLElement>) => void;
+  onDragOver: (event: React.DragEvent<HTMLElement>) => void;
   onDragLeave: () => void;
-  onDrop: (event: React.DragEvent<HTMLDivElement>) => void;
+  onDrop: (event: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onEdit: () => void;
   onDerive: () => void;
@@ -812,6 +867,7 @@ function RuleRow({
   onToggle: () => void;
   onMove: (direction: number) => void;
   onPinTop: () => void;
+  onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const imported = Boolean(rule.subscriptionId);
   const sourceLabel = rule.sourceName || "订阅";
@@ -825,6 +881,13 @@ function RuleRow({
   const code =
     rule.target.kind === "region" ? rule.target.value?.toUpperCase() || "" : "";
   const target = targetLabel(rule.target, snapshot);
+  const targetTone = broken
+    ? "broken"
+    : rule.target.kind === "direct"
+      ? "direct"
+      : rule.target.kind === "reject"
+        ? "reject"
+        : "proxy";
   const caption = ruleRuntimeCaption(
     rule,
     runtime,
@@ -832,11 +895,20 @@ function RuleRow({
     strategyError,
     disabled,
   );
+  const showFooter = !imported || Boolean(caption);
+  const copyPattern = async () => {
+    try {
+      await navigator.clipboard.writeText(rule.value);
+      onToast?.("规则内容已复制", "success");
+    } catch {
+      onToast?.("复制失败", "error");
+    }
+  };
 
   return (
-    <div
+    <article
       className={cx(
-        "rule-row",
+        "rule-pass",
         (disabled || !rule.effective) && "inactive",
         !rule.enabled && "off",
         canDrag && "draggable",
@@ -845,136 +917,182 @@ function RuleRow({
         dragPosition === "after" && "drag-over-after",
       )}
       draggable={canDrag}
+      onMouseEnter={() => {
+        if (code) onHoverRegion?.(code);
+      }}
+      onMouseLeave={() => onHoverRegion?.(null)}
       onDragStart={onDragStart}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
       onDragEnd={onDragEnd}
     >
-      <span className="rule-number">
-        {canDrag && <GripVertical size={12} className="rule-drag-grip" aria-hidden="true" />}
-        {String(rule.priority).padStart(2, "0")}
-      </span>
-      <div className="rule-match">
-        <span className="match-kind">
+      <div className="rule-pass-head">
+        <div className="rule-pass-badges">
+          <span className="rule-number">
+            {canDrag && <GripVertical size={12} className="rule-drag-grip" aria-hidden="true" />}
+            #{String(rule.priority).padStart(2, "0")}
+          </span>
           <span className="match-kind-badge">{matchTypeLabels[rule.matchType]}</span>
-          {imported && (
-            <em className="subscription-rule-tag" title={sourceLabel}>
+          {imported ? (
+            <em className="subscription-rule-tag" title={`${sourceLabel}（订阅只读 · 低于本地优先级）`}>
               <LockKeyhole size={10} /> {sourceLabel}
             </em>
-          )}
-        </span>
-        <strong title={rule.value}>{rule.value}</strong>
-      </div>
-      <div className="rule-connector" aria-hidden="true">
-        <span />
-        <ArrowRight size={15} />
-      </div>
-      <div className="rule-target">
-        {code && <span className="target-flag">{countryMark(code)}</span>}
-        <div>
-          <strong title={target}>{target}</strong>
-          {caption && (
-            <small
-              className={cx("rule-runtime", runtime?.error && "has-error")}
-              title={rule.pauseReason || runtimeTitle(runtime)}
-            >
-              {caption}
-            </small>
+          ) : (
+            <em className="local-rule-tag">本地规则</em>
           )}
         </div>
-        {broken && (
-          <span className="broken-target" title="目标已失效">
-            <ShieldOff size={13} />
-          </span>
-        )}
-      </div>
-      <div className="rule-toggle">
-        <Switch
-          checked={rule.enabled}
-          onChange={onToggle}
-          disabled={controlsDisabled}
-          label={`${rule.value} 规则开关`}
-        />
-      </div>
-      <div className="rule-actions">
-        {imported ? (
-          <button
-            className="icon-button small"
-            type="button"
-            onClick={onDerive}
-            aria-label="修改或基于此订阅规则新建"
-            title="修改或基于此订阅规则创建本地规则（订阅更新不会冲掉）"
+
+        <div className="rule-head-controls">
+          {!showFooter && (
+            <div className="rule-actions rule-head-actions">
+              <button
+                className="icon-button small"
+                type="button"
+                onClick={() => void copyPattern()}
+                aria-label="复制规则内容"
+                title="复制规则内容"
+              >
+                <Copy size={12.5} />
+              </button>
+              <button
+                className="icon-button small"
+                type="button"
+                onClick={onDerive}
+                aria-label="修改或基于此订阅规则新建"
+                title="覆盖或基于此规则创建本地规则（订阅更新不会冲掉）"
+                disabled={controlsDisabled}
+              >
+                <Pencil size={12.5} />
+              </button>
+            </div>
+          )}
+          <Switch
+            checked={rule.enabled}
+            onChange={onToggle}
             disabled={controlsDisabled}
-          >
-            <Pencil size={14} />
-          </button>
-        ) : (
-          <>
-            <button
-              className="icon-button small"
-              type="button"
-              disabled={!rule.canMoveUp || controlsDisabled}
-              onClick={onPinTop}
-              aria-label="置顶规则"
-              title="置顶到最前"
-            >
-              <ArrowUpToLine size={14} />
-            </button>
-            <button
-              className="icon-button small"
-              type="button"
-              disabled={!rule.canMoveUp || controlsDisabled}
-              onClick={() => onMove(-1)}
-              aria-label="上移规则"
-              title="上移优先级"
-            >
-              <ArrowUp size={14} />
-            </button>
-            <button
-              className="icon-button small"
-              type="button"
-              disabled={!rule.canMoveDown || controlsDisabled}
-              onClick={() => onMove(1)}
-              aria-label="下移规则"
-              title="下移优先级"
-            >
-              <ArrowDown size={14} />
-            </button>
-            <button
-              className="icon-button small"
-              type="button"
-              onClick={onDerive}
-              aria-label="基于此规则新建"
-              title="基于此规则新建，可置于其前方或首位"
-              disabled={controlsDisabled}
-            >
-              <CopyPlus size={14} />
-            </button>
-            <button
-              className="icon-button small"
-              type="button"
-              onClick={onEdit}
-              aria-label="编辑规则"
-              title="编辑规则"
-              disabled={controlsDisabled}
-            >
-              <Pencil size={14} />
-            </button>
-            <button
-              className="icon-button small danger-hover"
-              type="button"
-              onClick={onDelete}
-              aria-label="删除规则"
-              title="删除规则"
-              disabled={controlsDisabled}
-            >
-              <Trash2 size={14} />
-            </button>
-          </>
-        )}
+            label={`${rule.value} 规则开关`}
+          />
+        </div>
       </div>
-    </div>
+
+      <div className="rule-pass-flow">
+        <strong className="rule-pass-pattern" title={rule.value}>
+          {rule.value}
+        </strong>
+        <ArrowRight size={13} className="rule-flow-arrow" aria-hidden="true" />
+        <span
+          className={cx("rule-target-pill", targetTone)}
+          title={runtimeTitle(runtime) || target}
+        >
+          {code && <span className="rule-target-code">{countryMark(code)}</span>}
+          <span>{target}</span>
+          {broken && (
+            <span className="broken-target" title="目标已失效">
+              <ShieldOff size={12} />
+            </span>
+          )}
+        </span>
+      </div>
+
+      {showFooter && (
+        <div className="rule-pass-foot">
+          <span
+            className={cx("rule-runtime", runtime?.error && "has-error")}
+            title={rule.pauseReason || runtimeTitle(runtime)}
+          >
+            {caption || "本地优先级生效"}
+          </span>
+
+          <div className="rule-actions">
+            <button
+              className="icon-button small"
+              type="button"
+              onClick={() => void copyPattern()}
+              aria-label="复制规则内容"
+              title="复制规则内容"
+            >
+              <Copy size={12.5} />
+            </button>
+            {imported ? (
+              <button
+                className="icon-button small"
+                type="button"
+                onClick={onDerive}
+                aria-label="修改或基于此订阅规则新建"
+                title="覆盖或基于此规则创建本地规则（订阅更新不会冲掉）"
+                disabled={controlsDisabled}
+              >
+                <Pencil size={13} />
+              </button>
+            ) : (
+              <>
+                <button
+                  className="icon-button small"
+                  type="button"
+                  disabled={!rule.canMoveUp || controlsDisabled}
+                  onClick={onPinTop}
+                  aria-label="置顶规则"
+                  title="置顶到最前"
+                >
+                  <ArrowUpToLine size={13} />
+                </button>
+                <button
+                  className="icon-button small"
+                  type="button"
+                  disabled={!rule.canMoveUp || controlsDisabled}
+                  onClick={() => onMove(-1)}
+                  aria-label="上移规则"
+                  title="上移优先级"
+                >
+                  <ArrowUp size={13} />
+                </button>
+                <button
+                  className="icon-button small"
+                  type="button"
+                  disabled={!rule.canMoveDown || controlsDisabled}
+                  onClick={() => onMove(1)}
+                  aria-label="下移规则"
+                  title="下移优先级"
+                >
+                  <ArrowDown size={13} />
+                </button>
+                <button
+                  className="icon-button small"
+                  type="button"
+                  onClick={onDerive}
+                  aria-label="基于此规则新建"
+                  title="基于此规则新建，可置于其前方或首位"
+                  disabled={controlsDisabled}
+                >
+                  <CopyPlus size={13} />
+                </button>
+                <button
+                  className="icon-button small"
+                  type="button"
+                  onClick={onEdit}
+                  aria-label="编辑规则"
+                  title="编辑规则"
+                  disabled={controlsDisabled}
+                >
+                  <Pencil size={13} />
+                </button>
+                <button
+                  className="icon-button small danger-hover"
+                  type="button"
+                  onClick={onDelete}
+                  aria-label="删除规则"
+                  title="删除规则"
+                  disabled={controlsDisabled}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </article>
   );
 }
 
@@ -1249,7 +1367,7 @@ export function RuleModal({
         </div>}
         <div className="field full">
           <span>目标出口</span>
-          <div className="target-tabs">
+          <GlidingGroup activeKey={`${targetKind}:${verifiedNodes.length > 0}`} className="target-tabs" role="group" ariaLabel="目标出口">
             <button
               type="button"
               className={cx(targetKind === "default" && "active")}
@@ -1292,7 +1410,7 @@ export function RuleModal({
             >
               拒绝
             </button>
-          </div>
+          </GlidingGroup>
           {targetKind === "default" && (
             <small>
               跟随底部工具栏选择的默认地区；地区锁定线路后也会同步使用固定线路。
@@ -1361,7 +1479,7 @@ export function RuleModal({
         {!existing && sourceRule ? (
           <div className="field full">
             <span>插入位置</span>
-            <div className="target-tabs rule-placement-tabs">
+            <GlidingGroup activeKey={`${placement}:${isLocalSource}`} className="target-tabs rule-placement-tabs" role="group" ariaLabel="插入位置">
               {isLocalSource ? (
                 <>
                   <button
@@ -1409,7 +1527,7 @@ export function RuleModal({
                   </button>
                 </>
               )}
-            </div>
+            </GlidingGroup>
             <small>
               {placement === "before" && isLocalSource
                 ? `将精准插入到「${sourceRule.value}」之前，优先生效。`

@@ -1,6 +1,7 @@
 import type { MatchType, NodeView, RuleTarget, Snapshot } from "./types";
 
 const regionNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
+const englishRegionNames = new Intl.DisplayNames(["en"], { type: "region" });
 
 export function countryName(code?: string | null): string {
   if (!code) return "未知地区";
@@ -18,10 +19,28 @@ export function countryMark(code?: string | null): string {
 
 export function locationLine(node?: NodeView | null): string {
   if (!node?.geo) return "等待检测";
-  return [node.geo.city, node.geo.region, countryName(node.geo.countryCode)]
-    .filter(Boolean)
-    .filter((value, index, values) => values.indexOf(value) === index)
-    .join(" · ");
+  const country = countryName(node.geo.countryCode);
+  let enCountry = "";
+  try {
+    enCountry = node.geo.countryCode
+      ? (englishRegionNames.of(node.geo.countryCode.toUpperCase()) || "")
+      : "";
+  } catch {
+    enCountry = "";
+  }
+  const norm = (v?: string | null) =>
+    (v || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const countryNorms = new Set(
+    [norm(country), norm(enCountry), norm(node.geo.country)]
+      .filter(Boolean)
+      .flatMap((s) => [s, s.replace(/\s+sar.*$/, ""), s.replace(/\s+china$/, "")]),
+  );
+  const rawCity = (node.geo.city || "").trim();
+  const rawRegion = (node.geo.region || "").trim();
+  const cityDistinct = rawCity && !countryNorms.has(norm(rawCity));
+  const regionDistinct = !cityDistinct && rawRegion && !countryNorms.has(norm(rawRegion));
+  const primary = cityDistinct ? rawCity : regionDistinct ? rawRegion : "";
+  return primary ? `${primary} · ${country}` : country;
 }
 
 export function latencyLabel(value?: number | null): string {

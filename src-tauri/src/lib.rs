@@ -84,6 +84,11 @@ pub fn run() {
     }
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
+    #[cfg(not(target_os = "macos"))]
+    for window in &mut context.config_mut().app.windows {
+        window.decorations = false;
+        window.shadow = true;
+    }
     #[cfg(feature = "tray-smoke")]
     if tray::smoke::directory().is_some() {
         context.config_mut().identifier = "app.vela.tray-smoke".into();

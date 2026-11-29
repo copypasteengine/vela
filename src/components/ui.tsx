@@ -9,7 +9,45 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { AlertCircle, Check, ChevronDown, LoaderCircle, X } from "lucide-react";
+import { useGlideIndicator } from "../hooks/useGlideIndicator";
 import { cx, latencyTone } from "../utils";
+
+export function GlidingGroup({
+  activeKey,
+  className,
+  role = "group",
+  ariaLabel,
+  children,
+}: {
+  activeKey: unknown;
+  className?: string;
+  role?: "group" | "tablist";
+  ariaLabel?: string;
+  children: ReactNode;
+}) {
+  const groupRef = useRef<HTMLDivElement>(null);
+  const glide = useGlideIndicator(groupRef, "button.active", [activeKey]);
+
+  return (
+    <div
+      ref={groupRef}
+      className={cx("hz0-glide-group", className)}
+      role={role}
+      aria-label={ariaLabel}
+    >
+      <i
+        className="hz0-glide-pill"
+        aria-hidden="true"
+        style={{
+          width: `${glide.width}px`,
+          transform: `translate3d(${glide.left}px, 0, 0)`,
+          opacity: glide.visible ? 1 : 0,
+        }}
+      />
+      {children}
+    </div>
+  );
+}
 
 export function Spinner({ size = 16 }: { size?: number }) {
   return <LoaderCircle size={size} className="spin" aria-hidden="true" />;
@@ -115,6 +153,12 @@ export function Select<T extends string>({
       close();
     };
     const onResize = () => close();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    };
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target as Node;
       if (
@@ -126,12 +170,14 @@ export function Select<T extends string>({
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("focusin", onFocusIn);
+    window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", onResize);
     window.addEventListener("blur", close);
     window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("blur", close);
       window.removeEventListener("scroll", onScroll, true);

@@ -32,6 +32,9 @@ export default function NetworkDiagnosticsCard({ session }: { session?: string |
   return (
     <section className="setting-section logs-card">
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          <ShieldCheck size={15} />
+        </span>
         <div>
           <h2>代理冲突检查</h2>
           <p>检测活动中的系统代理或 VPN 冲突。</p>

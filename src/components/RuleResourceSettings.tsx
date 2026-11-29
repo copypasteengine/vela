@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Layers } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, RuleResource, RuleResourceInput } from "../types";
 import { dateTime } from "../utils";
@@ -106,6 +107,9 @@ export default function RuleResourceSettings({
   return (
     <section className="setting-section rule-resource-settings" data-setting-card="rule-resources">
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          <Layers size={15} />
+        </span>
         <div>
           <h2>规则资源</h2>
           <p>管理订阅与手动导入的规则集，缓存按 30 天 / 256 MiB 自动清理。</p>
@@ -143,8 +147,8 @@ export default function RuleResourceSettings({
       )}
 
       {resources.length === 0 ? (
-        <p className="settings-explanation">
-          暂无规则资源（支持 YAML / Text / MRS）。
+        <p className="settings-empty-hint">
+          暂无规则资源（支持 YAML / Text / MRS）；可通过“规则”页规则绑定或右上角“导入规则资源”添加。
         </p>
       ) : (
         <ul className="rule-resource-list">

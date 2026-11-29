@@ -1,37 +1,30 @@
-import { memo, useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import {
-  Activity,
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
   AlertCircle,
   ArrowDownLeft,
   ArrowRight,
   ArrowUpRight,
-  Check,
-  ChevronDown,
   ChevronRight,
   Compass,
   Copy,
-  Eraser,
   RefreshCw,
   Rss,
-  SlidersHorizontal,
-  Terminal,
   Zap,
 } from "lucide-react";
-import {
-  buildClearTerminalCommand,
-  buildQuickTerminalCommand,
-  findTerminalShellOption,
-  loadPreferredTerminalShell,
-  savePreferredTerminalShell,
-  terminalShellOptions,
-  type TerminalShellId,
-  type TerminalShellOption,
-} from "../terminalProxy";
 import { api } from "../api";
 import BrandMark from "./BrandMark";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
+import { interactionState, routingNoticeDestination } from "../experience";
+import { useGlideIndicator } from "../hooks/useGlideIndicator";
 import type {
+  ActionErrorHandler,
   ConnectionMode,
   KernelTraffic,
   RoutingPolicy,
@@ -46,40 +39,72 @@ import {
   latencyTone,
 } from "../utils";
 import type { Page } from "./CommandBar";
-import PageHeader from "./PageHeader";
-import RoutingPolicySwitch from "./RoutingPolicySwitch";
 import { Modal, Spinner } from "./ui";
-import { interactionState, routingNoticeDestination } from "../experience";
+
+type TelemetryChartMode = "curve" | "spectrum";
+const CHART_MODE_KEY = "vela.telemetryChartMode";
+
+function loadChartMode(): TelemetryChartMode {
+  try {
+    return window.localStorage.getItem(CHART_MODE_KEY) === "spectrum"
+      ? "spectrum"
+      : "curve";
+  } catch {
+    return "curve";
+  }
+}
 
 export default function Overview({
   snapshot,
   busy,
+  regionsOpen,
+  hoveredRegion: _hoveredRegion,
+  onHoverRegion: _onHoverRegion,
+  onSelectRegion: _onSelectRegion,
   onNavigate,
   onSetRoutingPolicy,
-  onSetConnectionMode,
+  onSetConnectionMode: _onSetConnectionMode,
   onRefreshNetworkExit,
   onToast,
+  onActiveLatencyChange,
   notice,
   noticeTone,
 }: {
   snapshot: Snapshot;
   busy: string | null;
+  regionsOpen: boolean;
+  hoveredRegion: string | null;
+  onHoverRegion: (code: string | null) => void;
+  onSelectRegion: (code: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onNavigate: (page: Page) => void;
   onSetRoutingPolicy: (policy: RoutingPolicy) => void;
   onSetConnectionMode: (mode: ConnectionMode) => void;
   onRefreshNetworkExit: () => void;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+  onActiveLatencyChange?: (delayMs: number | null) => void;
   notice?: string | null;
   noticeTone: "error" | "warning";
 }) {
   const live = useKernelLiveContext();
   const [showDetails, setShowDetails] = useState(false);
+  const [chartMode, setChartMode] = useState<TelemetryChartMode>(loadChartMode);
   const [activeExit, setActiveExit] = useState<{
     node: string | null;
     delayMs: number | null;
   } | null>(null);
+  const switchRef = useRef<HTMLDivElement>(null);
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
+  const switchGlide = useGlideIndicator(switchRef, "button.active", [chartMode, connected]);
+
+  const chooseChartMode = (next: TelemetryChartMode) => {
+    setChartMode(next);
+    try {
+      window.localStorage.setItem(CHART_MODE_KEY, next);
+    } catch {
+      // Ignore storage failures in restricted webviews.
+    }
+  };
 
   useEffect(() => {
     if (!connected || snapshot.directOnly) {
@@ -106,12 +131,15 @@ export default function Overview({
       window.clearInterval(timer);
     };
   }, [connected, snapshot.directOnly, snapshot.catalogueRevision]);
-  const { foregroundScan: scanning, routingBusy: disabled } = interactionState(snapshot, busy);
-  const policy: RoutingPolicy = snapshot.directOnly
-    ? "direct"
-    : snapshot.globalProxy
-      ? "global"
-      : "split";
+
+  useEffect(() => {
+    onActiveLatencyChange?.(activeExit?.delayMs ?? null);
+  }, [activeExit?.delayMs, onActiveLatencyChange]);
+
+  const { foregroundScan: scanning, routingBusy: disabled } = interactionState(
+    snapshot,
+    busy,
+  );
   const network = connected ? snapshot.connection.exitGeo : snapshot.directExit;
   const checkingExit =
     starting || snapshot.connection.exitChecking || busy === "network-exit";
@@ -146,13 +174,10 @@ export default function Overview({
     connected &&
     Boolean(
       (live.traffic && !live.trafficFresh) ||
-      (live.connections && !live.connectionsFresh),
+        (live.connections && !live.connectionsFresh),
     );
-  const liveLabel = !connected || liveReady
-    ? null
-    : stale
-      ? "正在重连"
-      : "等待推送";
+  const liveLabel =
+    !connected || liveReady ? null : stale ? "正在重连" : "等待推送";
   const message =
     notice ||
     exitError ||
@@ -182,6 +207,7 @@ export default function Overview({
         ]
           .map((value) => String(value).padStart(2, "0"))
           .join(":");
+
   const copyNetworkIp = async () => {
     if (!network?.ip || starting) return;
     try {
@@ -191,14 +217,6 @@ export default function Overview({
       onToast("复制失败", "error");
     }
   };
-
-  const proxyPort = connected
-    ? snapshot.connection.proxyPort ?? snapshot.proxyPort
-    : snapshot.proxyPort;
-  const terminalEndpoint =
-    snapshot.allowLan && snapshot.lanEndpoint
-      ? snapshot.lanEndpoint
-      : `127.0.0.1:${proxyPort}`;
 
   if (!snapshot.nodes.length && !snapshot.directOnly && !connected) {
     return (
@@ -214,11 +232,27 @@ export default function Overview({
     ? "连接中"
     : network
       ? countryName(network.countryCode)
-      : "等待核验";
+      : !snapshot.directOnly &&
+          snapshot.defaultExitMode === "region" &&
+          snapshot.selectedRegion
+        ? countryName(snapshot.selectedRegion)
+        : "等待核验";
+  const heroCountryCode =
+    !starting && network?.countryCode
+      ? network.countryCode.toUpperCase()
+      : !starting &&
+          !snapshot.directOnly &&
+          snapshot.defaultExitMode === "region" &&
+          snapshot.selectedRegion
+        ? snapshot.selectedRegion.toUpperCase()
+        : null;
   const cityLabel =
     !starting && network?.city && network.city !== regionTitle
       ? network.city
       : null;
+  const heroSub = cityLabel
+    ? `${cityLabel}${heroCountryCode ? ` · ${heroCountryCode}` : ""}`
+    : heroCountryCode || "";
   const ispLabel =
     !starting && network && (network.organization || network.asn)
       ? network.asn
@@ -226,213 +260,239 @@ export default function Overview({
         : network.organization
       : null;
 
-  return (
-    <div className="page network-overview">
-      <PageHeader
-        title="概览"
-        status={
-          <span className={cx("connection-status", connected && "online")}>
-            <i />
-            {status}
-          </span>
-        }
-      >
-        <div className="overview-mode-controls">
-          <div>
-            <span>路由</span>
-            <RoutingPolicySwitch value={policy} onChange={onSetRoutingPolicy} disabled={disabled} />
-          </div>
-          <div>
-            <span>接管</span>
-            <div className="segmented" role="group" aria-label="接管方式">
-              <button type="button" className={cx(snapshot.connectionMode === "systemProxy" && "active")}
-                aria-pressed={snapshot.connectionMode === "systemProxy"} disabled={disabled}
-                onClick={() => onSetConnectionMode("systemProxy")}>系统代理</button>
-              <button type="button" className={cx(snapshot.connectionMode === "tun" && "active")}
-                aria-pressed={snapshot.connectionMode === "tun"} disabled={disabled}
-                onClick={() => onSetConnectionMode("tun")}>TUN</button>
-            </div>
-          </div>
-        </div>
-      </PageHeader>
+  const firstConn =
+    connected && live.connectionsFresh
+      ? live.connections?.connections?.[0]
+      : null;
+  const liveWhisper = liveLabel
+    ? liveLabel
+    : firstConn
+      ? `${firstConn.process ? `${firstConn.process} · ` : ""}${firstConn.host} → ${firstConn.exitNode || (firstConn.countryCode ? countryName(firstConn.countryCode) : "直连")}`
+      : connected
+        ? `${snapshot.nodes.filter((n) => n.available).length} 节点就绪`
+        : null;
 
-      <div className="overview-workbench">
-      <section
-        className="overview-network-panel"
-        aria-label={connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}
-      >
-        <div className="overview-exit-main">
-          <div className="overview-exit-identity">
-            <strong className={cx("overview-country-code", (starting || !network?.countryCode) && "unknown")}>
-              {!starting && network?.countryCode ? network.countryCode.toUpperCase() : "--"}
-            </strong>
-            <div className="overview-country-copy" title={networkHelp}>
-              <div className="overview-region-line">
-                <h2>{regionTitle}</h2>
-                {cityLabel && <span className="overview-city">{cityLabel}</span>}
-              </div>
+  const activeConnCount =
+    connected && live.connectionsFresh && live.connections
+      ? live.connections.connections.length
+      : null;
+
+  return (
+    <div
+      className="page network-overview hz0-overview"
+      data-atlas-open={regionsOpen ? "true" : "false"}
+      data-conn-state={starting ? "starting" : connected ? "connected" : "disconnected"}
+    >
+      <div className="hz0-fg">
+        {message && (
+          <div className={cx("overview-notice hz0-notice", messageTone)}>
+            <AlertCircle size={13.5} aria-hidden="true" />
+            <span>{message}</span>
+            <button
+              type="button"
+              onClick={() =>
+                message === snapshot.connection.routingWarning
+                  ? onNavigate(routingNoticeDestination(snapshot))
+                  : setShowDetails(true)
+              }
+            >
+              {message === snapshot.connection.routingWarning
+                ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}`
+                : "查看详情"}
+            </button>
+          </div>
+        )}
+
+        <div className="hz0-dual-row">
+          <section
+            className="hz0-hero"
+            aria-label={connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"}
+            title={networkHelp}
+          >
+            <div className="hz0-status-line">
+              <i
+                className={cx(
+                  "hz0-status-dot",
+                  connected && "online",
+                  starting && "connecting",
+                )}
+              />
+              <span>
+                {connected ? `已连接 · ${uptime}` : `${status} · ${networkDetail}`}
+              </span>
+            </div>
+
+            <div className="hz0-headline-row">
+              <h1>{regionTitle}</h1>
+              {heroSub && <span className="hz0-hero-sub">{heroSub}</span>}
+            </div>
+
+            <div className="hz0-meta-row">
+              <span
+                className="hz0-ip"
+                title={!starting && network ? network.ip : undefined}
+              >
+                {starting ? "—" : network?.ip || "—"}
+              </span>
+
               {connected && !snapshot.directOnly && activeExit?.node ? (
                 <button
                   type="button"
-                  className="overview-exit-node overview-exit-node-btn"
+                  className="overview-exit-node-btn"
                   title={`前往节点页查看或固定：${activeExit.node}`}
                   onClick={() => onNavigate("nodes")}
                 >
+                  <span className="hz0-meta-sep">·</span>
                   <span className="overview-exit-node-name">{activeExit.node}</span>
                   {activeExit.delayMs != null && (
-                    <span className={cx("overview-exit-delay", latencyTone(activeExit.delayMs))}>
+                    <span
+                      className={cx(
+                        "overview-exit-delay",
+                        latencyTone(activeExit.delayMs),
+                      )}
+                    >
                       {activeExit.delayMs} ms
                     </span>
                   )}
-                  <ChevronRight size={13} className="overview-exit-node-arrow" aria-hidden="true" />
+                  <ChevronRight
+                    size={12.5}
+                    className="overview-exit-node-arrow"
+                    aria-hidden="true"
+                  />
                 </button>
               ) : ispLabel ? (
                 <span
-                  className="overview-exit-isp"
-                  title={network?.organization || (network?.asn ? `AS${network.asn}` : undefined)}
+                  className="hz0-meta-isp"
+                  title={
+                    network?.organization ||
+                    (network?.asn ? `AS${network.asn}` : undefined)
+                  }
                 >
-                  {ispLabel}
+                  · {ispLabel}
                 </span>
               ) : null}
-            </div>
-          </div>
-          <div className="overview-exit-address">
-            <div className="overview-ip-group">
-              <span className="overview-ip-label">出口 IP</span>
-              <span className="overview-ip" title={!starting && network ? network.ip : undefined}>
-                {starting ? "—" : network?.ip || "—"}
-              </span>
-              <div className="overview-exit-tools">
+
+              <div className="hz0-ip-tools">
                 <button
-                  className="icon-button small"
+                  className="hz0-icon-btn"
                   type="button"
                   onClick={copyNetworkIp}
                   disabled={starting || !network?.ip}
                   title="复制当前网络出口 IP"
                   aria-label="复制当前网络出口 IP"
                 >
-                  <Copy size={15} />
+                  <Copy size={13} />
                 </button>
                 <button
-                  className="icon-button small"
+                  className="hz0-icon-btn"
                   type="button"
                   onClick={onRefreshNetworkExit}
                   disabled={disabled || checkingExit}
                   title="刷新当前网络出口"
                   aria-label="刷新当前网络出口"
                 >
-                  {checkingExit ? <Spinner size={15} /> : <RefreshCw size={15} />}
+                  {checkingExit ? <Spinner size={13} /> : <RefreshCw size={13} />}
                 </button>
               </div>
             </div>
-            <div className="overview-verification-row">
-              <span className={cx("overview-verification", exitError && "failed")} role="status">
-                {networkDetail}
-              </span>
-              <span className="overview-meta-divider" aria-hidden="true" />
-              <div className="overview-local-proxy">
-                {snapshot.allowLan && snapshot.lanEndpoint && (
-                  <span className="overview-local-label">局域网</span>
-                )}
-                <span
-                  className="overview-endpoint"
-                  title={snapshot.allowLan && snapshot.lanEndpoint ? "局域网代理监听地址" : "本地代理监听地址"}
-                >
-                  {terminalEndpoint}
+          </section>
+
+          <section className={cx("hz0-tel-col", !connected && "idle")} aria-label="实时网络反馈">
+            <div className="hz0-tel-head">
+              <div className="hz0-rates">
+                <span className="hz0-rate dl">
+                  <ArrowDownLeft size={13} aria-hidden="true" />
+                  <strong>
+                    {formatRate(live.trafficFresh ? live.traffic?.downloadBps : null)}
+                  </strong>
                 </span>
-                <OverviewTerminalCopy
-                  platform={snapshot.platform}
-                  endpoint={terminalEndpoint}
-                  port={proxyPort}
-                  allowLan={snapshot.allowLan}
-                  disabled={starting}
-                  onOpenSettings={() => onNavigate("settings")}
-                  onToast={onToast}
-                />
+                <span className="hz0-rate ul">
+                  <ArrowUpRight size={13} aria-hidden="true" />
+                  <span>
+                    {formatRate(live.trafficFresh ? live.traffic?.uploadBps : null)}
+                  </span>
+                </span>
+              </div>
+
+              <div className="hz0-tel-right">
+                {liveWhisper && (
+                  <span className="hz0-live-whisper" title={liveWhisper}>
+                    {liveWhisper}
+                  </span>
+                )}
+                {connected && (
+                  <div
+                    ref={switchRef}
+                    className="hz0-chart-switch"
+                    role="tablist"
+                    aria-label="流量视图模式"
+                  >
+                    <i
+                      className="hz0-chart-glide"
+                      aria-hidden="true"
+                      style={{
+                        width: `${switchGlide.width}px`,
+                        transform: `translate3d(${switchGlide.left}px, 0, 0)`,
+                        opacity: switchGlide.visible ? 1 : 0,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={chartMode === "curve"}
+                      className={cx(chartMode === "curve" && "active")}
+                      onClick={() => chooseChartMode("curve")}
+                    >
+                      曲线
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={chartMode === "spectrum"}
+                      className={cx(chartMode === "spectrum" && "active")}
+                      onClick={() => chooseChartMode("spectrum")}
+                    >
+                      频谱
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
-          </div>
-        </div>
-        {message && (
-          <div className="overview-panel-footer">
-            <div className={cx("overview-notice", messageTone)}>
-              <AlertCircle size={14} aria-hidden="true" />
-              <span>{message}</span>
-              <button
-                type="button"
-                onClick={() =>
-                  message === snapshot.connection.routingWarning
-                    ? onNavigate(routingNoticeDestination(snapshot))
-                    : setShowDetails(true)
-                }
-              >
-                {message === snapshot.connection.routingWarning
-                  ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}`
-                  : "查看详情"}
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
 
-      <section className="overview-traffic" aria-label="实时网络反馈">
-        <div className="overview-section-heading">
-          <div className="overview-traffic-title">
-            <h2>
-              <Activity size={15} aria-hidden="true" />
-              实时流量
-              <span className="overview-traffic-window">60s</span>
-            </h2>
-            {liveLabel && (
-              <span className="live-label">
-                <i />
-                {liveLabel}
-              </span>
-            )}
-          </div>
-          <div className="overview-rates">
-            <div>
-              <span>
-                <ArrowDownLeft size={14} aria-hidden="true" />
-                下载
-              </span>
-              <strong>
-                {formatRate(live.trafficFresh ? live.traffic?.downloadBps : null)}
-              </strong>
+            <div className="hz0-chart-box">
+              {chartMode === "spectrum" ? (
+                <TrafficSpectrum
+                  history={live.history}
+                  connected={connected}
+                  fresh={live.trafficFresh}
+                />
+              ) : (
+                <TrafficChart
+                  history={live.history}
+                  connected={connected}
+                  fresh={live.trafficFresh}
+                />
+              )}
             </div>
-            <div>
-              <span>
-                <ArrowUpRight size={14} aria-hidden="true" />
-                上传
-              </span>
-              <strong>
-                {formatRate(live.trafficFresh ? live.traffic?.uploadBps : null)}
-              </strong>
+
+            <div
+              className={cx("hz0-stats-inline", stale && "stale")}
+              aria-label="网络统计"
+            >
+              <Metric label="下载" value={formatBytes(live.connections?.downloadTotal)} />
+              <Metric label="上传" value={formatBytes(live.connections?.uploadTotal)} />
+              <Metric
+                label="连接"
+                value={activeConnCount != null ? String(activeConnCount) : "—"}
+                onClick={connected ? () => onNavigate("connections") : undefined}
+                title={connected ? "点击查看实时连接" : undefined}
+              />
+              <Metric label="内存" value={formatBytes(memory)} />
             </div>
-          </div>
+          </section>
         </div>
-        <TrafficChart
-          history={live.history}
-          connected={connected}
-          fresh={live.trafficFresh}
-        />
-        <div
-          className={cx("overview-metrics", stale && "stale")}
-          aria-label="网络统计"
-        >
-          <Metric
-            label="本次下载"
-            value={formatBytes(live.connections?.downloadTotal)}
-          />
-          <Metric
-            label="本次上传"
-            value={formatBytes(live.connections?.uploadTotal)}
-          />
-          <Metric label="连接时长" value={uptime} />
-          <Metric label="内核内存" value={formatBytes(memory)} />
-        </div>
-      </section>
       </div>
+
       {showDetails && (
         <Modal
           title="网络状态详情"
@@ -446,12 +506,35 @@ export default function Overview({
   );
 }
 
-function Metric({ label, value }: { label: string; value: ReactNode }) {
+function Metric({
+  label,
+  value,
+  onClick,
+  title,
+}: {
+  label: string;
+  value: ReactNode;
+  onClick?: () => void;
+  title?: string;
+}) {
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        className="hz0-stat-item hz0-stat-btn"
+        onClick={onClick}
+        title={title}
+      >
+        <span>{label}</span>
+        <strong>{value}</strong>
+      </button>
+    );
+  }
   return (
-    <div className="overview-metric">
+    <span className="hz0-stat-item">
       <span>{label}</span>
       <strong>{value}</strong>
-    </div>
+    </span>
   );
 }
 
@@ -465,18 +548,19 @@ function FirstFlight({
   busy: boolean;
 }) {
   return (
-    <div className="page welcome-page">
-      <section className="welcome-poster">
+    <div className="page welcome-page hz0-overview" data-conn-state="disconnected">
+      <section className="welcome-poster hz0-welcome">
         <h2 className="sr-only">欢迎使用 Vela</h2>
         <div className="welcome-poster-head">
           <span className="welcome-mark">
             <BrandMark />
           </span>
-          <span className="welcome-badge">VELA · 网络控制台</span>
+          <span className="welcome-badge">VELA · HORIZON ZERO</span>
         </div>
         <h1>从一条线路开始，掌控全局网络出口。</h1>
         <p className="welcome-lead">
-          按地区自动调度与实时出口核验的网络工作台。导入订阅或手动添加节点后，内置 Mihomo 内核将自动完成延迟测速、真实 IP 归属核验与故障切换。
+          按地区自动调度与实时出口核验的网络工作台。导入订阅或手动添加节点后，内置 Mihomo
+          内核将自动完成延迟测速、真实 IP 归属核验与故障切换。
         </p>
         <div className="welcome-actions">
           <button
@@ -556,8 +640,8 @@ const TrafficChart = memo(function TrafficChart({
 }) {
   const id = useId().replaceAll(":", "");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const width = 600,
-    height = 100;
+  const width = 460;
+  const height = 50;
   const peak = Math.max(
     1024,
     ...history.flatMap((point) => [point.downloadBps, point.uploadBps]),
@@ -571,25 +655,43 @@ const TrafficChart = memo(function TrafficChart({
       ((Date.parse(point.updatedAt) - end + 59000) / 59000) * width,
     );
   const yFor = (value: number) =>
-    height - 6 - (value / peak) * (height - 16);
+    height - 5 - (value / peak) * (height - 11);
+  const hasGap = history.some(
+    (point, index) =>
+      index > 0 &&
+      Date.parse(point.updatedAt) - Date.parse(history[index - 1].updatedAt) >
+        4000,
+  );
   const line = (key: "downloadBps" | "uploadBps") =>
     history
       .map((point, index) => {
         const x = xFor(point);
         const y = yFor(point[key]);
-        const gap = index > 0 && Date.parse(point.updatedAt) - Date.parse(history[index - 1].updatedAt) > 4000;
+        const gap =
+          index > 0 &&
+          Date.parse(point.updatedAt) -
+            Date.parse(history[index - 1].updatedAt) >
+            4000;
         return `${index && !gap ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
+
   const interactive = fresh && connected && history.length > 1;
-  const hover = interactive && hoverIndex != null ? history[hoverIndex] : null;
+  const hover =
+    interactive && hoverIndex != null ? history[hoverIndex] : null;
   const hoverX = hover ? xFor(hover) : null;
   const hoveredSeconds = hover
     ? Math.max(0, Math.round((end - Date.parse(hover.updatedAt)) / 1000))
     : null;
+  const lastPoint = history.length > 1 ? history[history.length - 1] : null;
+
   return (
     <div
-      className={cx("overview-chart", !fresh && "inactive", interactive && "interactive")}
+      className={cx(
+        "overview-chart",
+        !fresh && "inactive",
+        interactive && "interactive",
+      )}
       role="group"
       tabIndex={interactive ? 0 : -1}
       aria-label="实时流量曲线，可悬停或用左右方向键查看采样点"
@@ -597,7 +699,9 @@ const TrafficChart = memo(function TrafficChart({
         if (!interactive) return;
         const rect = event.currentTarget.getBoundingClientRect();
         if (!rect.width) return;
-        const targetX = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * width;
+        const targetX =
+          Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) *
+          width;
         let next = 0;
         let distance = Number.POSITIVE_INFINITY;
         history.forEach((point, index) => {
@@ -611,7 +715,9 @@ const TrafficChart = memo(function TrafficChart({
       }}
       onPointerLeave={() => setHoverIndex(null)}
       onFocus={(event) => {
-        if (interactive && event.currentTarget.matches(":focus-visible")) setHoverIndex(history.length - 1);
+        if (interactive && event.currentTarget.matches(":focus-visible")) {
+          setHoverIndex(history.length - 1);
+        }
       }}
       onBlur={() => setHoverIndex(null)}
       onKeyDown={(event) => {
@@ -620,7 +726,13 @@ const TrafficChart = memo(function TrafficChart({
           event.preventDefault();
           setHoverIndex((current) => {
             const base = current ?? history.length - 1;
-            return Math.max(0, Math.min(history.length - 1, base + (event.key === "ArrowLeft" ? -1 : 1)));
+            return Math.max(
+              0,
+              Math.min(
+                history.length - 1,
+                base + (event.key === "ArrowLeft" ? -1 : 1),
+              ),
+            );
           });
         } else if (event.key === "Home" || event.key === "End") {
           event.preventDefault();
@@ -636,11 +748,11 @@ const TrafficChart = memo(function TrafficChart({
       >
         <defs>
           <linearGradient id={`traffic-${id}`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--acid)" stopOpacity=".22" />
-            <stop offset="100%" stopColor="var(--acid)" stopOpacity=".02" />
+            <stop offset="0%" stopColor="var(--acid)" stopOpacity=".24" />
+            <stop offset="100%" stopColor="var(--acid)" stopOpacity="0" />
           </linearGradient>
         </defs>
-        {[15, 54, 94].map((y) => (
+        {[17, 36].map((y) => (
           <line
             key={y}
             x1="0"
@@ -650,325 +762,200 @@ const TrafficChart = memo(function TrafficChart({
             className="chart-grid"
           />
         ))}
-        {[150, 300, 450].map((x) => (
-          <line
-            key={x}
-            x1={x}
-            y1="0"
-            x2={x}
-            y2={height}
-            className="chart-grid vertical"
-          />
-        ))}
         {history.length > 1 && (
           <>
-            {!history.some((point, index) => index > 0 && Date.parse(point.updatedAt) - Date.parse(history[index - 1].updatedAt) > 4000) && <path
-              d={`${line("downloadBps")} L${width},${height} L${Math.max(0, ((Date.parse(history[0].updatedAt) - end + 59000) / 59000) * width).toFixed(1)},${height} Z`}
-              fill={`url(#traffic-${id})`}
-            />}
+            {!hasGap && (
+              <path
+                d={`${line("downloadBps")} L${width},${height} L${Math.max(
+                  0,
+                  ((Date.parse(history[0].updatedAt) - end + 59000) / 59000) *
+                    width,
+                ).toFixed(1)},${height} Z`}
+                fill={`url(#traffic-${id})`}
+              />
+            )}
             <path d={line("downloadBps")} className="chart-download" />
             <path d={line("uploadBps")} className="chart-upload" />
+            {fresh && connected && lastPoint && !hover && (
+              <circle
+                cx={xFor(lastPoint)}
+                cy={yFor(lastPoint.downloadBps)}
+                r="2.8"
+                className="chart-hover-dot download"
+              />
+            )}
           </>
+        )}
+        {(!fresh || history.length < 2) && (
+          <line
+            x1="0"
+            y1={height - 4}
+            x2={width}
+            y2={height - 4}
+            className="chart-idle-baseline"
+          />
         )}
         {hover && hoverX != null && (
           <>
-            <line x1={hoverX} y1="0" x2={hoverX} y2={height} className="chart-hover-line" />
-            <circle cx={hoverX} cy={yFor(hover.downloadBps)} r="3" className="chart-hover-dot download" />
-            <circle cx={hoverX} cy={yFor(hover.uploadBps)} r="3" className="chart-hover-dot upload" />
+            <line
+              x1={hoverX}
+              y1="0"
+              x2={hoverX}
+              y2={height}
+              className="chart-hover-line"
+            />
+            <circle
+              cx={hoverX}
+              cy={yFor(hover.downloadBps)}
+              r="3"
+              className="chart-hover-dot download"
+            />
+            <circle
+              cx={hoverX}
+              cy={yFor(hover.uploadBps)}
+              r="3"
+              className="chart-hover-dot upload"
+            />
           </>
         )}
       </svg>
-      {fresh && history.length > 1 && !hover && (
-        <small className="overview-chart-scale">
-          峰值 {formatRate(peak)}
-        </small>
-      )}
+
       {hover && hoverX != null && (
         <span
           className="overview-chart-tooltip"
-          style={{ left: `${Math.min(88, Math.max(12, (hoverX / width) * 100))}%` }}
+          style={{
+            left: `${Math.min(86, Math.max(14, (hoverX / width) * 100))}%`,
+          }}
         >
           <small>{hoveredSeconds === 0 ? "现在" : `${hoveredSeconds} 秒前`}</small>
           <strong>↓ {formatRate(hover.downloadBps)}</strong>
           <i>↑ {formatRate(hover.uploadBps)}</i>
         </span>
       )}
-      {(!fresh || history.length < 2) && (
+
+      {connected && (!fresh || history.length < 2) && (
         <span className="overview-chart-empty">
-          {!connected
-            ? "连接后开始记录"
-            : !fresh && history.length
-              ? "流量推送中断，正在重连"
-              : "等待流量数据"}
+          {!fresh && history.length
+            ? "流量推送中断，正在重连"
+            : "等待流量采样…"}
         </span>
       )}
     </div>
   );
 });
 
-function OverviewTerminalCopy({
-  platform,
-  endpoint,
-  port,
-  allowLan,
-  disabled,
-  onOpenSettings,
-  onToast,
+const TrafficSpectrum = memo(function TrafficSpectrum({
+  history,
+  connected,
+  fresh,
 }: {
-  platform: string;
-  endpoint: string;
-  port: number;
-  allowLan: boolean;
-  disabled: boolean;
-  onOpenSettings: () => void;
-  onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+  history: KernelTraffic[];
+  connected: boolean;
+  fresh: boolean;
 }) {
-  const [shell, setShell] = useState<TerminalShellId>(() =>
-    loadPreferredTerminalShell(platform),
+  const [hoverBucket, setHoverBucket] = useState<number | null>(null);
+  const count = 40;
+  const width = 460;
+  const height = 50;
+  const step = width / count;
+
+  const recent = history.slice(-count);
+  const pad = Math.max(0, count - recent.length);
+  const buckets: Array<KernelTraffic | null> = [
+    ...Array.from({ length: pad }, () => null),
+    ...recent,
+  ];
+  const peak = Math.max(
+    1024,
+    ...recent.map((p) => p.downloadBps + p.uploadBps),
   );
-  const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [rect, setRect] = useState<DOMRect | null>(null);
-  const groupRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const caretRef = useRef<HTMLButtonElement>(null);
-
-  const options = terminalShellOptions(platform);
-  const primaryOptions = options.filter((item) => item.group === "primary");
-  const otherOptions = options.filter((item) => item.group === "other");
-  const activeOption = findTerminalShellOption(platform, shell);
-  const endpointStatus =
-    allowLan && !endpoint.startsWith("127.") ? `${endpoint} · 局域网` : `${endpoint} · 仅本机`;
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1400);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (groupRef.current?.contains(target) || menuRef.current?.contains(target)) {
-        return;
-      }
-      close();
-    };
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target as Node;
-      if (groupRef.current?.contains(target) || menuRef.current?.contains(target)) {
-        return;
-      }
-      close();
-    };
-    const onScroll = (event: Event) => {
-      if (menuRef.current?.contains(event.target as Node)) return;
-      close();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      caretRef.current?.focus();
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("focusin", onFocusIn);
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("resize", close);
-    window.addEventListener("blur", close);
-    window.addEventListener("scroll", onScroll, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("focusin", onFocusIn);
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("blur", close);
-      window.removeEventListener("scroll", onScroll, true);
-    };
-  }, [open]);
-
-  const copyCommand = async (text: string, toastMessage: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      onToast(toastMessage);
-    } catch {
-      onToast("复制失败", "error");
-    }
-  };
-
-  const handlePrimaryCopy = () => {
-    if (disabled) return;
-    const command = buildQuickTerminalCommand(activeOption.id, { endpoint, port });
-    const message =
-      activeOption.id === "wsl" && !allowLan
-        ? "已复制 WSL2 (NAT) 命令；请先在设置开启「局域网共享」并允许防火墙放行"
-        : `已复制 ${activeOption.label} 终端代理命令（${activeOption.id === "wsl" ? `宿主机:${port}` : endpoint}）`;
-    void copyCommand(command, message);
-  };
-
-  const toggleMenu = () => {
-    if (disabled || !groupRef.current) return;
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    setRect(groupRef.current.getBoundingClientRect());
-    setOpen(true);
-  };
-
-  const handleContextMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    toggleMenu();
-  };
-
-  const chooseOption = (option: TerminalShellOption) => {
-    setShell(option.id);
-    savePreferredTerminalShell(option.id);
-    setOpen(false);
-    const command = buildQuickTerminalCommand(option.id, { endpoint, port });
-    const message =
-      option.id === "wsl" && !allowLan
-        ? "已切换并复制 WSL2 (NAT) 命令；需在设置开启「局域网共享」并允许防火墙放行"
-        : `已切换为 ${option.label} 并复制代理命令`;
-    void copyCommand(command, message);
-  };
-
-  const handleCopyClear = () => {
-    setOpen(false);
-    void copyCommand(
-      buildClearTerminalCommand(activeOption.id),
-      `已复制 ${activeOption.label} 清除代理命令`,
-    );
-  };
-
-  const menuWidth =
-    typeof window !== "undefined"
-      ? Math.min(296, Math.max(240, window.innerWidth - 32))
-      : 292;
-  const placeAbove =
-    rect && typeof window !== "undefined"
-      ? rect.bottom + 360 > window.innerHeight && rect.top > 360
-      : false;
-
-  const renderOption = (option: TerminalShellOption) => {
-    const selected = option.id === activeOption.id;
-    return (
-      <button
-        key={option.id}
-        type="button"
-        role="menuitemradio"
-        aria-checked={selected}
-        aria-label={option.label}
-        className={cx("overview-terminal-menu-item", selected && "active")}
-        onClick={() => chooseOption(option)}
-      >
-        <span className="overview-terminal-menu-copy">
-          <span className="overview-terminal-menu-title">
-            <span>{option.label}</span>
-            {option.requiresAllowLan && !allowLan && (
-              <span className="overview-terminal-warn">需开局域网共享</span>
-            )}
-          </span>
-          <small>{option.hint}</small>
-        </span>
-        {selected && <Check size={14} aria-hidden="true" />}
-      </button>
-    );
-  };
+  const interactive = fresh && connected && recent.length > 0;
+  const hoverItem =
+    interactive && hoverBucket != null ? buckets[hoverBucket] : null;
+  const endTs = recent.length
+    ? Date.parse(recent[recent.length - 1].updatedAt)
+    : 0;
+  const hoverSeconds =
+    hoverItem && endTs
+      ? Math.max(0, Math.round((endTs - Date.parse(hoverItem.updatedAt)) / 1000))
+      : null;
 
   return (
-    <div ref={groupRef} className={cx("overview-terminal-split", open && "open")}>
-      <button
-        type="button"
-        className={cx("overview-terminal-main", copied && "copied")}
-        disabled={disabled}
-        onClick={handlePrimaryCopy}
-        onContextMenu={handleContextMenu}
-        title={`复制 ${activeOption.label} 终端代理命令（${activeOption.id === "wsl" ? `宿主机:${port}` : endpoint}），右键可切换终端`}
-        aria-label="复制终端代理命令"
-      >
-        {copied ? <Check size={13} aria-hidden="true" /> : <Terminal size={13} aria-hidden="true" />}
-        <span className="overview-terminal-prefix">终端</span>
-        <span className="overview-terminal-dot" aria-hidden="true">·</span>
-        <span className="overview-terminal-tag">{activeOption.shortLabel}</span>
-      </button>
-      <button
-        ref={caretRef}
-        type="button"
-        className="overview-terminal-caret"
-        disabled={disabled}
-        onClick={toggleMenu}
-        aria-label="切换终端代理格式"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title="切换终端格式或复制清除命令"
-      >
-        <ChevronDown size={12} aria-hidden="true" />
-      </button>
-      {open &&
-        rect &&
-        createPortal(
-          <div
-            ref={menuRef}
-            className="overview-terminal-menu"
-            role="menu"
-            aria-label="终端代理命令格式"
-            style={{
-              width: menuWidth,
-              left: Math.max(
-                16,
-                Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 16),
-              ),
-              top: placeAbove ? undefined : rect.bottom + 8,
-              bottom: placeAbove ? window.innerHeight - rect.top + 8 : undefined,
-              maxHeight: placeAbove
-                ? Math.max(200, rect.top - 24)
-                : Math.max(220, window.innerHeight - rect.bottom - 24),
-            }}
-          >
-            <div className="overview-terminal-menu-head">
-              <span>终端代理格式</span>
-              <span className="overview-terminal-menu-endpoint">{endpointStatus}</span>
-            </div>
-            {primaryOptions.map(renderOption)}
-            {otherOptions.length > 0 && (
-              <>
-                <div className="overview-terminal-menu-divider">其他平台</div>
-                {otherOptions.map(renderOption)}
-              </>
-            )}
-            <div className="overview-terminal-menu-foot">
-              <button
-                type="button"
-                role="menuitem"
-                aria-label="复制清除代理命令"
-                className="overview-terminal-menu-action"
-                onClick={handleCopyClear}
-              >
-                <Eraser size={13} aria-hidden="true" />
-                <span>复制清除代理命令（{activeOption.shortLabel}）</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                aria-label="终端设置与局域网共享"
-                className="overview-terminal-menu-action"
-                onClick={() => {
-                  setOpen(false);
-                  onOpenSettings();
-                }}
-              >
-                <SlidersHorizontal size={13} aria-hidden="true" />
-                <span>终端设置与局域网共享</span>
-              </button>
-            </div>
-          </div>,
-          document.body,
-        )}
+    <div
+      className={cx(
+        "overview-chart",
+        !fresh && "inactive",
+        interactive && "interactive",
+      )}
+      role="group"
+      aria-label="实时流量频谱，可悬停查看各时段吞吐"
+      onPointerMove={(event) => {
+        if (!interactive) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (!rect.width) return;
+        const idx = Math.min(
+          count - 1,
+          Math.max(0, Math.floor(((event.clientX - rect.left) / rect.width) * count)),
+        );
+        setHoverBucket(buckets[idx] ? idx : null);
+      }}
+      onPointerLeave={() => setHoverBucket(null)}
+    >
+      <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+        {buckets.map((point, index) => {
+          const total = point ? point.downloadBps + point.uploadBps : 0;
+          const norm =
+            connected && fresh && point
+              ? Math.max(0.14, Math.min(1, total / peak))
+              : 0.1;
+          const bh = norm * (height - 6);
+          const x = index * step + 2;
+          const y = height - bh;
+          const isPeak = connected && fresh && point != null && norm >= 0.72;
+          const isHovered = hoverBucket === index;
+          return (
+            <rect
+              key={index}
+              x={x.toFixed(1)}
+              y={y.toFixed(1)}
+              width={Math.max(4, step - 4.4).toFixed(1)}
+              height={bh.toFixed(1)}
+              rx="1.6"
+              fill={
+                connected && point
+                  ? isPeak || isHovered
+                    ? "var(--accent-primary)"
+                    : "var(--acid)"
+                  : "var(--faint)"
+              }
+              fillOpacity={
+                connected && point ? (isPeak || isHovered ? 0.96 : 0.78) : 0.28
+              }
+            />
+          );
+        })}
+      </svg>
+
+      {hoverItem && hoverBucket != null && (
+        <span
+          className="overview-chart-tooltip"
+          style={{
+            left: `${Math.min(86, Math.max(14, ((hoverBucket + 0.5) / count) * 100))}%`,
+          }}
+        >
+          <small>{hoverSeconds === 0 ? "现在" : `${hoverSeconds} 秒前`}</small>
+          <strong>↓ {formatRate(hoverItem.downloadBps)}</strong>
+          <i>↑ {formatRate(hoverItem.uploadBps)}</i>
+        </span>
+      )}
+
+      {connected && (!fresh || !recent.length) && (
+        <span className="overview-chart-empty">
+          {!fresh && recent.length
+            ? "流量推送中断，正在重连"
+            : "等待流量采样…"}
+        </span>
+      )}
     </div>
   );
-}
+});

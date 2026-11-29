@@ -1,21 +1,23 @@
 import { RuleModal } from "./RulesPage";
-import { ConfirmDialog, SearchClearButton, Select, clearSearchOnEscape } from "./ui";
+import { ConfirmDialog, GlidingGroup, SearchClearButton, Select, clearSearchOnEscape } from "./ui";
 import { interactionState } from "../experience";
 import { api } from "../api";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
 import { usePageState, usePageScroll } from "../usePageState";
 import { useEffect, useMemo, useRef, useState } from "react";
-import PageHeader from "./PageHeader";
 import {
+  ArrowRight,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  CircleSlash2,
   Copy,
+  Globe2,
   Pause,
   Play,
   RadioTower,
   Search,
+  Trash2,
   Waypoints,
 } from "lucide-react";
 import type {
@@ -59,64 +61,104 @@ export default function ConnectionsPage({
   onConnect,
   onSaveRule,
   onToast,
+  onHoverRegion,
+  onLiveRegionsChange,
 }: {
   snapshot: Snapshot;
   busy: string | null;
   onConnect?: () => void;
   onSaveRule: (id: string | null, input: RuleInput, onError?: ActionErrorHandler) => Promise<boolean>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
+  onHoverRegion?: (code: string | null) => void;
+  onLiveRegionsChange?: (codes: string[]) => void;
 }) {
   const live = useKernelLiveContext();
   const [ruleDraft, setRuleDraft] = useState<RuleInput | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [batchMode, setBatchMode] = useState(false);
   const [preview, setPreview] = useState<ClosePreview | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [paused, setPaused] = useState(false);
   const [frozenConnections, setFrozenConnections] = useState<ConnectionsSnapshot | null>(null);
   const { routingBusy } = interactionState(snapshot, busy);
-  const createRule = (matchType: RuleInput["matchType"], value: string) => setRuleDraft({ matchType, value, noResolve: false, enabled: true, insertFirst: true, target: { kind: "default", value: null } });
+  const createRule = (matchType: RuleInput["matchType"], value: string) =>
+    setRuleDraft({
+      matchType,
+      value,
+      noResolve: false,
+      enabled: true,
+      insertFirst: true,
+      target: { kind: "default", value: null },
+    });
   const prepareClose = async (scope: CloseScope) => {
     const session = snapshot.connection.startedAt;
     if (!session || batchBusy) return;
-    setBatchBusy(true); setCloseError(null);
-    try { const next = await api.previewCloseConnections(scope, session); if (!next.count) onToast("匹配的连接已结束", "neutral"); else setPreview(next); }
-    catch (error) { setCloseError(String(error)); }
-    finally { setBatchBusy(false); }
+    setBatchBusy(true);
+    setCloseError(null);
+    try {
+      const next = await api.previewCloseConnections(scope, session);
+      if (!next.count) onToast("匹配的连接已结束", "neutral");
+      else setPreview(next);
+    } catch (error) {
+      setCloseError(String(error));
+    } finally {
+      setBatchBusy(false);
+    }
   };
   const closeBatch = async () => {
     if (!preview || batchBusy) return;
-    setBatchBusy(true); setCloseError(null);
+    setBatchBusy(true);
+    setCloseError(null);
     try {
       const result = await api.applyCloseConnections(preview.token);
-      onToast(`已处理 ${result.closed} 条连接${result.failed ? `，${result.failed} 条未完成，请重新选择后重试` : ""}`, result.failed ? "neutral" : "success");
-      setPreview(null); setSelected([]);
-    } catch (error) { setCloseError(String(error)); setPreview(null); }
-    finally { setBatchBusy(false); }
+      onToast(
+        `已处理 ${result.closed} 条连接${result.failed ? `，${result.failed} 条未完成，请重新选择后重试` : ""}`,
+        result.failed ? "neutral" : "success",
+      );
+      setPreview(null);
+      setSelected([]);
+    } catch (error) {
+      setCloseError(String(error));
+      setPreview(null);
+    } finally {
+      setBatchBusy(false);
+    }
   };
+
   const connected = snapshot.connection.connected;
+
   useEffect(() => {
     setPreview(null);
     setSelected([]);
+    setBatchMode(false);
     setCloseError(null);
     setPaused(false);
     setFrozenConnections(null);
   }, [snapshot.connection.startedAt, connected]);
+
   const data = paused ? frozenConnections : live.connections;
+  const isFresh = live.connectionsFresh;
   const error =
     live.error ||
     (connected && data && !paused && !live.connectionsFresh
       ? "连接推送暂时中断，正在重连"
       : null);
+
   const [query, setQuery] = usePageState("connections.query", "");
   const [filter, setFilter] = usePageState<ConnectionFilter>("connections.filter", "all");
+  const [regionFilter, setRegionFilter] = usePageState<string>("connections.region", "all");
   const [sortBy, setSortBy] = usePageState<ConnectionSort>("connections.sortBy", "recent");
   const listScroll = usePageScroll("connections.list", connected);
   const [closing, setClosing] = useState<string | null>(null);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const pageContext = JSON.stringify([query, filter, sortBy, snapshot.connection.startedAt]);
-  const [pagination, setPagination] = usePageState("connections.pagination", { context: pageContext, page: 0 });
+  const pageContext = JSON.stringify([query, filter, regionFilter, sortBy, snapshot.connection.startedAt]);
+  const [pagination, setPagination] = usePageState("connections.pagination", {
+    context: pageContext,
+    page: 0,
+  });
   const page = pagination.context === pageContext ? pagination.page : 0;
+
   useEffect(() => {
     if (pagination.context !== pageContext) {
       setPagination({ context: pageContext, page: 0 });
@@ -128,11 +170,7 @@ export default function ConnectionsPage({
     () =>
       [...(data?.connections || [])].sort((left, right) => {
         if (sortBy === "traffic") {
-          return (
-            right.upload +
-            right.download -
-            (left.upload + left.download)
-          );
+          return right.upload + right.download - (left.upload + left.download);
         }
         if (sortBy === "host") {
           return (left.host || left.destinationIp || "").localeCompare(
@@ -146,6 +184,7 @@ export default function ConnectionsPage({
       }),
     [data?.connections, sortBy],
   );
+
   useEffect(() => {
     if (paused || !live.connections) return;
     const liveIds = new Set(live.connections.connections.map((item) => item.id));
@@ -154,6 +193,7 @@ export default function ConnectionsPage({
       return next.length === current.length ? current : next;
     });
   }, [live.connections, paused]);
+
   const togglePaused = () => {
     if (paused) {
       setPaused(false);
@@ -163,28 +203,89 @@ export default function ConnectionsPage({
       setPaused(true);
     }
   };
-  const proxyCount = connections.filter(
-    (item) => item.exitKind === "proxy",
-  ).length;
-  const directCount = connections.filter(
-    (item) => item.exitKind === "direct",
-  ).length;
+
+  const proxyCount = connections.filter((item) => item.exitKind === "proxy").length;
+  const directCount = connections.filter((item) => item.exitKind === "direct").length;
+
+  const liveExitRegions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of connections) {
+      if (item.exitKind === "proxy" && item.countryCode) {
+        const code = item.countryCode.toUpperCase();
+        counts.set(code, (counts.get(code) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([code, count]) => ({ code, count }));
+  }, [connections]);
+
+  const lastReportedCodesRef = useRef<string>("");
+  useEffect(() => {
+    const codes = connected ? liveExitRegions.map((item) => item.code) : [];
+    const serialized = codes.join(",");
+    if (serialized !== lastReportedCodesRef.current) {
+      lastReportedCodesRef.current = serialized;
+      onLiveRegionsChange?.(codes);
+    }
+  }, [connected, liveExitRegions, onLiveRegionsChange]);
+
+  useEffect(
+    () => () => {
+      onLiveRegionsChange?.([]);
+      onHoverRegion?.(null);
+    },
+    [onLiveRegionsChange, onHoverRegion],
+  );
+
+  useEffect(() => {
+    if (
+      regionFilter !== "all" &&
+      !liveExitRegions.some((item) => item.code === regionFilter)
+    ) {
+      setRegionFilter("all");
+    }
+  }, [liveExitRegions, regionFilter, setRegionFilter]);
+
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = useMemo(
     () =>
       connections.filter((connection) => {
         if (filter === "proxy" && connection.exitKind !== "proxy") return false;
-        if (filter === "direct" && connection.exitKind !== "direct")
+        if (filter === "direct" && connection.exitKind !== "direct") return false;
+        if (
+          regionFilter !== "all" &&
+          (connection.exitKind !== "proxy" ||
+            connection.countryCode?.toUpperCase() !== regionFilter)
+        ) {
           return false;
+        }
         if (!normalizedQuery) return true;
         return connectionSearchText(connection).includes(normalizedQuery);
       }),
-    [connections, filter, normalizedQuery],
+    [connections, filter, regionFilter, normalizedQuery],
   );
+
+  const maxSessionTraffic = useMemo(
+    () =>
+      Math.max(
+        1,
+        ...filtered.map((item) => item.upload + item.download),
+      ),
+    [filtered],
+  );
+
   const pageCount = Math.max(1, Math.ceil(filtered.length / MAX_RENDERED));
   const currentPage = Math.min(page, pageCount - 1);
-  const rendered = filtered.slice(currentPage * MAX_RENDERED, (currentPage + 1) * MAX_RENDERED);
-  const changePage = (next: number) => { setPagination({ context: pageContext, page: next }); setExpanded(null); listScroll.ref.current?.scrollTo({ top: 0 }); };
+  const rendered = filtered.slice(
+    currentPage * MAX_RENDERED,
+    (currentPage + 1) * MAX_RENDERED,
+  );
+  const changePage = (next: number) => {
+    setPagination({ context: pageContext, page: next });
+    setExpanded(null);
+    listScroll.ref.current?.scrollTo({ top: 0 });
+  };
 
   useEffect(() => {
     if (
@@ -198,63 +299,203 @@ export default function ConnectionsPage({
 
   return (
     <div className="page connections-page">
-      <PageHeader title="连接">
-        {connected && (
-          <div className="connection-header-meta">
-            <div className="connection-session">
-              <span>会话流量</span>
-              <strong>
-                ↑ {formatBytes(data?.uploadTotal || 0)}
-                <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
-              </strong>
+      <div className="hz-panorama-head conn-panorama-head">
+        <div className="hz-hero-bar">
+          <div className="hz-hero-left">
+            <div className="hz-hero-kicker">
+              <i className={cx("hz-kicker-dot", connected && "live")} aria-hidden="true" />
+              {connected ? (
+                <span>
+                  {connections.length} 活跃会话 · 代理 {proxyCount} · 直连 {directCount}
+                  {liveExitRegions.length > 0 ? ` · ${liveExitRegions.length} 个出站地区` : ""}
+                </span>
+              ) : (
+                <span>待命 · 未接入代理内核</span>
+              )}
             </div>
-            {error && (
-              <span className="connection-live-badge error">
-                <i />
-                推送中断
-              </span>
-            )}
-          </div>
-        )}
-      </PageHeader>
-
-      <section className="connection-register">
-        <div className="connection-toolbar">
-          <label className="connection-search">
-            <Search size={15} />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
-              placeholder="搜索进程、域名、IP、节点或规则"
-              aria-label="搜索活动连接"
-            />
-            <SearchClearButton value={query} onClear={() => setQuery("")} />
-          </label>
-
-          <div className="connection-filters" aria-label="连接类型">
-            <FilterButton
-              active={filter === "all"}
-              label="全部"
-              count={connections.length}
-              onClick={() => setFilter("all")}
-            />
-            <FilterButton
-              active={filter === "proxy"}
-              label="代理"
-              count={proxyCount}
-              onClick={() => setFilter("proxy")}
-            />
-            <FilterButton
-              active={filter === "direct"}
-              label="直连"
-              count={directCount}
-              onClick={() => setFilter("direct")}
-            />
+            <div className="hz-hero-headline">
+              <h1>连接</h1>
+            </div>
           </div>
 
-          <div className="connection-toolbar-actions">
+          {connected && (
+            <div className="hz-hero-actions conn-hero-telemetry">
+              <div
+                className="conn-telemetry-pill"
+                title={`代理 ${proxyCount} · 直连 ${directCount}`}
+              >
+                <div className="conn-session">
+                  <span>会话流量</span>
+                  <strong>
+                    ↑ {formatBytes(data?.uploadTotal || 0)}
+                    <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
+                  </strong>
+                </div>
+                <div className="conn-ratio-wrap">
+                  <div className="conn-ratio-bar" aria-hidden="true">
+                    <i
+                      style={{
+                        width: connections.length
+                          ? `${Math.round((proxyCount / connections.length) * 100)}%`
+                          : "50%",
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {error && (
+                <span className="connection-live-badge error">
+                  <i />
+                  推送中断
+                </span>
+              )}
+
+              <button
+                type="button"
+                className="button subtle"
+                onClick={togglePaused}
+              >
+                {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
+                {paused ? "恢复推送" : "暂停画面"}
+              </button>
+
+              {connections.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className={cx("button subtle", (batchMode || selected.length > 0) && "active")}
+                    aria-pressed={batchMode || selected.length > 0}
+                    onClick={() => {
+                      if (batchMode || selected.length > 0) {
+                        setBatchMode(false);
+                        setSelected([]);
+                      } else {
+                        setBatchMode(true);
+                      }
+                    }}
+                  >
+                    <CheckSquare size={14} aria-hidden="true" />
+                    批量
+                  </button>
+                  <button
+                    type="button"
+                    className="button subtle destructive"
+                    disabled={batchBusy || (!paused && !isFresh)}
+                    onClick={() =>
+                      void prepareClose({
+                        kind: "selected",
+                        value: connections.slice(0, 1000).map((item) => item.id),
+                      })
+                    }
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                    结束全部
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {!connected ? (
+        <div className="conn-standby-stage">
+          <div className="conn-sonar" aria-hidden="true">
+            <span className="conn-sonar-ring r3" />
+            <span className="conn-sonar-ring r2" />
+            <span className="conn-sonar-ring r1" />
+            <span className="conn-sonar-core">
+              <RadioTower size={24} />
+            </span>
+          </div>
+          <h2>雷达静默待命</h2>
+          <p>接入代理后，实时连接与出站路径将呈现在此。</p>
+          {onConnect && snapshot.coreAvailable && (
+            <button
+              type="button"
+              className="button primary"
+              disabled={routingBusy}
+              onClick={onConnect}
+            >
+              立即连接
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          {liveExitRegions.length > 0 && (
+            <div className="conn-region-ribbon" role="group" aria-label="按出站地区筛选">
+              <button
+                type="button"
+                className={cx("conn-region-chip", regionFilter === "all" && "active")}
+                aria-pressed={regionFilter === "all"}
+                onMouseEnter={() => onHoverRegion?.(null)}
+                onClick={() => setRegionFilter("all")}
+              >
+                <Globe2 size={12.5} aria-hidden="true" />
+                <span>全部出站</span>
+                <em>{connections.length}</em>
+              </button>
+              {liveExitRegions.map((item) => (
+                <button
+                  key={item.code}
+                  type="button"
+                  className={cx("conn-region-chip", regionFilter === item.code && "active")}
+                  aria-pressed={regionFilter === item.code}
+                  onMouseEnter={() => onHoverRegion?.(item.code)}
+                  onMouseLeave={() => onHoverRegion?.(null)}
+                  onClick={() =>
+                    setRegionFilter((prev) => (prev === item.code ? "all" : item.code))
+                  }
+                >
+                  <span className="conn-chip-code">{countryMark(item.code)}</span>
+                  <span>{countryName(item.code)}</span>
+                  <em>{item.count}</em>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="hz0-float-bar connection-float-bar">
+            <label className="hz0-search-pill connection-search-pill">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
+                placeholder="搜索进程、域名、IP、节点或规则"
+                aria-label="搜索活动连接"
+              />
+              <SearchClearButton value={query} onClear={() => setQuery("")} />
+            </label>
+
+            <GlidingGroup
+              activeKey={`${filter}:${connections.length}:${proxyCount}:${directCount}`}
+              className="connection-filters"
+              ariaLabel="连接类型"
+            >
+              <FilterButton
+                active={filter === "all"}
+                label="全部"
+                count={connections.length}
+                onClick={() => setFilter("all")}
+              />
+              <FilterButton
+                active={filter === "proxy"}
+                label="代理"
+                count={proxyCount}
+                onClick={() => setFilter("proxy")}
+              />
+              <FilterButton
+                active={filter === "direct"}
+                label="直连"
+                count={directCount}
+                onClick={() => setFilter("direct")}
+              />
+            </GlidingGroup>
+
             <div className="connection-sort-control">
               <Select
                 ariaLabel="连接排序"
@@ -267,148 +508,210 @@ export default function ConnectionsPage({
                 ]}
               />
             </div>
-            {connected && (
-              <button
-                type="button"
-                className="button subtle small"
-                onClick={togglePaused}
-              >
-                {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
-                {paused ? "恢复推送" : "暂停画面"}
-              </button>
-            )}
           </div>
-        </div>
 
-        {error && connected && (
-          <div className="connection-warning">
-            内核连接推送暂时不可用，当前显示上次收到的结果：{error}
-          </div>
-        )}
+          {error && (
+            <div className="conn-alert-bar" role="status">
+              内核连接推送暂时不可用，当前显示上次收到的结果：{error}
+            </div>
+          )}
+          {closeError && (
+            <div className="conn-alert-bar" role="alert">
+              {closeError}
+            </div>
+          )}
 
-        {connected && rendered.length > 0 && (
-          <div className="connection-batch-toolbar">
-            <label><input type="checkbox" aria-label="选中本页连接" checked={rendered.length > 0 && rendered.every(item => selected.includes(item.id))} disabled={(!paused && !live.connectionsFresh) || batchBusy || !rendered.length}
-              onChange={event => setSelected(current => event.target.checked ? [...new Set([...current, ...rendered.map(item => item.id)])].slice(0, 1000) : current.filter(id => !rendered.some(item => item.id === id)))} />选中本页</label>
-            <span title="单次最多批量结束 1000 条连接">已选 {selected.length} 条</span>
-            {selected.length > 0 && (
-              <>
-                <button className="button subtle tiny" disabled={batchBusy} onClick={() => setSelected([])}>清除选择</button>
-                <button className="button subtle tiny destructive" disabled={batchBusy || (!paused && !live.connectionsFresh)} onClick={() => void prepareClose({ kind: "selected", value: selected })}>{batchBusy ? "正在处理…" : "结束选中连接"}</button>
-              </>
-            )}
-            {connections.length > 0 && (
+          {rendered.length > 0 && (batchMode || selected.length > 0) && (
+            <div className="conn-batch-bar">
+              <label>
+                <input
+                  type="checkbox"
+                  aria-label="选中本页连接"
+                  checked={
+                    rendered.length > 0 &&
+                    rendered.every((item) => selected.includes(item.id))
+                  }
+                  disabled={(!paused && !isFresh) || batchBusy || !rendered.length}
+                  onChange={(event) =>
+                    setSelected((current) =>
+                      event.target.checked
+                        ? [...new Set([...current, ...rendered.map((item) => item.id)])].slice(0, 1000)
+                        : current.filter((id) => !rendered.some((item) => item.id === id)),
+                    )
+                  }
+                />
+                选中本页
+              </label>
+              <span title="单次最多批量结束 1000 条连接">已选 {selected.length} 条</span>
+              {selected.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="button subtle tiny"
+                    disabled={batchBusy}
+                    onClick={() => setSelected([])}
+                  >
+                    清除选择
+                  </button>
+                  <button
+                    type="button"
+                    className="button subtle tiny destructive"
+                    disabled={batchBusy || (!paused && !isFresh)}
+                    onClick={() => void prepareClose({ kind: "selected", value: selected })}
+                  >
+                    {batchBusy ? "正在处理…" : "结束选中连接"}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                className="button subtle tiny destructive connection-close-all"
-                disabled={batchBusy || (!paused && !live.connectionsFresh)}
-                onClick={() => void prepareClose({ kind: "selected", value: connections.slice(0, 1000).map((item) => item.id) })}
+                className="button subtle tiny conn-close-all"
+                onClick={() => {
+                  setBatchMode(false);
+                  setSelected([]);
+                }}
               >
-                结束全部
+                完成
               </button>
-            )}
-          </div>
-        )}
-        {closeError && <div className="connection-warning" role="alert">{closeError}</div>}
-        {!connected ? (
-          <div className="connection-empty inline">
-            <CircleSlash2 size={26} />
-            <strong>当前没有经过代理内核的连接</strong>
-            <p>连接后，网页、应用和后台请求会按真实路由出现在这里。</p>
-            {onConnect && snapshot.coreAvailable && (
-              <button
-                type="button"
-                className="button subtle small"
-                disabled={routingBusy}
-                onClick={onConnect}
-              >
-                立即连接
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
+            </div>
+          )}
+
+          <div className="conn-deck-scroll" {...listScroll}>
             {!data ? (
-              <div className="connection-loading">
+              <div className="conn-empty-card">
                 <RadioTower size={22} />
                 <strong>正在等待内核连接推送</strong>
                 <span>不会向目标站点发送探测请求</span>
               </div>
             ) : rendered.length === 0 ? (
-              <div className="connection-empty inline">
+              <div className="conn-empty-card">
                 <Waypoints size={24} />
                 <strong>
                   {connections.length ? "没有匹配的连接" : "当前没有活动连接"}
                 </strong>
                 <p>
                   {connections.length
-                    ? "换一个进程名、域名或 IP 搜索。"
+                    ? "调整出站筛选、搜索关键词或连接类型试试。"
                     : "打开网页或应用后，连接会自动出现。"}
                 </p>
               </div>
             ) : (
-              <>
-                <div className="connection-register-head" aria-hidden="true">
-                  <span>来源</span>
-                  <span>目标</span>
-                  <span>实际出口</span>
-                  <span>命中规则</span>
-                  <span>累计流量</span>
-                  <span />
-                </div>
-                <div className="connection-list" {...listScroll}>
-                  {rendered.map((connection) => (
-                    <ConnectionRow
-                      key={connection.id}
-                      connection={connection}
-                      selected={selected.includes(connection.id)}
-                      selectDisabled={batchBusy || (!paused && !live.connectionsFresh)}
-                      actionsDisabled={routingBusy || batchBusy}
-                      onSelect={() => setSelected(current => current.includes(connection.id) ? current.filter(id => id !== connection.id) : [...current, connection.id].slice(0, 1000))}
-                      onCreateRule={createRule}
-                      onCloseGroup={scope => void prepareClose(scope)}
-                      snapshot={snapshot}
-                      expanded={expanded === connection.id}
-                      closing={closing === connection.id}
-                      onClose={async () => {
-                        const session = snapshot.connection.startedAt;
-                        if (!session || closing) return;
-                        setClosing(connection.id); setCloseError(null);
-                        try {
-                          await api.closeConnection(connection.id, session);
-                          setExpanded(null);
-                          setSelected((current) =>
-                            current.filter((id) => id !== connection.id),
-                          );
-                        }
-                        catch (error) { setCloseError(String(error)); }
-                        finally { setClosing(null); }
-                      }}
-                      onToggle={() =>
-                        setExpanded((current) =>
-                          current === connection.id ? null : connection.id,
-                        )
+              <div className="conn-card-grid">
+                {rendered.map((connection) => (
+                  <ConnectionPassCard
+                    key={connection.id}
+                    connection={connection}
+                    maxTraffic={maxSessionTraffic}
+                    showSelect={batchMode || selected.length > 0}
+                    selected={selected.includes(connection.id)}
+                    selectDisabled={batchBusy || (!paused && !isFresh)}
+                    actionsDisabled={routingBusy || batchBusy}
+                    onSelect={() =>
+                      setSelected((current) =>
+                        current.includes(connection.id)
+                          ? current.filter((id) => id !== connection.id)
+                          : [...current, connection.id].slice(0, 1000),
+                      )
+                    }
+                    onCreateRule={createRule}
+                    onCloseGroup={(scope) => void prepareClose(scope)}
+                    onHoverRegion={onHoverRegion}
+                    snapshot={snapshot}
+                    expanded={expanded === connection.id}
+                    closing={closing === connection.id}
+                    onClose={async () => {
+                      const session = snapshot.connection.startedAt;
+                      if (!session || closing) return;
+                      setClosing(connection.id);
+                      setCloseError(null);
+                      try {
+                        await api.closeConnection(connection.id, session);
+                        setExpanded(null);
+                        setSelected((current) =>
+                          current.filter((id) => id !== connection.id),
+                        );
+                      } catch (err) {
+                        setCloseError(String(err));
+                      } finally {
+                        setClosing(null);
                       }
-                      onToast={onToast}
-                    />
-                  ))}
-                </div>
-              </>
+                    }}
+                    onToggle={() =>
+                      setExpanded((current) =>
+                        current === connection.id ? null : connection.id,
+                      )
+                    }
+                    onToast={onToast}
+                  />
+                ))}
+              </div>
             )}
+          </div>
 
-            {filtered.length > MAX_RENDERED && (
-              <nav className="list-pagination" aria-label="连接分页">
-                <span>共 {filtered.length} 条 · 第 {currentPage + 1} / {pageCount} 页</span>
-                <button className="button subtle tiny" disabled={currentPage === 0} onClick={() => changePage(currentPage - 1)}><ChevronLeft size={14} />上一页</button>
-                <button className="button subtle tiny" disabled={currentPage + 1 === pageCount} onClick={() => changePage(currentPage + 1)}>下一页<ChevronRight size={14} /></button>
-              </nav>
-            )}
-          </>
-        )}
-      </section>
-      {ruleDraft && <RuleModal snapshot={snapshot} existing={null} initial={ruleDraft} busy={busy === "rule"} onClose={() => setRuleDraft(null)} onSubmit={async (id, input, onError) => { const ok = await onSaveRule(id, input, onError); if (ok) { setRuleDraft(null); onToast("规则已保存；新连接按当前分流规则生效"); } return ok; }} />}
-      {preview && <ConfirmDialog title={`结束这 ${preview.count} 条连接？`} description={`例如：${preview.examples.join("、")}。只结束本次预览中的连接；下载和通话可能中断，应用可能自动重连。预览 60 秒内有效。`} confirmLabel="结束连接" danger busy={batchBusy} error={closeError} onClose={() => { if (!batchBusy) setPreview(null); }} onConfirm={() => void closeBatch()} />}
+          {filtered.length > MAX_RENDERED && (
+            <nav className="hz-floating-pager" aria-label="连接分页">
+              <div className="hz-floating-pager-stats">
+                <span>共 {filtered.length} 条会话</span>
+              </div>
+              <div className="hz-floating-pager-controls">
+                <span className="hz-floating-pager-indicator">
+                  {currentPage + 1} / {pageCount}
+                </span>
+                <button
+                  type="button"
+                  className="hz-floating-pager-btn"
+                  disabled={currentPage === 0}
+                  onClick={() => changePage(currentPage - 1)}
+                  aria-label="上一页"
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="hz-floating-pager-btn"
+                  disabled={currentPage + 1 === pageCount}
+                  onClick={() => changePage(currentPage + 1)}
+                  aria-label="下一页"
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </div>
+            </nav>
+          )}
+        </>
+      )}
 
+      {ruleDraft && (
+        <RuleModal
+          snapshot={snapshot}
+          existing={null}
+          initial={ruleDraft}
+          busy={busy === "rule"}
+          onClose={() => setRuleDraft(null)}
+          onSubmit={async (id, input, onError) => {
+            const ok = await onSaveRule(id, input, onError);
+            if (ok) {
+              setRuleDraft(null);
+              onToast("规则已保存；新连接按当前分流规则生效");
+            }
+            return ok;
+          }}
+        />
+      )}
+      {preview && (
+        <ConfirmDialog
+          title={`结束这 ${preview.count} 条连接？`}
+          description={`例如：${preview.examples.join("、")}。只结束本次预览中的连接；下载和通话可能中断，应用可能自动重连。预览 60 秒内有效。`}
+          confirmLabel="结束连接"
+          danger
+          busy={batchBusy}
+          error={closeError}
+          onClose={() => {
+            if (!batchBusy) setPreview(null);
+          }}
+          onConfirm={() => void closeBatch()}
+        />
+      )}
     </div>
   );
 }
@@ -437,19 +740,34 @@ function FilterButton({
   );
 }
 
-function ConnectionRow({
+function ConnectionPassCard({
   connection,
+  maxTraffic,
   snapshot,
   expanded,
   onToggle,
+  onHoverRegion,
   closing,
-  onClose, selected, selectDisabled, actionsDisabled, onSelect, onCreateRule, onCloseGroup, onToast,
+  onClose,
+  showSelect,
+  selected,
+  selectDisabled,
+  actionsDisabled,
+  onSelect,
+  onCreateRule,
+  onCloseGroup,
+  onToast,
 }: {
-  selected: boolean; selectDisabled: boolean; actionsDisabled: boolean;
+  connection: LiveConnectionView;
+  maxTraffic: number;
+  showSelect: boolean;
+  selected: boolean;
+  selectDisabled: boolean;
+  actionsDisabled: boolean;
   onSelect: () => void;
   onCreateRule: (type: RuleInput["matchType"], value: string) => void;
   onCloseGroup: (scope: CloseScope) => void;
-  connection: LiveConnectionView;
+  onHoverRegion?: (code: string | null) => void;
   snapshot: Snapshot;
   expanded: boolean;
   onToggle: () => void;
@@ -461,106 +779,156 @@ function ConnectionRow({
   const exit = exitDescription(connection, snapshot.directExit);
   const rule = ruleLabels[connection.rule] || connection.rule || "未知规则";
   const target = targetText(connection);
-  const entryRef = useRef<HTMLDivElement>(null);
+  const copyTarget = async () => {
+    const text = connection.host || connection.destinationIp;
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      onToast("目标地址已复制", "success");
+    } catch {
+      onToast("复制失败", "error");
+    }
+  };
+  const cardRef = useRef<HTMLElement>(null);
+  const totalBytes = connection.upload + connection.download;
+  const barWidth = Math.max(4, Math.min(100, Math.round((totalBytes / maxTraffic) * 100)));
 
   useEffect(() => {
     if (!expanded) return;
     const frame = requestAnimationFrame(() => {
-      entryRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      cardRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
     return () => cancelAnimationFrame(frame);
   }, [expanded]);
 
   return (
-    <div ref={entryRef} className={cx("connection-entry selectable", expanded && "expanded")}>
-      <label className="connection-select"><input type="checkbox" aria-label={`选择连接 ${target}`} checked={selected} disabled={selectDisabled} onChange={onSelect} /></label>
-      <button
-        type="button"
-        className="connection-row"
-        onClick={onToggle}
-        aria-expanded={expanded}
-      >
-        <span className="connection-process">
-          <span className="process-mark">
-            {sourceName === "未知来源"
-              ? "?"
-              : sourceName.slice(0, 1).toUpperCase()}
-          </span>
-          <span>
-            <strong title={connection.processPath || sourceName}>
-              {sourceName}
-            </strong>
-            <small>
-              {connection.source || connection.network.toUpperCase()}
+    <article
+      ref={cardRef}
+      className={cx(
+        "conn-pass",
+        `tone-${exit.tone}`,
+        selected && "selected",
+        expanded && "expanded",
+      )}
+      onMouseEnter={() => {
+        if (connection.exitKind === "proxy" && connection.countryCode) {
+          onHoverRegion?.(connection.countryCode.toUpperCase());
+        }
+      }}
+      onMouseLeave={() => onHoverRegion?.(null)}
+    >
+      <div className="conn-pass-head">
+        {showSelect && (
+          <label className="conn-pass-check">
+            <input
+              type="checkbox"
+              aria-label={`选择连接 ${target}`}
+              checked={selected}
+              disabled={selectDisabled}
+              onChange={onSelect}
+            />
+          </label>
+        )}
+
+        <span className="process-mark conn-process-orb" aria-hidden="true">
+          {sourceName === "未知来源" ? "?" : sourceName.slice(0, 1).toUpperCase()}
+        </span>
+
+        <button
+          type="button"
+          className="conn-pass-trigger"
+          onClick={onToggle}
+          aria-expanded={expanded}
+        >
+          <span className="conn-pass-title-col">
+            <strong title={target}>{target}</strong>
+            <small title={connection.processPath || sourceName}>
+              {sourceName} · {connection.network.toUpperCase()}
+              {connection.destinationIp && connection.destinationIp !== target
+                ? ` · ${connection.destinationIp}`
+                : ""}
             </small>
           </span>
-        </span>
 
-        <span className="connection-destination">
-          <strong title={target}>{target}</strong>
-          <small>
-            {connection.destinationIp && connection.destinationIp !== target
-              ? `${connection.destinationIp}${connection.destinationPort ? `:${connection.destinationPort}` : ""}`
-              : `${connection.network.toUpperCase()} · ${connection.source || "本机"}`}
-          </small>
-        </span>
-
-        <span className={cx("connection-exit", exit.tone)}>
-          <span className="exit-mark">{exit.mark}</span>
-          <span>
-            <strong title={exit.node}>{exit.node}</strong>
-            <small title={exit.detail}>{exit.detail}</small>
+          <span className="conn-pass-traffic-col">
+            <strong>↓ {formatBytes(connection.download)}</strong>
+            <small>↑ {formatBytes(connection.upload)}</small>
           </span>
+
+          <ChevronDown
+            size={15}
+            className={cx("connection-chevron", expanded && "open")}
+          />
+        </button>
+
+        <button
+          type="button"
+          className="icon-button small conn-copy-target"
+          onClick={() => void copyTarget()}
+          aria-label={`复制目标 ${target}`}
+          title="复制目标主机"
+        >
+          <Copy size={12.5} />
+        </button>
+      </div>
+
+      <div className="conn-pass-route">
+        <span className={cx("conn-exit-pill", exit.tone)} title={`${exit.node} · ${exit.detail}`}>
+          <span className="conn-exit-code">{exit.mark}</span>
+          <strong>{exit.node}</strong>
         </span>
 
-        <span className="connection-rule">
-          <strong>{rule}</strong>
-          <small title={connection.rulePayload}>
-            {connection.rulePayload || "未附加条件"}
-          </small>
+        <ArrowRight size={12} className="conn-route-arrow" aria-hidden="true" />
+
+        <span className="conn-rule-pill" title={connection.rulePayload || rule}>
+          {rule}
+          {connection.rulePayload ? ` · ${connection.rulePayload}` : ""}
         </span>
 
-        <span className="connection-traffic">
-          <strong>↑ {formatBytes(connection.upload)}</strong>
-          <small>↓ {formatBytes(connection.download)}</small>
-        </span>
+        {connection.startedAt && (
+          <span className="conn-pass-age">
+            {formatRelative(connection.startedAt)}
+          </span>
+        )}
+      </div>
 
-        <ChevronDown
-          size={15}
-          className={cx("connection-chevron", expanded && "open")}
-        />
-      </button>
+      <div className="conn-pass-meter" aria-hidden="true">
+        <i className={exit.tone} style={{ width: `${barWidth}%` }} />
+      </div>
 
       {expanded && (
-        <div className="connection-detail">
-          <div className="connection-chain">
-            <span>内核代理链</span>
-            <strong title={connection.chains.length ? connection.chains.join(" → ") : undefined}>
-              {connection.chains.length
-                ? connection.chains.join(" → ")
-                : "未提供"}
-            </strong>
+        <div className="conn-pass-inspector">
+          <div className="conn-chain-block">
+            <span className="conn-inspector-label">内核代理链</span>
+            <div className="conn-chain-strip">
+              {connection.chains.length ? (
+                connection.chains.map((hop, idx) => (
+                  <span className="conn-chain-step" key={`${hop}-${idx}`}>
+                    {idx > 0 && <ArrowRight size={11} aria-hidden="true" />}
+                    <span className={cx("conn-chain-chip", idx === connection.chains.length - 1 && exit.tone)}>
+                      {hop}
+                    </span>
+                  </span>
+                ))
+              ) : (
+                <span className="conn-chain-chip">未提供</span>
+              )}
+            </div>
           </div>
-          <div className="connection-facts">
-            <DetailFact label="来源" value={connection.source || "—"} />
+
+          <div className="conn-facts-grid">
+            <DetailFact label="来源地址" value={connection.source || "—"} />
             <DetailFact
-              label="入站 / 网络"
+              label="入站 / 协议"
               value={`${inboundLabel(connection.inbound)} / ${connection.network.toUpperCase()}`}
             />
-            <DetailFact
-              label="目标地址"
-              value={destinationAddress(connection)}
-            />
+            <DetailFact label="目标地址" value={destinationAddress(connection)} />
             <DetailFact
               label="建立时间"
-              value={
-                connection.startedAt
-                  ? formatRelative(connection.startedAt)
-                  : "—"
-              }
+              value={connection.startedAt ? formatRelative(connection.startedAt) : "—"}
             />
             <DetailFact
-              label="节点核验"
+              label="出口核验"
               value={
                 connection.exitKind === "proxy"
                   ? connection.lastVerifiedAt
@@ -570,27 +938,103 @@ function ConnectionRow({
               }
             />
           </div>
+
           <ConnectionPath path={connection.processPath} onToast={onToast} />
-          <div className="connection-detail-note">
-            <button className="button subtle tiny destructive" type="button" disabled={closing} onClick={onClose}>{closing ? "正在结束…" : "结束此连接"}</button>
-            <span>应用可能自动重连，新请求将按当前路由建立。</span>
-          </div>
-          <div className="connection-detail-actions">
-            {connection.host && !connection.host.includes(":") && !/^\d+\.\d+\.\d+\.\d+$/.test(connection.host) && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule("domain", connection.host)}>按域名创建规则</button>}
-            {connection.destinationIp && <button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule(connection.destinationIp.includes(":") ? "ipCidr6" : "ipCidr", `${connection.destinationIp}/${connection.destinationIp.includes(":") ? 128 : 32}`)}>按 IP 创建规则</button>}
-            {(connection.processPath || connection.process) && <><button className="button subtle tiny" disabled={actionsDisabled} onClick={() => onCreateRule(connection.processPath ? "processPath" : "processName", connection.processPath || connection.process!)}>按进程创建规则</button>
-              <button className="button subtle tiny destructive" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: connection.processPath ? "processPath" : "processName", value: connection.processPath || connection.process!})}>结束此进程的连接</button></>}
-            {connection.exitNode && <button className="button subtle tiny destructive" disabled={actionsDisabled} onClick={() => onCloseGroup({kind: "node", value: connection.exitNode!})}>结束此节点的连接</button>}
+
+          <div className="conn-inspector-foot">
+            <div className="conn-inspector-actions">
+              {connection.host &&
+                !connection.host.includes(":") &&
+                !/^\d+\.\d+\.\d+\.\d+$/.test(connection.host) && (
+                  <button
+                    type="button"
+                    className="button subtle tiny"
+                    disabled={actionsDisabled}
+                    onClick={() => onCreateRule("domain", connection.host)}
+                  >
+                    按域名创建规则
+                  </button>
+                )}
+              {connection.destinationIp && (
+                <button
+                  type="button"
+                  className="button subtle tiny"
+                  disabled={actionsDisabled}
+                  onClick={() =>
+                    onCreateRule(
+                      connection.destinationIp.includes(":") ? "ipCidr6" : "ipCidr",
+                      `${connection.destinationIp}/${connection.destinationIp.includes(":") ? 128 : 32}`,
+                    )
+                  }
+                >
+                  按 IP 创建规则
+                </button>
+              )}
+              {(connection.processPath || connection.process) && (
+                <>
+                  <button
+                    type="button"
+                    className="button subtle tiny"
+                    disabled={actionsDisabled}
+                    onClick={() =>
+                      onCreateRule(
+                        connection.processPath ? "processPath" : "processName",
+                        connection.processPath || connection.process!,
+                      )
+                    }
+                  >
+                    按进程创建规则
+                  </button>
+                  <button
+                    type="button"
+                    className="button subtle tiny destructive"
+                    disabled={actionsDisabled}
+                    onClick={() =>
+                      onCloseGroup({
+                        kind: connection.processPath ? "processPath" : "processName",
+                        value: connection.processPath || connection.process!,
+                      })
+                    }
+                  >
+                    结束此进程连接
+                  </button>
+                </>
+              )}
+              {connection.exitNode && (
+                <button
+                  type="button"
+                  className="button subtle tiny destructive"
+                  disabled={actionsDisabled}
+                  onClick={() =>
+                    onCloseGroup({ kind: "node", value: connection.exitNode! })
+                  }
+                >
+                  结束此节点连接
+                </button>
+              )}
+            </div>
+
+            <div className="conn-inspector-close">
+              <span>应用可能自动重连</span>
+              <button
+                type="button"
+                className="button subtle tiny destructive"
+                disabled={closing}
+                onClick={onClose}
+              >
+                {closing ? "正在结束…" : "结束此连接"}
+              </button>
+            </div>
           </div>
         </div>
       )}
-    </div>
+    </article>
   );
 }
 
 function DetailFact({ label, value }: { label: string; value: string }) {
   return (
-    <span className="connection-fact">
+    <span className="conn-fact-tile">
       <small>{label}</small>
       <strong title={value}>{value}</strong>
     </span>
@@ -614,7 +1058,7 @@ function ConnectionPath({
     }
   };
   return (
-    <div className="connection-path">
+    <div className="conn-path-strip">
       <span>进程路径</span>
       <code title={path}>{path}</code>
       <button

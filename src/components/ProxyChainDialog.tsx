@@ -349,12 +349,32 @@ function ChainNodePicker({
   const [query, setQuery] = useState("");
   const id = useId();
   const matches = useMemo(() => {
+    const INFO_PSEUDO_NODE_RE =
+      /^(?:剩余)?流量[:：\s]|^到期[:：\s]|^重置[:：\s]|^获取[:：\s]|^套餐[:：\s]|^(?:官网|最新网址|更新订阅|通知|群组)/i;
     const needle = query.trim().toLocaleLowerCase();
-    return nodes.filter((node) =>
+    const filtered = nodes.filter((node) =>
       `${node.name} ${node.subscriptionName ?? "手动节点"} ${node.geo?.countryCode ?? ""} ${node.geo ? countryName(node.geo.countryCode) : ""} ${node.protocol}`
         .toLocaleLowerCase()
         .includes(needle),
     );
+    const tierFor = (node: NodeView) => {
+      if (!node.available) return 4;
+      if (INFO_PSEUDO_NODE_RE.test(node.name.trim())) return 3;
+      if (Boolean(node.geo) && !node.probeError) return 0;
+      if (Boolean(node.geo)) return 1;
+      return 2;
+    };
+    return [...filtered].sort((a, b) => {
+      const ta = tierFor(a);
+      const tb = tierFor(b);
+      if (ta !== tb) return ta - tb;
+      if (ta <= 1) {
+        const da = a.latencyMs ?? Number.POSITIVE_INFINITY;
+        const db = b.latencyMs ?? Number.POSITIVE_INFINITY;
+        if (da !== db) return da - db;
+      }
+      return 0;
+    });
   }, [nodes, query]);
   const selected = nodes.find((node) => node.id === value);
   const shown = matches.slice(0, 60);

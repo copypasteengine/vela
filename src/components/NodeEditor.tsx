@@ -5,7 +5,7 @@ import { api } from "../api";
 import { PROTOCOL_FIELDS, type NodeField } from "../data/protocolFields";
 import type { ActionErrorHandler, NodeConfig } from "../types";
 import { cx } from "../utils";
-import { Modal, Select, Spinner } from "./ui";
+import { GlidingGroup, Modal, Select, Spinner } from "./ui";
 
 export function getField(config: NodeConfig, path: string): unknown {
   return path.split(".").reduce<unknown>(
@@ -233,7 +233,7 @@ export default function NodeEditor({
       ) : (
         <>
           <div className="editor-toolbar">
-            <div className="segmented" role="group" aria-label="节点编辑方式">
+            <GlidingGroup activeKey={`${mode}:${Boolean(!nodeId && onLinks)}`} className="segmented" ariaLabel="节点编辑方式">
               <button
                 type="button"
                 className={cx(mode === "form" && "active")}
@@ -257,7 +257,7 @@ export default function NodeEditor({
                   分享链接
                 </button>
               )}
-            </div>
+            </GlidingGroup>
             {mode === "form" && (
               <div className="editor-protocol">
                 <span>协议</span>

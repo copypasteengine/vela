@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Shield } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, TunPreferences } from "../types";
 import { Select } from "./ui";
@@ -202,6 +203,9 @@ export default function TunSettings({
   return (
     <section className="setting-section tun-settings" hidden={hidden} data-setting-card="tun-compat">
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          <Shield size={15} />
+        </span>
         <div>
           <h2>连接兼容性</h2>
           <p>仅在 TUN 连接异常时调整，修改后自动保存。</p>

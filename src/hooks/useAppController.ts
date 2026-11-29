@@ -85,7 +85,7 @@ export function useAppController() {
       document.documentElement.style.colorScheme = resolved;
       document
         .querySelector('meta[name="theme-color"]')
-        ?.setAttribute("content", resolved === "dark" ? "#0b0e0c" : "#f4f2eb");
+        ?.setAttribute("content", resolved === "dark" ? "#070b14" : "#e7eef8");
       // The backend owns the native window theme, including startup and
       // backup restore. Never overwrite it with an unloaded snapshot's default.
     };

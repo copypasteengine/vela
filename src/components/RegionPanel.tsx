@@ -9,53 +9,93 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Check, ChevronRight, Globe2, Pin, Search, X } from "lucide-react";
+import { ArrowUpDown, Globe2, RefreshCw, Search, Star, X } from "lucide-react";
+import { useGlideIndicator } from "../hooks/useGlideIndicator";
 import type { ActionErrorHandler, RegionView } from "../types";
 import { countryMark, countryName, cx, latencyLabel, latencyTone } from "../utils";
-import { REGION_COORDINATES } from "../data/regionCoordinates";
-import { WORLD_LAND_PATH } from "../data/worldLand";
-import { REGION_LAND_PATHS } from "../data/regionShapes";
 import { SearchClearButton, Spinner, clearSearchOnEscape } from "./ui";
 
 const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
-const ROW_HEIGHT = 52;
+const VIRTUAL_ROW_HEIGHT = 66;
+const VIRTUAL_COLS = 6;
+
+const APAC_CODES = new Set([
+  "JP", "HK", "SG", "TW", "KR", "MY", "TH", "VN", "PH", "ID",
+  "IN", "AU", "NZ", "MO", "KH", "MM", "LA", "BD", "LK", "NP", "PK", "MN",
+]);
+const AMERICAS_CODES = new Set([
+  "US", "CA", "MX", "BR", "AR", "CL", "CO", "PE", "VE", "EC", "UY", "PY", "BO", "PA", "CR",
+]);
+const EU_CODES = new Set([
+  "GB", "DE", "NL", "FR", "CH", "SE", "NO", "DK", "FI", "IT",
+  "ES", "PT", "IE", "BE", "AT", "PL", "CZ", "HU", "RO", "BG",
+  "GR", "UA", "RU", "TR", "EE", "LV", "LT", "LU", "IS",
+]);
+
+type AtlasGroup = "all" | "pinned" | "apac" | "americas" | "eu" | "other";
+
+function continentOf(code: string): Exclude<AtlasGroup, "all" | "pinned"> {
+  const upper = code.toUpperCase();
+  if (APAC_CODES.has(upper)) return "apac";
+  if (AMERICAS_CODES.has(upper)) return "americas";
+  if (EU_CODES.has(upper)) return "eu";
+  return "other";
+}
 
 function RegionPanel({
   regions,
   selected,
   autoExit,
   autoCount,
+  pinnedCodes,
+  onTogglePin,
+  onTestDelays,
+  busyScan,
   onSelectAuto,
   active: panelActive,
   busy,
   directOnly,
   onSelect,
+  onHoverRegion,
   onClosed,
 }: {
   regions: RegionView[];
   selected?: string | null;
   autoExit: boolean;
   autoCount: number;
+  pinnedCodes: string[];
+  onTogglePin: (code: string) => void;
+  onTestDelays?: () => Promise<boolean>;
+  busyScan?: boolean;
   onSelectAuto: (onError?: ActionErrorHandler) => Promise<boolean>;
   active: boolean;
   busy: boolean;
   directOnly: boolean;
   onSelect: (code: string, onError?: ActionErrorHandler) => Promise<boolean>;
+  onHoverRegion?: (code: string | null) => void;
   onClosed: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const [group, setGroup] = useState<AtlasGroup>("all");
   const [sortBy, setSortBy] = useState<"latency" | "name">("latency");
   const [activeCode, setActiveCode] = useState(selected || regions[0]?.code);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
-  const [listHeight, setListHeight] = useState(220);
+  const [listHeight, setListHeight] = useState(260);
   const requestInFlight = useRef(false);
   const mounted = useRef(true);
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<string | null>(null);
   const listId = useId();
+
+  const pinnedSet = useMemo(
+    () => new Set(pinnedCodes.map((c) => c.toUpperCase())),
+    [pinnedCodes],
+  );
+
   const ordered = useMemo(
     () =>
       [...regions].sort((a, b) => {
@@ -70,31 +110,69 @@ function RegionPanel({
       }),
     [regions, sortBy],
   );
+
+  const groupCounts = useMemo(() => {
+    const counts = { all: regions.length, pinned: 0, apac: 0, americas: 0, eu: 0, other: 0 };
+    for (const r of regions) {
+      if (pinnedSet.has(r.code.toUpperCase())) counts.pinned += 1;
+      counts[continentOf(r.code)] += 1;
+    }
+    return counts;
+  }, [pinnedSet, regions]);
+
+  const groupTabs = useMemo(() => {
+    const tabs: Array<{ id: AtlasGroup; label: string }> = [
+      { id: "all", label: `全部 ${groupCounts.all}` },
+    ];
+    if (groupCounts.pinned > 0) tabs.push({ id: "pinned", label: "常用 ★" });
+    if (groupCounts.apac > 0) tabs.push({ id: "apac", label: `亚太 ${groupCounts.apac}` });
+    if (groupCounts.americas > 0) tabs.push({ id: "americas", label: `北美 ${groupCounts.americas}` });
+    if (groupCounts.eu > 0) tabs.push({ id: "eu", label: `欧洲 ${groupCounts.eu}` });
+    if (groupCounts.other > 0) tabs.push({ id: "other", label: `其它 ${groupCounts.other}` });
+    return tabs;
+  }, [groupCounts]);
+
+  const tabGlide = useGlideIndicator(tabsRef, ".r9-atlas-tab.active", [group, groupTabs.length, panelActive]);
+
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
-    return ordered.filter((region) =>
-      `${region.code} ${countryName(region.code)} ${englishNames.of(region.code) || ""}`
+    return ordered.filter((region) => {
+      if (group === "pinned" && !pinnedSet.has(region.code.toUpperCase())) {
+        return false;
+      }
+      if (
+        group !== "all" &&
+        group !== "pinned" &&
+        continentOf(region.code) !== group
+      ) {
+        return false;
+      }
+      if (!needle) return true;
+      return `${region.code} ${countryName(region.code)} ${englishNames.of(region.code) || ""}`
         .toLocaleLowerCase()
-        .includes(needle),
-    );
-  }, [ordered, query]);
+        .includes(needle);
+    });
+  }, [group, ordered, pinnedSet, query]);
+
   const activeIndex = Math.max(
     0,
     filtered.findIndex((region) => region.code === activeCode),
   );
   const active = filtered[activeIndex];
-  const chosen = regions.find((region) => region.code === selected);
-  const preview = active ?? chosen;
-  const virtual = filtered.length > 80;
-  const first = virtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) * 2 - 8) : 0;
+  const virtual = filtered.length > 96;
+  const first = virtual
+    ? Math.max(0, Math.floor(scrollTop / VIRTUAL_ROW_HEIGHT) * VIRTUAL_COLS - VIRTUAL_COLS)
+    : 0;
   const last = virtual
-    ? Math.min(filtered.length, Math.ceil((scrollTop + listHeight) / ROW_HEIGHT) * 2 + 8)
+    ? Math.min(
+        filtered.length,
+        Math.ceil((scrollTop + listHeight) / VIRTUAL_ROW_HEIGHT) * VIRTUAL_COLS + VIRTUAL_COLS,
+      )
     : filtered.length;
   const visibleIndexes = Array.from(
     { length: Math.max(0, last - first) },
     (_, index) => first + index,
   );
-  // Keep the active descendant mounted for assistive technology during manual scrolling.
   if (active && (activeIndex < first || activeIndex >= last)) {
     visibleIndexes.push(activeIndex);
     visibleIndexes.sort((a, b) => a - b);
@@ -106,17 +184,28 @@ function RegionPanel({
       mounted.current = false;
     };
   }, []);
+
   useEffect(() => {
-    // A rapid reopen can reuse the panel while its closing animation finishes.
-    // Focus every open, and never let retained/hidden content steal focus.
-    if (panelActive) searchRef.current?.focus({ preventScroll: true });
+    if (!panelActive) {
+      const timer = window.setTimeout(() => {
+        setQuery("");
+        setError(null);
+      }, 200);
+      return () => window.clearTimeout(timer);
+    }
+    const rafId = requestAnimationFrame(() => {
+      searchRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(rafId);
   }, [panelActive]);
+
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list || !panelActive) return;
     list.scrollTop = 0;
     setScrollTop(0);
-  }, [panelActive, query, sortBy]);
+  }, [panelActive, query, group, sortBy]);
+
   useLayoutEffect(() => {
     if (!pendingFocus.current) return;
     const option = listRef.current?.querySelector<HTMLElement>(
@@ -127,16 +216,19 @@ function RegionPanel({
       pendingFocus.current = null;
     }
   });
+
   useEffect(() => {
     const list = listRef.current;
-    if (!list) return;
+    if (!list || !virtual) return;
     const observer = new ResizeObserver(([entry]) =>
       setListHeight(entry.contentRect.height),
     );
     observer.observe(list);
     return () => observer.disconnect();
-  }, []);
+  }, [virtual]);
+
   const close = useCallback(() => onClosed(), [onClosed]);
+
   const select = useCallback(
     async (code: string) => {
       if (requestInFlight.current || busy) return;
@@ -174,10 +266,12 @@ function RegionPanel({
     },
     [busy, onSelect, onSelectAuto, selected, autoExit, close],
   );
+
   const move = (index: number, focus: boolean) => {
     const next = filtered[Math.max(0, Math.min(filtered.length - 1, index))];
     if (!next) return;
     setActiveCode(next.code);
+    onHoverRegion?.(next.code);
     if (listRef.current) {
       revealOption(listRef.current, next.code, filtered.indexOf(next), virtual);
       setScrollTop(listRef.current.scrollTop);
@@ -190,6 +284,7 @@ function RegionPanel({
       else pendingFocus.current = next.code;
     }
   };
+
   const handleKeys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (
@@ -198,10 +293,18 @@ function RegionPanel({
     ) {
       return;
     }
-    if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key) && (event.target !== searchRef.current || event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    if (
+      ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key) &&
+      (event.target !== searchRef.current ||
+        event.key === "ArrowDown" ||
+        event.key === "ArrowUp")
+    ) {
       event.preventDefault();
       move(
-        activeIndex + ({ ArrowDown: 2, ArrowUp: -2, ArrowLeft: -1, ArrowRight: 1 }[event.key] ?? 0),
+        activeIndex +
+          ({ ArrowDown: VIRTUAL_COLS, ArrowUp: -VIRTUAL_COLS, ArrowLeft: -1, ArrowRight: 1 }[
+            event.key
+          ] ?? 0),
         event.target !== searchRef.current,
       );
     } else if (
@@ -219,82 +322,152 @@ function RegionPanel({
       move(event.key === "Home" ? 0 : filtered.length - 1, true);
     }
   };
+
+  const chosen = regions.find((region) => region.code === selected);
   const headingNote =
     selected && !chosen
-      ? `${countryName(selected)} 暂无可用线路，所选地区已保留`
+      ? `${countryName(selected)} 暂无可用线路`
       : selected && chosen?.pinnedNodeUnavailable
-        ? `${countryName(selected)} 固定线路不可用，可改为其他地区或自动选择`
+        ? `${countryName(selected)} 固定线路不可用`
         : directOnly
-          ? "直连模式下仅预设代理地区"
+          ? "直连预设"
           : null;
 
   return (
-    <section className="region-panel" id="global-region-panel" aria-label="选择默认出口">
-      <header className="region-panel-heading"><div><h2>默认出口</h2>{headingNote && <span>{headingNote}</span>}</div>
-        <div className="region-panel-controls">
-          <div className="region-sort-toggle" role="group" aria-label="地区排序">
-            <button type="button" className={cx(sortBy === "latency" && "active")} aria-pressed={sortBy === "latency"} onClick={() => setSortBy("latency")}>延迟</button>
-            <button type="button" className={cx(sortBy === "name" && "active")} aria-pressed={sortBy === "name"} onClick={() => setSortBy("name")}>名称</button>
+    <section
+      className="region-panel r9-atlas-panel"
+      id="global-region-panel"
+      aria-label="选择默认出口"
+    >
+      <header className="r9-atlas-head">
+        <div className="r9-atlas-title-group">
+          <h2>全部出口地区</h2>
+          <button
+            type="button"
+            className={cx(
+              "r9-atlas-auto-btn region-auto-option",
+              autoExit && "active selected",
+            )}
+            aria-pressed={autoExit}
+            disabled={busy || pending !== null || autoCount === 0}
+            onClick={() => void select("auto")}
+          >
+            <Globe2 size={12.5} aria-hidden="true" />
+            <span>
+              {pending === "auto"
+                ? "正在切换…"
+                : `自动择优 · ${autoCount} 节点`}
+            </span>
+          </button>
+          {headingNote && <span className="r9-atlas-note">{headingNote}</span>}
+        </div>
+
+        <div className="r9-atlas-tabs" ref={tabsRef} role="tablist" aria-label="大洲分组">
+          <i
+            className="r9-tab-glide"
+            aria-hidden="true"
+            style={{
+              width: `${tabGlide.width}px`,
+              transform: `translate3d(${tabGlide.left}px, 0, 0)`,
+              opacity: tabGlide.visible ? 1 : 0,
+            }}
+          />
+          {groupTabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={group === tab.id}
+              className={cx("r9-atlas-tab", group === tab.id && "active")}
+              onClick={() => setGroup(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="r9-atlas-tools">
+          <div className="r9-atlas-search">
+            <Search size={12.5} aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="search"
+              placeholder="检索国家 / 代码…"
+              aria-label="搜索代理地区"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={panelActive}
+              aria-controls={listId}
+              aria-activedescendant={
+                active ? `${listId}-${active.code}` : undefined
+              }
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setError(null);
+              }}
+              onKeyDown={handleKeys}
+            />
+            <SearchClearButton
+              value={query}
+              className="region-clear-search"
+              label="清空地区搜索"
+              onClear={() => {
+                setQuery("");
+                searchRef.current?.focus({ preventScroll: true });
+              }}
+            />
           </div>
-          <button className="icon-button" type="button" aria-label="收起地区选择" onClick={close}><X size={17} /></button>
+
+          <button
+            type="button"
+            className={cx("r9-atlas-tool", sortBy === "latency" && "active")}
+            title="切换按延迟或名称排序"
+            onClick={() =>
+              setSortBy((prev) => (prev === "latency" ? "name" : "latency"))
+            }
+          >
+            <ArrowUpDown size={12} aria-hidden="true" />
+            <span>{sortBy === "latency" ? "延迟排序" : "名称排序"}</span>
+          </button>
+
+          {onTestDelays && (
+            <button
+              type="button"
+              className="r9-atlas-tool"
+              disabled={busy || busyScan}
+              title="批量测试可用节点延迟"
+              onClick={() => void onTestDelays()}
+            >
+              <RefreshCw
+                size={12}
+                className={cx(busyScan && "spin")}
+                aria-hidden="true"
+              />
+              <span>测速</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="r9-atlas-back"
+            aria-label="收起地区选择"
+            onClick={close}
+          >
+            <span>返回</span>
+            <X size={12} aria-hidden="true" />
+          </button>
         </div>
       </header>
-      <div className="region-panel-content">
-      <MapPreview
-        regions={ordered}
-        preview={preview}
-        selected={chosen}
-        disabled={busy || pending !== null}
-        onPreview={setActiveCode}
-        onSelect={select}
-      />
-      <div className="region-panel-choices">
-      <button type="button" className={cx("region-auto-option", autoExit && "selected")}
-        aria-pressed={autoExit} disabled={busy || pending !== null || autoCount === 0}
-        onClick={() => void select("auto")}>
-        <Globe2 size={19} aria-hidden="true" />
-        <span><strong>自动选择全部节点</strong><small>{autoCount} 个启用节点 · 按可用性与延迟自动选择，出口地区可变</small></span>
-        {pending === "auto" ? <Spinner size={16} /> : autoExit ? <Check size={16} /> : <ChevronRight size={16} />}
-      </button>
-      <div className="region-search">
-        <Search size={16} aria-hidden="true" />
-        <input
-          ref={searchRef}
-          type="search"
-          placeholder="搜索地区名称或代码"
-          aria-label="搜索代理地区"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={panelActive}
-          aria-controls={listId}
-          aria-activedescendant={
-            active ? `${listId}-${active.code}` : undefined
-          }
-          value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            setError(null);
-          }}
-          onKeyDown={handleKeys}
-        />
-        <SearchClearButton
-          value={query}
-          className="region-clear-search"
-          label="清空地区搜索"
-          onClear={() => {
-            setQuery("");
-            searchRef.current?.focus({ preventScroll: true });
-          }}
-        />
-        <span>{filtered.length} 个地区</span>
-      </div>
+
       <div
-        className="region-chooser-list"
+        className="region-chooser-list r9-atlas-scroller"
         id={listId}
         ref={listRef}
         role="listbox"
         aria-label="可用代理地区"
         aria-busy={pending !== null}
+        onPointerLeave={() => onHoverRegion?.(null)}
         onKeyDown={handleKeys}
         onScroll={(event) => {
           if (virtual) setScrollTop(event.currentTarget.scrollTop);
@@ -302,12 +475,20 @@ function RegionPanel({
       >
         {filtered.length ? (
           <div
-            className={virtual ? "region-virtual-options" : "region-options-grid"}
-            style={virtual ? { height: Math.ceil(filtered.length / 2) * ROW_HEIGHT - 2 } : undefined}
+            className={virtual ? "region-virtual-options" : "r9-atlas-grid"}
+            style={
+              virtual
+                ? {
+                    height:
+                      Math.ceil(filtered.length / VIRTUAL_COLS) * VIRTUAL_ROW_HEIGHT,
+                  }
+                : undefined
+            }
             role="presentation"
           >
             {visibleIndexes.map((index) => {
               const region = filtered[index];
+              const isPinned = pinnedSet.has(region.code.toUpperCase());
               return (
                 <RegionOption
                   key={region.code}
@@ -315,11 +496,21 @@ function RegionPanel({
                   id={`${listId}-${region.code}`}
                   active={active?.code === region.code}
                   selected={selected === region.code}
+                  pinned={isPinned}
                   pending={pending === region.code}
                   disabled={busy || pending !== null}
-                  onPreview={setActiveCode}
+                  onPreview={(c) => {
+                    setActiveCode(c);
+                    onHoverRegion?.(c);
+                  }}
                   onSelect={select}
-                  top={virtual ? Math.floor(index / 2) * ROW_HEIGHT : undefined}
+                  onTogglePin={onTogglePin}
+                  top={
+                    virtual
+                      ? Math.floor(index / VIRTUAL_COLS) * VIRTUAL_ROW_HEIGHT
+                      : undefined
+                  }
+                  col={virtual ? index % VIRTUAL_COLS : undefined}
                   position={index + 1}
                   total={filtered.length}
                 />
@@ -334,6 +525,7 @@ function RegionPanel({
           </div>
         )}
       </div>
+
       {(error || pending) && (
         <div
           className={cx("region-dialog-footnote", error && "error")}
@@ -346,8 +538,6 @@ function RegionPanel({
               : `正在切换至${countryName(pending!)}…`)}
         </div>
       )}
-      </div>
-      </div>
     </section>
   );
 }
@@ -357,11 +547,14 @@ const RegionOption = memo(function RegionOption({
   id,
   active,
   selected,
+  pinned,
   pending,
   disabled,
   onPreview,
   onSelect,
+  onTogglePin,
   top,
+  col,
   position,
   total,
 }: {
@@ -369,78 +562,110 @@ const RegionOption = memo(function RegionOption({
   id: string;
   active: boolean;
   selected: boolean;
+  pinned: boolean;
   pending: boolean;
   disabled: boolean;
   onPreview: (code: string) => void;
   onSelect: (code: string) => Promise<void>;
+  onTogglePin: (code: string) => void;
   top?: number;
+  col?: number;
   position: number;
   total: number;
 }) {
+  const tone = latencyTone(region.bestLatencyMs);
+  const dotClass =
+    tone === "good" ? "fast" : tone === "warn" ? "mid" : tone === "bad" ? "slow" : "muted";
+  const statusHint = region.pinnedNodeUnavailable
+    ? `${region.nodeCount} 节点 · 固定失效`
+    : region.pinnedNodeName
+      ? `${region.nodeCount} 节点 · 固定`
+      : `${region.nodeCount} 节点`;
+
   return (
-    <button
-      type="button"
-      role="option"
-      style={top === undefined ? undefined : { top, left: position % 2 ? 0 : "calc(50% + 4px)" }}
-      aria-posinset={position}
-      aria-setsize={total}
-      id={`${id}`}
-      data-region={region.code}
-      tabIndex={active ? 0 : -1}
-      aria-selected={selected}
-      aria-disabled={disabled}
+    <div
       className={cx(
-        "region-list-option",
-        top !== undefined && "region-virtual-option",
-        active && "preview",
-        selected && "selected",
+        "r9-tile",
+        selected && "active",
+        top !== undefined && "r9-tile-virtual",
       )}
-      aria-label={`选择${countryName(region.code)}作为代理地区，${region.nodeCount} 个节点${selected ? "，当前已选" : ""}`}
-      onPointerEnter={() => onPreview(region.code)}
-      onFocus={() => onPreview(region.code)}
-      onClick={() => void onSelect(region.code)}
+      style={
+        top !== undefined && col !== undefined
+          ? {
+              top,
+              left: `calc(${(col * 100) / VIRTUAL_COLS}% + 5px)`,
+              width: `calc(${100 / VIRTUAL_COLS}% - 10px)`,
+            }
+          : undefined
+      }
     >
-      <span className="region-list-code">{countryMark(region.code)}</span>
-      <span className="region-list-name">
-        <strong title={countryName(region.code)}>
-          {countryName(region.code)}
-        </strong>
-        <small
-          className={cx(region.pinnedNodeUnavailable && "region-pin-unavailable")}
-          title={region.pinnedNodeName || undefined}
-        >
-          {region.nodeCount} 个节点 ·{" "}
-          {region.pinnedNodeUnavailable ? (
-            <>
-              <Pin size={10} aria-hidden="true" />
-              固定不可用
-            </>
-          ) : region.pinnedNodeName ? (
-            <>
-              <Pin size={10} aria-hidden="true" />
-              固定线路
-            </>
-          ) : (
-            "自动选择"
-          )}
-        </small>
-      </span>
-      <span
-        className={cx("region-list-latency", latencyTone(region.bestLatencyMs))}
-        title="最近检测的延迟，不代表当前连接时延"
-      >
-        {latencyLabel(region.bestLatencyMs)}
-      </span>
-      <span className="region-list-indicator">
-        {pending ? (
-          <Spinner size={16} />
-        ) : selected ? (
-          <Check size={16} />
-        ) : (
-          <ChevronRight size={16} />
+      <button
+        type="button"
+        role="option"
+        aria-posinset={position}
+        aria-setsize={total}
+        id={id}
+        data-region={region.code}
+        tabIndex={active ? 0 : -1}
+        aria-selected={selected}
+        aria-disabled={disabled}
+        className={cx(
+          "r9-tile-main region-list-option",
+          active && "preview",
+          selected && "selected",
         )}
-      </span>
-    </button>
+        aria-label={`选择${countryName(region.code)}作为代理地区，${region.nodeCount} 个节点${selected ? "，当前已选" : ""}`}
+        onPointerEnter={() => onPreview(region.code)}
+        onFocus={() => onPreview(region.code)}
+        onClick={() => void onSelect(region.code)}
+      >
+        <div className="r9-tile-top">
+          <span className="r9-tile-code">{countryMark(region.code)}</span>
+          <span
+            className="r9-tile-ms"
+            title="最近检测的延迟，不代表当前连接时延"
+          >
+            {pending ? (
+              <Spinner size={11} />
+            ) : (
+              <>
+                <i className={cx("lat-dot", dotClass)} aria-hidden="true" />
+                <span>{latencyLabel(region.bestLatencyMs)}</span>
+              </>
+            )}
+          </span>
+        </div>
+        <div className="r9-tile-bottom">
+          <span className="r9-tile-name" title={countryName(region.code)}>
+            {countryName(region.code)}
+          </span>
+          <span
+            className={cx("r9-tile-city", region.pinnedNodeUnavailable && "warn")}
+            title={region.pinnedNodeName || statusHint}
+          >
+            {statusHint}
+          </span>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        className={cx("r9-tile-pin", pinned && "active")}
+        aria-pressed={pinned}
+        title={pinned ? "移出常用地区" : "加入常用地区"}
+        aria-label={`${pinned ? "取消固定" : "固定"}${countryName(region.code)}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onTogglePin(region.code);
+        }}
+      >
+        <Star
+          size={11}
+          fill={pinned ? "currentColor" : "none"}
+          aria-hidden="true"
+        />
+      </button>
+    </div>
   );
 });
 
@@ -452,122 +677,36 @@ function revealOption(
 ) {
   const option = list.querySelector<HTMLElement>(`[data-region="${code}"]`);
   if (!virtual && !option) return;
-  // Scroll only this list. scrollIntoView also scrolls overflow:hidden ancestors,
-  // which displaces the map and header while the toolbar is still unfolding.
   const top = virtual
-    ? Math.floor(index / 2) * ROW_HEIGHT
-    : option!.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
-  const height = virtual ? ROW_HEIGHT : option!.getBoundingClientRect().height;
+    ? Math.floor(index / VIRTUAL_COLS) * VIRTUAL_ROW_HEIGHT
+    : option!.getBoundingClientRect().top -
+      list.getBoundingClientRect().top +
+      list.scrollTop;
+  const height = virtual
+    ? VIRTUAL_ROW_HEIGHT
+    : option!.getBoundingClientRect().height;
   if (top < list.scrollTop) list.scrollTop = top;
-  else if (top + height > list.scrollTop + list.clientHeight)
+  else if (top + height > list.scrollTop + list.clientHeight) {
     list.scrollTop = top + height - list.clientHeight;
+  }
 }
 
-function pointFor(code?: string) {
-  const coordinates = code ? REGION_COORDINATES[code.toUpperCase()] : undefined;
-  if (!coordinates || coordinates[0] < -60 || coordinates[0] > 85) return null;
-  return {
-    x: ((coordinates[1] + 180) / 360) * 960,
-    y: ((85 - coordinates[0]) / 360) * 960,
-  };
-}
-
-const MapPreview = memo(function MapPreview({
-  regions,
-  preview,
-  selected,
-  disabled,
-  onPreview,
-  onSelect,
-}: {
-  regions: RegionView[];
-  preview?: RegionView;
-  selected?: RegionView;
-  disabled: boolean;
-  onPreview: (code: string) => void;
-  onSelect: (code: string) => Promise<void>;
-}) {
-  const point = pointFor(preview?.code);
-  const current = pointFor(selected?.code);
-  return (
-    <div className="region-map-preview">
-      <div className="region-preview-copy">
-        <span>
-          {preview?.code === selected?.code ? "当前所选地区" : "预览地区"}
-        </span>
-        <strong title={preview ? countryName(preview.code) : undefined}>
-          {preview ? countryName(preview.code) : "选择地区"}
-        </strong>
-        <small>
-          {preview
-            ? `${preview.nodeCount} 个可用节点${preview.pinnedNodeUnavailable ? " · 固定不可用" : ""}`
-            : "暂无可用地区"}
-        </small>
-      </div>
-      <div
-        className="region-map"
-        role="img"
-        aria-label={
-          point && preview
-            ? `${countryName(preview.code)}的地理参考位置`
-            : "世界地图，暂无地区参考坐标"
-        }
-        title="定位点表示地区参考位置，点击节点可切换出口"
-      >
-        <svg viewBox="0 0 960 400" aria-hidden="true">
-          <path className="region-map-land" d={WORLD_LAND_PATH} />
-          {preview && REGION_LAND_PATHS[preview.code] && (
-            <path
-              className="region-map-selected-land"
-              d={REGION_LAND_PATHS[preview.code]}
-            />
-          )}
-          {regions.map((region) => {
-            const coords = pointFor(region.code);
-            if (!coords) return null;
-            return (
-              <circle
-                key={region.code}
-                cx={coords.x}
-                cy={coords.y}
-                r={region.code === preview?.code ? 5.5 : 4.2}
-                className={cx(
-                  "region-map-node",
-                  latencyTone(region.bestLatencyMs),
-                  region.code === preview?.code && "active",
-                  region.code === selected?.code && "selected",
-                )}
-                onPointerEnter={() => onPreview(region.code)}
-                onClick={() => {
-                  if (!disabled) void onSelect(region.code);
-                }}
-              >
-                <title>{`${countryName(region.code)} · ${latencyLabel(region.bestLatencyMs)}`}</title>
-              </circle>
-            );
-          })}
-          {current && preview?.code !== selected?.code && (
-            <circle
-              className="region-map-current"
-              cx={current.x}
-              cy={current.y}
-              r="7"
-            />
-          )}
-          {point && (
-            <g
-              className="region-map-marker"
-              style={{ transform: `translate(${point.x}px, ${point.y}px)` }}
-            >
-              <circle className="region-map-halo" r="28" />
-              <circle className="region-map-ring" r="16" />
-              <circle className="region-map-dot" r="6" />
-            </g>
-          )}
-        </svg>
-      </div>
-    </div>
-  );
-});
-
-export default memo(RegionPanel, (a, b) => a.autoExit === b.autoExit && a.autoCount === b.autoCount && a.onSelectAuto === b.onSelectAuto && a.active === b.active && a.selected === b.selected && a.busy === b.busy && a.directOnly === b.directOnly && a.onSelect === b.onSelect && a.onClosed === b.onClosed && JSON.stringify(a.regions) === JSON.stringify(b.regions));
+export default memo(
+  RegionPanel,
+  (a, b) =>
+    a.autoExit === b.autoExit &&
+    a.autoCount === b.autoCount &&
+    a.onSelectAuto === b.onSelectAuto &&
+    a.active === b.active &&
+    a.selected === b.selected &&
+    a.busy === b.busy &&
+    a.busyScan === b.busyScan &&
+    a.directOnly === b.directOnly &&
+    a.onSelect === b.onSelect &&
+    a.onTogglePin === b.onTogglePin &&
+    a.onTestDelays === b.onTestDelays &&
+    a.onHoverRegion === b.onHoverRegion &&
+    a.onClosed === b.onClosed &&
+    a.pinnedCodes === b.pinnedCodes &&
+    JSON.stringify(a.regions) === JSON.stringify(b.regions),
+);

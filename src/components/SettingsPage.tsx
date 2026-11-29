@@ -9,7 +9,6 @@ import DnsSettings from "./DnsSettings";
 import TunSettings from "./TunSettings";
 import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
-import PageHeader from "./PageHeader";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -27,11 +26,13 @@ import {
   Monitor,
   Moon,
   Network,
+  Power,
   RefreshCw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Terminal,
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
@@ -39,7 +40,7 @@ import { api } from "../api";
 import type { ActionResult, LaunchSettings, Snapshot, ThemePreference } from "../types";
 import { cx, formatRelative } from "../utils";
 import { SavedIndicator, useTransientSaved } from "./SettingsFields";
-import { ConfirmDialog, SearchClearButton, Spinner, Switch, clearSearchOnEscape } from "./ui";
+import { ConfirmDialog, GlidingGroup, SearchClearButton, Spinner, Switch, clearSearchOnEscape } from "./ui";
 
 type SettingsSection =
   | "general"
@@ -306,6 +307,7 @@ export default function SettingsPage({
   onToast,
   onAction,
   onResourceRules,
+  globalErrorShown = false,
 }: {
   onResourceRules: (id: string) => void;
   snapshot: Snapshot;
@@ -328,6 +330,7 @@ export default function SettingsPage({
   ) => Promise<boolean>;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
+  globalErrorShown?: boolean;
 }) {
   const [storedSection, setSection] = usePageState<string>("settings.section", "general");
   const activeSection: SettingsSection = VALID_SECTIONS.has(storedSection)
@@ -337,9 +340,11 @@ export default function SettingsPage({
       : "general";
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const highlightTimer = useRef<number | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const [portDraft, setPortDraft] = useState(String(snapshot.proxyPort));
   const [portError, setPortError] = useState<string | null>(null);
@@ -365,6 +370,17 @@ export default function SettingsPage({
     if (highlightTimer.current) window.clearTimeout(highlightTimer.current);
   }, []);
 
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!searchWrapRef.current?.contains(event.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [searchOpen]);
+
   const searchResults = useMemo(() => {
     const tokens = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!tokens.length) return [];
@@ -377,16 +393,18 @@ export default function SettingsPage({
   const switchSection = (next: SettingsSection) => {
     setSection(next);
     setSearchQuery("");
+    setSearchOpen(false);
     detailScrollRef.current?.scrollTo({ top: 0 });
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".settings-nav-pane")) {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".settings-search-box")) {
       document.activeElement.blur();
     }
   };
 
   const jumpToSetting = (item: SettingSearchItem) => {
     setSearchQuery("");
+    setSearchOpen(false);
     setSection(item.section);
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".settings-nav-pane")) {
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest(".settings-search-box")) {
       document.activeElement.blur();
     }
     requestAnimationFrame(() => {
@@ -507,6 +525,15 @@ export default function SettingsPage({
     }
   };
 
+  const copyLiveEndpoint = async () => {
+    try {
+      await navigator.clipboard.writeText(liveEndpoint);
+      onToast("代理监听地址已复制", "success");
+    } catch {
+      onToast("复制失败", "error");
+    }
+  };
+
   const openCoreDir = async () => {
     try {
       await api.openCoreDir();
@@ -533,11 +560,143 @@ export default function SettingsPage({
     }
   };
 
+  const liveEndpoint = snapshot.allowLan && snapshot.lanEndpoint
+    ? snapshot.lanEndpoint
+    : `127.0.0.1:${connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}`;
+
+  const coreVerShort = core.version?.match(/v?\d+\.\d+\.\d+/)?.[0];
+  const coreArchMatch = core.version?.match(/\b(darwin|linux|windows)\s+(arm64|amd64|x86_64|386)\b/i)?.[0];
+  const coreVersionSummary = coreVerShort
+    ? `Mihomo ${coreVerShort}${coreArchMatch ? ` · ${coreArchMatch}` : ""}`
+    : core.version;
+
   return (
     <div ref={pageRef} className="page settings-page" data-highlight={highlightedId || undefined}>
-      <PageHeader title="设置" />
+      <div className="hz-panorama-head settings-panorama-head">
+        <div className="hz-hero-bar settings-studio-top">
+          <div className="hz-hero-left">
+            <div className="hz-hero-kicker">
+              <i className={cx("hz-kicker-dot", core.available && "live")} aria-hidden="true" />
+              <span>
+                {core.available ? (coreVerShort ? `Mihomo ${coreVerShort}` : "Mihomo 就绪") : "内核缺失"} · {snapshot.allowLan ? "局域网共享" : "仅本机"}
+              </span>
+            </div>
 
-      {snapshot.connection.error && (
+            <div className="hz-hero-headline">
+              <h1>设置</h1>
+            </div>
+          </div>
+
+          <div className="settings-search-box" ref={searchWrapRef}>
+            <label className="hz0-search-pill settings-spotlight-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="search"
+                value={searchQuery}
+                onFocus={() => {
+                  if (searchQuery.trim()) setSearchOpen(true);
+                }}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  setSearchQuery(val);
+                  setSearchOpen(Boolean(val.trim()));
+                }}
+                onKeyDown={(event) => {
+                  if (clearSearchOnEscape(event, searchQuery, () => { setSearchQuery(""); setSearchOpen(false); })) {
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    setSearchOpen(false);
+                    return;
+                  }
+                  if (event.key === "Enter" && searchResults.length > 0) {
+                    event.preventDefault();
+                    jumpToSetting(searchResults[0]);
+                  }
+                }}
+                placeholder="搜索设置、端口、快捷键、TUN 或同步…"
+                aria-label="搜索设置"
+              />
+              <SearchClearButton
+                value={searchQuery}
+                label="清除设置搜索"
+                onClear={() => {
+                  setSearchQuery("");
+                  setSearchOpen(false);
+                }}
+              />
+            </label>
+
+            {searchOpen && searchQuery.trim() && (
+              <div className="settings-search-popover" role="region" aria-label="设置搜索结果">
+                {searchResults.length === 0 ? (
+                  <div className="settings-nav-empty">
+                    <span>未找到「{searchQuery.trim()}」</span>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setSearchOpen(false);
+                      }}
+                    >
+                      清除
+                    </button>
+                  </div>
+                ) : (
+                  <ul>
+                    {searchResults.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          className="settings-nav-hit"
+                          onClick={() => jumpToSetting(item)}
+                        >
+                          <div>
+                            <strong>{item.title}</strong>
+                            <small>{item.category}</small>
+                          </div>
+                          <ChevronRight size={13} aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-ribbon-wrap">
+        <GlidingGroup
+          activeKey={activeSection}
+          className="settings-category-ribbon"
+          role="tablist"
+          ariaLabel="设置分类"
+        >
+          {ALL_NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                type="button"
+                role="tab"
+                key={item.id}
+                aria-selected={active}
+                aria-pressed={active}
+                className={cx("settings-cat-tab", active && "active")}
+                onClick={() => switchSection(item.id)}
+              >
+                <Icon size={13.5} aria-hidden="true" />
+                <span>{item.name}</span>
+              </button>
+            );
+          })}
+        </GlidingGroup>
+      </div>
+
+      {snapshot.connection.error && !globalErrorShown && (
         <div className="settings-error-banner">
           <TriangleAlert size={17} />
           <div>
@@ -547,145 +706,89 @@ export default function SettingsPage({
         </div>
       )}
 
-      <div className="settings-workbench">
-        <aside className="settings-nav-pane" aria-label="设置导航栏">
-          <div className="settings-nav-search-wrap">
-            <label className="settings-nav-search">
-              <Search size={13.5} aria-hidden="true" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (clearSearchOnEscape(event, searchQuery, () => setSearchQuery(""))) {
-                    return;
-                  }
-                  if (event.key === "Enter" && searchResults.length > 0) {
-                    event.preventDefault();
-                    jumpToSetting(searchResults[0]);
-                  }
-                }}
-                placeholder="搜索设置…"
-                aria-label="搜索设置"
-              />
-              <SearchClearButton
-                value={searchQuery}
-                label="清除设置搜索"
-                onClear={() => setSearchQuery("")}
-              />
-            </label>
-          </div>
-
-          {searchQuery.trim() ? (
-            <div className="settings-nav-results" aria-label="设置搜索结果">
-              {searchResults.length === 0 ? (
-                <div className="settings-nav-empty">
-                  <span>未找到「{searchQuery.trim()}」</span>
-                  <button type="button" className="text-button" onClick={() => setSearchQuery("")}>
-                    清除
-                  </button>
-                </div>
-              ) : (
-                <ul>
-                  {searchResults.map((item) => (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        className="settings-nav-hit"
-                        onClick={() => jumpToSetting(item)}
-                      >
-                        <div>
-                          <strong>{item.title}</strong>
-                          <small>{item.category}</small>
-                        </div>
-                        <ChevronRight size={13} aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          ) : (
-            <nav className="settings-nav-list" aria-label="设置分类">
-              {NAV_GROUPS.map((group) => (
-                <div className="settings-nav-group" key={group.label}>
-                  <span className="settings-nav-group-label">{group.label}</span>
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const active = activeSection === item.id;
-                    return (
-                      <button
-                        type="button"
-                        key={item.id}
-                        aria-pressed={active}
-                        className={cx("settings-nav-item", active && "active")}
-                        onClick={() => switchSection(item.id)}
-                      >
-                        <Icon size={15} aria-hidden="true" />
-                        <span>{item.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
-          )}
-        </aside>
-
+      <div className="settings-workbench settings-studio-workbench">
         <div className="settings-detail-pane">
-          <header className="settings-detail-header">
-            <h2>{currentNav.name}</h2>
-          </header>
-
           <div ref={detailScrollRef} className="settings-detail-scroll">
-            <div className="settings-detail-content">
+            <div className="settings-detail-content settings-bento-grid">
               {activeSection === "general" && (
                 <section className="setting-section general-appearance-card" data-setting-card="appearance">
-                  <div className="settings-item-row">
+                  <div className="settings-card-head">
+                    <span className="settings-card-icon" aria-hidden="true">
+                      <Sun size={15} />
+                    </span>
                     <div>
-                      <span>外观主题</span>
-                      <small>即时切换深色、浅色或跟随系统外观。</small>
+                      <h3>外观主题</h3>
+                      <p>切换深浅外观或跟随系统。</p>
                     </div>
-                    {onSetTheme && (
-                      <div className="segmented" role="group" aria-label="设置页主题切换">
-                        <button
-                          type="button"
-                          className={cx(snapshot.theme === "system" && "active")}
-                          aria-pressed={snapshot.theme === "system"}
-                          disabled={busy !== null}
-                          onClick={() => void onSetTheme("system")}
-                        >
-                          <Monitor size={12.5} aria-hidden="true" />
-                          跟随系统
-                        </button>
-                        <button
-                          type="button"
-                          className={cx(snapshot.theme === "light" && "active")}
-                          aria-pressed={snapshot.theme === "light"}
-                          disabled={busy !== null}
-                          onClick={() => void onSetTheme("light")}
-                        >
-                          <Sun size={12.5} aria-hidden="true" />
-                          浅色
-                        </button>
-                        <button
-                          type="button"
-                          className={cx(snapshot.theme === "dark" && "active")}
-                          aria-pressed={snapshot.theme === "dark"}
-                          disabled={busy !== null}
-                          onClick={() => void onSetTheme("dark")}
-                        >
-                          <Moon size={12.5} aria-hidden="true" />
-                          深色
-                        </button>
-                      </div>
-                    )}
                   </div>
+                  {onSetTheme && (
+                    <div className="theme-preview-grid" role="group" aria-label="设置页主题切换">
+                      <button
+                        type="button"
+                        className={cx("theme-preview-card", snapshot.theme === "system" && "active")}
+                        aria-pressed={snapshot.theme === "system"}
+                        disabled={busy !== null}
+                        onClick={() => void onSetTheme("system")}
+                      >
+                        <span className="theme-thumb system" aria-hidden="true">
+                          <span className="theme-thumb-half light" />
+                          <span className="theme-thumb-half dark" />
+                          <span className="theme-thumb-horizon" />
+                          <span className="theme-thumb-arc" />
+                          <span className="theme-thumb-dot" />
+                          <span className="theme-thumb-bar system-bar" />
+                        </span>
+                        <span className="theme-card-label">
+                          <Monitor size={12.5} aria-hidden="true" />
+                          <span>跟随系统</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={cx("theme-preview-card", snapshot.theme === "light" && "active")}
+                        aria-pressed={snapshot.theme === "light"}
+                        disabled={busy !== null}
+                        onClick={() => void onSetTheme("light")}
+                      >
+                        <span className="theme-thumb light" aria-hidden="true">
+                          <span className="theme-thumb-horizon" />
+                          <span className="theme-thumb-arc" />
+                          <span className="theme-thumb-dot" />
+                          <span className="theme-thumb-bar" />
+                        </span>
+                        <span className="theme-card-label">
+                          <Sun size={12.5} aria-hidden="true" />
+                          <span>浅色</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={cx("theme-preview-card", snapshot.theme === "dark" && "active")}
+                        aria-pressed={snapshot.theme === "dark"}
+                        disabled={busy !== null}
+                        onClick={() => void onSetTheme("dark")}
+                      >
+                        <span className="theme-thumb dark" aria-hidden="true">
+                          <span className="theme-thumb-horizon" />
+                          <span className="theme-thumb-arc" />
+                          <span className="theme-thumb-dot" />
+                          <span className="theme-thumb-bar" />
+                        </span>
+                        <span className="theme-card-label">
+                          <Moon size={12.5} aria-hidden="true" />
+                          <span>深色</span>
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </section>
               )}
 
               <section className="setting-section launch-strip" hidden={activeSection !== "general"} data-setting-card="launch">
                 <div className="settings-card-head">
+                  <span className="settings-card-icon" aria-hidden="true">
+                    <Power size={15} />
+                  </span>
                   <div>
                     <h3>启动与托盘</h3>
                     <p>关闭窗口最小化到托盘。</p>
@@ -694,7 +797,7 @@ export default function SettingsPage({
                 <div className="settings-item-row">
                   <div>
                     <span>登录时自动启动</span>
-                    <small>登录系统后自动在后台运行 Vela。</small>
+                    <small>开机登录后后台运行 Vela。</small>
                   </div>
                   <Switch
                     checked={launchSettings?.autostartEnabled ?? false}
@@ -706,7 +809,7 @@ export default function SettingsPage({
                 <div className="settings-item-row">
                   <div>
                     <span>静默启动</span>
-                    <small>由登录项启动时不弹出主窗口，只显示系统托盘图标。</small>
+                    <small>自启时不弹出主窗口。</small>
                   </div>
                   <Switch
                     checked={launchSettings?.silentStart ?? true}
@@ -718,7 +821,7 @@ export default function SettingsPage({
                 <div className="settings-item-row">
                   <div>
                     <span>退出应用</span>
-                    <small>停止代理内核、恢复系统网络设置并从托盘退出。</small>
+                    <small>停止内核并恢复系统网络设置。</small>
                   </div>
                   <button
                     className="button ghost small launch-quit"
@@ -735,17 +838,32 @@ export default function SettingsPage({
 
               <section className="setting-section lan-card" hidden={activeSection !== "proxy"} data-setting-card="lan-port">
                 <div className="settings-card-head">
+                  <span className="settings-card-icon" aria-hidden="true">
+                    <Network size={15} />
+                  </span>
                   <div>
                     <h3>代理监听与行为</h3>
-                    <p>本机混合端口、局域网共享与切线行为。</p>
+                    <p>混合端口、局域网共享与切线策略。</p>
                   </div>
-                  <SavedIndicator saved={portSaved} />
+                  <div className="settings-head-right">
+                    <button
+                      type="button"
+                      className="settings-endpoint-chip clickable"
+                      onClick={() => void copyLiveEndpoint()}
+                      title={`点击复制代理监听地址：${liveEndpoint}`}
+                      aria-label={`复制代理监听地址 ${liveEndpoint}`}
+                    >
+                      <span>{liveEndpoint}</span>
+                      <Copy size={11} aria-hidden="true" />
+                    </button>
+                    <SavedIndicator saved={portSaved} />
+                  </div>
                 </div>
                 <div className="proxy-port-setting">
                   <div className="proxy-port-copy">
                     <span>混合代理端口</span>
                     <small id="proxy-port-note">
-                      HTTP / HTTPS / SOCKS5 共用，默认 7890。{connected ? `当前监听 ${snapshot.connection.proxyPort}，修改后重连生效。` : "按 Enter 或移开焦点生效，Esc 还原。"}
+                      HTTP / SOCKS5 共用（默认 7890）；{connected ? `当前监听 ${snapshot.connection.proxyPort}，重连生效。` : "按 Enter 生效。"}
                     </small>
                     {connected && snapshot.connection.proxyPort !== snapshot.proxyPort && (
                       <p className="form-note">已保存端口 {snapshot.proxyPort}，重新连接后生效。</p>
@@ -832,7 +950,7 @@ export default function SettingsPage({
                 <div className="settings-item-row route-switch-setting">
                   <div>
                     <span>切换线路时结束受影响连接</span>
-                    <small>切换默认地区或固定节点时生效。下载和通话可能中断；关闭则保留已有会话。</small>
+                    <small>关闭则保留已有会话。</small>
                   </div>
                   <Switch
                     checked={snapshot.closeConnectionsOnSwitch}
@@ -851,9 +969,12 @@ export default function SettingsPage({
 
               <section className="setting-section network-card" hidden={activeSection !== "proxy"} data-setting-card="network-basic">
                 <div className="settings-card-head">
+                  <span className="settings-card-icon" aria-hidden="true">
+                    <Globe2 size={15} />
+                  </span>
                   <div>
                     <h3>解析与协议</h3>
-                    <p>修改后热更新当前连接。</p>
+                    <p>修改后热更新。</p>
                   </div>
                   <SavedIndicator saved={networkSaved} />
                 </div>
@@ -862,7 +983,7 @@ export default function SettingsPage({
                     <div>
                       <span>智能 DNS 解析</span>
                       <small>
-                        开启后使用加密 DNS，代理域名尽量交给远端解析；关闭后完全跟随系统 DNS。
+                        使用加密 DNS，代理域名由远端解析；关闭则跟随系统 DNS。
                       </small>
                     </div>
                     <Switch
@@ -899,6 +1020,9 @@ export default function SettingsPage({
 
               <section className="setting-section" hidden={activeSection !== "proxy"} data-setting-card="tun-helper">
                 <div className="settings-card-head">
+                  <span className="settings-card-icon" aria-hidden="true">
+                    <ShieldCheck size={15} />
+                  </span>
                   <div>
                     <h3>TUN 连接支持</h3>
                     <p>让不遵循系统代理的软件也能连接。首次使用 TUN 时会自动请求系统授权。</p>
@@ -963,6 +1087,9 @@ export default function SettingsPage({
 
               <section className="setting-section terminal-settings" hidden={activeSection !== "proxy"} data-setting-card="terminal">
                 <div className="settings-card-head">
+                  <span className="settings-card-icon" aria-hidden="true">
+                    <Terminal size={15} />
+                  </span>
                   <div>
                     <h3>终端代理命令</h3>
                     <p>复制当前终端会话的临时代理环境变量。</p>
@@ -973,6 +1100,7 @@ export default function SettingsPage({
                   port={connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}
                   shared={snapshot.allowLan}
                   platform={snapshot.platform}
+                  visible={activeSection === "proxy"}
                   onToast={onToast}
                 />
               </section>
@@ -993,6 +1121,9 @@ export default function SettingsPage({
                 <>
                   <section className="setting-section" data-setting-card="core">
                     <div className="settings-card-head">
+                      <span className="settings-card-icon" aria-hidden="true">
+                        <Cpu size={15} />
+                      </span>
                       <div>
                         <h3>连接组件</h3>
                         <p>优先使用自定义内核；更新与替换均无需重新安装应用。</p>
@@ -1004,7 +1135,9 @@ export default function SettingsPage({
                     <div className="settings-rows">
                       <div>
                         <span>当前版本</span>
-                        <strong className="truncate">{core.version || "未检测到可运行内核"}</strong>
+                        <strong className="truncate" title={core.version || undefined}>
+                          {core.version ? coreVersionSummary : "未检测到可运行内核"}
+                        </strong>
                       </div>
                       <div>
                         <span>内核来源</span>
@@ -1148,6 +1281,9 @@ export default function SettingsPage({
                   />
                   <section className="setting-section local-data-settings" data-setting-card="local-data">
                     <div className="settings-card-head">
+                      <span className="settings-card-icon" aria-hidden="true">
+                        <HardDrive size={15} />
+                      </span>
                       <div>
                         <h3>本地数据</h3>
                         <p>配置使用 JSON；备份和云同步由你主动启用。</p>

@@ -7,7 +7,7 @@ import {
 } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
-import { X } from "lucide-react";
+import { Keyboard, X } from "lucide-react";
 import type { ShortcutPreferences, ShortcutStatus } from "../types";
 import { SavedIndicator, useTransientSaved } from "./SettingsFields";
 
@@ -236,6 +236,9 @@ export default function ShortcutSettings({ platform }: { platform: string }) {
   return (
     <section className="setting-section shortcut-settings">
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          <Keyboard size={15} />
+        </span>
         <div>
           <h2>全局快捷键</h2>
           <p>点击配置框后按下组合键，录入即刻生效；按 Esc 取消录入。</p>

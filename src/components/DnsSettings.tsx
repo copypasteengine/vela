@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
+import { Compass, Globe, Server, ShieldOff } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, DnsPreferences, DnsTestResult } from "../types";
 import { Select, Spinner } from "./ui";
@@ -537,6 +538,17 @@ export default function DnsSettings({
       data-setting-card={`dns-${section}`}
     >
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          {section === "service" ? (
+            <Globe size={15} />
+          ) : section === "policies" ? (
+            <Compass size={15} />
+          ) : section === "hosts" ? (
+            <Server size={15} />
+          ) : (
+            <ShieldOff size={15} />
+          )}
+        </span>
         <div>
           <h2>{sections[section].title}</h2>
           <p>{sections[section].description}</p>
@@ -749,7 +761,7 @@ export default function DnsSettings({
       {section === "policies" && (
         <div className="dns-section-body">
           {!draft.policies.length ? (
-            <p className="settings-explanation">暂未添加指定网站。</p>
+            <p className="settings-empty-hint">暂未添加指定网站；点击右上角“添加网站”可为特定域名指定查询服务。</p>
           ) : (
             draft.policies.map((row, i) => (
               <div className="settings-form-row" key={i} onBlur={handleRowBlur}>
@@ -831,8 +843,8 @@ export default function DnsSettings({
       {section === "hosts" && (
         <div className="dns-section-body">
           {!draft.hosts.length ? (
-            <p className="settings-explanation">
-              暂未添加设备网址（Vela 不会扫描局域网）。
+            <p className="settings-empty-hint">
+              暂未添加设备网址（Vela 不会扫描局域网）；可点击“添加设备网址”手动映射内网主机。
             </p>
           ) : (
             draft.hosts.map((row, i) => (
@@ -878,7 +890,7 @@ export default function DnsSettings({
       {section === "exceptions" && (
         <div className="dns-section-body">
           {!draft.exceptions.length ? (
-            <p className="settings-explanation">
+            <p className="settings-empty-hint">
               暂未添加解析例外；上方两项已自动使用真实 IP。
             </p>
           ) : (

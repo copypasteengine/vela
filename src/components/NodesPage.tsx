@@ -1,13 +1,11 @@
 import { interactionState, maintenanceMessage } from "../experience";
 import { usePageState } from "../usePageState";
-import PageHeader from "./PageHeader";
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRightCircle,
-  ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
+  Copy,
   Gauge,
+  Globe2,
   Link2,
   Pencil,
   Pin,
@@ -27,19 +25,31 @@ import {
   locationLine,
   protocolLabel,
 } from "../utils";
-import { SearchClearButton, Select, Spinner, clearSearchOnEscape } from "./ui";
-import NodeRegionFilter from "./NodeRegionFilter";
+import { GlidingGroup, SearchClearButton, Select, Spinner, clearSearchOnEscape } from "./ui";
 import type { SaveProxyChain } from "./ProxyChainDialog";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
 const ProxyChainDialog = lazy(() => import("./ProxyChainDialog"));
 
+const INFO_PSEUDO_NODE_RE = /^(到期|重置|获取|流量|剩余|过期|官网|套餐|距离|下次重置)[:：\s]/i;
+
 type NodeSortMode = "latency" | "name" | "default";
 type NodeStatusFilter = "all" | "healthy" | "failed" | "unscanned" | "pinned" | "chain";
+
+function latencyBars(ms?: number | null, failed?: boolean): number {
+  if (failed || ms == null || ms <= 0) return 0;
+  if (ms < 85) return 4;
+  if (ms < 165) return 3;
+  if (ms < 260) return 2;
+  return 1;
+}
 
 export default function NodesPage({
   snapshot,
   busy,
+  focusRegion,
+  onFocusRegionChange,
+  onHoverRegion,
   onSetRegionPin,
   onScan,
   onVerifyNodes,
@@ -50,9 +60,13 @@ export default function NodesPage({
   onSaveChain,
   onUseChain,
   onUseNodeExit,
+  onToast,
 }: {
   snapshot: Snapshot;
   busy: string | null;
+  focusRegion?: string;
+  onFocusRegionChange?: (code: string) => void;
+  onHoverRegion?: (code: string | null) => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onScan: () => void;
   onVerifyNodes: (nodeIds: string[]) => void;
@@ -63,18 +77,35 @@ export default function NodesPage({
   onSaveChain: SaveProxyChain;
   onUseChain: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onUseNodeExit: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
+  onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const [query, setQuery] = usePageState("nodes.query", "");
   const [filter, setFilter] = usePageState<string>("nodes.filter", "all");
   const [statusFilter, setStatusFilter] = usePageState<NodeStatusFilter>("nodes.statusFilter", "all");
   const [sortBy, setSortBy] = usePageState<NodeSortMode>("nodes.sortBy", "latency");
-  const [expanded, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
+  const [, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
   const [pages, setPages] = usePageState<Record<string, number>>("nodes.pages", {});
+  const lastFocusRef = useRef<string | undefined>(focusRegion);
+
   const chooseFilter = (code: string) => {
+    lastFocusRef.current = code;
     setFilter(code);
     setPages({});
     if (code !== "all") setExpanded((current) => ({ ...current, [code]: true }));
+    onFocusRegionChange?.(code);
   };
+
+  useEffect(() => {
+    onFocusRegionChange?.(filter);
+  }, [filter, onFocusRegionChange]);
+
+  useEffect(() => {
+    if (focusRegion !== undefined && focusRegion !== lastFocusRef.current) {
+      lastFocusRef.current = focusRegion;
+      setFilter(focusRegion);
+      setPages({});
+    }
+  }, [focusRegion, setFilter, setPages]);
   const [editor, setEditor] = useState<string | null>(null);
   const [chainDialog, setChainDialog] = useState<{ node?: NodeView } | null>(null);
   const scanning = snapshot.scan.running;
@@ -138,186 +169,350 @@ export default function NodesPage({
     });
   }, [filter, query, snapshot.nodes, statusFilter]);
 
-  const grouped = useMemo(() => {
-    const groups = new Map<string, NodeView[]>();
-    for (const node of filtered) {
-      const key = node.geo?.countryCode || "unscanned";
-      const items = groups.get(key) || [];
-      items.push(node);
-      groups.set(key, items);
-    }
-    return [...groups.entries()]
-      .sort(([left], [right]) => {
-        const leftGroup = regions.find((region) => region.code === left);
-        const rightGroup = regions.find((region) => region.code === right);
-        if (left === "unscanned") return 1;
-        if (right === "unscanned") return -1;
-        const leftLatency = leftGroup?.bestLatencyMs ?? Number.MAX_SAFE_INTEGER;
-        const rightLatency =
-          rightGroup?.bestLatencyMs ?? Number.MAX_SAFE_INTEGER;
-        return (
-          leftLatency - rightLatency ||
-          countryName(left).localeCompare(countryName(right), "zh-CN")
-        );
-      })
-      .map(([code, nodes]) => ({
-        code,
-        region: regions.find((region) => region.code === code),
-        nodes:
-          sortBy === "default"
-            ? [...nodes]
-            : [...nodes].sort((left, right) => {
-                if (sortBy === "name") {
-                  return left.name.localeCompare(right.name, "zh-CN");
-                }
-                const leftLatency =
-                  left.probeError ? Number.MAX_SAFE_INTEGER : (left.latencyMs ?? Number.MAX_SAFE_INTEGER);
-                const rightLatency =
-                  right.probeError ? Number.MAX_SAFE_INTEGER : (right.latencyMs ?? Number.MAX_SAFE_INTEGER);
-                return (
-                  leftLatency - rightLatency ||
-                  left.name.localeCompare(right.name, "zh-CN")
-                );
-              }),
-      }));
-  }, [filtered, regions, sortBy]);
+  const bestLatency = regions.find((r) => r.bestLatencyMs != null)?.bestLatencyMs ?? null;
+  const unscannedCount = useMemo(
+    () => snapshot.nodes.filter((node) => !node.geo).length,
+    [snapshot.nodes],
+  );
+  const displayedNodes = useMemo(() => {
+    if (sortBy === "default") return filtered;
+    return [...filtered].sort((left, right) => {
+      if (sortBy === "name") {
+        return left.name.localeCompare(right.name, "zh-CN");
+      }
+      const leftInfo = INFO_PSEUDO_NODE_RE.test(left.name);
+      const rightInfo = INFO_PSEUDO_NODE_RE.test(right.name);
+      if (leftInfo !== rightInfo) return leftInfo ? 1 : -1;
+      const leftLatency =
+        left.probeError ? Number.MAX_SAFE_INTEGER : (left.latencyMs ?? Number.MAX_SAFE_INTEGER);
+      const rightLatency =
+        right.probeError ? Number.MAX_SAFE_INTEGER : (right.latencyMs ?? Number.MAX_SAFE_INTEGER);
+      return (
+        leftLatency - rightLatency ||
+        left.name.localeCompare(right.name, "zh-CN")
+      );
+    });
+  }, [filtered, sortBy]);
 
-  const allExpanded =
-    grouped.length > 0 && grouped.every((group) => Boolean(expanded[group.code]));
-  const toggleAllGroups = () => {
-    if (!grouped.length) return;
-    if (allExpanded) {
-      setExpanded({});
-      return;
-    }
-    const next: Record<string, boolean> = {};
-    for (const group of grouped) next[group.code] = true;
-    setExpanded(next);
+  const pageSize = 100;
+  const pageCount = Math.max(1, Math.ceil(displayedNodes.length / pageSize));
+  const nodePage = Math.min(pages[filter] || 0, pageCount - 1);
+  const pagedNodes = displayedNodes.slice(nodePage * pageSize, (nodePage + 1) * pageSize);
+  const activeRegion =
+    filter !== "all" && filter !== "unscanned"
+      ? regions.find((region) => region.code === filter)
+      : undefined;
+  const activeRegionNodes = useMemo(() => {
+    if (filter === "all") return [] as NodeView[];
+    return snapshot.nodes.filter((node) =>
+      filter === "unscanned" ? !node.geo : node.geo?.countryCode === filter,
+    );
+  }, [filter, snapshot.nodes]);
+  const activeRegionAvailableIds = useMemo(
+    () => activeRegionNodes.filter((node) => node.available).map((node) => node.id),
+    [activeRegionNodes],
+  );
+  const activeLabel =
+    filter === "unscanned" ? "等待识别" : countryName(filter);
+  const activeVerifying =
+    scanning && activeRegionNodes.some((node) => node.name === snapshot.scan.current);
+
+  const changePage = (page: number) => {
+    setPages((current) => ({ ...current, [filter]: page }));
+    document.querySelector(".nodes-deck-scroll")?.scrollTo({ top: 0 });
   };
 
   return (
     <div className="page nodes-page">
-      <PageHeader title="节点">
-        <button
-          className="button subtle"
-          type="button"
-          disabled={controlsDisabled || scanning || !hasAvailableNodes}
-          onClick={() => void onTestNodeDelays()}
-          title="使用内核测速接口快速刷新延迟"
-        >
-          {testingDelays ? <Spinner size={15} /> : <Gauge size={16} aria-hidden="true" />}
-          {testingDelays ? "测速中…" : "快速测速"}
-        </button>
-        <button className="button subtle" type="button" disabled={controlsDisabled || snapshot.nodes.filter(node => node.available).length < 2} onClick={() => setChainDialog({})}>
-          <Link2 size={16} aria-hidden="true" />链式代理
-        </button>
-        {!foregroundScan && attentionNodeIds.length > 0 && (
-          <button
-            className="button subtle"
-            type="button"
-            disabled={controlsDisabled}
-            onClick={() => onVerifyNodes(attentionNodeIds)}
-            title="仅重新核验失败或尚未识别真实出口的节点"
-          >
-            <RefreshCw size={15} aria-hidden="true" />
-            重检异常 ({attentionNodeIds.length})
-          </button>
-        )}
-        {foregroundScan ? (
-          <button
-            className="icon-button"
-            type="button"
-            onClick={onCancelScan}
-            title="停止核验"
-            aria-label="停止核验"
-          >
-            <X size={16} />
-          </button>
-        ) : (
-          <button
-            className="icon-button"
-            type="button"
-            onClick={onScan}
-            disabled={controlsDisabled || !snapshot.nodes.some((node) => node.available)}
-            title="核验全部节点"
-            aria-label="核验全部节点"
-          >
-            <RefreshCw size={16} />
-          </button>
-        )}
-      </PageHeader>
+      <div className="hz-panorama-head nodes-panorama-head">
+        <div className="hz-hero-bar nodes-hero-bar">
+          <div className="hz-hero-left">
+            <div className="hz-hero-kicker">
+              <i className={cx("hz-kicker-dot", scanning ? "warn" : "live")} aria-hidden="true" />
+              {filter === "all" ? (
+                <span>
+                  {snapshot.nodes.length > 0
+                    ? `${snapshot.nodes.length} 条线路 · ${regions.length} 地区${bestLatency != null ? ` · 最快 ${bestLatency} ms` : ""}`
+                    : "导入订阅或手动添加节点以启用智能路由"}
+                </span>
+              ) : (
+                <span>
+                  {activeRegionNodes.length} 条线路
+                  {activeRegion?.bestLatencyMs != null ? ` · 最佳 ${activeRegion.bestLatencyMs} ms` : ""}
+                </span>
+              )}
+              {filter !== "all" && activeRegion?.pinnedNodeName && (
+                <small className={cx("nodes-hero-pin", activeRegion.pinnedNodeUnavailable && "unavailable")}>
+                  <Pin size={10.5} aria-hidden="true" />
+                  {activeRegion.pinnedNodeUnavailable
+                    ? `${activeRegion.pinnedNodeName}（不可用）`
+                    : activeRegion.pinnedNodeName}
+                </small>
+              )}
+              {filter !== "all" && filter !== "unscanned" && activeRegion?.pinnedNodeUnavailable && (
+                <button
+                  type="button"
+                  className="button subtle tiny"
+                  disabled={controlsDisabled}
+                  onClick={() => onSetRegionPin(filter, null)}
+                  title={`取消 ${activeLabel} 的固定线路，恢复自动选择`}
+                >
+                  {busy === `pin:${filter}:auto` ? <Spinner size={12} /> : null}
+                  恢复自动
+                </button>
+              )}
+            </div>
 
-      <div className="node-book">
-        <section className="node-toolbar">
-          <div className="node-search">
-            <NodeRegionFilter nodes={snapshot.nodes} value={filter} onChange={chooseFilter} />
-            <Search size={16} aria-hidden="true" />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => { setQuery(event.target.value); setPages({}); }}
-              onKeyDown={(event) => clearSearchOnEscape(event, query, () => { setQuery(""); setPages({}); })}
-              placeholder="搜索名称、IP 或服务器"
-              aria-label="搜索节点"
-            />
-            <SearchClearButton
-              value={query}
-              label="清除搜索"
-              onClear={() => { setQuery(""); setPages({}); }}
-            />
+            <div className="hz-hero-headline">
+              <h1>节点</h1>
+              {filter !== "all" && (
+                <button
+                  type="button"
+                  className="hz-hero-filter-pill"
+                  onClick={() => chooseFilter("all")}
+                  title="恢复查看全部地区节点"
+                >
+                  <span>
+                    {filter === "unscanned"
+                      ? "待识别"
+                      : `${activeLabel} ${countryMark(filter)}`}
+                  </span>
+                  <X size={11.5} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
-          <div className="node-toolbar-controls">
-            <div className="node-status-control">
-              <Select
-                ariaLabel="节点状态"
-                value={statusFilter}
-                onChange={(value) => {
-                  setStatusFilter(value as NodeStatusFilter);
-                  setPages({});
-                }}
-                options={[
-                  { value: "all", label: "全部状态" },
-                  { value: "healthy", label: "可用" },
-                  { value: "failed", label: "核验失败" },
-                  { value: "unscanned", label: "待核验" },
-                  { value: "pinned", label: "已固定" },
-                  { value: "chain", label: "链式代理" },
-                ]}
-              />
-            </div>
-            <div className="node-sort-control">
-              <Select
-                ariaLabel="节点排序"
-                value={sortBy}
-                onChange={(value) => {
-                  setSortBy(value as NodeSortMode);
-                  setPages({});
-                }}
-                options={[
-                  { value: "latency", label: "延迟优先" },
-                  { value: "name", label: "按名称" },
-                  { value: "default", label: "默认顺序" },
-                ]}
-              />
-            </div>
-            {grouped.length > 0 && (
+
+          <div className="hz-hero-actions nodes-hero-actions">
+            {snapshot.nodes.length > 0 && filter !== "all" && (
+              <>
+                <button
+                  type="button"
+                  className="icon-button region-icon-button"
+                  disabled={controlsDisabled || scanning || activeRegionAvailableIds.length === 0}
+                  onClick={() => void onTestNodeDelays(activeRegionAvailableIds)}
+                  title={`快速测速 ${activeLabel} 地区节点`}
+                  aria-label={`测速 ${activeLabel} 地区节点`}
+                >
+                  <Gauge size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button region-icon-button"
+                  disabled={controlsDisabled || activeRegionAvailableIds.length === 0}
+                  onClick={() => onVerifyNodes(activeRegionAvailableIds)}
+                  title={filter === "unscanned" ? "重新检测等待识别的节点" : `核验 ${activeLabel} 地区全部节点`}
+                  aria-label={filter === "unscanned" ? "重新检测等待识别的节点" : `核验 ${activeLabel} 地区全部节点`}
+                >
+                  {activeVerifying ? <Spinner size={14} /> : <RefreshCw size={14} />}
+                </button>
+              </>
+            )}
+            <button
+              className="button subtle"
+              type="button"
+              disabled={controlsDisabled || scanning || !hasAvailableNodes}
+              onClick={() => void onTestNodeDelays()}
+              title="使用内核测速接口快速刷新延迟"
+            >
+              {testingDelays ? <Spinner size={15} /> : <Gauge size={16} aria-hidden="true" />}
+              {testingDelays ? "测速中…" : "快速测速"}
+            </button>
+            <button
+              className="button subtle"
+              type="button"
+              disabled={controlsDisabled || snapshot.nodes.filter((node) => node.available).length < 2}
+              onClick={() => setChainDialog({})}
+            >
+              <Link2 size={16} aria-hidden="true" />
+              链式代理
+            </button>
+            {!foregroundScan && attentionNodeIds.length > 0 && (
               <button
+                className="button subtle"
                 type="button"
-                className="button subtle small"
-                onClick={toggleAllGroups}
+                disabled={controlsDisabled}
+                onClick={() => onVerifyNodes(attentionNodeIds)}
+                title="仅重新核验失败或尚未识别真实出口的节点"
               >
-                {allExpanded ? <ChevronsDownUp size={14} aria-hidden="true" /> : <ChevronsUpDown size={14} aria-hidden="true" />}
-                {allExpanded ? "全部折叠" : "全部展开"}
+                <RefreshCw size={15} aria-hidden="true" />
+                重检异常 ({attentionNodeIds.length})
               </button>
             )}
-            <span className="node-filter-count">
-              {filter === "all" && statusFilter === "all" && !query.trim()
-                ? `${snapshot.nodes.length} 个节点`
-                : `${filtered.length} / ${snapshot.nodes.length} 个节点`}
-            </span>
+            {foregroundScan ? (
+              <button
+                className="icon-button"
+                type="button"
+                onClick={onCancelScan}
+                title="停止核验"
+                aria-label="停止核验"
+              >
+                <X size={16} />
+              </button>
+            ) : (
+              <button
+                className="icon-button"
+                type="button"
+                onClick={onScan}
+                disabled={controlsDisabled || !snapshot.nodes.some((node) => node.available)}
+                title="核验全部节点"
+                aria-label="核验全部节点"
+              >
+                <RefreshCw size={16} />
+              </button>
+            )}
           </div>
-        </section>
+        </div>
+      </div>
 
+      {snapshot.nodes.length > 0 && (
+        <div className="nodes-region-ribbon" role="group" aria-label="地区航线切换">
+          <button
+            type="button"
+            className={cx("nodes-region-chip", filter === "all" && "active")}
+            aria-pressed={filter === "all"}
+            onMouseEnter={() => onHoverRegion?.(null)}
+            onClick={() => chooseFilter("all")}
+          >
+            <Globe2 size={12.5} aria-hidden="true" />
+            <span>全部地区</span>
+            <em>{snapshot.nodes.length}</em>
+          </button>
+          {regions.map((item) => {
+            const isSelectedRegion =
+              snapshot.defaultExitMode === "region" &&
+              snapshot.selectedRegion?.toUpperCase() === item.code.toUpperCase();
+            return (
+              <button
+                key={item.code}
+                type="button"
+                className={cx("nodes-region-chip", filter === item.code && "active")}
+                aria-pressed={filter === item.code}
+                onMouseEnter={() => onHoverRegion?.(item.code)}
+                onMouseLeave={() => onHoverRegion?.(null)}
+                onClick={() => chooseFilter(item.code)}
+              >
+                <span className="nodes-chip-code">{countryMark(item.code)}</span>
+                <span>{countryName(item.code)}</span>
+                {isSelectedRegion && (
+                  <i className="nodes-rail-exit-dot" title="当前默认出口地区" aria-hidden="true" />
+                )}
+                {item.bestLatencyMs != null ? (
+                  <em className={cx("nodes-chip-ms", latencyTone(item.bestLatencyMs))}>
+                    {item.bestLatencyMs}ms
+                  </em>
+                ) : (
+                  <em>{item.nodeCount}</em>
+                )}
+              </button>
+            );
+          })}
+          {unscannedCount > 0 && (
+            <button
+              type="button"
+              className={cx("nodes-region-chip", filter === "unscanned" && "active")}
+              aria-pressed={filter === "unscanned"}
+              onClick={() => chooseFilter("unscanned")}
+            >
+              <span className="nodes-chip-code">··</span>
+              <span>等待识别</span>
+              <em>{unscannedCount}</em>
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="hz0-float-bar nodes-utility-strip">
+        <label className="hz0-search-pill node-search-pill">
+          <Search size={14} aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => { setQuery(event.target.value); setPages({}); }}
+            onKeyDown={(event) => clearSearchOnEscape(event, query, () => { setQuery(""); setPages({}); })}
+            placeholder="搜索名称、IP、服务器或地区"
+            aria-label="搜索节点"
+          />
+          <SearchClearButton
+            value={query}
+            label="清除搜索"
+            onClear={() => { setQuery(""); setPages({}); }}
+          />
+        </label>
+
+        <GlidingGroup
+          activeKey={statusFilter}
+          className="segmented compact-mode nodes-status-glide"
+          role="group"
+          ariaLabel="节点状态"
+        >
+          <button
+            type="button"
+            className={cx(statusFilter === "all" && "active")}
+            aria-pressed={statusFilter === "all"}
+            onClick={() => { setStatusFilter("all"); setPages({}); }}
+          >
+            全部
+          </button>
+          <button
+            type="button"
+            className={cx(statusFilter === "healthy" && "active")}
+            aria-pressed={statusFilter === "healthy"}
+            onClick={() => { setStatusFilter("healthy"); setPages({}); }}
+          >
+            可用
+          </button>
+          <button
+            type="button"
+            className={cx(statusFilter === "failed" && "active")}
+            aria-pressed={statusFilter === "failed"}
+            onClick={() => { setStatusFilter("failed"); setPages({}); }}
+          >
+            异常
+          </button>
+          <button
+            type="button"
+            className={cx(statusFilter === "pinned" && "active")}
+            aria-pressed={statusFilter === "pinned"}
+            onClick={() => { setStatusFilter("pinned"); setPages({}); }}
+          >
+            已固定
+          </button>
+          <button
+            type="button"
+            className={cx(statusFilter === "chain" && "active")}
+            aria-pressed={statusFilter === "chain"}
+            onClick={() => { setStatusFilter("chain"); setPages({}); }}
+          >
+            链式
+          </button>
+        </GlidingGroup>
+
+        <div className="nodes-float-right">
+          <div className="node-sort-control">
+            <Select
+              ariaLabel="节点排序"
+              value={sortBy}
+              onChange={(value) => {
+                setSortBy(value as NodeSortMode);
+                setPages({});
+              }}
+              options={[
+                { value: "latency", label: "延迟优先" },
+                { value: "name", label: "按名称" },
+                { value: "default", label: "默认顺序" },
+              ]}
+            />
+          </div>
+          {(filter !== "all" || statusFilter !== "all" || Boolean(query.trim())) && (
+            <span className="node-filter-count">
+              {displayedNodes.length} / {snapshot.nodes.length}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="nodes-deck-scroll">
         {scanning && (
           <div className={cx("scan-strip", backgroundScan && "background-maintenance")} role="status">
             {backgroundScan ? <RefreshCw size={16} /> : <Spinner size={16} />}
@@ -338,9 +533,13 @@ export default function NodesPage({
           </div>
         )}
 
-        {!scanning && maintenanceMessage(snapshot) && <div className="maintenance-note" role="status"><RefreshCw size={14} aria-hidden="true" /><span>{maintenanceMessage(snapshot)}</span></div>}
+        {!scanning && attentionNodeIds.length === 0 && maintenanceMessage(snapshot) && (
+          <div className="maintenance-note" role="status">
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>{maintenanceMessage(snapshot)}</span>
+          </div>
+        )}
 
-        <div className="node-book-scroll">
         {snapshot.nodes.length === 0 ? (
           <button
             className="node-book-empty"
@@ -352,10 +551,9 @@ export default function NodesPage({
             <span>导入订阅，或者手动添加第一个节点。</span>
             <em className="node-empty-cta" aria-hidden="true">
               导入订阅
-              <ChevronRight size={13} aria-hidden="true" />
             </em>
           </button>
-        ) : grouped.length === 0 ? (
+        ) : displayedNodes.length === 0 ? (
           <div className="node-book-empty">
             <Search size={24} />
             <strong>没有匹配的节点</strong>
@@ -367,126 +565,38 @@ export default function NodesPage({
             </div>
           </div>
         ) : (
-          grouped.map((group) => {
-            const open = Boolean(expanded[group.code]);
-            const pageCount = Math.max(1, Math.ceil(group.nodes.length / 100));
-            const nodePage = Math.min(pages[group.code] || 0, pageCount - 1);
-            const changePage = (page: number) => {
-              setPages(current => ({ ...current, [group.code]: page }));
-              document.getElementById(`node-group-${group.code}`)?.closest("section")?.scrollIntoView({ block: "start" });
-            };
-            const label = group.code === "unscanned" ? "等待识别" : countryName(group.code);
-            const verifyingRegion =
-              scanning &&
-              group.nodes.some((node) => node.name === snapshot.scan.current);
-            return (
-              <section
-                className={cx("node-region", open && "expanded")}
-                key={group.code}
-              >
-                <header className="region-row-head">
-                  <button type="button" className="region-group-toggle"
-                    aria-expanded={open} aria-controls={`node-group-${group.code}`}
-                    aria-label={`${open ? "折叠" : "展开"}${label}节点`}
-                    onClick={() => setExpanded((current) => ({ ...current, [group.code]: !open }))}>
-                    <ChevronRight className="region-group-chevron" size={16} aria-hidden="true" />
-                    <span className="region-sequence">{countryMark(group.code)}</span>
-                    <span className="region-row-title"><strong>{label}<span>{group.nodes.length} 条</span></strong>
-                      {group.code === "unscanned" ? (
-                        <small>核验后归入真实地区</small>
-                      ) : group.region?.pinnedNodeName && (
-                        <small className={cx("pinned-region-node", group.region.pinnedNodeUnavailable && "unavailable")}>
-                          <Pin size={11} />
-                          {group.region.pinnedNodeUnavailable
-                            ? `${group.region.pinnedNodeName}（不可用）`
-                            : group.region.pinnedNodeName}
-                        </small>
-                      )}
-                    </span>
-                  </button>
-                  <div className="region-actions">
-                    {group.code !== "unscanned" && group.region?.pinnedNodeUnavailable && (
-                      <button
-                        type="button"
-                        className="button subtle tiny"
-                        disabled={controlsDisabled}
-                        onClick={() => onSetRegionPin(group.code, null)}
-                        title={`取消 ${label} 的固定线路，恢复自动选择`}
-                      >
-                        {busy === `pin:${group.code}:auto` ? <Spinner size={12} /> : null}
-                        恢复自动
-                      </button>
-                    )}
-                    {group.code !== "unscanned" && group.region?.bestLatencyMs != null && (
-                      <span className={cx("region-latency-badge", latencyTone(group.region.bestLatencyMs))}>
-                        {latencyLabel(group.region.bestLatencyMs)}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-button small region-icon-button"
-                      disabled={controlsDisabled || scanning || !group.nodes.some((node) => node.available)}
-                      onClick={() =>
-                        void onTestNodeDelays(
-                          group.nodes.filter((node) => node.available).map((node) => node.id),
-                        )
-                      }
-                      title={`快速测速 ${label} 地区节点`}
-                      aria-label={`测速 ${label} 地区节点`}
-                    >
-                      <Gauge size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-button small region-icon-button"
-                      disabled={controlsDisabled || !group.nodes.some((node) => node.available)}
-                      onClick={() =>
-                        onVerifyNodes(group.nodes.filter((node) => node.available).map((node) => node.id))
-                      }
-                      title={group.code === "unscanned" ? "重新检测等待识别的节点" : `核验 ${label} 地区全部节点`}
-                      aria-label={group.code === "unscanned" ? "重新检测等待识别的节点" : `核验 ${label} 地区全部节点`}
-                    >
-                      {verifyingRegion ? (
-                        <Spinner size={14} />
-                      ) : (
-                        <RefreshCw size={14} />
-                      )}
-                    </button>
-                  </div>
-                </header>
-
-                {open && <div className="node-rows" id={`node-group-${group.code}`}>
-                  <div className="node-rows-list">
-                    {group.nodes.slice(nodePage * 100, (nodePage + 1) * 100).map((node) => (
-                      <NodeRow
-                        key={node.id}
-                        node={node}
-                        regionCode={group.code}
-                        busy={busy}
-                        disabled={controlsDisabled}
-                        verifying={
-                          scanning && snapshot.scan.current === node.name
-                        }
-                        onEdit={() => setEditor(node.id)}
-                        onChain={() => setChainDialog({ node })}
-                        onSetRegionPin={onSetRegionPin}
-                        onUseNodeExit={onUseNodeExit}
-                        onVerifyNodes={onVerifyNodes}
-                      />
-                    ))}
-                  </div>
-                  {pageCount > 1 && <nav className="list-pagination" aria-label={`${label}节点分页`}>
-                    <span>第 {nodePage + 1} / {pageCount} 页 · 每页最多 100 条</span>
-                    <button className="button subtle tiny" disabled={nodePage === 0} onClick={() => changePage(nodePage - 1)}>上一页</button>
-                    <button className="button subtle tiny" disabled={nodePage + 1 === pageCount} onClick={() => changePage(nodePage + 1)}>下一页</button>
-                  </nav>}
-                </div>}
-              </section>
-            );
-          })
+          <>
+            <div className="nodes-card-grid">
+              {pagedNodes.map((node) => (
+                <NodeCard
+                  key={node.id}
+                  node={node}
+                  regionCode={node.geo?.countryCode || "unscanned"}
+                  showRegionMark={filter === "all"}
+                  busy={busy}
+                  disabled={controlsDisabled}
+                  verifying={scanning && snapshot.scan.current === node.name}
+                  onHoverRegion={onHoverRegion}
+                  onEdit={() => setEditor(node.id)}
+                  onChain={() => setChainDialog({ node })}
+                  onSetRegionPin={onSetRegionPin}
+                  onUseNodeExit={onUseNodeExit}
+                  onVerifyNodes={onVerifyNodes}
+                  onToast={onToast}
+                />
+              ))}
+            </div>
+            {pageCount > 1 && (
+              <nav className="list-pagination" aria-label="节点分页">
+                <span>第 {nodePage + 1} / {pageCount} 页 · 共 {displayedNodes.length} 条</span>
+                <button className="button subtle tiny" disabled={nodePage === 0} onClick={() => changePage(nodePage - 1)}>上一页</button>
+                <button className="button subtle tiny" disabled={nodePage + 1 === pageCount} onClick={() => changePage(nodePage + 1)}>下一页</button>
+              </nav>
+            )}
+          </>
         )}
-        </div>
       </div>
+
       {editor && <Suspense fallback={<span role="status">正在打开节点编辑器…</span>}>
         <NodeEditor nodeId={editor} busy={busy === "manual"} onClose={() => setEditor(null)} onSave={async (value, onError) => {
           const ok = await onSaveNodeConfig(editor, value, onError);
@@ -501,90 +611,120 @@ export default function NodesPage({
   );
 }
 
-function NodeRow({
+function NodeCard({
   node,
   regionCode,
+  showRegionMark = false,
   busy,
   disabled,
   verifying,
+  onHoverRegion,
   onEdit,
   onChain,
   onSetRegionPin,
   onUseNodeExit,
   onVerifyNodes,
+  onToast,
 }: {
   node: NodeView;
   regionCode: string;
+  showRegionMark?: boolean;
   busy: string | null;
   disabled: boolean;
   verifying: boolean;
+  onHoverRegion?: (code: string | null) => void;
   onEdit: () => void;
   onChain: () => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onUseNodeExit: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onVerifyNodes: (nodeIds: string[]) => void;
+  onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const exitIp = node.geo?.ip?.trim();
+  const copyExitIp = async () => {
+    if (!exitIp) return;
+    try {
+      await navigator.clipboard.writeText(exitIp);
+      onToast?.(`已复制出口 IP：${exitIp}`, "success");
+    } catch {
+      onToast?.("复制失败", "error");
+    }
+  };
   const pinRegion = node.pinnedRegion || regionCode;
   const pinningRegion =
     busy === `pin:${pinRegion}:${node.regionPinned ? "auto" : node.id}`;
   const networkMeta = node.geo?.asn
     ? `AS${node.geo.asn}${node.geo.organization ? ` · ${node.geo.organization}` : ""}`
     : `${node.server}:${node.port}`;
+  const bars = latencyBars(node.latencyMs, Boolean(node.probeError));
+  const tone = latencyTone(node.probeError ? null : node.latencyMs);
 
   return (
-    <div className={cx("node-row", node.regionPinned && "region-pinned", node.selected && "is-selected", !node.available && "source-paused")}>
-      <span className="node-line" />
-      <div className="node-identity">
+    <article
+      className={cx(
+        "node-pass",
+        node.regionPinned && "region-pinned",
+        node.selected && "is-selected",
+        !node.available && "source-paused",
+      )}
+      onMouseEnter={() => {
+        if (regionCode !== "unscanned") onHoverRegion?.(regionCode);
+      }}
+      onMouseLeave={() => onHoverRegion?.(null)}
+    >
+      <div className="node-pass-head">
         <div className="node-name-row">
+          {showRegionMark && (
+            <span className="node-region-pill" title={regionCode === "unscanned" ? "等待识别" : countryName(regionCode)}>
+              {regionCode === "unscanned" ? "··" : countryMark(regionCode)}
+            </span>
+          )}
           <strong title={node.name}>{node.name}</strong>
           {node.selected && <em className="node-status-tag current">当前出口</em>}
           {node.regionPinned && !node.selected && <em className="node-status-tag pinned">已固定</em>}
         </div>
-        <div className="node-meta-line">
-          <span>
-            {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
-            {!node.available && <em>来源已停用</em>}
+        <div className={cx("node-pass-delay", tone)}>
+          <span className="node-signal-bars" aria-hidden="true">
+            {[1, 2, 3, 4].map((lv) => (
+              <i key={lv} className={lv <= bars ? "lit" : undefined} />
+            ))}
           </span>
+          <strong>{node.probeError ? "异常" : latencyLabel(node.latencyMs)}</strong>
+        </div>
+      </div>
+
+      <div className="node-pass-telemetry">
+        <span className="node-pass-loc" title={node.geo ? locationLine(node) : undefined}>
+          {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史" : ""}` : node.probeError ? "核验失败" : "等待检测"}
+        </span>
+        <span className="node-pass-sep" aria-hidden="true">·</span>
+        <span className="node-asn" title={node.geo?.organization || `${node.server}:${node.port}`}>
+          {networkMeta}
+        </span>
+        {exitIp && (
+          <>
+            <span className="node-pass-sep" aria-hidden="true">·</span>
+            <button
+              type="button"
+              className="node-pass-ip-btn"
+              title={`点击复制出口 IP：${exitIp}`}
+              aria-label={`复制出口 IP ${exitIp}`}
+              onClick={() => void copyExitIp()}
+            >
+              <code>{exitIp}</code>
+              <Copy size={10.5} aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </div>
+
+      {node.dialerProxy || !node.geo || node.probeError ? (
+        <div className="node-pass-notes">
           {node.dialerProxy && (
             <span className="node-chain-summary" title={`经 ${node.dialerProxy} → ${node.name}`}>
               <Link2 size={12} aria-hidden="true" />
               经 {node.dialerProxy}
             </span>
-          )}
-        </div>
-      </div>
-
-      <div className="node-place">
-        <div className="node-place-top">
-          <strong title={node.geo ? locationLine(node) : undefined}>
-            {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}` : node.probeError ? "核验失败" : "等待检测"}
-          </strong>
-          <span className="node-asn" title={node.geo?.organization || `${node.server}:${node.port}`}>
-            {networkMeta}
-          </span>
-        </div>
-        <div className="node-place-sub">
-          <span
-            className="node-exit-ip"
-            title={
-              exitIp && node.geo
-                ? `最近成功核验的出口 IP：${exitIp}；核验于 ${formatRelative(node.geo.checkedAt)}。点击核验可更新。`
-                : "通过此节点核验出口后显示 IP"
-            }
-          >
-            {exitIp
-              ? node.probeError || verifying
-                ? `上次出口 IP：${exitIp}`
-                : exitIp
-              : verifying
-                ? "核验中…"
-                : node.probeError
-                  ? "未获取 IP"
-                  : "待核验"}
-          </span>
-          {node.geo && node.probeError && (
-            <span className="node-history-time">上次成功：{formatRelative(node.geo.checkedAt)}</span>
           )}
           {(!node.geo || node.probeError) && (
             <span className={cx("node-probe-note", node.probeError && "node-probe-error")} title={node.probeError || undefined}>
@@ -592,88 +732,93 @@ function NodeRow({
             </span>
           )}
         </div>
-      </div>
+      ) : null}
 
-      <div className={cx("node-delay", latencyTone(node.probeError ? null : node.latencyMs))}>
-        <strong>{node.probeError ? "核验失败" : latencyLabel(node.latencyMs)}</strong>
-        <span>{node.probeError ? "最近尝试：" : ""}{formatRelative(node.checkedAt)}</span>
-      </div>
+      <div className="node-pass-foot">
+        <span
+          className="node-pass-meta"
+          title={node.checkedAt ? `最近核验：${formatRelative(node.checkedAt)}` : undefined}
+        >
+          {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
+          {!node.available ? " · 来源已停用" : ""}
+        </span>
 
-      <div className="node-mode">
-        {node.available && node.geo && !node.probeError && (
+        <div className="node-mode">
+          {node.available && node.geo && !node.probeError && (
+            <button
+              type="button"
+              className={cx("node-icon-action", node.selected && "active")}
+              disabled={disabled || node.selected}
+              onClick={() => void onUseNodeExit(node.id)}
+              title={node.selected ? "当前已是默认出口" : "设为默认出口"}
+              aria-label={`将 ${node.name} 设为默认出口`}
+            >
+              <ArrowRightCircle size={14} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
-            className={cx("node-icon-action", node.selected && "active")}
-            disabled={disabled || node.selected}
-            onClick={() => void onUseNodeExit(node.id)}
-            title={node.selected ? "当前已是默认出口" : "设为默认出口"}
-            aria-label={`将 ${node.name} 设为默认出口`}
+            className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}
+            disabled={disabled || !node.available}
+            onClick={onChain}
+            title={node.manual && node.dialerProxy ? "编辑链式代理" : "创建链式代理"}
+            aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}
           >
-            <ArrowRightCircle size={14} aria-hidden="true" />
+            <Link2 size={14} aria-hidden="true" />
           </button>
-        )}
-        <button
-          type="button"
-          className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}
-          disabled={disabled || !node.available}
-          onClick={onChain}
-          title={node.manual && node.dialerProxy ? "编辑链式代理" : "创建链式代理"}
-          aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}
-        >
-          <Link2 size={14} aria-hidden="true" />
-        </button>
-        {node.manual && (
+          {node.manual && (
+            <button
+              type="button"
+              className="node-icon-action"
+              disabled={disabled}
+              onClick={onEdit}
+              title="编辑完整参数"
+              aria-label={`编辑 ${node.name}`}
+            >
+              <Pencil size={13} />
+            </button>
+          )}
           <button
             type="button"
             className="node-icon-action"
-            disabled={disabled}
-            onClick={onEdit}
-            title="编辑完整参数"
-            aria-label={`编辑 ${node.name}`}
+            disabled={disabled || !node.available}
+            onClick={() => onVerifyNodes([node.id])}
+            title="核验此节点"
+            aria-label={`核验节点 ${node.name}`}
           >
-            <Pencil size={13} />
+            {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
           </button>
-        )}
-        <button
-          type="button"
-          className="node-icon-action"
-          disabled={disabled || !node.available}
-          onClick={() => onVerifyNodes([node.id])}
-          title="核验此节点"
-          aria-label={`核验节点 ${node.name}`}
-        >
-          {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
-        </button>
-        {(regionCode !== "unscanned" || node.regionPinned) && (
-          <button
-            type="button"
-            className={cx("node-icon-action", node.regionPinned && "active")}
-            disabled={disabled || ((!node.available || Boolean(node.probeError)) && !node.regionPinned)}
-            onClick={() =>
-              onSetRegionPin(pinRegion, node.regionPinned ? null : node.id)
-            }
-            title={
-              node.regionPinned
-                ? `${pinRegion} 地区已固定到这条线路，点击恢复自动`
-                : `将 ${regionCode} 地区的自动选择锁定到这条线路`
-            }
-            aria-label={
-              node.regionPinned
-                ? `取消 ${pinRegion} 地区固定线路`
-                : `将 ${node.name} 固定为 ${regionCode} 地区线路`
-            }
-          >
-            {pinningRegion ? (
-              <Spinner size={13} />
-            ) : (
-              <Pin
-                size={13}
-                fill={node.regionPinned ? "currentColor" : "none"}
-              />
-            )}
-          </button>
-        )}
+          {(regionCode !== "unscanned" || node.regionPinned) && (
+            <button
+              type="button"
+              className={cx("node-icon-action", node.regionPinned && "active")}
+              disabled={disabled || ((!node.available || Boolean(node.probeError)) && !node.regionPinned)}
+              onClick={() =>
+                onSetRegionPin(pinRegion, node.regionPinned ? null : node.id)
+              }
+              title={
+                node.regionPinned
+                  ? `${pinRegion} 地区已固定到这条线路，点击恢复自动`
+                  : `将 ${regionCode} 地区的自动选择锁定到这条线路`
+              }
+              aria-label={
+                node.regionPinned
+                  ? `取消 ${pinRegion} 地区固定线路`
+                  : `将 ${node.name} 固定为 ${regionCode} 地区线路`
+              }
+            >
+              {pinningRegion ? (
+                <Spinner size={13} />
+              ) : (
+                <Pin
+                  size={13}
+                  fill={node.regionPinned ? "currentColor" : "none"}
+                />
+              )}
+            </button>
+          )}
+        </div>
       </div>
-    </div>
+    </article>
   );
 }

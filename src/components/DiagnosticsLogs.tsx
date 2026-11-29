@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Download, Pause, Play, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Download, Pause, Play, RefreshCw, ScrollText, Search, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { KernelLogEntry } from "../types";
 import { cx } from "../utils";
-import { SearchClearButton, Select, Spinner, clearSearchOnEscape } from "./ui";
+import { GlidingGroup, SearchClearButton, Select, Spinner, clearSearchOnEscape } from "./ui";
 
 type DiagnosticsTab = "file" | "kernel";
 
@@ -130,13 +130,16 @@ export default function DiagnosticsLogs({
   return (
     <section className="setting-section logs-card">
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          <ScrollText size={15} />
+        </span>
         <div>
           <h2>诊断日志</h2>
           <p>查看运行日志与实时内核日志（仅保存在本机）。</p>
         </div>
       </div>
 
-      <div className="segmented diagnostics-tabs" role="group" aria-label="诊断日志视图">
+      <GlidingGroup activeKey={tab} className="segmented diagnostics-tabs" ariaLabel="诊断日志视图">
         <button
           type="button"
           className={cx(tab === "file" && "active")}
@@ -153,7 +156,7 @@ export default function DiagnosticsLogs({
         >
           实时内核日志
         </button>
-      </div>
+      </GlidingGroup>
 
       {tab === "file" ? (
         <>
@@ -307,7 +310,7 @@ export default function DiagnosticsLogs({
             </button>
           </div>
           {!connected ? (
-            <p className="settings-explanation">
+            <p className="settings-empty-hint">
               内核未连接。连接代理后，将在此实时推送最近 500 条内核日志。
             </p>
           ) : (
@@ -325,7 +328,7 @@ export default function DiagnosticsLogs({
                   </div>
                 ))
               ) : (
-                <p className="settings-explanation">
+                <p className="settings-empty-hint">
                   {kernelPaused ? "已暂停接收实时内核日志。" : "等待内核推送新日志…"}
                 </p>
               )}

@@ -1,3 +1,4 @@
+import { RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, MaintenancePreferences } from "../types";
 import { SavedIndicator, useTransientSaved } from "./SettingsFields";
@@ -23,6 +24,9 @@ export default function MaintenanceSettings({
   return (
     <section className="setting-section maintenance-settings">
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          <RefreshCw size={15} />
+        </span>
         <div>
           <h2>订阅与出口更新</h2>
           <p>后台定期更新订阅并复核节点真实出口。</p>

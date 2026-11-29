@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Download, FolderOpen, FolderInput, X } from "lucide-react";
+import { Download, FolderOpen, FolderInput, Globe, X } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, GeoPreferences, GeoStatus } from "../types";
 import { formatBytes, formatRelative } from "../utils";
@@ -102,6 +102,9 @@ export default function GeoSettings({
   return (
     <section className="setting-section geo-settings">
       <div className="settings-card-head">
+        <span className="settings-card-icon" aria-hidden="true">
+          <Globe size={15} />
+        </span>
         <div>
           <h2>IP 归属地资料</h2>
           <p>供“IP 归属国”规则使用，节点出口核验不依赖此库。</p>

@@ -1,8 +1,7 @@
 import OperationProgress from "./OperationProgress";
 import { api } from "../api";
 import type { ConfigurationCapacity, SubscriptionPreview } from "../types";
-import { interactionState, maintenanceMessage } from "../experience";
-import PageHeader from "./PageHeader";
+import { interactionState } from "../experience";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -71,6 +70,48 @@ function parseRuleImportNote(note?: string | null): RuleImportNoteParts | null {
   };
 }
 
+function formatSubscriptionHost(url?: string | null): string {
+  if (!url) return "本地导入内容";
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url;
+  }
+}
+
+function formatCompactRuleSummary(summary: string): string {
+  const parts = summary
+    .split(/[;；]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length <= 1) return summary;
+  let skipped = 0;
+  const kept: string[] = [];
+  for (const part of parts) {
+    const skipMatch = /^跳过\s*(\d+)\s*条/.exec(part);
+    if (skipMatch) {
+      skipped += Number(skipMatch[1]);
+      continue;
+    }
+    const mergedMatch = /^合并\s*(\d+)\s*条/.exec(part);
+    if (mergedMatch) {
+      kept.push(`合并 ${mergedMatch[1]}`);
+      continue;
+    }
+    const waitDbMatch = /^(\d+)\s*条.*等待数据库/.exec(part);
+    if (waitDbMatch) {
+      kept.push(`${waitDbMatch[1]} 条待补充库`);
+      continue;
+    }
+    kept.push(part);
+  }
+  if (skipped > 0) {
+    const firstImportIdx = kept.findIndex((p) => p.startsWith("导入"));
+    kept.splice(firstImportIdx >= 0 ? firstImportIdx + 1 : 0, 0, `跳过 ${skipped}`);
+  }
+  return kept.join(" · ");
+}
+
 function useSubscriptionPreview() {
   const owner = useRef({ active: false, job: null as string | null, token: null as string | null });
   const [operationId, setOperationId] = useState<string | null>(null);
@@ -121,6 +162,7 @@ function useSubscriptionPreview() {
 export default function SubscriptionsPage({
   snapshot,
   busy,
+  onHoverRegions,
   onRefreshSubscription,
   onDeleteSubscription,
   onSetSubscriptionRuleImport,
@@ -130,9 +172,11 @@ export default function SubscriptionsPage({
   onSaveNodeConfig,
   onAddManualLinks,
   onDeleteManualNode,
+  onToast,
 }: {
   snapshot: Snapshot;
   busy: string | null;
+  onHoverRegions?: (codes: string[] | null) => void;
   onRefreshSubscription: (token: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onDeleteSubscription: (id: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onSetSubscriptionRuleImport: (
@@ -153,6 +197,7 @@ export default function SubscriptionsPage({
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
   onDeleteManualNode: (id: string, onError?: ActionErrorHandler) => Promise<boolean>;
+  onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const { operationId, preview: refreshPreview, error: refreshError, setError: setRefreshError, prepare, clear: closeRefresh } = useSubscriptionPreview();
   const [refreshing, setRefreshing] = useState<string | null>(null);
@@ -190,51 +235,149 @@ export default function SubscriptionsPage({
     }
   }, [ruleDetailNote, ruleDetailSourceId]);
   const manualNodes = snapshot.nodes.filter((node) => node.manual);
+  const totalRulesCount = snapshot.subscriptions.reduce(
+    (sum, s) => sum + (s.importRules ? s.ruleCount : 0),
+    0,
+  );
+  const latestUpdatedAt = useMemo(() => {
+    let latest: string | null = null;
+    for (const sub of snapshot.subscriptions) {
+      if (sub.updatedAt && (!latest || Date.parse(sub.updatedAt) > Date.parse(latest))) {
+        latest = sub.updatedAt;
+      }
+    }
+    return latest;
+  }, [snapshot.subscriptions]);
+  const copySubscriptionUrl = async (url?: string | null) => {
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      onToast?.("订阅链接已复制", "success");
+    } catch {
+      onToast?.("复制失败", "error");
+    }
+  };
+  const healthyNodesCount = useMemo(
+    () => snapshot.nodes.filter((n) => n.available && Boolean(n.geo) && !n.probeError).length,
+    [snapshot.nodes],
+  );
+  const bestLatencyMs = useMemo(() => {
+    let best: number | null = null;
+    for (const r of snapshot.regions) {
+      if (r.bestLatencyMs != null && (best == null || r.bestLatencyMs < best)) {
+        best = r.bestLatencyMs;
+      }
+    }
+    return best;
+  }, [snapshot.regions]);
+  const coverageBySub = useMemo(() => {
+    const map = new Map<string, { code: string; count: number; bestMs: number | null }[]>();
+    const raw = new Map<string, Map<string, { count: number; bestMs: number | null }>>();
+    for (const node of snapshot.nodes) {
+      const subKey = node.subscriptionId || node.subscriptionName;
+      const code = node.geo?.countryCode?.toUpperCase();
+      if (!subKey || !code) continue;
+      let regMap = raw.get(subKey);
+      if (!regMap) {
+        regMap = new Map();
+        raw.set(subKey, regMap);
+      }
+      const prev = regMap.get(code) ?? { count: 0, bestMs: null };
+      prev.count += 1;
+      if (node.latencyMs != null && !node.probeError && (prev.bestMs == null || node.latencyMs < prev.bestMs)) {
+        prev.bestMs = node.latencyMs;
+      }
+      regMap.set(code, prev);
+    }
+    for (const [subKey, regMap] of raw.entries()) {
+      map.set(
+        subKey,
+        [...regMap.entries()]
+          .sort((a, b) => b[1].count - a[1].count || (a[1].bestMs ?? 99999) - (b[1].bestMs ?? 99999))
+          .map(([code, stat]) => ({ code, count: stat.count, bestMs: stat.bestMs })),
+      );
+    }
+    return map;
+  }, [snapshot.nodes]);
+  const topRegionNames = useMemo(
+    () =>
+      [...snapshot.regions]
+        .sort(
+          (a, b) =>
+            (a.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) -
+              (b.bestLatencyMs ?? Number.MAX_SAFE_INTEGER) ||
+            b.nodeCount - a.nodeCount,
+        )
+        .slice(0, 3)
+        .map((r) => countryName(r.code))
+        .join(" · "),
+    [snapshot.regions],
+  );
+  const coveredRegionsCount = snapshot.regions.length;
   const refreshableCount = snapshot.subscriptions.filter((s) => s.enabled && Boolean(s.url)).length;
   const { routingBusy, foregroundScan } = interactionState(snapshot, busy);
   const controlsDisabled = routingBusy || refreshing !== null;
 
+  useEffect(() => () => { onHoverRegions?.(null); }, [onHoverRegions]);
+
   return (
     <div className="page subscriptions-page">
-      <PageHeader title="订阅">
-        {refreshableCount >= 2 && (
-          <button
-            className="button subtle"
-            type="button"
-            onClick={() => void previewRefreshAll()}
-            disabled={controlsDisabled}
-            title="下载并预览全部已启用的远端订阅更新"
-          >
-            {refreshing === "__all__" ? <Spinner size={15} /> : <RefreshCw size={15} />}
-            全部刷新
-          </button>
-        )}
-        <button
-          className="button subtle"
-          type="button"
-          aria-label="手动添加节点"
-          onClick={() => setManualModal(true)}
-          disabled={controlsDisabled}
-          title={foregroundScan ? "节点检测完成后再修改节点" : undefined}
-        >
-          <Server size={16} />
-          手动节点
-        </button>
-        <button
-          className="button primary"
-          type="button"
-          onClick={() => setSubscriptionModal(true)}
-          disabled={controlsDisabled}
-          title={foregroundScan ? "节点检测完成后再修改订阅" : undefined}
-        >
-          <Plus size={16} />
-          添加订阅
-        </button>
-      </PageHeader>
+      <div className="hz-panorama-head subs-panorama-head">
+        <div className="hz-hero-bar">
+          <div className="hz-hero-left">
+            <div className="hz-hero-kicker">
+              <i className={cx("hz-kicker-dot", snapshot.subscriptions.length > 0 && "live")} aria-hidden="true" />
+              <span>
+                {snapshot.subscriptions.length > 0
+                  ? `${snapshot.subscriptions.length} 个订阅源${latestUpdatedAt ? ` · 最近更新于 ${formatRelative(latestUpdatedAt)}` : ""}`
+                  : "导入远程订阅或添加手动节点"}
+              </span>
+            </div>
+            <div className="hz-hero-headline">
+              <h1>订阅</h1>
+            </div>
+          </div>
+
+          <div className="hz-hero-actions">
+            {refreshableCount >= 2 && (
+              <button
+                className="button subtle"
+                type="button"
+                onClick={() => void previewRefreshAll()}
+                disabled={controlsDisabled}
+                title="下载并预览全部已启用的远端订阅更新"
+              >
+                {refreshing === "__all__" ? <Spinner size={15} /> : <RefreshCw size={15} />}
+                全部刷新
+              </button>
+            )}
+            <button
+              className="button subtle"
+              type="button"
+              aria-label="手动添加节点"
+              onClick={() => setManualModal(true)}
+              disabled={controlsDisabled}
+              title={foregroundScan ? "节点检测完成后再修改节点" : undefined}
+            >
+              <Server size={16} />
+              手动节点
+            </button>
+            <button
+              className="button primary"
+              type="button"
+              onClick={() => setSubscriptionModal(true)}
+              disabled={controlsDisabled}
+              title={foregroundScan ? "节点检测完成后再修改订阅" : undefined}
+            >
+              <Plus size={16} />
+              添加订阅
+            </button>
+          </div>
+        </div>
+      </div>
 
       {operationId && <OperationProgress kind="subscription" id={operationId} />}
       {refreshError && !refreshPreview && <p className="form-error" role="alert">{refreshError}</p>}
-      {maintenanceMessage(snapshot) && <div className="maintenance-note" role="status"><RefreshCw size={14} aria-hidden="true" /><span>{maintenanceMessage(snapshot)}</span></div>}
 
       {foregroundScan && (
         <div className="inline-notice">
@@ -277,11 +420,50 @@ export default function SubscriptionsPage({
           {refreshError && <p className="form-error" role="alert">{refreshError}</p>}
         </Modal>
       )}
-      <div className="sources-layout">
-        <section className="source-ledger">
-          <div className="ledger-heading">
+      <div className="sources-stage">
+        <div className="subs-kpi-strip">
+          <div className="subs-kpi-tile">
+            <span>覆盖地区</span>
+            <strong>{coveredRegionsCount} 个</strong>
+            <small>{topRegionNames || "完成节点核验后绘制全局版图"}</small>
+          </div>
+          <div className="subs-kpi-tile">
+            <span>在线可用线路</span>
+            <strong>
+              {healthyNodesCount}
+              <em>/ {snapshot.nodes.length}</em>
+            </strong>
+            <small>{bestLatencyMs != null ? `最快响应 ${bestLatencyMs} ms` : "等待测速"}</small>
+          </div>
+          <div className="subs-kpi-tile">
+            <span>订阅导入规则</span>
+            <strong>{totalRulesCount} 条</strong>
+            <small>{refreshableCount > 0 ? `${refreshableCount} 个活跃自动更新源` : `${snapshot.subscriptions.length} 个订阅源`}</small>
+          </div>
+          {manualNodes.length === 0 ? (
+            <button
+              type="button"
+              className="subs-kpi-tile interactive"
+              disabled={controlsDisabled}
+              onClick={() => setManualModal(true)}
+            >
+              <span>自建手动节点</span>
+              <strong>0 个</strong>
+              <small>点击快速导入分享链接或配置</small>
+            </button>
+          ) : (
+            <div className="subs-kpi-tile">
+              <span>自建手动节点</span>
+              <strong>{manualNodes.length} 个</strong>
+              <small>独立参数维护</small>
+            </div>
+          )}
+        </div>
+
+        <section className="sources-section">
+          <div className="hz0-section-head">
             <h2>
-              订阅源 <span className="ledger-count">{snapshot.subscriptions.length}</span>
+              订阅源 <span className="hz0-section-count">{snapshot.subscriptions.length}</span>
             </h2>
           </div>
           {snapshot.subscriptions.length === 0 ? (
@@ -303,78 +485,169 @@ export default function SubscriptionsPage({
             </button>
           ) : (
             <div className="source-list">
-              {snapshot.subscriptions.map((source, index) => {
+              {snapshot.subscriptions.map((source) => {
                 const ruleNoteParts = parseRuleImportNote(source.ruleImportNote);
+                const subRegions =
+                  coverageBySub.get(source.id) ??
+                  coverageBySub.get(source.name) ??
+                  [];
                 return (
-                <article className={cx("source-row", !source.enabled && "source-paused")} key={source.id}>
-                  <span className="source-index">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <div className={cx("source-icon", source.enabled && !source.lastError && "ready")}>
-                    <Rss size={19} />
-                  </div>
-                  <div className="source-main">
-                    <div className="source-title-line">
-                      <strong title={source.name}>{source.name}</strong>
-                      <span className="source-node-count">
-                        {source.nodeCount} 节点
-                        {source.importRules ? ` · ${source.ruleCount} 规则` : ""}
-                      </span>
-                      {(source.nodeFilter?.excludeInfoNodes || source.nodeFilter?.excludePattern) && (
-                        <span
-                          className="source-filter-tag"
-                          title={[
-                            source.nodeFilter.excludeInfoNodes ? "已开启信息节点过滤" : null,
-                            source.nodeFilter.excludePattern ? `自定义排除：${source.nodeFilter.excludePattern}` : null,
-                          ].filter(Boolean).join(" · ")}
+                <article
+                  className={cx("source-pass-card", !source.enabled && "source-paused")}
+                  key={source.id}
+                  onMouseEnter={() => {
+                    if (subRegions.length) {
+                      onHoverRegions?.(subRegions.map((r) => r.code));
+                    }
+                  }}
+                  onMouseLeave={() => onHoverRegions?.(null)}
+                >
+                  <div className="source-pass-head">
+                    <div className="source-pass-lead">
+                      <div className={cx("source-pass-orb", source.enabled && !source.lastError && "ready", source.lastError && "error")}>
+                        <Rss size={18} />
+                      </div>
+                      <div className="source-pass-title-wrap">
+                        <div className="source-title-line">
+                          <strong title={source.name}>{source.name}</strong>
+                          <span className="source-node-count">
+                            {source.nodeCount} 节点
+                            {source.importRules ? ` · ${source.ruleCount} 规则` : ""}
+                          </span>
+                          {(source.nodeFilter?.excludeInfoNodes || source.nodeFilter?.excludePattern) && (
+                            <span
+                              className="source-filter-tag"
+                              title={[
+                                source.nodeFilter.excludeInfoNodes ? "已开启信息节点过滤" : null,
+                                source.nodeFilter.excludePattern ? `自定义排除：${source.nodeFilter.excludePattern}` : null,
+                              ].filter(Boolean).join(" · ")}
+                            >
+                              <Filter size={11} aria-hidden="true" />
+                              已设过滤
+                            </span>
+                          )}
+                          <span className={cx("source-pass-status", !source.enabled ? "paused" : source.lastError ? "error" : "ready")}>
+                            {!source.enabled ? "已停用" : source.lastError ? "更新异常" : "运行正常"}
+                          </span>
+                        </div>
+                        <div className="source-meta" title={`创建于 ${dateTime(source.createdAt)}`}>
+                          <span>更新于 {formatRelative(source.updatedAt)}</span>
+                          {source.checkedAt && formatRelative(source.checkedAt) !== formatRelative(source.updatedAt) && (
+                            <span>检查于 {formatRelative(source.checkedAt)}</span>
+                          )}
+                          <span className="source-url" title={source.url || "本地粘贴的订阅内容"}>
+                            {formatSubscriptionHost(source.url)}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="source-actions">
+                      {source.url && (
+                        <button
+                          className="icon-button small"
+                          type="button"
+                          onClick={() => void copySubscriptionUrl(source.url)}
+                          title="复制完整订阅链接"
+                          aria-label="复制订阅链接"
                         >
-                          <Filter size={11} aria-hidden="true" />
-                          已设过滤
-                        </span>
+                          <Copy size={14} />
+                        </button>
+                      )}
+                      <button
+                        className="icon-button small"
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={() => setFilteringSource(source)}
+                        title="节点过滤规则"
+                        aria-label="节点过滤"
+                      >
+                        <Filter size={15} />
+                      </button>
+                      <button
+                        className="icon-button small"
+                        type="button"
+                        disabled={controlsDisabled || refreshing !== null}
+                        onClick={() => void previewRefresh(source.id)}
+                        title="刷新订阅"
+                        aria-label="刷新订阅"
+                      >
+                        {refreshing === source.id ? (
+                          <Spinner size={15} />
+                        ) : (
+                          <RefreshCw size={15} />
+                        )}
+                      </button>
+                      <button
+                        className="icon-button small danger-hover"
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={() => { setDeleteError(null); setDeletingSource(source); }}
+                        title="删除订阅"
+                        aria-label="删除订阅"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {(subRegions.length > 0 || source.lastError || source.traffic || ruleNoteParts || source.refreshNote) && (
+                    <div className="source-pass-body">
+                      {subRegions.length > 0 && (
+                        <div className="source-coverage-chips" aria-label={`${source.name} 覆盖地区`}>
+                          {subRegions.slice(0, 8).map((reg) => (
+                            <span className="source-cov-chip" key={reg.code}>
+                              <b>{countryMark(reg.code)}</b>
+                              <span>{countryName(reg.code)}</span>
+                              <em>{reg.count}</em>
+                            </span>
+                          ))}
+                          {subRegions.length > 8 && (
+                            <span className="source-cov-more">+{subRegions.length - 8} 地区</span>
+                          )}
+                        </div>
                       )}
                       {source.lastError && (
-                        <span className="error-badge">
-                          <TriangleAlert size={12} />
-                          更新失败
-                        </span>
-                      )}
-                    </div>
-                    <div className="source-meta" title={`创建于 ${dateTime(source.createdAt)}`}>
-                      <span>更新于 {formatRelative(source.updatedAt)}</span>
-                      {source.checkedAt && formatRelative(source.checkedAt) !== formatRelative(source.updatedAt) && (
-                        <span>检查于 {formatRelative(source.checkedAt)}</span>
-                      )}
-                    </div>
-                    <span
-                      className="source-url"
-                      title={source.url || "本地粘贴的订阅内容"}
-                    >
-                      {source.url || "本地粘贴的订阅内容"}
-                    </span>
-                    {source.lastError && (
-                      <p className="source-error" role="alert">
-                        <TriangleAlert size={13} aria-hidden="true" />
-                        <span>{source.lastError}</span>
-                      </p>
-                    )}
-                    {source.traffic && (
-                      <SubscriptionTrafficMeter traffic={source.traffic} />
-                    )}
-                    {ruleNoteParts && (
-                      <div className="source-rule-summary">
-                        <span className="source-rule-summary-text">{ruleNoteParts.summary}</span>
-                        {ruleNoteParts.details.length > 0 && (
+                        <div className="source-pass-alert" role="alert">
+                          <div className="source-pass-alert-copy">
+                            <TriangleAlert size={13} aria-hidden="true" />
+                            <span>{source.lastError}</span>
+                          </div>
                           <button
-                            className="text-button source-rule-detail-btn"
                             type="button"
-                            onClick={() => setRuleDetailSourceId(source.id)}
+                            className="button subtle tiny source-pass-retry"
+                            disabled={controlsDisabled || refreshing !== null}
+                            onClick={() => void previewRefresh(source.id)}
                           >
-                            查看详情 · {ruleNoteParts.details.length} 条
+                            {refreshing === source.id ? <Spinner size={12} /> : <RefreshCw size={12} />}
+                            重试刷新
                           </button>
-                        )}
-                      </div>
-                    )}
-                    {source.refreshNote && <p className="source-refresh-note">{source.refreshNote}</p>}
+                        </div>
+                      )}
+                      {source.traffic && (
+                        <SubscriptionTrafficMeter traffic={source.traffic} />
+                      )}
+                      {ruleNoteParts && (
+                        <div className="source-rule-summary">
+                          <span className="source-rule-summary-text" title={ruleNoteParts.summary}>
+                            {formatCompactRuleSummary(ruleNoteParts.summary)}
+                          </span>
+                          {ruleNoteParts.details.length > 0 && (
+                            <button
+                              className="text-button source-rule-detail-btn"
+                              type="button"
+                              onClick={() => setRuleDetailSourceId(source.id)}
+                            >
+                              查看详情 · {ruleNoteParts.details.length} 条
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {source.refreshNote && <p className="source-refresh-note">{source.refreshNote}</p>}
+                    </div>
+                  )}
+
+                  <div className="source-pass-deck">
                     <div className="source-toggles-strip">
                       <label
                         className="source-toggle-item"
@@ -442,42 +715,6 @@ export default function SubscriptionsPage({
                       </label>
                     </div>
                   </div>
-                  <div className="source-actions">
-                    <button
-                      className="icon-button small"
-                      type="button"
-                      disabled={controlsDisabled}
-                      onClick={() => setFilteringSource(source)}
-                      title="节点过滤规则"
-                      aria-label="节点过滤"
-                    >
-                      <Filter size={15} />
-                    </button>
-                    <button
-                      className="icon-button small"
-                      type="button"
-                      disabled={controlsDisabled || refreshing !== null}
-                      onClick={() => void previewRefresh(source.id)}
-                      title="刷新订阅"
-                      aria-label="刷新订阅"
-                    >
-                      {refreshing === source.id ? (
-                        <Spinner size={15} />
-                      ) : (
-                        <RefreshCw size={15} />
-                      )}
-                    </button>
-                    <button
-                      className="icon-button small danger-hover"
-                      type="button"
-                      disabled={controlsDisabled}
-                      onClick={() => { setDeleteError(null); setDeletingSource(source); }}
-                      title="删除订阅"
-                      aria-label="删除订阅"
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
                 </article>
                 );
               })}
@@ -485,81 +722,86 @@ export default function SubscriptionsPage({
           )}
         </section>
 
-        <section className="manual-ledger">
-          <div className="ledger-heading">
+        <section className="manual-section">
+          <div className="hz0-section-head">
             <h2>
-              手动节点 <span className="ledger-count">{manualNodes.length}</span>
+              手动节点 <span className="hz0-section-count">{manualNodes.length}</span>
             </h2>
           </div>
-          <div className="manual-list">
+          <div className={manualNodes.length === 0 ? "manual-empty-wrap" : "manual-list manual-grid"}>
             {manualNodes.length === 0 ? (
               <button
-                className="ledger-empty"
+                className="manual-empty-bar"
                 type="button"
                 onClick={() => setManualModal(true)}
                 disabled={controlsDisabled}
               >
-                <Server size={20} />
-                <span>
-                  <strong>没有手动节点</strong>
-                  <small>填写协议参数，或直接粘贴分享链接</small>
+                <span className="manual-empty-lead">
+                  <span className="manual-empty-icon" aria-hidden="true">
+                    <Server size={18} />
+                  </span>
+                  <span className="manual-empty-copy">
+                    <strong>没有手动节点</strong>
+                    <small>填写协议参数，或直接粘贴分享链接</small>
+                  </span>
                 </span>
-                <em className="ledger-empty-cta">
+                <em className="manual-empty-cta">
                   <Plus size={13} aria-hidden="true" />
                   添加节点
                 </em>
               </button>
             ) : (
               manualNodes.map((node) => (
-                <div className="manual-row" key={node.id}>
-                  <div className="manual-flag">
-                    {node.geo ? (
-                      countryMark(node.geo.countryCode)
-                    ) : (
-                      <Server size={16} />
-                    )}
-                  </div>
-                  <div className="manual-name">
-                    <strong title={node.name}>{node.name}</strong>
-                    <span>
-                      {protocolLabel(node.protocol)} · {node.server}:{node.port}
+                <article className="manual-pass" key={node.id}>
+                  <div className="manual-pass-head">
+                    <span className="manual-flag">
+                      {node.geo ? countryMark(node.geo.countryCode) : <Server size={14} />}
                     </span>
-                  </div>
-                  <div className="manual-location">
-                    <strong>
-                      {node.geo
-                        ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}`
-                        : node.probeError
-                          ? "核验失败"
-                          : "等待检测"}
-                    </strong>
-                    {(!node.geo || node.probeError) && (
-                      <span title={node.probeError || undefined}>
-                        {node.probeError || "尚未核验真实归属地"}
+                    <div className="manual-name">
+                      <strong title={node.name}>{node.name}</strong>
+                      <span>
+                        {protocolLabel(node.protocol)} · {node.server}:{node.port}
                       </span>
-                    )}
-                  </div>
-                  <div className="manual-actions">
-                    <button className="icon-button small" type="button" disabled={controlsDisabled} onClick={() => { setEditingNode(node.id); setManualModal(true); }} aria-label={`编辑${node.name}`}><Pencil size={15} /></button>
+                    </div>
                     {node.selected && (
                       <span className="selected-label">
                         <Check size={11} />
-                        {snapshot.connection.connected
-                          ? "当前出口"
-                          : "已选出口"}
+                        {snapshot.connection.connected ? "当前出口" : "已选出口"}
                       </span>
                     )}
-                    <button
-                      className="icon-button small danger-hover"
-                      type="button"
-                      disabled={controlsDisabled}
-                      onClick={() => { setDeleteError(null); setDeletingNode(node); }}
-                      aria-label="删除手动节点"
-                    >
-                      <Trash2 size={15} />
-                    </button>
                   </div>
-                </div>
+                  <div className="manual-pass-foot">
+                    <div className="manual-location">
+                      <strong>
+                        {node.geo
+                          ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}`
+                          : node.probeError
+                            ? "核验失败"
+                            : "尚未核验真实归属地"}
+                      </strong>
+                    </div>
+                    <div className="manual-actions">
+                      <button
+                        className="icon-button small"
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={() => { setEditingNode(node.id); setManualModal(true); }}
+                        aria-label={`编辑${node.name}`}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        className="icon-button small danger-hover"
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={() => { setDeleteError(null); setDeletingNode(node); }}
+                        aria-label="删除手动节点"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </article>
               ))
             )}
           </div>
