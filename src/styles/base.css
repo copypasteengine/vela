@@ -239,6 +239,33 @@ select:focus-visible {
   );
 }
 
+/* Full-Viewport Interactive Map Chain Studio: unveil upper World Map cleanly */
+.app-shell[data-chain-active="true"] .hz2-stage-veil {
+  background: linear-gradient(
+    180deg,
+    rgba(7, 11, 20, 0.32) 0%,
+    rgba(7, 11, 20, 0) 12%,
+    rgba(7, 11, 20, 0) 44%,
+    rgba(7, 11, 20, 0.62) 66%,
+    rgba(7, 11, 20, 0.88) 100%
+  );
+}
+
+:root[data-theme="light"] .app-shell[data-chain-active="true"] .hz2-stage-veil {
+  background: linear-gradient(
+    180deg,
+    rgba(235, 242, 250, 0.36) 0%,
+    rgba(235, 242, 250, 0) 12%,
+    rgba(235, 242, 250, 0) 44%,
+    rgba(235, 242, 250, 0.62) 66%,
+    rgba(235, 242, 250, 0.88) 100%
+  );
+}
+
+.app-shell[data-chain-active="true"] .hz2-world-stage {
+  z-index: 12;
+}
+
 .app-topbar {
   position: absolute;
   inset: 0 0 auto 0;
@@ -310,7 +337,8 @@ select:focus-visible {
   border: 1px solid var(--hz-nav-pill-border);
   box-shadow: 0 2px 8px rgba(15, 28, 56, 0.10);
   pointer-events: none;
-  transition: transform 340ms var(--ease-spring), width 340ms var(--ease-spring), opacity 180ms ease;
+  will-change: transform, width;
+  transition: transform 260ms var(--ease-fluid), width 260ms var(--ease-fluid), opacity 160ms ease;
 }
 
 .hz0-nav-btn {
@@ -383,23 +411,23 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
-.hz4-topbar-glide {
+.hz4-topbar-pill {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 0;
-  z-index: 0;
+  inset: 0;
+  z-index: -1;
   border-radius: 999px;
   background: var(--hz-nav-pill);
   border: 1px solid var(--hz-nav-pill-border);
   box-shadow: 0 1px 4px rgba(15, 28, 56, 0.10);
   pointer-events: none;
-  transition: transform 320ms var(--ease-spring), width 320ms var(--ease-spring), opacity 160ms ease;
 }
 
 .hz4-topbar-seg button {
   position: relative;
   z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: 22px;
   padding: 0 9px;
   border: 0;
@@ -411,6 +439,11 @@ select:focus-visible {
   white-space: nowrap;
   cursor: pointer;
   transition: color 160ms ease;
+}
+
+.hz4-topbar-seg button > span {
+  position: relative;
+  z-index: 1;
 }
 
 .hz4-topbar-seg button:hover:not(:disabled):not(.active) {
@@ -488,6 +521,14 @@ select:focus-visible {
 
 .hz0-terminal-caret {
   padding: 0 4px;
+}
+
+.hz0-terminal-caret svg {
+  transition: transform 200ms var(--ease-spring);
+}
+
+.hz0-terminal-split.open .hz0-terminal-caret svg {
+  transform: rotate(180deg);
 }
 
 .hz0-terminal-main {
@@ -656,6 +697,14 @@ select:focus-visible {
 
 .app-main:focus { outline: none; }
 
+.aura-page-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
 .page-scroll {
   width: 100%;
   flex: 1;
@@ -665,24 +714,23 @@ select:focus-visible {
   overscroll-behavior: contain;
 }
 
-.app-main .page-scroll {
+.aura-page-slot {
+  position: absolute;
+  inset: 0;
+  height: 100%;
   overflow: hidden;
+  will-change: transform, opacity;
 }
 
-.app-main[data-page="overview"] .page-scroll {
+.app-main[data-page="overview"] .aura-page-slot {
   container-name: overview;
   container-type: size;
 }
 
-.app-main .page-transition {
-  height: 100%;
-  min-height: 0;
-}
-
-.app-main[data-page="overview"] .page-scroll,
-.app-main[data-page="overview"] .page-transition,
-.app-main[data-page="nodes"] .page-scroll,
-.app-main[data-page="nodes"] .page-transition,
+.app-main[data-page="overview"] .aura-page-stage,
+.app-main[data-page="overview"] .aura-page-slot,
+.app-main[data-page="nodes"] .aura-page-stage,
+.app-main[data-page="nodes"] .aura-page-slot,
 .app-main[data-page="nodes"] .nodes-page {
   pointer-events: none;
 }
@@ -706,11 +754,6 @@ select:focus-visible {
   max-width: none;
   padding: 0;
   margin: 0;
-}
-
-.page-transition {
-  min-height: 100%;
-  animation: hz0PageIn 130ms ease-out both;
 }
 
 .sr-only {

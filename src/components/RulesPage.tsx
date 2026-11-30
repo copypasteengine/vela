@@ -7,7 +7,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
+import { createPortal } from "react-dom";
+import { motion } from "motion/react";
+import { FLIP_LAYOUT_LIMIT, SPRING_SNAPPY } from "../motion";
 import {
   ArrowDown,
   ArrowRight,
@@ -53,7 +57,7 @@ import {
   matchTypeLabels,
   targetLabel,
 } from "../utils";
-import { ConfirmDialog, GlidingGroup, Modal, SearchClearButton, Select, Spinner, Switch, clearSearchOnEscape } from "./ui";
+import { ConfirmDialog, GlidingGroup, Modal, ModalDismissButton, SearchInput, Select, Spinner, Switch } from "./ui";
 
 const matchTypes: MatchType[] = [
   "domainSuffix",
@@ -142,6 +146,7 @@ export default function RulesPage({
   const [strategyExits, setStrategyExits] =
     useState<StrategyExitSnapshot | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
+  const [testerOpen, setTesterOpen] = useState(false);
   const [testQuery, setTestQuery] = useState("");
   const [testIp, setTestIp] = useState("");
   const [testProcess, setTestProcess] = useState("");
@@ -149,8 +154,23 @@ export default function RulesPage({
   const [testingMatch, setTestingMatch] = useState(false);
   const [testResult, setTestResult] = useState<RuleTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragOver, setDragOver] = useState<{ id: string; position: "before" | "after" } | null>(null);
+  const testerInputRef = useRef<HTMLInputElement>(null);
+  const [dragSession, setDragSession] = useState<{
+    rule: RuleListItem;
+    fromIdx: number;
+    width: number;
+    height: number;
+    initX: number;
+    initY: number;
+  } | null>(null);
+  const [dragOver, setDragOver] = useState<{
+    id: string;
+    position: "before" | "after";
+    targetPriority: number;
+  } | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const requestSequence = useRef(0);
   const globalProxy = snapshot.globalProxy;
   const directOnly = snapshot.directOnly;
@@ -175,13 +195,27 @@ export default function RulesPage({
     Number(sourceFilter !== "all") +
     Number(enabledFilter !== "all") +
     Number(matchTypeFilter !== "all");
+  const nonSourceFilterCount =
+    Number(Boolean(query.trim())) +
+    Number(enabledFilter !== "all") +
+    Number(matchTypeFilter !== "all");
   const activeFilterCount =
     Number(Boolean(query.trim())) + dropdownFilterCount;
   const canDragRules =
     !controlsDisabled &&
-    activeFilterCount === 0 &&
+    nonSourceFilterCount === 0 &&
     (sourceFilter === "all" || sourceFilter === "local") &&
     (rulePage?.localTotal ?? 0) > 1;
+
+  useEffect(() => () => {
+    dragCleanupRef.current?.();
+  }, []);
+
+  useEffect(() => {
+    if (!canDragRules) {
+      dragCleanupRef.current?.();
+    }
+  }, [canDragRules]);
 
   const runRuleTest = async () => {
     if (testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())) {
@@ -315,6 +349,209 @@ export default function RulesPage({
     }
   };
 
+  const startRulePointerDrag = useCallback(
+    (
+      event: ReactPointerEvent<HTMLElement>,
+      rule: RuleListItem,
+      rowIndex: number,
+    ) => {
+      if (!canDragRules || rule.subscriptionId || !rulePage) return;
+      if (event.button !== 0 || !event.isPrimary) return;
+      const target = event.target as HTMLElement;
+      const fromHandle = Boolean(target.closest(".rule-drag-handle"));
+      if (
+        !fromHandle &&
+        target.closest("button, a, input, select, textarea, [role='switch']")
+      ) {
+        return;
+      }
+      const cardEl = event.currentTarget.closest<HTMLElement>("[data-draggable-rule-id]");
+      if (!cardEl) return;
+
+      dragCleanupRef.current?.();
+
+      const cardRect = cardEl.getBoundingClientRect();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const offsetX = startX - cardRect.left;
+      const offsetY = startY - cardRect.top;
+      const items = rulePage.items;
+      const ruleById = new Map(items.map((item, idx) => [item.id, { item, idx }]));
+
+      let active = false;
+      let lastClientX = startX;
+      let lastClientY = startY;
+      let currentTarget: {
+        id: string;
+        position: "before" | "after";
+        targetPriority: number;
+      } | null = null;
+      let scrollRaf = 0;
+
+      const updateHitTarget = (clientX: number, clientY: number) => {
+        const grid = gridRef.current;
+        if (!grid) return;
+        const cards = grid.querySelectorAll<HTMLElement>("[data-draggable-rule-id]");
+        let hitId: string | null = null;
+        const pad = 7;
+        for (const el of cards) {
+          const r = el.getBoundingClientRect();
+          if (
+            clientX >= r.left - pad &&
+            clientX <= r.right + pad &&
+            clientY >= r.top - pad &&
+            clientY <= r.bottom + pad
+          ) {
+            hitId = el.dataset.draggableRuleId || null;
+            break;
+          }
+        }
+        if (!hitId || hitId === rule.id) {
+          if (currentTarget !== null) {
+            currentTarget = null;
+            setDragOver(null);
+          }
+          return;
+        }
+        const entry = ruleById.get(hitId);
+        if (!entry || entry.item.subscriptionId) return;
+        const position: "before" | "after" = rowIndex > entry.idx ? "before" : "after";
+        if (
+          currentTarget?.id !== hitId ||
+          currentTarget.position !== position
+        ) {
+          currentTarget = {
+            id: hitId,
+            position,
+            targetPriority: entry.item.priority,
+          };
+          setDragOver(currentTarget);
+        }
+      };
+
+      const stepAutoScroll = () => {
+        if (!active) {
+          scrollRaf = 0;
+          return;
+        }
+        const scroller = listScroll.ref.current;
+        if (scroller) {
+          const rect = scroller.getBoundingClientRect();
+          const edge = 46;
+          let delta = 0;
+          if (lastClientY < rect.top + edge) {
+            const ratio = Math.min(1, (rect.top + edge - lastClientY) / edge);
+            delta = -Math.ceil(ratio * 11);
+          } else if (lastClientY > rect.bottom - edge) {
+            const ratio = Math.min(1, (lastClientY - (rect.bottom - edge)) / edge);
+            delta = Math.ceil(ratio * 11);
+          }
+          if (delta !== 0) {
+            const prev = scroller.scrollTop;
+            scroller.scrollTop += delta;
+            if (scroller.scrollTop !== prev) {
+              updateHitTarget(lastClientX, lastClientY);
+            }
+          }
+        }
+        scrollRaf = window.requestAnimationFrame(stepAutoScroll);
+      };
+
+      const cleanup = () => {
+        if (scrollRaf) {
+          window.cancelAnimationFrame(scrollRaf);
+          scrollRaf = 0;
+        }
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("keydown", onKeyDown, true);
+        document.body.classList.remove("is-dragging-rule");
+        if (active) {
+          active = false;
+          setDragSession(null);
+          setDragOver(null);
+        }
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
+      };
+
+      const onMove = (moveEvent: PointerEvent) => {
+        lastClientX = moveEvent.clientX;
+        lastClientY = moveEvent.clientY;
+        if (!active) {
+          if (Math.hypot(lastClientX - startX, lastClientY - startY) < 5) {
+            return;
+          }
+          active = true;
+          document.body.classList.add("is-dragging-rule");
+          window.getSelection()?.removeAllRanges();
+          const initX = lastClientX - offsetX;
+          const initY = lastClientY - offsetY;
+          setDragSession({
+            rule,
+            fromIdx: rowIndex,
+            width: cardRect.width,
+            height: cardRect.height,
+            initX,
+            initY,
+          });
+          scrollRaf = window.requestAnimationFrame(stepAutoScroll);
+        }
+        moveEvent.preventDefault();
+        if (ghostRef.current) {
+          const x = Math.round(lastClientX - offsetX);
+          const y = Math.round(lastClientY - offsetY);
+          ghostRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.018)`;
+        }
+        updateHitTarget(lastClientX, lastClientY);
+      };
+
+      const onUp = () => {
+        const dropTarget = active ? currentTarget : null;
+        cleanup();
+        if (dropTarget && dropTarget.id !== rule.id) {
+          void (async () => {
+            const ok = await onMoveRule(rule.id, { targetRuleId: dropTarget.id });
+            if (ok) {
+              await refreshCurrentPage();
+              onToast?.(
+                `已移至 #${String(dropTarget.targetPriority).padStart(2, "0")}`,
+                "success",
+              );
+            }
+          })();
+        }
+      };
+
+      const onCancel = () => cleanup();
+
+      const onKeyDown = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key === "Escape") {
+          keyEvent.preventDefault();
+          keyEvent.stopPropagation();
+          cleanup();
+        }
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener("pointermove", onMove, { passive: false });
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("keydown", onKeyDown, true);
+    },
+    [canDragRules, listScroll.ref, onMoveRule, onToast, refreshCurrentPage, rulePage],
+  );
+
+  useEffect(() => {
+    if (!testerOpen) return;
+    const id = window.requestAnimationFrame(() => {
+      testerInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [testerOpen]);
+
   const resetFilters = () => {
     setQuery("");
     setSourceFilter("all");
@@ -345,6 +582,14 @@ export default function RulesPage({
 
           <div className="hz-hero-actions">
             <button
+              className={cx("button subtle rule-tester-toggle", testerOpen && "active")}
+              type="button"
+              aria-expanded={testerOpen}
+              onClick={() => setTesterOpen((open) => !open)}
+            >
+              <FlaskConical size={15} aria-hidden="true" /> 命中测试
+            </button>
+            <button
               className="button primary"
               type="button"
               onClick={() => setEditing({ mode: "new" })}
@@ -356,160 +601,14 @@ export default function RulesPage({
         </div>
       </div>
 
-      <div className="rules-pipeline-wrap">
-        <div className="rules-pipeline">
-          <form
-            className="rules-spotlight-tester"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void runRuleTest();
-            }}
-          >
-            <FlaskConical size={14} className="rules-tester-icon" aria-hidden="true" />
-            <input
-              type="text"
-              value={testQuery}
-              onChange={(event) => {
-                setTestQuery(event.target.value);
-                setTestError(null);
-              }}
-              placeholder="输入域名、URL、IP 或进程即时测命中，如 api.github.com"
-              aria-label="测试目标"
-            />
-            <button
-              type="button"
-              className={cx("button subtle tiny", showTestExtras && "active")}
-              onClick={() => setShowTestExtras((v) => !v)}
-            >
-              IP/进程
-            </button>
-            <button
-              type="submit"
-              className="button primary tiny"
-              disabled={testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())}
-            >
-              {testingMatch ? <Spinner size={12} /> : null}
-              测试
-            </button>
-          </form>
-
-          <ArrowRight size={14} className="rules-pipe-arrow" aria-hidden="true" />
-
-          <div className="rule-fallback-inline" title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
-            <span>未命中</span>
-            <GlidingGroup
-              activeKey={fallbackDirect ? "direct" : "proxy"}
-              className="segmented compact-mode"
-              role="group"
-              ariaLabel="未命中规则时的出口"
-            >
-              <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
-              <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
-            </GlidingGroup>
-          </div>
-        </div>
-
-        {showTestExtras && (
-          <div className="rule-tester-extras">
-            <input
-              type="text"
-              value={testIp}
-              onChange={(event) => {
-                setTestIp(event.target.value);
-                setTestError(null);
-              }}
-              placeholder="附加目标 IP（可选），例如 1.1.1.1"
-              aria-label="附加测试 IP"
-            />
-            <input
-              type="text"
-              value={testProcess}
-              onChange={(event) => {
-                setTestProcess(event.target.value);
-                setTestError(null);
-              }}
-              placeholder="附加进程名或路径（可选），例如 curl"
-              aria-label="附加测试进程"
-            />
-          </div>
-        )}
-        {testError && (
-          <p className="rule-tester-error" role="alert">
-            <TriangleAlert size={13} aria-hidden="true" />
-            {testError}
-          </p>
-        )}
-        {testResult && (
-          <div className="rule-tester-result" role="status">
-            <div className="rule-tester-summary">
-              <span className="rule-tester-outcome">
-                <strong>{targetLabel(testResult.effectiveTarget, snapshot)}</strong>
-                <small>{testResult.effectiveReason}</small>
-              </span>
-              {testResult.geoipCountry && (
-                <span className="rule-tester-chip">GeoIP {testResult.geoipCountry}</span>
-              )}
-              {testResult.matchedRule && (
-                <span className="rule-tester-hit">
-                  <em>#{testResult.matchedRule.priority}</em>
-                  <span>{matchTypeLabels[testResult.matchedRule.matchType]}</span>
-                  <code>{testResult.matchedRule.value}</code>
-                  {testResult.matchedRule.matchedEntry && (
-                    <code title={testResult.matchedRule.matchedEntry}>
-                      ↳ {testResult.matchedRule.matchedEntry}
-                    </code>
-                  )}
-                  {testResult.matchedRule.sourceName && (
-                    <small>（{testResult.matchedRule.sourceName}）</small>
-                  )}
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => {
-                      setSourceFilter("all");
-                      setEnabledFilter("all");
-                      setMatchTypeFilter("all");
-                      setQuery(testResult.matchedRule!.value);
-                      setOffset(0);
-                    }}
-                  >
-                    定位
-                  </button>
-                </span>
-              )}
-              <button
-                type="button"
-                className="icon-button tiny rule-tester-dismiss"
-                aria-label="收起测试结果"
-                onClick={() => setTestResult(null)}
-              >
-                <X size={13} />
-              </button>
-            </div>
-            {testResult.notes.length > 0 && (
-              <div className="rule-tester-notes">
-                {testResult.notes.map((note, idx) => (
-                  <small key={idx}>{note}</small>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
       <div className="hz0-float-bar rules-filter-strip">
-        <label className="hz0-search-pill rule-search-pill">
-          <Search size={14} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
-            placeholder="搜索域名、IP 或订阅来源"
-            aria-label="搜索规则"
-          />
-          <SearchClearButton value={query} onClear={() => setQuery("")} />
-        </label>
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder="搜索域名、IP 或订阅来源"
+          ariaLabel="搜索规则"
+          className="rule-search-pill"
+        />
 
         <GlidingGroup
           activeKey={sourceFilter}
@@ -578,6 +677,163 @@ export default function RulesPage({
             重置
           </button>
         )}
+
+        <div className="rule-fallback-inline" title="本地规则优先；同条件仅首条生效，订阅刷新不改变优先级">
+          <span>未命中</span>
+          <GlidingGroup
+            activeKey={fallbackDirect ? "direct" : "proxy"}
+            className="segmented compact-mode"
+            role="group"
+            ariaLabel="未命中规则时的出口"
+          >
+            <button type="button" className={cx(fallbackDirect && "active")} aria-pressed={fallbackDirect} onClick={() => onSetFallback("direct")} disabled={controlsDisabled || directOnly || globalProxy}>直连</button>
+            <button type="button" className={cx(!fallbackDirect && "active")} aria-pressed={!fallbackDirect} onClick={() => onSetFallback("proxy")} disabled={controlsDisabled || directOnly || globalProxy}>代理</button>
+          </GlidingGroup>
+        </div>
+      </div>
+
+      <div
+        className={cx("rule-tester-collapse", testerOpen && "open")}
+        inert={!testerOpen}
+        aria-hidden={!testerOpen}
+      >
+        <div className="rule-tester-collapse-inner">
+          <div className="rules-pipeline-wrap">
+            <div className="rules-pipeline">
+              <form
+                className="rules-spotlight-tester"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void runRuleTest();
+                }}
+              >
+                <FlaskConical size={14} className="rules-tester-icon" aria-hidden="true" />
+                <input
+                  ref={testerInputRef}
+                  type="text"
+                  value={testQuery}
+                  onChange={(event) => {
+                    setTestQuery(event.target.value);
+                    setTestError(null);
+                  }}
+                  placeholder="输入域名、URL、IP 或进程即时测命中，如 api.github.com"
+                  aria-label="测试目标"
+                />
+                <button
+                  type="button"
+                  className={cx("button subtle tiny", showTestExtras && "active")}
+                  onClick={() => setShowTestExtras((v) => !v)}
+                >
+                  IP/进程
+                </button>
+                <button
+                  type="submit"
+                  className="button primary tiny"
+                  disabled={testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())}
+                >
+                  {testingMatch ? <Spinner size={12} /> : null}
+                  测试
+                </button>
+                <button
+                  type="button"
+                  className="icon-button small"
+                  aria-label="收起命中测试"
+                  title="收起命中测试"
+                  onClick={() => setTesterOpen(false)}
+                >
+                  <X size={13} />
+                </button>
+              </form>
+            </div>
+
+            {showTestExtras && (
+              <div className="rule-tester-extras">
+                <input
+                  type="text"
+                  value={testIp}
+                  onChange={(event) => {
+                    setTestIp(event.target.value);
+                    setTestError(null);
+                  }}
+                  placeholder="附加目标 IP（可选），例如 1.1.1.1"
+                  aria-label="附加测试 IP"
+                />
+                <input
+                  type="text"
+                  value={testProcess}
+                  onChange={(event) => {
+                    setTestProcess(event.target.value);
+                    setTestError(null);
+                  }}
+                  placeholder="附加进程名或路径（可选），例如 curl"
+                  aria-label="附加测试进程"
+                />
+              </div>
+            )}
+            {testError && (
+              <p className="rule-tester-error" role="alert">
+                <TriangleAlert size={13} aria-hidden="true" />
+                {testError}
+              </p>
+            )}
+            {testResult && (
+              <div className="rule-tester-result" role="status">
+                <div className="rule-tester-summary">
+                  <span className="rule-tester-outcome">
+                    <strong>{targetLabel(testResult.effectiveTarget, snapshot)}</strong>
+                    <small>{testResult.effectiveReason}</small>
+                  </span>
+                  {testResult.geoipCountry && (
+                    <span className="rule-tester-chip">GeoIP {testResult.geoipCountry}</span>
+                  )}
+                  {testResult.matchedRule && (
+                    <span className="rule-tester-hit">
+                      <em>#{testResult.matchedRule.priority}</em>
+                      <span>{matchTypeLabels[testResult.matchedRule.matchType]}</span>
+                      <code>{testResult.matchedRule.value}</code>
+                      {testResult.matchedRule.matchedEntry && (
+                        <code title={testResult.matchedRule.matchedEntry}>
+                          ↳ {testResult.matchedRule.matchedEntry}
+                        </code>
+                      )}
+                      {testResult.matchedRule.sourceName && (
+                        <small>（{testResult.matchedRule.sourceName}）</small>
+                      )}
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => {
+                          setSourceFilter("all");
+                          setEnabledFilter("all");
+                          setMatchTypeFilter("all");
+                          setQuery(testResult.matchedRule!.value);
+                          setOffset(0);
+                        }}
+                      >
+                        定位
+                      </button>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-button tiny rule-tester-dismiss"
+                    aria-label="收起测试结果"
+                    onClick={() => setTestResult(null)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                {testResult.notes.length > 0 && (
+                  <div className="rule-tester-notes">
+                    {testResult.notes.map((note, idx) => (
+                      <small key={idx}>{note}</small>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {(directOnly || globalProxy) && snapshot.ruleCount > 0 && (
@@ -640,7 +896,10 @@ export default function RulesPage({
             <strong>正在读取规则</strong>
           </div>
         ) : (
-          <div className="rules-card-grid">
+          <div
+            ref={gridRef}
+            className={cx("rules-card-grid", dragSession && "is-dragging")}
+          >
             {rulePage.items.map((rule, rowIndex) => (
               <RulePassCard
                 key={rule.id}
@@ -653,46 +912,12 @@ export default function RulesPage({
                 strategyError={strategyError}
                 onHoverRegion={onHoverRegion}
                 canDrag={canDragRules && !rule.subscriptionId}
-                isDragging={draggingId === rule.id}
+                isDragging={dragSession?.rule.id === rule.id}
+                enableFlip={
+                  !dragSession && rulePage.items.length <= FLIP_LAYOUT_LIMIT
+                }
                 dragPosition={dragOver?.id === rule.id ? dragOver.position : null}
-                onDragStart={(event) => {
-                  if (!canDragRules || rule.subscriptionId) return;
-                  setDraggingId(rule.id);
-                  event.dataTransfer.effectAllowed = "move";
-                  event.dataTransfer.setData("text/plain", rule.id);
-                }}
-                onDragOver={(event) => {
-                  if (!draggingId || draggingId === rule.id || rule.subscriptionId || !canDragRules) {
-                    return;
-                  }
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  const fromIdx = rulePage.items.findIndex((item) => item.id === draggingId);
-                  const position = fromIdx > rowIndex ? "before" : "after";
-                  setDragOver((current) =>
-                    current?.id === rule.id && current.position === position
-                      ? current
-                      : { id: rule.id, position },
-                  );
-                }}
-                onDragLeave={() => {
-                  setDragOver((current) => (current?.id === rule.id ? null : current));
-                }}
-                onDrop={async (event) => {
-                  event.preventDefault();
-                  const fromId = draggingId;
-                  setDraggingId(null);
-                  setDragOver(null);
-                  if (!fromId || fromId === rule.id || rule.subscriptionId || !canDragRules) {
-                    return;
-                  }
-                  const ok = await onMoveRule(fromId, { targetRuleId: rule.id });
-                  if (ok) await refreshCurrentPage();
-                }}
-                onDragEnd={() => {
-                  setDraggingId(null);
-                  setDragOver(null);
-                }}
+                onPointerDragStart={(event) => startRulePointerDrag(event, rule, rowIndex)}
                 onEdit={() => setEditing({ mode: "edit", rule })}
                 onDerive={() => setEditing({ mode: "fromRule", source: rule })}
                 onDelete={() => setDeleting(rule)}
@@ -729,6 +954,7 @@ export default function RulesPage({
                 ? `筛选 ${rulePage.filteredTotal} / ${rulePage.total} 条`
                 : `共 ${snapshot.ruleCount} 条规则`}
               {rulePage.enabledTotal !== rulePage.total ? ` · 启用 ${rulePage.enabledTotal}` : ""}
+              {canDragRules ? " · 可拖拽本地规则调序" : ""}
             </span>
             {loadingRules && <small>更新中</small>}
           </div>
@@ -765,6 +991,50 @@ export default function RulesPage({
           )}
         </footer>
       )}
+
+      {dragSession &&
+        createPortal(
+          <div
+            ref={ghostRef}
+            className="rule-drag-ghost"
+            aria-hidden="true"
+            style={{
+              width: `${dragSession.width}px`,
+              minHeight: `${dragSession.height}px`,
+              transform: `translate3d(${Math.round(dragSession.initX)}px, ${Math.round(dragSession.initY)}px, 0) scale(1.018)`,
+            }}
+          >
+            <div className="rule-pass-head">
+              <div className="rule-pass-badges">
+                <span className="rule-drag-ghost-rank">
+                  <GripVertical size={13} aria-hidden="true" />
+                  #{String(dragSession.rule.priority).padStart(2, "0")}
+                  {dragOver && (
+                    <>
+                      <ArrowRight size={11} aria-hidden="true" />
+                      <strong>#{String(dragOver.targetPriority).padStart(2, "0")}</strong>
+                    </>
+                  )}
+                </span>
+                <span className="match-kind-badge">
+                  {matchTypeLabels[dragSession.rule.matchType]}
+                </span>
+                <em className="local-rule-tag">本地规则</em>
+              </div>
+              <span className="rule-drag-ghost-tip">
+                {dragOver ? "松开调整优先级" : "拖至目标本地规则上"}
+              </span>
+            </div>
+            <div className="rule-pass-flow">
+              <strong className="rule-pass-pattern">{dragSession.rule.value}</strong>
+              <ArrowRight size={13} className="rule-flow-arrow" aria-hidden="true" />
+              <span className="rule-target-pill proxy">
+                <span>{targetLabel(dragSession.rule.target, snapshot)}</span>
+              </span>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {editing && (
         <RuleModal
@@ -831,12 +1101,9 @@ function RulePassCard({
   onHoverRegion,
   canDrag,
   isDragging,
+  enableFlip,
   dragPosition,
-  onDragStart,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-  onDragEnd,
+  onPointerDragStart,
   onEdit,
   onDerive,
   onDelete,
@@ -855,12 +1122,9 @@ function RulePassCard({
   onHoverRegion?: (code: string | null) => void;
   canDrag: boolean;
   isDragging: boolean;
+  enableFlip: boolean;
   dragPosition: "before" | "after" | null;
-  onDragStart: (event: React.DragEvent<HTMLElement>) => void;
-  onDragOver: (event: React.DragEvent<HTMLElement>) => void;
-  onDragLeave: () => void;
-  onDrop: (event: React.DragEvent<HTMLElement>) => void;
-  onDragEnd: () => void;
+  onPointerDragStart: (event: ReactPointerEvent<HTMLElement>) => void;
   onEdit: () => void;
   onDerive: () => void;
   onDelete: () => void;
@@ -906,7 +1170,9 @@ function RulePassCard({
   };
 
   return (
-    <article
+    <motion.article
+      layout={enableFlip ? "position" : false}
+      transition={SPRING_SNAPPY}
       className={cx(
         "rule-pass",
         (disabled || !rule.effective) && "inactive",
@@ -916,21 +1182,25 @@ function RulePassCard({
         dragPosition === "before" && "drag-over-before",
         dragPosition === "after" && "drag-over-after",
       )}
-      draggable={canDrag}
+      data-draggable-rule-id={canDrag ? rule.id : undefined}
+      onPointerDown={canDrag ? onPointerDragStart : undefined}
       onMouseEnter={() => {
         if (code) onHoverRegion?.(code);
       }}
       onMouseLeave={() => onHoverRegion?.(null)}
-      onDragStart={onDragStart}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
-      onDragEnd={onDragEnd}
     >
       <div className="rule-pass-head">
         <div className="rule-pass-badges">
+          {canDrag && (
+            <span
+              className="rule-drag-handle"
+              title="按住拖拽调整优先级排序"
+              aria-hidden="true"
+            >
+              <GripVertical size={13} className="rule-drag-grip" />
+            </span>
+          )}
           <span className="rule-number">
-            {canDrag && <GripVertical size={12} className="rule-drag-grip" aria-hidden="true" />}
             #{String(rule.priority).padStart(2, "0")}
           </span>
           <span className="match-kind-badge">{matchTypeLabels[rule.matchType]}</span>
@@ -1092,7 +1362,7 @@ function RulePassCard({
           </div>
         </div>
       )}
-    </article>
+    </motion.article>
   );
 }
 
@@ -1290,9 +1560,7 @@ export function RuleModal({
       onClose={onClose}
       footer={
         <>
-          <button className="button ghost" type="button" onClick={onClose}>
-            取消
-          </button>
+          <ModalDismissButton onFallback={onClose}>取消</ModalDismissButton>
           <button
             className="button primary"
             type="button"

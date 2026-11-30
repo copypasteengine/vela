@@ -1,147 +1,382 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Search } from "lucide-react";
-import type { NodeView } from "../types";
-import { countryName, cx } from "../utils";
-import { SearchClearButton, clearSearchOnEscape } from "./ui";
+import { AnimatePresence, motion } from "motion/react";
+import { Check, ChevronDown, Globe2, X } from "lucide-react";
+import { popoverSurfaceVariants } from "../motion";
+import type { RegionView } from "../types";
+import { countryMark, countryName, cx, latencyTone } from "../utils";
+import { SearchInput } from "./ui";
 
 const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
-const labelFor = (code: string) => code === "all" ? "全部地区" : code === "unscanned" ? "未识别" : countryName(code);
 
-export default function NodeRegionFilter({ nodes, value, onChange }: {
-  nodes: NodeView[];
+export default function NodeRegionFilter({
+  regions,
+  totalNodes,
+  unscannedCount,
+  selectedRegion,
+  defaultExitMode,
+  value,
+  onChange,
+  onHoverRegion,
+}: {
+  regions: RegionView[];
+  totalNodes: number;
+  unscannedCount: number;
+  selectedRegion?: string | null;
+  defaultExitMode?: "region" | "auto";
   value: string;
   onChange: (code: string) => void;
+  onHoverRegion?: (code: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [active, setActive] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
-  const [maxHeight, setMaxHeight] = useState(360);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLInputElement>(null);
+  const [maxHeight, setMaxHeight] = useState(380);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
-  const options = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const node of nodes) {
-      const code = node.geo?.countryCode || "unscanned";
-      counts.set(code, (counts.get(code) || 0) + 1);
+
+  const hasAnyOptions = regions.length > 0 || unscannedCount > 0;
+  const activeRegion = useMemo(
+    () => regions.find((r) => r.code.toUpperCase() === value.toUpperCase()) ?? null,
+    [regions, value],
+  );
+
+  const filteredRegions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return regions;
+    return regions.filter((r) => {
+      const en = englishNames.of(r.code) ?? "";
+      return `${r.code} ${countryName(r.code)} ${en}`.toLowerCase().includes(q);
+    });
+  }, [regions, search]);
+
+  const navigableCodes = useMemo(() => {
+    const codes: string[] = [];
+    if (!search.trim()) {
+      codes.push("all");
+      if (unscannedCount > 0) codes.push("unscanned");
     }
-    return [ { code: "all", count: nodes.length }, ...[...counts].sort(([a], [b]) =>
-      a === "unscanned" ? 1 : b === "unscanned" ? -1 : labelFor(a).localeCompare(labelFor(b), "zh-CN"),
-    ).map(([code, count]) => ({ code, count })) ];
-  }, [nodes]);
-  const visible = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return options.filter(({ code }) => code === "all" ||
-      [labelFor(code), code, code === "unscanned" ? "unknown" : englishNames.of(code)]
-        .some(text => text?.toLowerCase().includes(query)));
-  }, [options, search]);
+    for (const r of filteredRegions) codes.push(r.code);
+    return codes;
+  }, [filteredRegions, search, unscannedCount]);
+
+  const close = useCallback(
+    (restore = false) => {
+      onHoverRegion?.(null);
+      setOpen(false);
+      if (restore) triggerRef.current?.focus();
+    },
+    [onHoverRegion],
+  );
+
   const show = () => {
-    if (!trigger.current) return;
-    const bounds = trigger.current.getBoundingClientRect();
-    const dockTop = document.querySelector(".command-dock")?.getBoundingClientRect().top ?? window.innerHeight - 94;
+    if (!triggerRef.current) return;
+    const bounds = triggerRef.current.getBoundingClientRect();
+    const dockTop =
+      document.querySelector(".command-dock")?.getBoundingClientRect().top ??
+      window.innerHeight - 86;
     setRect(bounds);
-    setMaxHeight(Math.min(360, dockTop - bounds.bottom - 16));
+    setMaxHeight(Math.max(220, Math.min(390, dockTop - bounds.bottom - 14)));
     setSearch("");
-    setActive(Math.max(0, options.findIndex(option => option.code === value)));
+    setActive(Math.max(0, navigableCodes.indexOf(value)));
     setOpen(true);
   };
-  const close = (restore = false) => {
-    setOpen(false);
-    if (restore) trigger.current?.focus();
+
+  const choose = (code: string) => {
+    onChange(code);
+    close(true);
   };
-  const choose = (code: string) => { onChange(code); close(true); };
-  const activeIndex = Math.min(active, visible.length - 1);
+
   useEffect(() => {
     if (!open) return;
-    input.current?.focus();
+    if (regions.length > 6) {
+      const raf = window.requestAnimationFrame(() => {
+        inputRef.current?.focus({ preventScroll: true });
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [open, regions.length]);
+
+  useEffect(() => {
+    if (!open) return;
     const outside = (event: Event) => {
-      if (!menu.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (
+        !menuRef.current?.contains(target) &&
+        !triggerRef.current?.contains(target)
+      ) {
+        close(false);
+      }
     };
-    const scroll = (event: Event) => {
-      if (!menu.current?.contains(event.target as Node)) setOpen(false);
+    const onScroll = (event: Event) => {
+      if (!menuRef.current?.contains(event.target as Node)) close(false);
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
-      if (!menu.current?.contains(event.target as Node)) {
-        event.preventDefault();
-        close(true);
-      }
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
     };
-    const dismiss = () => setOpen(false);
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", scroll, true);
+    const dismiss = () => close(false);
+    document.addEventListener("pointerdown", outside, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", dismiss);
     window.addEventListener("blur", dismiss);
     return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", scroll, true);
+      document.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);
     };
-  }, [open]);
-  useEffect(() => {
-    if (open) menu.current?.querySelector(`[data-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, open, search]);
+  }, [close, open]);
 
-  return <>
-    <button ref={trigger} type="button" className={cx("node-region-trigger", open && "open")}
-      title={labelFor(value)} aria-label={`筛选节点地区：${labelFor(value)}`} aria-haspopup="dialog" aria-expanded={open}
-      aria-controls={open ? `${id}-popup` : undefined}
-      onClick={() => open ? close() : show()}
-      onKeyDown={event => {
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); show(); }
-      }}>
-      <span>{labelFor(value)}</span><ChevronDown size={14} aria-hidden="true" />
-    </button>
-    {open && rect && createPortal(<div ref={menu} id={`${id}-popup`} className="node-region-menu" role="dialog" aria-label="选择节点地区"
-      style={{ left: Math.max(16, Math.min(rect.left, window.innerWidth - 304)), top: rect.bottom + 8,
-        maxHeight }}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === "Escape") {
-          if (clearSearchOnEscape(event, search, () => { setSearch(""); setActive(0); })) return;
-          event.preventDefault(); event.stopPropagation(); close(true);
-        }
-        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-          // Home/End retain normal text editing while a search is being entered.
-          if (search && (event.key === "Home" || event.key === "End")) return;
-          event.preventDefault();
-          setActive(event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 :
-            (activeIndex + (event.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length);
-        }
-        if (event.key === "Enter") { event.preventDefault(); if (visible[activeIndex]) choose(visible[activeIndex].code); }
-      }}>
-      <div className="node-region-search"><Search size={15} aria-hidden="true" /><input ref={input}
-        type="search"
-        role="combobox" aria-label="搜索地区" aria-autocomplete="list" aria-expanded="true"
-        aria-controls={`${id}-list`} aria-activedescendant={`${id}-${activeIndex}`}
-        placeholder="搜索地区名称或代码" value={search} onChange={event => { setSearch(event.target.value); setActive(0); }} />
-        <SearchClearButton
-          value={search}
-          label="清空地区搜索"
-          onClear={() => {
-            setSearch("");
-            setActive(0);
-            input.current?.focus();
-          }}
+  if (!hasAnyOptions) return null;
+
+  const activeIndex = Math.min(active, Math.max(0, navigableCodes.length - 1));
+  const showSearch = regions.length > 6;
+  const menuWidth = regions.length <= 4 ? 276 : 418;
+
+  const triggerText =
+    value === "all"
+      ? "全部地区"
+      : value === "unscanned"
+        ? "等待识别"
+        : countryName(value);
+
+  return (
+    <div className="hz-region-filter-wrap">
+      <button
+        ref={triggerRef}
+        type="button"
+        className={cx(
+          "hz-region-trigger",
+          value !== "all" && "filtered",
+          open && "open",
+        )}
+        aria-label={`筛选节点地区：${triggerText}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? `${id}-popup` : undefined}
+        onClick={() => (open ? close(false) : show())}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            show();
+          }
+        }}
+      >
+        {value === "all" ? (
+          <Globe2 size={13.5} className="hz-region-trigger-icon" aria-hidden="true" />
+        ) : value === "unscanned" ? (
+          <span className="hz-region-trigger-code">··</span>
+        ) : (
+          <span className="hz-region-trigger-code">{countryMark(value)}</span>
+        )}
+        <span className="hz-region-trigger-name">{triggerText}</span>
+        {value === "all" ? (
+          <em className="hz-region-trigger-meta">
+            {regions.length > 0 ? `${regions.length} 地区` : `${totalNodes}`}
+          </em>
+        ) : activeRegion?.bestLatencyMs != null ? (
+          <em
+            className={cx(
+              "hz-region-trigger-meta",
+              latencyTone(activeRegion.bestLatencyMs),
+            )}
+          >
+            {activeRegion.bestLatencyMs}ms
+          </em>
+        ) : value === "unscanned" ? (
+          <em className="hz-region-trigger-meta">{unscannedCount}</em>
+        ) : null}
+        <ChevronDown
+          size={13}
+          className={cx("hz-region-trigger-chevron", open && "open")}
+          aria-hidden="true"
         />
-      </div>
-      <div id={`${id}-list`} className="node-region-options" role="listbox" aria-label="节点地区">
-        {visible.map(({ code, count }, index) => <button key={code} id={`${id}-${index}`} type="button" role="option"
-          title={labelFor(code)} tabIndex={-1} aria-selected={code === value} data-index={index}
-          className={cx("node-region-option", code === "all" && "all", index === activeIndex && "active", code === value && "selected")}
-          onPointerMove={() => setActive(index)} onClick={() => choose(code)}>
-          <span>{labelFor(code)}</span><small>{count}</small><span className="node-region-check">{code === value && <Check size={14} aria-hidden="true" />}</span>
-        </button>)}
-        {visible.length === 1 && search && <p className="node-region-no-match" role="status">没有匹配的地区</p>}
-      </div>
-    </div>, document.body)}
-  </>;
+      </button>
+
+      {value !== "all" && (
+        <button
+          type="button"
+          className="hz-region-clear-btn"
+          aria-label="恢复全部地区"
+          title="恢复查看全部地区"
+          onClick={() => onChange("all")}
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      )}
+
+      {createPortal(
+        <AnimatePresence>
+          {open && rect && (
+            <motion.div
+              key="region-popover"
+              ref={menuRef}
+              id={`${id}-popup`}
+              className="hz-region-popover aura-popover"
+              role="dialog"
+              aria-label="选择节点地区"
+              custom={false}
+              variants={popoverSurfaceVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              style={{
+                width: Math.min(menuWidth, window.innerWidth - 32),
+                left: Math.max(
+                  16,
+                  Math.min(
+                    rect.left,
+                    window.innerWidth -
+                      Math.min(menuWidth, window.innerWidth - 32) -
+                      16,
+                  ),
+                ),
+                top: rect.bottom + 8,
+                maxHeight,
+                transformOrigin: "top left",
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  if (!navigableCodes.length) return;
+                  event.preventDefault();
+                  const step = event.key === "ArrowDown" ? 1 : -1;
+                  setActive(
+                    (curr) =>
+                      (curr + step + navigableCodes.length) %
+                      navigableCodes.length,
+                  );
+                } else if (event.key === "Enter" && navigableCodes[activeIndex]) {
+                  event.preventDefault();
+                  choose(navigableCodes[activeIndex]);
+                }
+              }}
+            >
+            {showSearch && (
+              <div className="hz-region-popover-search">
+                <SearchInput
+                  size="sm"
+                  inputRef={inputRef}
+                  value={search}
+                  onChange={(val) => {
+                    setSearch(val);
+                    setActive(0);
+                  }}
+                  placeholder="搜索国家、地区或代码…"
+                  ariaLabel="搜索地区筛选"
+                />
+              </div>
+            )}
+
+            {!search.trim() && (
+              <div className="hz-region-popover-quick">
+                <button
+                  type="button"
+                  className={cx(
+                    "hz-region-quick-item",
+                    value === "all" && "selected",
+                    navigableCodes[activeIndex] === "all" && "focused",
+                  )}
+                  onMouseEnter={() => onHoverRegion?.(null)}
+                  onClick={() => choose("all")}
+                >
+                  <Globe2 size={13} aria-hidden="true" />
+                  <span>全部地区</span>
+                  <em>{totalNodes}</em>
+                  {value === "all" && <Check size={13} className="hz-region-check" />}
+                </button>
+                {unscannedCount > 0 && (
+                  <button
+                    type="button"
+                    className={cx(
+                      "hz-region-quick-item",
+                      value === "unscanned" && "selected",
+                      navigableCodes[activeIndex] === "unscanned" && "focused",
+                    )}
+                    onMouseEnter={() => onHoverRegion?.(null)}
+                    onClick={() => choose("unscanned")}
+                  >
+                    <span className="hz-region-code-tag">··</span>
+                    <span>等待识别</span>
+                    <em>{unscannedCount}</em>
+                    {value === "unscanned" && <Check size={13} className="hz-region-check" />}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {filteredRegions.length > 0 ? (
+              <div
+                className={cx(
+                  "hz-region-popover-grid",
+                  regions.length <= 4 && "single-col",
+                )}
+                role="listbox"
+                aria-label="地区列表"
+              >
+                {filteredRegions.map((item) => {
+                  const isSelected = value.toUpperCase() === item.code.toUpperCase();
+                  const isDefaultExit =
+                    defaultExitMode === "region" &&
+                    selectedRegion?.toUpperCase() === item.code.toUpperCase();
+                  const isFocused = navigableCodes[activeIndex] === item.code;
+                  return (
+                    <button
+                      key={item.code}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={cx(
+                        "hz-region-opt",
+                        isSelected && "selected",
+                        isFocused && "focused",
+                      )}
+                      onMouseEnter={() => onHoverRegion?.(item.code)}
+                      onMouseLeave={() => onHoverRegion?.(null)}
+                      onClick={() => choose(item.code)}
+                    >
+                      <span className="hz-region-code-tag">{countryMark(item.code)}</span>
+                      <span className="hz-region-opt-name">
+                        {countryName(item.code)}
+                        {isDefaultExit && (
+                          <i
+                            className="hz-region-exit-dot"
+                            title="当前默认出口地区"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
+                      <span className="hz-region-opt-meta">
+                        {item.bestLatencyMs != null ? (
+                          <em className={cx("hz-region-opt-ms", latencyTone(item.bestLatencyMs))}>
+                            {item.bestLatencyMs}ms
+                          </em>
+                        ) : null}
+                        <small>{item.nodeCount}</small>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="hz-region-popover-empty">
+                未找到匹配「{search.trim()}」的地区
+              </div>
+            )}
+          </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
+    </div>
+  );
 }

@@ -1,11 +1,12 @@
 import { interactionState, maintenanceMessage } from "../experience";
 import { usePageState } from "../usePageState";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
+import { FLIP_LAYOUT_LIMIT, SPRING_SNAPPY } from "../motion";
 import {
   ArrowRightCircle,
   Copy,
   Gauge,
-  Globe2,
   Link2,
   Pencil,
   Pin,
@@ -25,11 +26,11 @@ import {
   locationLine,
   protocolLabel,
 } from "../utils";
-import { GlidingGroup, SearchClearButton, Select, Spinner, clearSearchOnEscape } from "./ui";
-import type { SaveProxyChain } from "./ProxyChainDialog";
+import NodeRegionFilter from "./NodeRegionFilter";
+import { GlidingGroup, SearchInput, Select, Spinner } from "./ui";
+import ProxyChainDialog, { type SaveProxyChain } from "./ProxyChainDialog";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
-const ProxyChainDialog = lazy(() => import("./ProxyChainDialog"));
 
 const INFO_PSEUDO_NODE_RE = /^(到期|重置|获取|流量|剩余|过期|官网|套餐|距离|下次重置)[:：\s]/i;
 
@@ -365,80 +366,29 @@ export default function NodesPage({
         </div>
       </div>
 
-      {snapshot.nodes.length > 0 && (
-        <div className="nodes-region-ribbon" role="group" aria-label="地区航线切换">
-          <button
-            type="button"
-            className={cx("nodes-region-chip", filter === "all" && "active")}
-            aria-pressed={filter === "all"}
-            onMouseEnter={() => onHoverRegion?.(null)}
-            onClick={() => chooseFilter("all")}
-          >
-            <Globe2 size={12.5} aria-hidden="true" />
-            <span>全部地区</span>
-            <em>{snapshot.nodes.length}</em>
-          </button>
-          {regions.map((item) => {
-            const isSelectedRegion =
-              snapshot.defaultExitMode === "region" &&
-              snapshot.selectedRegion?.toUpperCase() === item.code.toUpperCase();
-            return (
-              <button
-                key={item.code}
-                type="button"
-                className={cx("nodes-region-chip", filter === item.code && "active")}
-                aria-pressed={filter === item.code}
-                onMouseEnter={() => onHoverRegion?.(item.code)}
-                onMouseLeave={() => onHoverRegion?.(null)}
-                onClick={() => chooseFilter(item.code)}
-              >
-                <span className="nodes-chip-code">{countryMark(item.code)}</span>
-                <span>{countryName(item.code)}</span>
-                {isSelectedRegion && (
-                  <i className="nodes-rail-exit-dot" title="当前默认出口地区" aria-hidden="true" />
-                )}
-                {item.bestLatencyMs != null ? (
-                  <em className={cx("nodes-chip-ms", latencyTone(item.bestLatencyMs))}>
-                    {item.bestLatencyMs}ms
-                  </em>
-                ) : (
-                  <em>{item.nodeCount}</em>
-                )}
-              </button>
-            );
-          })}
-          {unscannedCount > 0 && (
-            <button
-              type="button"
-              className={cx("nodes-region-chip", filter === "unscanned" && "active")}
-              aria-pressed={filter === "unscanned"}
-              onClick={() => chooseFilter("unscanned")}
-            >
-              <span className="nodes-chip-code">··</span>
-              <span>等待识别</span>
-              <em>{unscannedCount}</em>
-            </button>
-          )}
-        </div>
-      )}
-
       <div className="hz0-float-bar nodes-utility-strip">
-        <label className="hz0-search-pill node-search-pill">
-          <Search size={14} aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => { setQuery(event.target.value); setPages({}); }}
-            onKeyDown={(event) => clearSearchOnEscape(event, query, () => { setQuery(""); setPages({}); })}
-            placeholder="搜索名称、IP、服务器或地区"
-            aria-label="搜索节点"
+        <SearchInput
+          value={query}
+          onChange={(val) => { setQuery(val); setPages({}); }}
+          onClear={() => { setQuery(""); setPages({}); }}
+          placeholder="搜索名称、IP、服务器或地区"
+          ariaLabel="搜索节点"
+          clearLabel="清除搜索"
+          className="node-search-pill"
+        />
+
+        {snapshot.nodes.length > 0 && (
+          <NodeRegionFilter
+            regions={regions}
+            totalNodes={snapshot.nodes.length}
+            unscannedCount={unscannedCount}
+            selectedRegion={snapshot.selectedRegion}
+            defaultExitMode={snapshot.defaultExitMode}
+            value={filter}
+            onChange={chooseFilter}
+            onHoverRegion={onHoverRegion}
           />
-          <SearchClearButton
-            value={query}
-            label="清除搜索"
-            onClear={() => { setQuery(""); setPages({}); }}
-          />
-        </label>
+        )}
 
         <GlidingGroup
           activeKey={statusFilter}
@@ -573,6 +523,7 @@ export default function NodesPage({
                   node={node}
                   regionCode={node.geo?.countryCode || "unscanned"}
                   showRegionMark={filter === "all"}
+                  enableFlip={pagedNodes.length <= FLIP_LAYOUT_LIMIT}
                   busy={busy}
                   disabled={controlsDisabled}
                   verifying={scanning && snapshot.scan.current === node.name}
@@ -604,9 +555,17 @@ export default function NodesPage({
           return ok;
         }} />
       </Suspense>}
-      {chainDialog && <Suspense fallback={<span role="status">正在打开链式代理…</span>}>
-        <ProxyChainDialog snapshot={snapshot} busy={busy} initialNode={chainDialog.node} onClose={() => setChainDialog(null)} onSave={onSaveChain} onUse={onUseChain} onVerify={onVerifyNodes} />
-      </Suspense>}
+      {chainDialog && (
+        <ProxyChainDialog
+          snapshot={snapshot}
+          busy={busy}
+          initialNode={chainDialog.node}
+          onClose={() => setChainDialog(null)}
+          onSave={onSaveChain}
+          onUse={onUseChain}
+          onVerify={onVerifyNodes}
+        />
+      )}
     </div>
   );
 }
@@ -615,6 +574,7 @@ function NodeCard({
   node,
   regionCode,
   showRegionMark = false,
+  enableFlip = false,
   busy,
   disabled,
   verifying,
@@ -629,6 +589,7 @@ function NodeCard({
   node: NodeView;
   regionCode: string;
   showRegionMark?: boolean;
+  enableFlip?: boolean;
   busy: string | null;
   disabled: boolean;
   verifying: boolean;
@@ -660,7 +621,9 @@ function NodeCard({
   const tone = latencyTone(node.probeError ? null : node.latencyMs);
 
   return (
-    <article
+    <motion.article
+      layout={enableFlip ? "position" : false}
+      transition={SPRING_SNAPPY}
       className={cx(
         "node-pass",
         node.regionPinned && "region-pinned",
@@ -819,6 +782,6 @@ function NodeCard({
           )}
         </div>
       </div>
-    </article>
+    </motion.article>
   );
 }

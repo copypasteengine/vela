@@ -11,6 +11,8 @@ import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { popoverSurfaceVariants } from "../motion";
 import {
   Activity,
   ChevronRight,
@@ -40,7 +42,7 @@ import { api } from "../api";
 import type { ActionResult, LaunchSettings, Snapshot, ThemePreference } from "../types";
 import { cx, formatRelative } from "../utils";
 import { SavedIndicator, useTransientSaved } from "./SettingsFields";
-import { ConfirmDialog, GlidingGroup, SearchClearButton, Spinner, Switch, clearSearchOnEscape } from "./ui";
+import { ConfirmDialog, GlidingGroup, SearchInput, Spinner, Switch } from "./ui";
 
 type SettingsSection =
   | "general"
@@ -346,6 +348,8 @@ export default function SettingsPage({
   const pageRef = useRef<HTMLDivElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
+  const bentoGridRef = useRef<HTMLDivElement>(null);
+  const prevSectionRef = useRef<SettingsSection>(activeSection);
   const [portDraft, setPortDraft] = useState(String(snapshot.proxyPort));
   const [portError, setPortError] = useState<string | null>(null);
   const [portSaved, markPortSaved] = useTransientSaved();
@@ -369,6 +373,27 @@ export default function SettingsPage({
   useEffect(() => () => {
     if (highlightTimer.current) window.clearTimeout(highlightTimer.current);
   }, []);
+
+  useEffect(() => {
+    if (prevSectionRef.current === activeSection) return;
+    prevSectionRef.current = activeSection;
+    const grid = bentoGridRef.current;
+    if (
+      !grid ||
+      typeof grid.animate !== "function" ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    const anim = grid.animate(
+      [
+        { opacity: 0.28, transform: "translate3d(0, 3px, 0)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      { duration: 220, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
+    );
+    return () => anim.cancel();
+  }, [activeSection]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -588,82 +613,85 @@ export default function SettingsPage({
           </div>
 
           <div className="settings-search-box" ref={searchWrapRef}>
-            <label className="hz0-search-pill settings-spotlight-search">
-              <Search size={14} aria-hidden="true" />
-              <input
-                type="search"
-                value={searchQuery}
-                onFocus={() => {
-                  if (searchQuery.trim()) setSearchOpen(true);
-                }}
-                onChange={(event) => {
-                  const val = event.target.value;
-                  setSearchQuery(val);
-                  setSearchOpen(Boolean(val.trim()));
-                }}
-                onKeyDown={(event) => {
-                  if (clearSearchOnEscape(event, searchQuery, () => { setSearchQuery(""); setSearchOpen(false); })) {
-                    return;
-                  }
-                  if (event.key === "Escape") {
-                    setSearchOpen(false);
-                    return;
-                  }
-                  if (event.key === "Enter" && searchResults.length > 0) {
-                    event.preventDefault();
-                    jumpToSetting(searchResults[0]);
-                  }
-                }}
-                placeholder="搜索设置、端口、快捷键、TUN 或同步…"
-                aria-label="搜索设置"
-              />
-              <SearchClearButton
-                value={searchQuery}
-                label="清除设置搜索"
-                onClear={() => {
-                  setSearchQuery("");
+            <SearchInput
+              value={searchQuery}
+              onChange={(val) => {
+                setSearchQuery(val);
+                setSearchOpen(Boolean(val.trim()));
+              }}
+              onClear={() => {
+                setSearchQuery("");
+                setSearchOpen(false);
+              }}
+              onFocus={() => {
+                if (searchQuery.trim()) setSearchOpen(true);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !searchQuery) {
                   setSearchOpen(false);
-                }}
-              />
-            </label>
+                  return;
+                }
+                if (event.key === "Enter" && searchResults.length > 0) {
+                  event.preventDefault();
+                  jumpToSetting(searchResults[0]);
+                }
+              }}
+              placeholder="搜索设置、端口、快捷键、TUN 或同步…"
+              ariaLabel="搜索设置"
+              clearLabel="清除设置搜索"
+              className="settings-spotlight-search"
+            />
 
-            {searchOpen && searchQuery.trim() && (
-              <div className="settings-search-popover" role="region" aria-label="设置搜索结果">
-                {searchResults.length === 0 ? (
-                  <div className="settings-nav-empty">
-                    <span>未找到「{searchQuery.trim()}」</span>
-                    <button
-                      type="button"
-                      className="text-button"
-                      onClick={() => {
-                        setSearchQuery("");
-                        setSearchOpen(false);
-                      }}
-                    >
-                      清除
-                    </button>
-                  </div>
-                ) : (
-                  <ul>
-                    {searchResults.map((item) => (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          className="settings-nav-hit"
-                          onClick={() => jumpToSetting(item)}
-                        >
-                          <div>
-                            <strong>{item.title}</strong>
-                            <small>{item.category}</small>
-                          </div>
-                          <ChevronRight size={13} aria-hidden="true" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
+            <AnimatePresence>
+              {searchOpen && searchQuery.trim() && (
+                <motion.div
+                  key="settings-spotlight-pop"
+                  className="settings-search-popover aura-popover"
+                  role="region"
+                  aria-label="设置搜索结果"
+                  custom={false}
+                  variants={popoverSurfaceVariants}
+                  initial="initial"
+                  animate="animate"
+                  exit="exit"
+                  style={{ transformOrigin: "top right" }}
+                >
+                  {searchResults.length === 0 ? (
+                    <div className="settings-nav-empty">
+                      <span>未找到「{searchQuery.trim()}」</span>
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setSearchOpen(false);
+                        }}
+                      >
+                        清除
+                      </button>
+                    </div>
+                  ) : (
+                    <ul>
+                      {searchResults.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            className="settings-nav-hit"
+                            onClick={() => jumpToSetting(item)}
+                          >
+                            <div>
+                              <strong>{item.title}</strong>
+                              <small>{item.category}</small>
+                            </div>
+                            <ChevronRight size={13} aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         </div>
       </div>
@@ -709,7 +737,7 @@ export default function SettingsPage({
       <div className="settings-workbench settings-studio-workbench">
         <div className="settings-detail-pane">
           <div ref={detailScrollRef} className="settings-detail-scroll">
-            <div className="settings-detail-content settings-bento-grid">
+            <div ref={bentoGridRef} className="settings-detail-content settings-bento-grid">
               {activeSection === "general" && (
                 <section className="setting-section general-appearance-card" data-setting-card="appearance">
                   <div className="settings-card-head">

@@ -267,6 +267,43 @@ try {
   assert.equal(await evaluate(`!!document.querySelector('.toast')`), false, "background batch must not toast on completion");
   await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('规则')).click()`);
   await until(`document.body.textContent.includes('latest-50.example')`);
+  // Pointer-event rule drag-and-drop must work under both 全部 and 本地 source filters.
+  await evaluate(`[...document.querySelectorAll('[aria-label="规则来源"] button')].find(el => el.textContent.trim() === '本地').click()`);
+  await until(`document.querySelectorAll('[data-draggable-rule-id]').length >= 3 && document.querySelectorAll('.rule-drag-handle').length >= 3`);
+  const beforeDragOrder = await evaluate(`[...document.querySelectorAll('[data-draggable-rule-id]')].slice(0, 3).map(el => el.querySelector('.rule-pass-pattern').textContent.trim())`);
+  const dragCoords = await evaluate(`(() => {
+    const cards = [...document.querySelectorAll('[data-draggable-rule-id]')];
+    const from = cards[2].querySelector('.rule-drag-handle').getBoundingClientRect();
+    const to = cards[0].getBoundingClientRect();
+    return { fx: from.left + from.width / 2, fy: from.top + from.height / 2, tx: to.left + to.width / 2, ty: to.top + to.height / 2 };
+  })()`);
+  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragCoords.fx, y: dragCoords.fy, button: 'left', clickCount: 1 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.fx + 10, y: dragCoords.fy - 10, buttons: 1 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.tx, y: dragCoords.ty, buttons: 1 });
+  await until(`!!document.querySelector('.rule-drag-ghost') && !!document.querySelector('.rule-pass.drag-over-before')`);
+  // Pressing Escape mid-drag cancels cleanly without mutating rule order.
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragCoords.tx, y: dragCoords.ty, button: 'left', clickCount: 1 });
+  await until(`!document.querySelector('.rule-drag-ghost')`);
+  assert.deepEqual(
+    await evaluate(`[...document.querySelectorAll('[data-draggable-rule-id]')].slice(0, 3).map(el => el.querySelector('.rule-pass-pattern').textContent.trim())`),
+    beforeDragOrder,
+    "Escape mid-drag must cancel without reordering",
+  );
+  // Real drop reorders card[2] ahead of card[0] via Rust move_rule.
+  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragCoords.fx, y: dragCoords.fy, button: 'left', clickCount: 1 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.fx + 10, y: dragCoords.fy - 10, buttons: 1 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.tx, y: dragCoords.ty, buttons: 1 });
+  await until(`!!document.querySelector('.rule-drag-ghost') && !!document.querySelector('.rule-pass.drag-over-before')`);
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragCoords.tx, y: dragCoords.ty, button: 'left', clickCount: 1 });
+  await until(`document.querySelectorAll('[data-draggable-rule-id]')[0]?.querySelector('.rule-pass-pattern')?.textContent.trim() === ${JSON.stringify(beforeDragOrder[2])}`);
+  const afterDragOrder = await evaluate(`[...document.querySelectorAll('[data-draggable-rule-id]')].slice(0, 3).map(el => el.querySelector('.rule-pass-pattern').textContent.trim())`);
+  assert.deepEqual(afterDragOrder, [beforeDragOrder[2], beforeDragOrder[0], beforeDragOrder[1]]);
+  await evaluate(`document.querySelector('.toast-close')?.click()`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="规则来源"] button')].find(el => el.textContent.trim() === '全部').click()`);
+  await until(`document.querySelectorAll('[data-draggable-rule-id]').length >= 3`);
+  console.log('PASS: pointer-event rule drag-and-drop reordering works in 本地 and 全部 filters with ghost preview, drop indicator, and Escape cancel');
   assert.deepEqual(errors, []);
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
   await writeFile(join(evidenceDir, "2026-11-03-rules.png"), Buffer.from(screenshot.data, "base64"));
@@ -370,7 +407,7 @@ try {
   // A larger node group stays bounded and every last-page item remains reachable.
   await invoke("fixture_nodes", { count: 215 });
   await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('节点')).click()`);
-  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('215')`);
+  await until(`document.querySelector('.nodes-page .hz-hero-kicker')?.textContent.includes('215')`);
   await until(`document.querySelectorAll('.node-pass').length === 100`);
   await evaluate(`[...document.querySelectorAll('.nodes-page .list-pagination button')].find(el => el.textContent.includes('下一页')).click()`);
   await until(`document.body.textContent.includes('Node 100')`);
@@ -386,19 +423,19 @@ try {
 
   const largeStarted = performance.now();
   await invoke("fixture_nodes", { count: 5001 });
-  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('5001')`);
+  await until(`document.querySelector('.nodes-page .hz-hero-kicker')?.textContent.includes('5001')`);
   assert.equal(await evaluate(`document.querySelectorAll('.node-pass').length`),100,'5001-node catalogue keeps DOM bounded');
   await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索节点"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Node 5000'); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   await until(`document.querySelectorAll('.node-pass').length === 1 && document.querySelector('.node-pass').textContent.includes('Node 5000')`);
   await writeFile(join(evidenceDir,'nodes-5001.json'),JSON.stringify({nodes:5001,renderedPageSize:100,lastNodeSearch:true,loadAndSearchMs:performance.now()-largeStarted},null,2));
   await evaluate(`document.querySelector('[aria-label="清除搜索"]').click()`);
   await invoke("fixture_nodes", { count: 215 });
-  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('215')`);
+  await until(`document.querySelector('.nodes-page .hz-hero-kicker')?.textContent.includes('215')`);
 
   // Chain creation uses the real save/validation pipeline. Exit-verification state
   // is supplied separately: these loopback nodes deliberately cannot reach a proxy.
   await invoke('fixture_nodes', { count: 3, chain: true });
-  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('3')`);
+  await until(`document.querySelector('.nodes-page .hz-hero-kicker')?.textContent.includes('3')`);
   await click('.nodes-page .hz-hero-actions', '链式代理');
   await until(`document.querySelector('.proxy-chain-dialog')`);
   assert.equal(await evaluate(`document.querySelector('.proxy-chain-dialog .modal-footer .primary').disabled`), true);
@@ -470,12 +507,12 @@ try {
   await until(`!document.querySelector('[role="dialog"]')`);
   console.log('PASS: searchable visual chain builder, hop order, no YAML, persisted creation/editing, original node preservation, cycle prevention, verified-only atomic exit selection, light/dark desktop layouts');
   await invoke('fixture_nodes', { count: 215, resetChain: true });
-  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('215')`);
+  await until(`document.querySelector('.nodes-page .hz-hero-kicker')?.textContent.includes('215')`);
 
   // The DNS option is editable and persisted by the production Rust method.
   await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('规则')).click()`);
-  await until(`document.querySelector('.rules-page .hz-hero-actions button')`);
-  await evaluate(`document.querySelector('.rules-page .hz-hero-actions button').click()`);
+  await until(`document.querySelector('.rules-page .hz-hero-actions .primary')`);
+  await evaluate(`document.querySelector('.rules-page .hz-hero-actions .primary').click()`);
   await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
   await evaluate(`document.querySelector('[role="dialog"] input').focus()`);
   await cdp('Input.insertText', { text: 'https://www.example.com/path?q=1' });
@@ -498,7 +535,7 @@ try {
   assert(dnsRules.items.some(item => item.value === '203.0.113.0/24' && item.noResolve === true), 'DNS option must be persisted');
 
   for (const [label, matchType, value] of [["指定应用", "processName", "ExampleApp"], ["进程路径", "processPath", "/Applications/Example App.app/Contents/MacOS/App"]]) {
-    await evaluate(`document.querySelector('.rules-page .hz-hero-actions button').click()`);
+    await evaluate(`document.querySelector('.rules-page .hz-hero-actions .primary').click()`);
     await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
     if (matchType === "processPath") await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('更多匹配方式')).click()`);
     await choose('匹配方式', label);
@@ -517,7 +554,8 @@ try {
   await until(`document.querySelector('.rule-pass')?.textContent.includes(${JSON.stringify(pinnedValue)})`);
   const topRules = await invoke("get_rules", { query: { query: "", offset: 0, limit: 50 } });
   assert.equal(topRules.items[0].value, pinnedValue);
-  await until(`document.querySelector('[aria-label="测试目标"]')`);
+  await evaluate(`document.querySelector('.rule-tester-toggle').click()`);
+  await until(`document.querySelector('.rule-tester-collapse.open [aria-label="测试目标"]')`);
   await evaluate(`(() => { const input = document.querySelector('[aria-label="测试目标"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(pinnedValue)}); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
   await evaluate(`document.querySelector('.rules-spotlight-tester button[type="submit"]').click()`);
   await until(`document.querySelector('.rule-tester-result')?.textContent.includes('直连')`);
@@ -820,7 +858,7 @@ try {
   await writeFile(join(evidenceDir, 'terminal-commands.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await invoke("fixture_nodes", { failed: true });
   await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('节点')).click()`);
-  await until(`document.querySelector('.nodes-region-chip')?.textContent.includes('1')`);
+  await until(`document.querySelector('.nodes-page .hz-hero-kicker')?.textContent.includes('1')`);
   await until(`document.querySelector('.node-pass')?.textContent.includes('· 历史')`);
   assert(await evaluate(`[...document.querySelectorAll('.nodes-page .hz-hero-actions button')].some(el => el.textContent.includes('重检异常 (1)'))`));
   await click('[aria-label="节点状态"]', '异常');

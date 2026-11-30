@@ -1,11 +1,48 @@
-import { useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, Link2, Search, Server } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  Check,
+  Compass,
+  Link2,
+  RotateCcw,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  TriangleAlert,
+} from "lucide-react";
 import { api } from "../api";
+import {
+  useOptionalSpatialStage,
+  type ChainSlot,
+} from "../context/SpatialStageContext";
 import { interactionState } from "../experience";
+import { SPRING_ISLAND, SPRING_SNAPPY, SPRING_STAGE } from "../motion";
 import { chainDependents, traceProxyChain } from "../proxyChain";
-import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
-import { countryName, cx, protocolLabel } from "../utils";
-import { Modal, SearchClearButton, Spinner, clearSearchOnEscape } from "./ui";
+import type {
+  ActionErrorHandler,
+  NodeConfig,
+  NodeView,
+  Snapshot,
+} from "../types";
+import {
+  countryMark,
+  countryName,
+  cx,
+  latencyTone,
+  protocolLabel,
+} from "../utils";
+import { SearchInput, Spinner } from "./ui";
 
 export type SaveProxyChain = (
   id: string | null,
@@ -30,19 +67,33 @@ export default function ProxyChainDialog({
   onUse: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onVerify: (nodeIds: string[]) => void;
 }) {
+  const stage = useOptionalSpatialStage();
+  const setChainStage = stage?.setChainStage;
   const editing = Boolean(initialNode?.manual && initialNode.dialerProxy);
   const [exitId, setExitId] = useState(initialNode?.id ?? "");
   const [entryId, setEntryId] = useState(() =>
     editing
-      ? snapshot.nodes.find((node) => node.name === initialNode?.dialerProxy)?.id ??
-        "missing"
+      ? snapshot.nodes.find((node) => node.name === initialNode?.dialerProxy)
+          ?.id ?? "missing"
       : "",
   );
+  const [activeSlot, setActiveSlot] = useState<ChainSlot>(() =>
+    editing ? "entry" : entryId && !exitId ? "exit" : "entry",
+  );
+  const [hoverEntryCode, setHoverEntryCode] = useState<string | null>(null);
+  const [hoverExitCode, setHoverExitCode] = useState<string | null>(null);
   const [customName, setCustomName] = useState<string | null>(null);
+  const [swapSpin, setSwapSpin] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [exiting, setExiting] = useState(false);
   const savingRef = useRef(false);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const entrySearchRef = useRef<HTMLInputElement>(null);
+  const exitSearchRef = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState<NodeView | null>(null);
+
   const nodes = snapshot.nodes;
   const exit = nodes.find((node) => node.id === exitId);
   const entry = nodes.find((node) => node.id === entryId);
@@ -50,12 +101,20 @@ export default function ProxyChainDialog({
     () => chainDependents(editing ? initialNode?.name : undefined, nodes),
     [editing, initialNode?.name, nodes],
   );
-  const entryChain = useMemo(() => traceProxyChain(entry, nodes), [entry, nodes]);
-  const name = editing
-    ? initialNode!.name
-    : customName ?? (exit && entry ? `${exit.name} · 经 ${entry.name}` : "");
+  const entryChain = useMemo(
+    () => traceProxyChain(entry, nodes),
+    [entry, nodes],
+  );
+  const autoName = exit && entry ? `${exit.name} · 经 ${entry.name}` : "";
+  const name = editing ? initialNode!.name : (customName ?? autoName);
   const { routingBusy } = interactionState(snapshot, busy);
   const disabled = routingBusy || saving;
+  const canClose = !saving && busy === null;
+  const canCloseRef = useRef(canClose);
+  const onCloseRef = useRef(onClose);
+  canCloseRef.current = canClose;
+  onCloseRef.current = onClose;
+
   const validation = !exit
     ? "请选择落地节点。"
     : !exit.available
@@ -66,13 +125,16 @@ export default function ProxyChainDialog({
           ? "原入口节点已不存在，请重新选择。"
           : entry && (entry.id === exit.id || blocked.has(entry.name))
             ? "入口不能是落地节点自身，也不能经过这条线路。"
-            : entryChain.error ??
+            : (entryChain.error ??
               (!name.trim()
                 ? "请填写线路名称。"
                 : !editing && nodes.some((node) => node.name === name.trim())
                   ? "已有同名线路，请换一个名称。"
-                  : null);
-  const savedNode = saved ? nodes.find((node) => node.id === saved.id) : undefined;
+                  : null));
+
+  const savedNode = saved
+    ? nodes.find((node) => node.id === saved.id)
+    : undefined;
   const savedChain = traceProxyChain(savedNode, nodes);
   const ready = Boolean(
     savedNode?.available &&
@@ -83,7 +145,158 @@ export default function ProxyChainDialog({
   const hops = savedNode
     ? savedChain.hops
     : [...entryChain.hops, ...(exit ? [exit] : [])];
+  const displayEntry = savedNode
+    ? savedChain.hops.length > 1
+      ? savedChain.hops[savedChain.hops.length - 2]
+      : undefined
+    : entry;
+  const displayExit = savedNode ? savedNode : exit;
+  const upstreamHops = savedNode
+    ? savedChain.hops.slice(0, Math.max(0, savedChain.hops.length - 2))
+    : entryChain.hops.slice(0, Math.max(0, entryChain.hops.length - 1));
+  const upstreamCount = upstreamHops.length;
   const errorId = useId();
+
+  const requestClose = useCallback(() => {
+    if (!canCloseRef.current || closingRef.current) return;
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      onCloseRef.current();
+      return;
+    }
+    closingRef.current = true;
+    setExiting(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onCloseRef.current();
+    }, 170);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      requestClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [requestClose]);
+
+  // Direct World Map click handler: pick best healthy node in clicked country for active slot!
+  const handleSelectMapRegion = useCallback(
+    (countryCode: string) => {
+      if (disabled || saved) return;
+      const upper = countryCode.toUpperCase();
+      const targetSlot: ChainSlot = editing ? "entry" : activeSlot;
+      const candidates = nodes
+        .filter((node) => {
+          if (!node.available) return false;
+          if (node.geo?.countryCode?.toUpperCase() !== upper) return false;
+          if (targetSlot === "entry") {
+            if (node.id === exitId || blocked.has(node.name)) return false;
+          } else {
+            if (node.id === entryId) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const aHealthy = !a.probeError ? 0 : 1;
+          const bHealthy = !b.probeError ? 0 : 1;
+          if (aHealthy !== bHealthy) return aHealthy - bHealthy;
+          return (
+            (a.latencyMs ?? Number.POSITIVE_INFINITY) -
+            (b.latencyMs ?? Number.POSITIVE_INFINITY)
+          );
+        });
+      const best = candidates[0];
+      if (!best) return;
+      setError(null);
+      if (targetSlot === "entry") {
+        setEntryId(best.id);
+        if (!editing && !exitId) setActiveSlot("exit");
+      } else {
+        setExitId(best.id);
+        if (!entryId) setActiveSlot("entry");
+      }
+    },
+    [activeSlot, blocked, disabled, editing, entryId, exitId, nodes, saved],
+  );
+
+  // Drive the live persistent World Map 2D Camera Rig & dual-hop flight arcs!
+  const upstreamCodesKey = upstreamHops
+    .map((h) => h.geo?.countryCode ?? "")
+    .filter(Boolean)
+    .join(",");
+
+  useEffect(() => {
+    if (!setChainStage) return;
+    if (exiting) {
+      setChainStage(null);
+      return;
+    }
+    setChainStage({
+      active: true,
+      entryCode: displayEntry?.geo?.countryCode ?? null,
+      exitCode: displayExit?.geo?.countryCode ?? null,
+      hoverEntryCode: saved ? null : hoverEntryCode,
+      hoverExitCode: saved ? null : hoverExitCode,
+      upstreamCodes: upstreamCodesKey ? upstreamCodesKey.split(",") : [],
+      entryLabel: displayEntry?.name ?? null,
+      exitLabel: displayExit?.name ?? null,
+      entryLatencyMs: displayEntry?.latencyMs ?? null,
+      exitLatencyMs: displayExit?.latencyMs ?? null,
+      activeSlot: editing ? "entry" : activeSlot,
+      verifying: Boolean(saved && snapshot.scan.running),
+      verified: Boolean(saved && ready),
+      failed: Boolean(saved && (savedNode?.probeError || savedChain.error)),
+      onSelectMapRegion: handleSelectMapRegion,
+    });
+  }, [
+    setChainStage,
+    exiting,
+    displayEntry?.geo?.countryCode,
+    displayEntry?.name,
+    displayEntry?.latencyMs,
+    displayExit?.geo?.countryCode,
+    displayExit?.name,
+    displayExit?.latencyMs,
+    hoverEntryCode,
+    hoverExitCode,
+    upstreamCodesKey,
+    editing,
+    activeSlot,
+    saved,
+    snapshot.scan.running,
+    ready,
+    savedNode?.probeError,
+    savedChain.error,
+    handleSelectMapRegion,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      setChainStage?.(null);
+    };
+  }, [setChainStage]);
+
+  const canSwap = !editing && !saved && Boolean(entryId || exitId) && !disabled;
+  const handleSwap = () => {
+    if (!canSwap) return;
+    setSwapSpin(true);
+    window.setTimeout(() => setSwapSpin(false), 320);
+    setEntryId(exitId);
+    setExitId(entryId);
+    setError(null);
+  };
 
   const save = async () => {
     if (disabled || savingRef.current || validation || !exit) return;
@@ -91,7 +304,6 @@ export default function ProxyChainDialog({
     setSaving(true);
     setError(null);
     try {
-      // Load the complete node only for the save; credentials never appear in this UI.
       const value = await api.nodeConfig(exit.id);
       value.name = name.trim();
       if (entry) value["dialer-proxy"] = entry.name;
@@ -106,257 +318,601 @@ export default function ProxyChainDialog({
     }
   };
 
-  return (
-    <Modal
-      wide
-      className="proxy-chain-dialog"
-      title={saved ? "线路已保存" : editing ? "编辑链式代理" : "新建链式代理"}
-      description={
+  const entryComplete = Boolean(displayEntry);
+  const exitComplete = Boolean(displayExit);
+  const routeComplete = entryComplete && exitComplete;
+  const routeStatusText = saved
+    ? snapshot.scan.running
+      ? "正在核验整条链路"
+      : ready
+        ? `核验通过 · 出口 ${countryName(savedNode!.geo!.countryCode)}`
+        : savedNode?.probeError || savedChain.error
+          ? "核验未通过"
+          : "已保存待核验"
+    : routeComplete
+      ? `${hops.length} 跳链路已就绪`
+      : entryComplete
+        ? "已选入口 · 点地图或列表选落地"
+        : exitComplete
+          ? "已选落地 · 点地图或列表选入口"
+          : "点击上方世界地图国家，或在下方选择双跳节点";
+
+  return createPortal(
+    <div
+      className={cx(
+        "chain-flight-studio proxy-chain-dialog",
+        saved && "result-mode",
+        exiting && "exiting",
+      )}
+      role="dialog"
+      aria-modal="true"
+      aria-label={
         saved
-          ? "核验通过后，可将这条线路设为默认出口。"
-          : "先经过入口节点，再由落地节点连接目标服务；目标服务看到的是落地出口。"
-      }
-      onClose={() => {
-        if (!savingRef.current && !busy) onClose();
-      }}
-      footer={
-        <>
-          <button
-            type="button"
-            className="button ghost"
-            disabled={saving || busy !== null}
-            onClick={onClose}
-          >
-            {saved ? "完成" : "取消"}
-          </button>
-          {saved ? (
-            <button
-              type="button"
-              className="button primary"
-              disabled={disabled || !ready}
-              onClick={async () => {
-                setError(null);
-                if (savedNode && (await onUse(savedNode.id, setError))) {
-                  onClose();
-                }
-              }}
-            >
-              {busy === "use-chain" && <Spinner />}
-              设为默认出口
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="button primary"
-              disabled={disabled || Boolean(validation)}
-              onClick={() => void save()}
-            >
-              {saving && <Spinner />}
-              保存并核验
-            </button>
-          )}
-        </>
+          ? "链式航线已保存"
+          : editing
+            ? "编辑链式代理"
+            : "链式代理航线台"
       }
     >
-      <div className="chain-route" aria-label="流量经过顺序">
-        <span className="chain-endpoint">本机</span>
-        {hops.length ? (
-          hops.map((node, index) => (
-            <span className="chain-route-hop" key={`${node.id}-${index}`}>
-              <ArrowRight size={16} aria-hidden="true" />
-              <span
-                className={cx(
-                  "chain-hop",
-                  index === hops.length - 1 && "chain-hop-exit",
-                )}
-              >
-                <small>{index === hops.length - 1 ? "落地" : "入口"}</small>
-                <strong title={node.name}>{node.name}</strong>
-              </span>
+      {/* Floating Upper Map HUD — passes pointer events straight through to the live World Map */}
+      <motion.div
+        className="chain-studio-hud"
+        initial={{ opacity: 0, y: -12 }}
+        animate={exiting ? { opacity: 0, y: -10 } : { opacity: 1, y: 0 }}
+        transition={SPRING_STAGE}
+      >
+        <div className="chain-hud-left">
+          <button
+            type="button"
+            className="spatial-back-pill chain-hud-back"
+            disabled={!canClose}
+            onClick={requestClose}
+            aria-label="关闭"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            <span>返回节点</span>
+          </button>
+          <div className="chain-hud-pill">
+            <span
+              className={cx(
+                "chain-hud-dot",
+                (routeComplete || ready) && "live",
+                saved && (savedNode?.probeError || savedChain.error) && "error",
+              )}
+              aria-hidden="true"
+            />
+            <strong>
+              {saved
+                ? "链式航线已保存"
+                : editing
+                  ? "编辑链式代理"
+                  : "链式代理航线台"}
+            </strong>
+            <span className="chain-hud-sep" aria-hidden="true">
+              ·
             </span>
-          ))
-        ) : (
-          <span className="chain-route-hop">
-            <ArrowRight size={16} aria-hidden="true" />
-            <span className="chain-placeholder">选择入口与落地</span>
-          </span>
-        )}
-        <ArrowRight size={16} aria-hidden="true" />
-        <span className="chain-endpoint">目标服务</span>
-      </div>
-      {saved ? (
-        <div className="chain-result" role="status">
-          <div className="chain-result-heading">
-            <Check size={20} aria-hidden="true" />
-            <strong>{saved.name}</strong>
+            <span className="chain-hud-status">{routeStatusText}</span>
           </div>
-          {snapshot.scan.running ? (
-            <p>
-              <Spinner size={14} />
-              正在核验整条线路，可以关闭窗口，稍后在节点页查看。
-            </p>
-          ) : savedChain.error ? (
-            <p className="chain-failure">{savedChain.error}</p>
-          ) : savedNode?.probeError ? (
-            <>
-              <p className="chain-failure">核验失败：{savedNode.probeError}</p>
-              <button
-                type="button"
-                className="button subtle"
-                disabled={disabled}
-                onClick={() => onVerify([saved.id])}
-              >
-                重新核验
-              </button>
-            </>
-          ) : ready ? (
-            <p>核验通过，出口位于{countryName(savedNode!.geo!.countryCode)}。</p>
-          ) : (
-            <>
-              <p>线路已保存，尚未完成出口核验。</p>
-              <button
-                type="button"
-                className="button subtle"
-                disabled={disabled}
-                onClick={() => onVerify([saved.id])}
-              >
-                核验线路
-              </button>
-            </>
-          )}
-          <p>
-            设为默认出口会固定对应地区的线路，使用该地区的规则也会跟随。
-            {snapshot.directOnly
-              ? "当前为全部直连，使用后将切换为分流。"
-              : "分流时，直连规则继续生效。"}
-            {!snapshot.connection.connected && "选择后，点击底部连接按钮开始使用。"}
-          </p>
         </div>
-      ) : (
-        <>
-          <fieldset className="chain-fields" disabled={disabled}>
-            <div className="chain-picker-grid">
-              <ChainNodePicker
-                title="入口节点"
-                hint="负责连接落地节点"
-                nodes={nodes}
-                value={entryId}
-                allowNone={editing}
-                onChange={(id) => {
-                  setEntryId(id);
-                  setError(null);
-                }}
-                unavailable={(node) =>
-                  !node.available
-                    ? "来源已停用"
-                    : node.id === exitId
-                      ? "已选为落地"
-                      : blocked.has(node.name)
-                        ? "会形成循环"
-                        : null
-                }
-              />
-              {editing ? (
-                <section className="chain-fixed-exit">
-                  <h3>落地节点</h3>
-                  <p>最后一跳，决定目标服务看到的出口</p>
-                  <Server size={22} aria-hidden="true" />
-                  <strong>{exit?.name ?? "节点已不存在"}</strong>
-                  <span>{exit && protocolLabel(exit.protocol)}</span>
-                  <small>修改入口会重新核验这条线路。</small>
-                </section>
-              ) : (
-                <ChainNodePicker
-                  title="落地节点"
-                  hint="最后一跳，决定目标服务看到的出口"
-                  nodes={nodes}
-                  value={exitId}
-                  onChange={(id) => {
-                    setExitId(id);
-                    setError(null);
-                  }}
-                  unavailable={(node) =>
-                    !node.available
-                      ? "来源已停用"
-                      : node.id === entryId
-                        ? "已选为入口"
-                        : null
-                  }
+
+        {!saved && (
+          <div
+            className="chain-hud-slot-switch"
+            role="group"
+            aria-label="地图点选目标"
+          >
+            <Compass size={12.5} aria-hidden="true" />
+            <span className="chain-hud-slot-label">地图点选</span>
+            <button
+              type="button"
+              className={cx(
+                "chain-hud-slot-btn entry",
+                (editing || activeSlot === "entry") && "active",
+              )}
+              onClick={() => setActiveSlot("entry")}
+            >
+              {(editing || activeSlot === "entry") && (
+                <motion.i
+                  layoutId="aura-chain-slot-pill"
+                  className="chain-hud-slot-pill entry"
+                  transition={SPRING_SNAPPY}
                 />
               )}
-            </div>
-            <label className="field chain-name">
-              <span>线路名称</span>
+              <span>01 入口</span>
+            </button>
+            {!editing && (
+              <button
+                type="button"
+                className={cx(
+                  "chain-hud-slot-btn exit",
+                  activeSlot === "exit" && "active",
+                )}
+                onClick={() => setActiveSlot("exit")}
+              >
+                {activeSlot === "exit" && (
+                  <motion.i
+                    layoutId="aura-chain-slot-pill"
+                    className="chain-hud-slot-pill exit"
+                    transition={SPRING_SNAPPY}
+                  />
+                )}
+                <span>02 落地</span>
+              </button>
+            )}
+          </div>
+        )}
+      </motion.div>
+
+      {/* Lower Satin Glass Flight Console */}
+      <motion.section
+        className={cx("chain-studio-console", saved && "compact")}
+        initial={{ opacity: 0, y: 36, scale: 0.985 }}
+        animate={
+          exiting
+            ? { opacity: 0, y: 34, scale: 0.985 }
+            : { opacity: 1, y: 0, scale: 1 }
+        }
+        transition={SPRING_ISLAND}
+      >
+        {/* Integrated Route Summary + Inline Name + Primary Actions */}
+        <header className="chain-studio-bar">
+          <div className="chain-route chain-studio-ribbon" aria-label="流量经过顺序">
+            <span className="chain-ribbon-origin">本机</span>
+            <span className="chain-ribbon-arrow" aria-hidden="true">
+              →
+            </span>
+            {upstreamCount > 0 && (
+              <>
+                <span
+                  className="chain-upstream-pill"
+                  title={`入口已串联 ${upstreamCount} 跳前置节点`}
+                >
+                  <Link2 size={10.5} aria-hidden="true" />+{upstreamCount}
+                </span>
+                <span className="chain-ribbon-arrow" aria-hidden="true">
+                  →
+                </span>
+              </>
+            )}
+
+            <button
+              type="button"
+              className={cx(
+                "chain-ribbon-hop entry",
+                entryComplete ? "filled" : "empty",
+                !saved && (editing || activeSlot === "entry") && "focused",
+              )}
+              disabled={Boolean(saved)}
+              onClick={() => {
+                setActiveSlot("entry");
+                entrySearchRef.current?.focus({ preventScroll: true });
+              }}
+              title={displayEntry ? displayEntry.name : "点击选择入口中继"}
+            >
+              <em>01</em>
+              {displayEntry?.geo?.countryCode && (
+                <b>{countryMark(displayEntry.geo.countryCode)}</b>
+              )}
+              <strong>
+                {displayEntry
+                  ? displayEntry.name
+                  : editing
+                    ? "不使用前置入口"
+                    : "选择入口节点"}
+              </strong>
+            </button>
+
+            {!editing && !saved ? (
+              <button
+                type="button"
+                className={cx("chain-swap-btn", swapSpin && "spinning")}
+                disabled={!canSwap}
+                onClick={handleSwap}
+                title="互换入口与落地节点"
+                aria-label="互换入口与落地节点"
+              >
+                <ArrowLeftRight size={12} aria-hidden="true" />
+              </button>
+            ) : (
+              <span className="chain-ribbon-arrow" aria-hidden="true">
+                →
+              </span>
+            )}
+
+            <button
+              type="button"
+              className={cx(
+                "chain-ribbon-hop exit",
+                exitComplete ? "filled" : "empty",
+                !saved && !editing && activeSlot === "exit" && "focused",
+              )}
+              disabled={Boolean(saved) || editing}
+              onClick={() => {
+                setActiveSlot("exit");
+                exitSearchRef.current?.focus({ preventScroll: true });
+              }}
+              title={displayExit ? displayExit.name : "点击选择落地出口"}
+            >
+              <em>02</em>
+              {displayExit?.geo?.countryCode && (
+                <b>{countryMark(displayExit.geo.countryCode)}</b>
+              )}
+              <strong>
+                {displayExit ? displayExit.name : "选择落地节点"}
+              </strong>
+            </button>
+          </div>
+
+          {!saved && (
+            <div className="chain-studio-name-inline">
               <input
                 value={name}
                 readOnly={editing}
                 aria-label="线路名称"
+                placeholder="选定双跳后自动命名，也可自定义"
                 onChange={(event) => setCustomName(event.target.value)}
               />
-              {!editing && (
-                <small>
-                  保存为独立手动线路，使用落地节点当前的参数；订阅更新不会同步更新这份落地参数。
-                </small>
+              {!editing && customName !== null && autoName && (
+                <button
+                  type="button"
+                  className="chain-name-reset"
+                  onClick={() => setCustomName(null)}
+                  title="恢复自动命名"
+                  aria-label="恢复自动命名"
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                </button>
               )}
-            </label>
-          </fieldset>
-          {entryChain.hops.length > 1 && (
-            <p className="chain-hint">
-              入口已有前置节点，将按上方顺序一起经过。
-            </p>
+            </div>
           )}
-          {!editing && exit?.dialerProxy && (
-            <p className="chain-hint">
-              新线路将使用本次选择的入口替代落地节点原有的前置链路。
-            </p>
+
+          <div className="chain-studio-actions modal-footer">
+            <button
+              type="button"
+              className="button ghost"
+              disabled={!canClose}
+              onClick={requestClose}
+            >
+              {saved ? "完成" : "取消"}
+            </button>
+            {saved ? (
+              <button
+                type="button"
+                className="button primary"
+                disabled={disabled || !ready}
+                onClick={async () => {
+                  setError(null);
+                  if (savedNode && (await onUse(savedNode.id, setError))) {
+                    onClose();
+                  }
+                }}
+              >
+                {busy === "use-chain" ? (
+                  <Spinner size={14} />
+                ) : (
+                  <ShieldCheck size={15} />
+                )}
+                设为默认出口
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="button primary"
+                disabled={disabled || Boolean(validation)}
+                onClick={() => void save()}
+              >
+                {saving ? <Spinner size={14} /> : <Sparkles size={15} />}
+                保存并核验
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Body: Dual Picker Deck OR Panoramic Verification Strip */}
+        <AnimatePresence mode="wait" initial={false}>
+          {saved ? (
+            <motion.div
+              key="chain-result"
+              className="chain-result"
+              role="status"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={SPRING_STAGE}
+            >
+              <div className="chain-result-card">
+                <div className="chain-result-heading">
+                  <span
+                    className={cx(
+                      "chain-result-orb",
+                      snapshot.scan.running
+                        ? "scanning"
+                        : ready
+                          ? "ready"
+                          : savedNode?.probeError || savedChain.error
+                            ? "error"
+                            : "idle",
+                    )}
+                  >
+                    {snapshot.scan.running ? (
+                      <Spinner size={16} />
+                    ) : savedNode?.probeError || savedChain.error ? (
+                      <TriangleAlert size={16} aria-hidden="true" />
+                    ) : (
+                      <Check size={16} aria-hidden="true" />
+                    )}
+                  </span>
+                  <div className="chain-result-copy">
+                    <strong>{saved.name}</strong>
+                    {snapshot.scan.running ? (
+                      <p>
+                        正在沿上方真实航线核验出口与连通性，也可先返回稍后查看。
+                      </p>
+                    ) : savedChain.error ? (
+                      <p className="chain-failure">{savedChain.error}</p>
+                    ) : savedNode?.probeError ? (
+                      <p className="chain-failure">
+                        核验失败：{savedNode.probeError}
+                      </p>
+                    ) : ready ? (
+                      <p>
+                        核验通过 · 真实出口位于{" "}
+                        {countryName(savedNode!.geo!.countryCode)}
+                        {savedNode?.geo?.ip ? `（${savedNode.geo.ip}）` : ""}
+                        {savedNode?.latencyMs != null
+                          ? ` · ${savedNode.latencyMs} ms`
+                          : ""}
+                      </p>
+                    ) : (
+                      <p>线路已保存，尚未完成真实出口核验。</p>
+                    )}
+                  </div>
+                  {!snapshot.scan.running && !ready && !savedChain.error && (
+                    <button
+                      type="button"
+                      className="button subtle small"
+                      disabled={disabled}
+                      onClick={() => onVerify([saved.id])}
+                    >
+                      {savedNode?.probeError ? "重新核验" : "立即核验"}
+                    </button>
+                  )}
+                </div>
+                <p className="chain-result-footnote">
+                  设为默认出口会固定对应地区的线路，使用该地区的规则也会跟随。
+                  {snapshot.directOnly
+                    ? "当前为全部直连，使用后将切换为分流。"
+                    : "分流时，直连规则继续生效。"}
+                </p>
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="chain-deck"
+              className="chain-studio-deck-wrap"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 12 }}
+              transition={SPRING_STAGE}
+            >
+              <fieldset className="chain-fields" disabled={disabled}>
+                <div className="chain-picker-grid">
+                  <ChainNodePicker
+                    step="01"
+                    tone="entry"
+                    title="入口节点"
+                    hint="高速中转跳 · 悬停可在地图实时预览"
+                    active={editing || activeSlot === "entry"}
+                    nodes={nodes}
+                    value={entryId}
+                    allowNone={editing}
+                    searchRef={entrySearchRef}
+                    onFocusDeck={() => setActiveSlot("entry")}
+                    onHoverCode={setHoverEntryCode}
+                    onChange={(id) => {
+                      setEntryId(id);
+                      setError(null);
+                      if (!editing && !exitId && id) setActiveSlot("exit");
+                    }}
+                    unavailable={(node) =>
+                      !node.available
+                        ? "来源已停用"
+                        : node.id === exitId
+                          ? "已选为落地"
+                          : blocked.has(node.name)
+                            ? "会形成循环"
+                            : null
+                    }
+                  />
+                  {editing ? (
+                    <section className="chain-fixed-exit">
+                      <div className="chain-picker-head">
+                        <span className="chain-step-badge exit">02</span>
+                        <div>
+                          <h3>落地节点</h3>
+                          <p>最后一跳，决定目标服务看到的出口</p>
+                        </div>
+                      </div>
+                      <div className="chain-fixed-exit-card">
+                        <span className="chain-fixed-orb">
+                          <Server size={20} aria-hidden="true" />
+                        </span>
+                        <strong title={exit?.name}>
+                          {exit?.name ?? "节点已不存在"}
+                        </strong>
+                        <div className="chain-fixed-meta">
+                          {exit?.geo?.countryCode && (
+                            <span className="chain-fixed-chip">
+                              {countryMark(exit.geo.countryCode)}{" "}
+                              {countryName(exit.geo.countryCode)}
+                            </span>
+                          )}
+                          {exit && (
+                            <span className="chain-fixed-chip">
+                              {protocolLabel(exit.protocol)}
+                            </span>
+                          )}
+                          {exit?.latencyMs != null && (
+                            <span
+                              className={cx(
+                                "chain-fixed-chip",
+                                latencyTone(exit.latencyMs),
+                              )}
+                            >
+                              {exit.latencyMs}ms
+                            </span>
+                          )}
+                        </div>
+                        <small>
+                          修改前置入口后，系统会自动重新核验这条线路的真实出口。
+                        </small>
+                      </div>
+                    </section>
+                  ) : (
+                    <ChainNodePicker
+                      step="02"
+                      tone="exit"
+                      title="落地节点"
+                      hint="最终出口跳 · 目标站点仅看到此节点 IP"
+                      active={activeSlot === "exit"}
+                      nodes={nodes}
+                      value={exitId}
+                      searchRef={exitSearchRef}
+                      onFocusDeck={() => setActiveSlot("exit")}
+                      onHoverCode={setHoverExitCode}
+                      onChange={(id) => {
+                        setExitId(id);
+                        setError(null);
+                      }}
+                      unavailable={(node) =>
+                        !node.available
+                          ? "来源已停用"
+                          : node.id === entryId
+                            ? "已选为入口"
+                            : null
+                      }
+                    />
+                  )}
+                </div>
+              </fieldset>
+
+              {(entryChain.hops.length > 1 ||
+                (!editing && exit?.dialerProxy) ||
+                (editing && !entryId) ||
+                (validation && exitId && entryId) ||
+                error) && (
+                <div className="chain-studio-foot-notes">
+                  {entryChain.hops.length > 1 && (
+                    <p className="chain-hint">
+                      入口已有前置节点，流量将按上方世界地图航线依次串联经过。
+                    </p>
+                  )}
+                  {!editing && exit?.dialerProxy && (
+                    <p className="chain-hint">
+                      新线路将使用本次选择的入口替代落地节点原有的前置链路。
+                    </p>
+                  )}
+                  {editing && !entryId && (
+                    <p className="chain-hint">
+                      保存后将移除前置入口，作为普通直达节点连接。
+                    </p>
+                  )}
+                  {validation && exitId && entryId && (
+                    <p className="chain-failure" role="status">
+                      {validation}
+                    </p>
+                  )}
+                  {error && (
+                    <p id={errorId} className="form-error" role="alert">
+                      {error}
+                    </p>
+                  )}
+                </div>
+              )}
+            </motion.div>
           )}
-          {editing && !entryId && (
-            <p className="chain-hint">保存后将移除前置入口，作为普通节点连接。</p>
-          )}
-          {validation && exitId && entryId && (
-            <p className="chain-failure" role="status">
-              {validation}
-            </p>
-          )}
-        </>
-      )}
-      {error && (
-        <p id={errorId} className="form-error" role="alert">
-          {error}
-        </p>
-      )}
-    </Modal>
+        </AnimatePresence>
+      </motion.section>
+    </div>,
+    document.body,
   );
 }
 
 function ChainNodePicker({
+  step,
+  tone,
   title,
   hint,
+  active,
   nodes,
   value,
   allowNone,
+  searchRef,
   unavailable,
+  onFocusDeck,
+  onHoverCode,
   onChange,
 }: {
+  step: string;
+  tone: "entry" | "exit";
   title: string;
   hint: string;
+  active: boolean;
   nodes: NodeView[];
   value: string;
   allowNone?: boolean;
+  searchRef?: RefObject<HTMLInputElement | null>;
   unavailable: (node: NodeView) => string | null;
+  onFocusDeck: () => void;
+  onHoverCode: (code: string | null) => void;
   onChange: (value: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [regionCode, setRegionCode] = useState("all");
   const id = useId();
+
+  const quickRegions = useMemo(() => {
+    const stats = new Map<string, { count: number; bestMs: number }>();
+    for (const node of nodes) {
+      const code = node.geo?.countryCode?.toUpperCase();
+      if (!code || !node.available) continue;
+      const prev = stats.get(code) ?? {
+        count: 0,
+        bestMs: Number.POSITIVE_INFINITY,
+      };
+      prev.count += 1;
+      if (
+        node.latencyMs != null &&
+        !node.probeError &&
+        node.latencyMs < prev.bestMs
+      ) {
+        prev.bestMs = node.latencyMs;
+      }
+      stats.set(code, prev);
+    }
+    if (stats.size < 3) return [];
+    return [...stats.entries()]
+      .sort((a, b) => a[1].bestMs - b[1].bestMs || b[1].count - a[1].count)
+      .slice(0, 4)
+      .map(([code]) => code);
+  }, [nodes]);
+
   const matches = useMemo(() => {
     const INFO_PSEUDO_NODE_RE =
       /^(?:剩余)?流量[:：\s]|^到期[:：\s]|^重置[:：\s]|^获取[:：\s]|^套餐[:：\s]|^(?:官网|最新网址|更新订阅|通知|群组)/i;
     const needle = query.trim().toLocaleLowerCase();
-    const filtered = nodes.filter((node) =>
-      `${node.name} ${node.subscriptionName ?? "手动节点"} ${node.geo?.countryCode ?? ""} ${node.geo ? countryName(node.geo.countryCode) : ""} ${node.protocol}`
+    const filtered = nodes.filter((node) => {
+      if (
+        regionCode !== "all" &&
+        node.geo?.countryCode?.toUpperCase() !== regionCode
+      ) {
+        return false;
+      }
+      if (!needle) return true;
+      return `${node.name} ${node.subscriptionName ?? "手动节点"} ${node.geo?.countryCode ?? ""} ${node.geo ? countryName(node.geo.countryCode) : ""} ${node.protocol}`
         .toLocaleLowerCase()
-        .includes(needle),
-    );
+        .includes(needle);
+    });
     const tierFor = (node: NodeView) => {
       if (!node.available) return 4;
       if (INFO_PSEUDO_NODE_RE.test(node.name.trim())) return 3;
@@ -375,7 +931,8 @@ function ChainNodePicker({
       }
       return 0;
     });
-  }, [nodes, query]);
+  }, [nodes, query, regionCode]);
+
   const selected = nodes.find((node) => node.id === value);
   const shown = matches.slice(0, 60);
   if (selected && !shown.some((node) => node.id === value)) {
@@ -383,79 +940,165 @@ function ChainNodePicker({
   }
 
   return (
-    <section className="chain-picker" aria-labelledby={`${id}-title`}>
-      <h3 id={`${id}-title`}>{title}</h3>
-      <p>{hint}</p>
-      <label className="chain-search">
-        <Search size={15} aria-hidden="true" />
-        <input
-          type="search"
+    <section
+      className={cx("chain-picker", tone, active && "slot-focused")}
+      aria-labelledby={`${id}-title`}
+      onMouseDown={onFocusDeck}
+    >
+      <div className="chain-picker-head">
+        <span className={cx("chain-step-badge", tone)}>{step}</span>
+        <div>
+          <h3 id={`${id}-title`}>{title}</h3>
+          <p>{hint}</p>
+        </div>
+        <span
+          className="chain-picker-total"
+          title={
+            matches.length > 60
+              ? `共 ${matches.length} 个匹配节点，当前显示前 60 个，可搜索或按地区缩小范围`
+              : `共 ${matches.length} 个节点`
+          }
+        >
+          {matches.length > 60 ? `60 / ${matches.length}` : matches.length}
+        </span>
+      </div>
+
+      <div className="chain-picker-controls">
+        <SearchInput
+          size="sm"
+          className="chain-search-input"
+          inputRef={searchRef}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
-          aria-label={`搜索${title}`}
+          onFocus={onFocusDeck}
+          onChange={setQuery}
+          ariaLabel={`搜索${title}`}
           placeholder="搜索名称、来源或地区"
         />
-        <SearchClearButton value={query} onClear={() => setQuery("")} />
-      </label>
-      <div className="chain-options" role="radiogroup" aria-label={title}>
+
+        {quickRegions.length > 0 && (
+          <div
+            className="chain-region-pills"
+            role="group"
+            aria-label={`${title}地区快筛`}
+          >
+            <button
+              type="button"
+              className={cx(
+                "chain-region-pill",
+                regionCode === "all" && "active",
+              )}
+              onClick={() => setRegionCode("all")}
+            >
+              全部
+            </button>
+            {quickRegions.map((code) => (
+              <button
+                key={code}
+                type="button"
+                className={cx(
+                  "chain-region-pill",
+                  regionCode === code && "active",
+                )}
+                onClick={() =>
+                  setRegionCode((prev) => (prev === code ? "all" : code))
+                }
+              >
+                {countryName(code)}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div
+        className="chain-options"
+        role="radiogroup"
+        aria-label={title}
+        onMouseLeave={() => onHoverCode(null)}
+      >
         {allowNone && (
           <label className={cx("chain-option", !value && "selected")}>
             <input
               type="radio"
+              className="sr-only"
               name={id}
               aria-label={`${title}：不使用前置节点`}
               checked={!value}
               onChange={() => onChange("")}
             />
-            <span>
+            <span className="chain-opt-code">—</span>
+            <span className="chain-opt-body">
               <strong>不使用前置节点</strong>
               <small>移除这条线路的入口</small>
+            </span>
+            <span className={cx("chain-opt-check", !value && "checked")}>
+              <Check size={11} aria-hidden="true" />
             </span>
           </label>
         )}
         {shown.map((node) => {
           const reason = unavailable(node);
+          const isSelected = value === node.id;
           return (
             <label
               className={cx(
                 "chain-option",
-                value === node.id && "selected",
+                isSelected && "selected",
                 Boolean(reason) && "unavailable",
               )}
               key={node.id}
+              onMouseEnter={() => {
+                if (!reason && node.geo?.countryCode) {
+                  onHoverCode(node.geo.countryCode);
+                }
+              }}
             >
               <input
                 type="radio"
+                className="sr-only"
                 name={id}
                 aria-label={`${title}：${node.name}`}
                 value={node.id}
-                checked={value === node.id}
+                checked={isSelected}
                 disabled={Boolean(reason)}
                 onChange={() => onChange(node.id)}
               />
-              <span>
+              <span className="chain-opt-code">
+                {node.geo?.countryCode ? countryMark(node.geo.countryCode) : "··"}
+              </span>
+              <span className="chain-opt-body">
                 <strong title={node.name}>{node.name}</strong>
                 <small>
                   {reason ??
                     `${node.subscriptionName || "手动节点"} · ${protocolLabel(node.protocol)}`}
                 </small>
               </span>
-              {node.dialerProxy && (
-                <Link2 size={14} aria-label="已有前置节点" />
-              )}
+              <span className="chain-opt-tail">
+                {node.dialerProxy && (
+                  <Link2
+                    size={12}
+                    className="chain-opt-link"
+                    aria-label="已有前置节点"
+                  />
+                )}
+                {!reason && node.latencyMs != null && !node.probeError && (
+                  <em className={cx("chain-opt-ms", latencyTone(node.latencyMs))}>
+                    {node.latencyMs}ms
+                  </em>
+                )}
+                <span className={cx("chain-opt-check", isSelected && "checked")}>
+                  <Check size={11} aria-hidden="true" />
+                </span>
+              </span>
             </label>
           );
         })}
         {!matches.length && (
-          <p className="chain-picker-empty">没有匹配的节点，试试其他名称或来源。</p>
+          <p className="chain-picker-empty">
+            没有匹配的节点，试试其他名称或切换地区。
+          </p>
         )}
       </div>
-      <small className="chain-picker-count">
-        {matches.length > 60
-          ? `共 ${matches.length} 个结果，显示前 60 个，请搜索缩小范围。`
-          : `${matches.length} 个节点`}
-      </small>
     </section>
   );
 }

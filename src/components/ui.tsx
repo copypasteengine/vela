@@ -1,17 +1,145 @@
 import {
+  createContext,
+  useCallback,
+  useContext,
   useEffect,
   useId,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type InputHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Check, ChevronDown, LoaderCircle, X } from "lucide-react";
-import { useGlideIndicator } from "../hooks/useGlideIndicator";
+import {
+  AnimatePresence,
+  motion,
+  useDragControls,
+  useMotionValue,
+  type PanInfo,
+} from "motion/react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  LoaderCircle,
+  Search,
+  X,
+} from "lucide-react";
+import {
+  useIslandPromptRegistration,
+  useOptionalSpatialStage,
+} from "../context/SpatialStageContext";
+import {
+  drillDownStageVariants,
+  popoverSurfaceVariants,
+  SPRING_ISLAND,
+  SPRING_SNAPPY,
+  WORKBENCH_DISMISS_OFFSET,
+  WORKBENCH_DISMISS_VELOCITY,
+  workbenchSheetVariants,
+} from "../motion";
 import { cx, latencyTone } from "../utils";
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+const ModalCloseContext = createContext<(() => void) | null>(null);
+
+export function useModalClose(fallback: () => void): () => void {
+  const ctx = useContext(ModalCloseContext);
+  return ctx ?? fallback;
+}
+
+export function SearchInput({
+  value,
+  onChange,
+  onClear,
+  placeholder,
+  ariaLabel,
+  size = "md",
+  className,
+  disabled,
+  inputRef,
+  onFocus,
+  onKeyDown,
+  clearLabel = "清空搜索",
+  inputProps,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onClear?: () => void;
+  placeholder?: string;
+  ariaLabel: string;
+  size?: "md" | "sm";
+  className?: string;
+  disabled?: boolean;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  onFocus?: () => void;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
+  clearLabel?: string;
+  inputProps?: Omit<
+    InputHTMLAttributes<HTMLInputElement>,
+    | "type"
+    | "value"
+    | "onChange"
+    | "placeholder"
+    | "aria-label"
+    | "disabled"
+    | "onFocus"
+    | "onKeyDown"
+  >;
+}) {
+  const handleClear = () => {
+    if (onClear) onClear();
+    else onChange("");
+    inputRef?.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <label className={cx("hz-search-field", size === "sm" && "sm", className)}>
+      <Search size={size === "sm" ? 13 : 14} aria-hidden="true" />
+      <input
+        ref={inputRef}
+        type="search"
+        value={value}
+        disabled={disabled}
+        onFocus={onFocus}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (onKeyDown) {
+            onKeyDown(event);
+            if (event.defaultPrevented) return;
+          }
+          clearSearchOnEscape(event, value, handleClear);
+        }}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        {...inputProps}
+      />
+      <SearchClearButton
+        value={value}
+        label={clearLabel}
+        disabled={disabled}
+        onClear={handleClear}
+      />
+    </label>
+  );
+}
+
+/**
+ * RK4 physics spring sliding pill group.
+ * Interruptible mid-flight with velocity inheritance and zero first-frame fly-in.
+ */
 export function GlidingGroup({
   activeKey,
   className,
@@ -26,7 +154,47 @@ export function GlidingGroup({
   children: ReactNode;
 }) {
   const groupRef = useRef<HTMLDivElement>(null);
-  const glide = useGlideIndicator(groupRef, "button.active", [activeKey]);
+  const [rect, setRect] = useState<{ x: number; width: number; ready: boolean }>({
+    x: 0,
+    width: 0,
+    ready: false,
+  });
+  const hadMeasurement = useRef(false);
+
+  const measure = useCallback(() => {
+    const group = groupRef.current;
+    if (!group) return;
+    const active = group.querySelector<HTMLElement>("button.active");
+    if (!active || active.offsetWidth <= 0) {
+      setRect((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+    const nextX = active.offsetLeft;
+    const nextW = active.offsetWidth;
+    setRect((prev) => {
+      if (prev.ready && prev.x === nextX && prev.width === nextW) return prev;
+      return { x: nextX, width: nextW, ready: true };
+    });
+  }, []);
+
+  useLayoutEffect(() => {
+    measure();
+    const raf = window.requestAnimationFrame(measure);
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeKey, measure]);
+
+  useEffect(() => {
+    const group = groupRef.current;
+    if (!group || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(group);
+    return () => ro.disconnect();
+  }, [measure]);
+
+  const animatePill = hadMeasurement.current && rect.ready;
+  useEffect(() => {
+    if (rect.ready) hadMeasurement.current = true;
+  }, [rect.ready]);
 
   return (
     <div
@@ -35,14 +203,16 @@ export function GlidingGroup({
       role={role}
       aria-label={ariaLabel}
     >
-      <i
+      <motion.i
         className="hz0-glide-pill"
         aria-hidden="true"
-        style={{
-          width: `${glide.width}px`,
-          transform: `translate3d(${glide.left}px, 0, 0)`,
-          opacity: glide.visible ? 1 : 0,
+        initial={false}
+        animate={{
+          x: rect.x,
+          width: rect.width,
+          opacity: rect.ready ? 1 : 0,
         }}
+        transition={animatePill ? SPRING_SNAPPY : { duration: 0 }}
       />
       {children}
     </div>
@@ -127,7 +297,9 @@ export function Select<T extends string>({
     setOpen(true);
   };
 
-  const close = () => setOpen(false);
+  const close = useCallback(() => {
+    setOpen(false);
+  }, []);
 
   const choose = (index: number) => {
     const option = options[index];
@@ -182,7 +354,7 @@ export function Select<T extends string>({
       window.removeEventListener("blur", close);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [open]);
+  }, [open, close]);
 
   useEffect(() => {
     if (!open || !menuRef.current) return;
@@ -258,58 +430,183 @@ export function Select<T extends string>({
         </span>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
-      {open &&
-        rect &&
-        createPortal(
-          <div
-            ref={menuRef}
-            id={listId}
-            className="ui-select-menu"
-            role="listbox"
-            aria-label={ariaLabel}
-            style={{
-              left: Math.max(
-                16,
-                Math.min(rect.left, window.innerWidth - menuWidth - 16),
-              ),
-              width: menuWidth,
-              top: placeAbove ? undefined : rect.bottom + 6,
-              bottom: placeAbove
-                ? window.innerHeight - rect.top + 6
-                : undefined,
-            }}
-          >
-            {options.map((option, index) => (
-              <button
-                key={option.value}
-                id={`${listId}-${index}`}
-                type="button"
-                role="option"
-                data-index={index}
-                className={cx(
-                  "ui-select-option",
-                  index === activeIndex && "active",
-                  option.value === value && "selected",
-                )}
-                aria-selected={option.value === value}
-                title={option.label}
-                disabled={option.disabled}
-                onPointerEnter={() => setActiveIndex(index)}
-                onClick={() => choose(index)}
-              >
-                <span>{option.label}</span>
-                {option.value === value && (
-                  <Check size={15} aria-hidden="true" />
-                )}
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
+      {createPortal(
+        <AnimatePresence>
+          {open && rect && (
+            <motion.div
+              key="select-menu"
+              ref={menuRef}
+              id={listId}
+              className="ui-select-menu aura-popover"
+              role="listbox"
+              aria-label={ariaLabel}
+              custom={placeAbove}
+              variants={popoverSurfaceVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              style={{
+                left: Math.max(
+                  16,
+                  Math.min(rect.left, window.innerWidth - menuWidth - 16),
+                ),
+                width: menuWidth,
+                top: placeAbove ? undefined : rect.bottom + 6,
+                bottom: placeAbove
+                  ? window.innerHeight - rect.top + 6
+                  : undefined,
+                transformOrigin: placeAbove ? "bottom center" : "top center",
+              }}
+            >
+              {options.map((option, index) => (
+                <button
+                  key={option.value}
+                  id={`${listId}-${index}`}
+                  type="button"
+                  role="option"
+                  data-index={index}
+                  className={cx(
+                    "ui-select-option",
+                    index === activeIndex && "active",
+                    option.value === value && "selected",
+                  )}
+                  aria-selected={option.value === value}
+                  title={option.label}
+                  disabled={option.disabled}
+                  onPointerEnter={() => setActiveIndex(index)}
+                  onClick={() => choose(index)}
+                >
+                  <span>{option.label}</span>
+                  {option.value === value && (
+                    <Check size={15} aria-hidden="true" />
+                  )}
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
     </div>
   );
 }
 
+/**
+ * Tier 3: Origin-Anchored Fluid Popover (for lightweight info & inspectors).
+ */
+export function AnchoredPopover({
+  open,
+  anchorRef,
+  title,
+  onClose,
+  align = "left",
+  width = 360,
+  className,
+  children,
+}: {
+  open: boolean;
+  anchorRef: RefObject<HTMLElement | null>;
+  title: string;
+  onClose: () => void;
+  align?: "left" | "right";
+  width?: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!open || !anchorRef.current) return;
+    setRect(anchorRef.current.getBoundingClientRect());
+  }, [open, anchorRef]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (
+        popRef.current?.contains(target) ||
+        anchorRef.current?.contains(target)
+      ) {
+        return;
+      }
+      onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    const onResize = () => {
+      if (anchorRef.current) setRect(anchorRef.current.getBoundingClientRect());
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [open, onClose, anchorRef]);
+
+  const effectiveWidth =
+    typeof window !== "undefined"
+      ? Math.min(width, window.innerWidth - 32)
+      : width;
+  const placeAbove =
+    rect && typeof window !== "undefined"
+      ? rect.bottom + 220 > window.innerHeight && rect.top > 200
+      : false;
+  const left = rect
+    ? Math.max(
+        16,
+        Math.min(
+          align === "right" ? rect.right - effectiveWidth : rect.left,
+          window.innerWidth - effectiveWidth - 16,
+        ),
+      )
+    : 16;
+
+  return createPortal(
+    <AnimatePresence>
+      {open && rect && (
+        <motion.div
+          key="anchored-popover"
+          ref={popRef}
+          className={cx("aura-anchored-popover", className)}
+          role="dialog"
+          aria-label={title}
+          custom={placeAbove}
+          variants={popoverSurfaceVariants}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          style={{
+            left,
+            width: effectiveWidth,
+            top: placeAbove ? undefined : rect.bottom + 8,
+            bottom: placeAbove ? window.innerHeight - rect.top + 8 : undefined,
+            transformOrigin: `${align === "right" ? "right" : "left"} ${placeAbove ? "bottom" : "top"}`,
+          }}
+        >
+          {children}
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body,
+  );
+}
+
+/**
+ * Tier 5: Gesture Spatial Workbench (replaces legacy centered dark-backdrop Modal).
+ *
+ * - Zero dark blackout backdrop; main stage smoothly recedes with pure GPU scale + x.
+ * - Right-docked rounded satin glass workbench with left-edge drag rail for velocity-aware flick-to-dismiss.
+ * - Keeps `Modal` export name for clean integration across the 5 heavy authoring/sync flows.
+ */
 export function Modal({
   title,
   eyebrow,
@@ -317,6 +614,7 @@ export function Modal({
   children,
   footer,
   onClose,
+  canClose = true,
   wide = false,
   className,
   style,
@@ -327,19 +625,62 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   onClose: () => void;
+  canClose?: boolean;
   wide?: boolean;
   className?: string;
   style?: CSSProperties;
 }) {
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const stage = useOptionalSpatialStage();
+  const pushRecessed = stage?.pushRecessed;
+  const pushWorkbench = stage?.pushWorkbench;
+  const dialogRef = useRef<HTMLElement>(null);
   const closeRef = useRef(onClose);
-  // Capture before children auto-focus during the commit phase.
+  const canCloseRef = useRef(canClose);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const [exiting, setExiting] = useState(false);
+  const dragControls = useDragControls();
+  const dragX = useMotionValue(0);
+
+  // Capture before children auto-focus during commit phase.
   const [previousFocus] = useState(() =>
     document.activeElement instanceof HTMLElement
       ? document.activeElement
       : null,
   );
   closeRef.current = onClose;
+  canCloseRef.current = canClose;
+
+  useEffect(() => {
+    const releaseRecessed = pushRecessed?.();
+    const releaseWorkbench = pushWorkbench?.();
+    return () => {
+      releaseRecessed?.();
+      releaseWorkbench?.();
+    };
+  }, [pushRecessed, pushWorkbench]);
+
+  const requestClose = useCallback(() => {
+    if (!canCloseRef.current || closingRef.current) return;
+    if (prefersReducedMotion()) {
+      closeRef.current();
+      return;
+    }
+    closingRef.current = true;
+    setExiting(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      closeRef.current();
+    }, 165);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    },
+    [],
+  );
+
   useEffect(() => {
     const focusable = () =>
       [
@@ -360,12 +701,12 @@ export function Modal({
       if (event.key === "Escape") {
         if (event.defaultPrevented) return;
         event.preventDefault();
-        closeRef.current();
+        requestClose();
       }
       if (event.key !== "Tab") return;
       const items = focusable();
-      const first = items[0],
-        last = items[items.length - 1];
+      const first = items[0];
+      const last = items[items.length - 1];
       if (!first) {
         event.preventDefault();
         dialogRef.current?.focus();
@@ -395,43 +736,261 @@ export function Modal({
       document.body.style.overflow = previous;
       if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, []);
+  }, [requestClose, previousFocus]);
+
+  const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+    if (
+      canCloseRef.current &&
+      (info.offset.x > WORKBENCH_DISMISS_OFFSET ||
+        info.velocity.x > WORKBENCH_DISMISS_VELOCITY)
+    ) {
+      requestClose();
+    }
+  };
 
   return createPortal(
-    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className={cx("modal", wide && "modal-wide", className)}
-        style={style}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onMouseDown={(event) => event.stopPropagation()}
+    <ModalCloseContext.Provider value={requestClose}>
+      <motion.div
+        className={cx("spatial-workbench-layer", exiting && "exiting")}
+        role="presentation"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: exiting ? 0 : 1 }}
+        transition={{ duration: exiting ? 0.14 : 0.2 }}
+        onMouseDown={requestClose}
       >
-        <header className="modal-header">
-          <div>
-            {eyebrow && <div className="eyebrow">{eyebrow}</div>}
-            <h2>{title}</h2>
-            {description && <p>{description}</p>}
-          </div>
-          <button
-            className="icon-button"
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
+        <motion.aside
+          ref={dialogRef}
+          tabIndex={-1}
+          className={cx(
+            "spatial-workbench",
+            wide && "wide",
+            exiting && "exiting",
+            className,
+          )}
+          style={{ ...style, x: dragX }}
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          variants={workbenchSheetVariants}
+          initial="initial"
+          animate={exiting ? "exit" : "animate"}
+          drag={canClose ? "x" : false}
+          dragListener={false}
+          dragControls={dragControls}
+          dragConstraints={{ left: 0, right: 0 }}
+          dragElastic={{ left: 0.03, right: 0.45 }}
+          dragSnapToOrigin={!exiting}
+          dragTransition={{ bounceStiffness: 420, bounceDamping: 32 }}
+          onDragEnd={handleDragEnd}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {canClose && (
+            <div
+              className="spatial-drag-rail"
+              title="向右拖拽可关闭工作台"
+              aria-hidden="true"
+              onPointerDown={(event) => dragControls.start(event)}
+            >
+              <span />
+            </div>
+          )}
+          <header
+            className="spatial-workbench-header"
+            onPointerDown={(event) => {
+              if (!canClose) return;
+              const target = event.target as HTMLElement;
+              if (target.closest("button, input, a, select, textarea")) return;
+              dragControls.start(event);
+            }}
           >
-            <X size={18} />
-          </button>
-        </header>
-        <div className="modal-body">{children}</div>
-        {footer && <footer className="modal-footer">{footer}</footer>}
-      </div>
-    </div>,
+            <div>
+              {eyebrow && <div className="eyebrow">{eyebrow}</div>}
+              <h2>{title}</h2>
+              {description && <p>{description}</p>}
+            </div>
+            <button
+              className="icon-button"
+              type="button"
+              onClick={requestClose}
+              disabled={!canClose}
+              aria-label="关闭"
+            >
+              <X size={18} />
+            </button>
+          </header>
+          <div className="spatial-workbench-body">{children}</div>
+          {footer && <footer className="spatial-workbench-footer">{footer}</footer>}
+        </motion.aside>
+      </motion.div>
+    </ModalCloseContext.Provider>,
     document.body,
   );
 }
 
+/**
+ * Tier 4: In-Page Spatial Master-Detail Drill-Down View.
+ * Used for card-owned inspectors, rule import logs, node filter, refresh preview, snapshots & cloud history.
+ * Preserves the top bar and bottom Living Dynamic Island while gliding horizontally into the stage.
+ */
+export function SpatialDrillDown({
+  title,
+  backLabel = "返回",
+  description,
+  headerActions,
+  children,
+  footer,
+  onClose,
+  canClose = true,
+  className,
+}: {
+  title: string;
+  backLabel?: string;
+  description?: string;
+  headerActions?: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  onClose: () => void;
+  canClose?: boolean;
+  className?: string;
+}) {
+  const stage = useOptionalSpatialStage();
+  const pushRecessed = stage?.pushRecessed;
+  const panelRef = useRef<HTMLElement>(null);
+  const closeRef = useRef(onClose);
+  const canCloseRef = useRef(canClose);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const [exiting, setExiting] = useState(false);
+
+  const [previousFocus] = useState(() =>
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  closeRef.current = onClose;
+  canCloseRef.current = canClose;
+
+  useEffect(() => {
+    return pushRecessed?.();
+  }, [pushRecessed]);
+
+  const requestClose = useCallback(() => {
+    if (!canCloseRef.current || closingRef.current) return;
+    if (prefersReducedMotion()) {
+      closeRef.current();
+      return;
+    }
+    closingRef.current = true;
+    setExiting(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      closeRef.current();
+    }, 155);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const field = panelRef.current?.querySelector<HTMLElement>(
+      "input:not(:disabled), textarea:not(:disabled)",
+    );
+    if (!panelRef.current?.contains(document.activeElement)) {
+      (field ?? panelRef.current)?.focus({ preventScroll: true });
+    }
+    const handler = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      requestClose();
+    };
+    window.addEventListener("keydown", handler);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [requestClose, previousFocus]);
+
+  return createPortal(
+    <ModalCloseContext.Provider value={requestClose}>
+      <motion.div
+        className={cx("spatial-drilldown-stage", exiting && "exiting")}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: exiting ? 0 : 1 }}
+        transition={{ duration: exiting ? 0.14 : 0.18 }}
+      >
+        <motion.section
+          ref={panelRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          className={cx("spatial-drilldown-card", className)}
+          variants={drillDownStageVariants}
+          initial="initial"
+          animate={exiting ? "exit" : "animate"}
+        >
+          <header className="spatial-drilldown-head">
+            <button
+              type="button"
+              className="spatial-back-pill"
+              disabled={!canClose}
+              onClick={requestClose}
+              aria-label="关闭"
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>{backLabel}</span>
+            </button>
+            <div className="spatial-drilldown-titles">
+              <h2>{title}</h2>
+              {description && <p>{description}</p>}
+            </div>
+            {headerActions && (
+              <div className="spatial-drilldown-tools">{headerActions}</div>
+            )}
+          </header>
+          <div className="spatial-drilldown-body">{children}</div>
+          {footer && <footer className="spatial-drilldown-footer">{footer}</footer>}
+        </motion.section>
+      </motion.div>
+    </ModalCloseContext.Provider>,
+    document.body,
+  );
+}
+
+function ModalDismissButton({
+  className = "button ghost",
+  disabled,
+  children,
+  onFallback,
+}: {
+  className?: string;
+  disabled?: boolean;
+  children: ReactNode;
+  onFallback: () => void;
+}) {
+  const close = useModalClose(onFallback);
+  return (
+    <button
+      className={className}
+      type="button"
+      disabled={disabled}
+      onClick={close}
+    >
+      {children}
+    </button>
+  );
+}
+
+export { ModalDismissButton };
+
+/**
+ * Tier 2: Living Dynamic Island Confirmation (Zero Modal, Zero Backdrop).
+ * Morphs the Bottom Dock itself into an interactive confirmation island.
+ */
 export function ConfirmDialog({
   title,
   description,
@@ -451,37 +1010,41 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onClose: () => void;
 }) {
-  return (
-    <Modal
-      title={title}
-      description={description}
-      onClose={onClose}
-      footer={
-        <>
-          <button className="button ghost" type="button" onClick={onClose}>
-            取消
-          </button>
-          <button
-            className={cx("button", danger ? "danger" : "primary")}
-            type="button"
-            disabled={busy}
-            onClick={onConfirm}
-          >
-            {busy ? (
-              <Spinner />
-            ) : danger ? (
-              <AlertCircle size={16} />
-            ) : (
-              <Check size={16} />
-            )}
-            {confirmLabel}
-          </button>
-        </>
-      }
-    >
-      {error ? <div className="form-error" role="alert">{error}</div> : <div className="confirm-spacer" />}
-    </Modal>
+  const id = useId();
+  const onConfirmRef = useRef(onConfirm);
+  const onCloseRef = useRef(onClose);
+  onConfirmRef.current = onConfirm;
+  onCloseRef.current = onClose;
+
+  const prompt = useMemo(
+    () => ({
+      tone: (danger ? "danger" : "warning") as "danger" | "warning",
+      title,
+      description,
+      error,
+      canClose: !busy,
+      onClose: () => onCloseRef.current(),
+      actions: [
+        {
+          label: "取消",
+          tone: "ghost" as const,
+          disabled: busy,
+          onClick: () => onCloseRef.current(),
+        },
+        {
+          label: confirmLabel,
+          tone: (danger ? "danger" : "primary") as "danger" | "primary",
+          disabled: busy,
+          busy,
+          onClick: () => onConfirmRef.current(),
+        },
+      ],
+    }),
+    [busy, confirmLabel, danger, description, error, title],
   );
+
+  useIslandPromptRegistration(id, prompt);
+  return null;
 }
 
 export function clearSearchOnEscape(
@@ -532,6 +1095,11 @@ export function SearchClearButton({
   );
 }
 
+/**
+ * Integrated Dynamic Island Toast bridge.
+ * Feeds the active toast into SpatialStageContext so CommandBar renders it
+ * as an organic luminous lobe attached to the Bottom Dock.
+ */
 export function Toast({
   message,
   tone,
@@ -541,7 +1109,10 @@ export function Toast({
   tone: "success" | "error" | "neutral";
   onClose: () => void;
 }) {
+  const stage = useOptionalSpatialStage();
+  const setIslandToast = stage?.setIslandToast;
   const closeRef = useRef(onClose);
+  const toastIdRef = useRef(Date.now());
   closeRef.current = onClose;
 
   useEffect(() => {
@@ -551,8 +1122,32 @@ export function Toast({
     );
     return () => window.clearTimeout(timer);
   }, [message, tone]);
+
+  useEffect(() => {
+    if (!setIslandToast) return;
+    const id = ++toastIdRef.current;
+    setIslandToast({
+      id,
+      message,
+      tone,
+      onClose: () => closeRef.current(),
+    });
+    return () => {
+      setIslandToast(null);
+    };
+  }, [setIslandToast, message, tone]);
+
+  if (setIslandToast) return null;
+
   return createPortal(
-    <div className={cx("toast", tone)} role="status">
+    <motion.div
+      className={cx("toast", tone)}
+      role="status"
+      initial={{ opacity: 0, y: 12, scale: 0.94 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 8, scale: 0.95 }}
+      transition={SPRING_ISLAND}
+    >
       <span className="toast-icon">
         {tone === "error" ? <AlertCircle size={17} /> : <Check size={17} />}
       </span>
@@ -560,12 +1155,12 @@ export function Toast({
       <button
         type="button"
         className="toast-close"
-        onClick={onClose}
+        onClick={() => closeRef.current()}
         aria-label="关闭提示"
       >
         <X size={14} />
       </button>
-    </div>,
+    </motion.div>,
     document.body,
   );
 }

@@ -1,5 +1,5 @@
 import { RuleModal } from "./RulesPage";
-import { ConfirmDialog, GlidingGroup, SearchClearButton, Select, clearSearchOnEscape } from "./ui";
+import { ConfirmDialog, GlidingGroup, SearchInput, Select } from "./ui";
 import { interactionState } from "../experience";
 import { api } from "../api";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
@@ -458,18 +458,13 @@ export default function ConnectionsPage({
           )}
 
           <div className="hz0-float-bar connection-float-bar">
-            <label className="hz0-search-pill connection-search-pill">
-              <Search size={14} aria-hidden="true" />
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => clearSearchOnEscape(event, query, () => setQuery(""))}
-                placeholder="搜索进程、域名、IP、节点或规则"
-                aria-label="搜索活动连接"
-              />
-              <SearchClearButton value={query} onClear={() => setQuery("")} />
-            </label>
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder="搜索进程、域名、IP、节点或规则"
+              ariaLabel="搜索活动连接"
+              className="connection-search-pill"
+            />
 
             <GlidingGroup
               activeKey={`${filter}:${connections.length}:${proxyCount}:${directCount}`}

@@ -24,7 +24,7 @@ import type {
   SyncStatus,
 } from "../types";
 import { cx, dateTime, formatBytes, formatRelative } from "../utils";
-import { ConfirmDialog, GlidingGroup, Modal, Select, Spinner, Switch } from "./ui";
+import { ConfirmDialog, GlidingGroup, Modal, Select, SpatialDrillDown, Spinner, Switch } from "./ui";
 
 const EMPTY: SyncPreferences = {
   active: null,
@@ -803,10 +803,12 @@ export default function DataSettings({
       )}
 
       {preview && (
-        <Modal
+        <SpatialDrillDown
           className="restore-preview"
           title="恢复配置预览"
+          backLabel="返回数据与同步"
           description={`${preview.source} · ${dateTime(preview.createdAt)}`}
+          canClose={!busy && operation === null}
           onClose={closePreview}
           footer={
             <>
@@ -879,13 +881,14 @@ export default function DataSettings({
               {error}
             </div>
           )}
-        </Modal>
+        </SpatialDrillDown>
       )}
 
       {snapshots && (
-        <Modal
+        <SpatialDrillDown
           className="snapshot-dialog"
           title="自动配置快照"
+          backLabel="返回数据与同步"
           description="配置变更时自动保留在本机。选择版本后先预览，再决定是否恢复。"
           onClose={() => setSnapshots(null)}
         >
@@ -944,7 +947,7 @@ export default function DataSettings({
               {error}
             </p>
           )}
-        </Modal>
+        </SpatialDrillDown>
       )}
 
       {historyProvider && (

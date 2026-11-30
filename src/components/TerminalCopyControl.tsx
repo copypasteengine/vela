@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown, Eraser, SlidersHorizontal, Terminal } from "lucide-react";
+import { popoverSurfaceVariants } from "../motion";
 import {
   buildClearTerminalCommand,
   buildQuickTerminalCommand,
@@ -40,6 +42,10 @@ export default function TerminalCopyControl({
   const menuRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<HTMLButtonElement>(null);
 
+  const dismissMenu = () => {
+    setOpen(false);
+  };
+
   const options = terminalShellOptions(platform);
   const primaryOptions = options.filter((item) => item.group === "primary");
   const otherOptions = options.filter((item) => item.group === "other");
@@ -55,7 +61,7 @@ export default function TerminalCopyControl({
 
   useEffect(() => {
     if (!open) return;
-    const close = () => setOpen(false);
+    const close = () => dismissMenu();
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (groupRef.current?.contains(target) || menuRef.current?.contains(target)) {
@@ -120,7 +126,7 @@ export default function TerminalCopyControl({
   const toggleMenu = () => {
     if (disabled || !groupRef.current) return;
     if (open) {
-      setOpen(false);
+      dismissMenu();
       return;
     }
     setRect(groupRef.current.getBoundingClientRect());
@@ -135,7 +141,7 @@ export default function TerminalCopyControl({
   const chooseOption = (option: TerminalShellOption) => {
     setShell(option.id);
     savePreferredTerminalShell(option.id);
-    setOpen(false);
+    dismissMenu();
     const command = buildQuickTerminalCommand(option.id, { endpoint, port });
     const message =
       option.id === "wsl" && !allowLan
@@ -145,7 +151,7 @@ export default function TerminalCopyControl({
   };
 
   const handleCopyClear = () => {
-    setOpen(false);
+    dismissMenu();
     void copyCommand(
       buildClearTerminalCommand(activeOption.id),
       `已复制 ${activeOption.label} 清除代理命令`,
@@ -214,27 +220,39 @@ export default function TerminalCopyControl({
       >
         <ChevronDown size={11.5} aria-hidden="true" />
       </button>
-      {open &&
-        rect &&
-        createPortal(
-          <div
-            ref={menuRef}
-            className="overview-terminal-menu"
-            role="menu"
-            aria-label="终端代理命令格式"
-            style={{
-              width: menuWidth,
-              left: Math.max(
-                16,
-                Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 16),
-              ),
-              top: placeAbove ? undefined : rect.bottom + 8,
-              bottom: placeAbove ? window.innerHeight - rect.top + 8 : undefined,
-              maxHeight: placeAbove
-                ? Math.max(200, rect.top - 24)
-                : Math.max(220, window.innerHeight - rect.bottom - 24),
-            }}
-          >
+      {createPortal(
+        <AnimatePresence>
+          {open && rect && (
+            <motion.div
+              key="terminal-menu"
+              ref={menuRef}
+              className="overview-terminal-menu aura-popover"
+              role="menu"
+              aria-label="终端代理命令格式"
+              custom={placeAbove}
+              variants={popoverSurfaceVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              style={{
+                width: menuWidth,
+                left: Math.max(
+                  16,
+                  Math.min(
+                    rect.right - menuWidth,
+                    window.innerWidth - menuWidth - 16,
+                  ),
+                ),
+                top: placeAbove ? undefined : rect.bottom + 8,
+                bottom: placeAbove
+                  ? window.innerHeight - rect.top + 8
+                  : undefined,
+                maxHeight: placeAbove
+                  ? Math.max(200, rect.top - 24)
+                  : Math.max(220, window.innerHeight - rect.bottom - 24),
+                transformOrigin: placeAbove ? "bottom right" : "top right",
+              }}
+            >
             <div className="overview-terminal-menu-head">
               <span>终端代理格式</span>
               <span className="overview-terminal-menu-endpoint">{endpointStatus}</span>
@@ -271,9 +289,11 @@ export default function TerminalCopyControl({
                 <span>终端设置与局域网共享</span>
               </button>
             </div>
-          </div>,
-          document.body,
-        )}
+          </motion.div>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
     </div>
   );
 }

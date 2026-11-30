@@ -1,5 +1,5 @@
-import { useRef } from "react";
-import { useGlideIndicator } from "../hooks/useGlideIndicator";
+import { motion } from "motion/react";
+import { SPRING_SNAPPY } from "../motion";
 import type { RoutingPolicy } from "../types";
 import { cx } from "../utils";
 
@@ -32,39 +32,37 @@ export default function RoutingPolicySwitch({
   variant?: "segmented" | "inline" | "topbar";
   onChange: (value: RoutingPolicy) => void;
 }) {
-  const groupRef = useRef<HTMLDivElement>(null);
-  const glide = useGlideIndicator(groupRef, "button.active", [value, variant]);
-
   if (variant === "topbar") {
     return (
       <div
-        ref={groupRef}
         className="hz4-topbar-seg policy-switch"
         role="group"
         aria-label="路由模式"
       >
-        <i
-          className="hz4-topbar-glide"
-          aria-hidden="true"
-          style={{
-            width: `${glide.width}px`,
-            transform: `translate3d(${glide.left}px, 0, 0)`,
-            opacity: glide.visible ? 1 : 0,
-          }}
-        />
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            className={cx(value === option.value && "active")}
-            aria-pressed={value === option.value}
-            disabled={disabled}
-            title={option.title}
-            onClick={() => onChange(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
+        {options.map((option) => {
+          const active = value === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={cx(active && "active")}
+              aria-pressed={active}
+              disabled={disabled}
+              title={option.title}
+              onClick={() => onChange(option.value)}
+            >
+              {active && (
+                <motion.i
+                  layoutId="aura-topbar-policy-pill"
+                  className="hz4-topbar-pill"
+                  aria-hidden="true"
+                  transition={SPRING_SNAPPY}
+                />
+              )}
+              <span>{option.label}</span>
+            </button>
+          );
+        })}
       </div>
     );
   }
@@ -72,33 +70,34 @@ export default function RoutingPolicySwitch({
   if (variant === "inline") {
     return (
       <div
-        ref={groupRef}
         className="hz0-inline-mode policy-switch r7-slide-group"
         role="group"
         aria-label="路由模式"
       >
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            className={cx(value === option.value && "active")}
-            aria-pressed={value === option.value}
-            disabled={disabled}
-            title={option.title}
-            onClick={() => onChange(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-        <i
-          className="r7-slide-bar"
-          aria-hidden="true"
-          style={{
-            width: `${glide.width}px`,
-            transform: `translate3d(${glide.left}px, 0, 0)`,
-            opacity: glide.visible ? 1 : 0,
-          }}
-        />
+        {options.map((option) => {
+          const active = value === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={cx(active && "active")}
+              aria-pressed={active}
+              disabled={disabled}
+              title={option.title}
+              onClick={() => onChange(option.value)}
+            >
+              {option.label}
+              {active && (
+                <motion.i
+                  layoutId="aura-inline-policy-bar"
+                  className="r7-slide-pill"
+                  aria-hidden="true"
+                  transition={SPRING_SNAPPY}
+                />
+              )}
+            </button>
+          );
+        })}
       </div>
     );
   }

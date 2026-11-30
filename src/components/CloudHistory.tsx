@@ -3,7 +3,7 @@ import { ChevronRight, Star } from "lucide-react";
 import { api } from "../api";
 import type { CloudHistoryView, SyncProvider, SyncStatus } from "../types";
 import { cx, dateTime, formatRelative } from "../utils";
-import { Modal, Select, Spinner } from "./ui";
+import { Select, SpatialDrillDown, Spinner } from "./ui";
 
 export default function CloudHistory({
   provider,
@@ -73,10 +73,12 @@ export default function CloudHistory({
   const items = view?.items ?? [];
 
   return (
-    <Modal
+    <SpatialDrillDown
       className="cloud-history"
       title="云端历史"
+      backLabel="返回数据与同步"
       description={`${provider === "webdav" ? "WebDAV" : "iCloud Drive"} · 需要时可以预览旧配置，再决定是否恢复。恢复会生成新版本。`}
+      canClose={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}
@@ -274,6 +276,6 @@ export default function CloudHistory({
           查看更多
         </button>
       )}
-    </Modal>
+    </SpatialDrillDown>
   );
 }

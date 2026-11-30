@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { motion } from "motion/react";
 import {
   AlertCircle,
   ArrowDownLeft,
@@ -16,13 +17,14 @@ import {
   Copy,
   RefreshCw,
   Rss,
+  X,
   Zap,
 } from "lucide-react";
 import { api } from "../api";
 import BrandMark from "./BrandMark";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
 import { interactionState, routingNoticeDestination } from "../experience";
-import { useGlideIndicator } from "../hooks/useGlideIndicator";
+import { SPRING_SNAPPY } from "../motion";
 import type {
   ActionErrorHandler,
   ConnectionMode,
@@ -39,7 +41,7 @@ import {
   latencyTone,
 } from "../utils";
 import type { Page } from "./CommandBar";
-import { Modal, Spinner } from "./ui";
+import { AnchoredPopover, Spinner } from "./ui";
 
 type TelemetryChartMode = "curve" | "spectrum";
 const CHART_MODE_KEY = "vela.telemetryChartMode";
@@ -92,10 +94,9 @@ export default function Overview({
     node: string | null;
     delayMs: number | null;
   } | null>(null);
-  const switchRef = useRef<HTMLDivElement>(null);
+  const noticeBtnRef = useRef<HTMLButtonElement>(null);
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
-  const switchGlide = useGlideIndicator(switchRef, "button.active", [chartMode, connected]);
 
   const chooseChartMode = (next: TelemetryChartMode) => {
     setChartMode(next);
@@ -289,11 +290,12 @@ export default function Overview({
             <AlertCircle size={13.5} aria-hidden="true" />
             <span>{message}</span>
             <button
+              ref={noticeBtnRef}
               type="button"
               onClick={() =>
                 message === snapshot.connection.routingWarning
                   ? onNavigate(routingNoticeDestination(snapshot))
-                  : setShowDetails(true)
+                  : setShowDetails((prev) => !prev)
               }
             >
               {message === snapshot.connection.routingWarning
@@ -422,38 +424,38 @@ export default function Overview({
                 )}
                 {connected && (
                   <div
-                    ref={switchRef}
                     className="hz0-chart-switch"
                     role="tablist"
                     aria-label="流量视图模式"
                   >
-                    <i
-                      className="hz0-chart-glide"
-                      aria-hidden="true"
-                      style={{
-                        width: `${switchGlide.width}px`,
-                        transform: `translate3d(${switchGlide.left}px, 0, 0)`,
-                        opacity: switchGlide.visible ? 1 : 0,
-                      }}
-                    />
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={chartMode === "curve"}
-                      className={cx(chartMode === "curve" && "active")}
-                      onClick={() => chooseChartMode("curve")}
-                    >
-                      曲线
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={chartMode === "spectrum"}
-                      className={cx(chartMode === "spectrum" && "active")}
-                      onClick={() => chooseChartMode("spectrum")}
-                    >
-                      频谱
-                    </button>
+                    {(
+                      [
+                        { id: "curve", label: "曲线" },
+                        { id: "spectrum", label: "频谱" },
+                      ] as const
+                    ).map((item) => {
+                      const active = chartMode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          className={cx(active && "active")}
+                          onClick={() => chooseChartMode(item.id)}
+                        >
+                          {active && (
+                            <motion.i
+                              layoutId="aura-overview-chart-pill"
+                              className="hz0-chart-pill"
+                              aria-hidden="true"
+                              transition={SPRING_SNAPPY}
+                            />
+                          )}
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -493,15 +495,31 @@ export default function Overview({
         </div>
       </div>
 
-      {showDetails && (
-        <Modal
-          title="网络状态详情"
-          description="当前连接的检测与运行信息"
-          onClose={() => setShowDetails(false)}
-        >
-          <p className="overview-notice-details">{message}</p>
-        </Modal>
-      )}
+      <AnchoredPopover
+        open={showDetails}
+        anchorRef={noticeBtnRef}
+        title="网络状态详情"
+        align="right"
+        width={380}
+        className="overview-notice-popover"
+        onClose={() => setShowDetails(false)}
+      >
+        <div className="aura-popover-head">
+          <div>
+            <strong>网络状态详情</strong>
+            <small>当前连接的检测与运行信息</small>
+          </div>
+          <button
+            type="button"
+            className="icon-button small"
+            aria-label="关闭"
+            onClick={() => setShowDetails(false)}
+          >
+            <X size={14} />
+          </button>
+        </div>
+        <p className="overview-notice-details">{message}</p>
+      </AnchoredPopover>
     </div>
   );
 }

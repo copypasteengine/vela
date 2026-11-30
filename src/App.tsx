@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,6 +7,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   AlertTriangle,
   Copy,
@@ -16,8 +15,6 @@ import {
   Minus,
   Monitor,
   Moon,
-  Power,
-  ShieldCheck,
   Square,
   Sun,
   X,
@@ -25,26 +22,47 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import CommandBar, { type Page } from "./components/CommandBar";
 import Overview from "./components/Overview";
+import NodesPage from "./components/NodesPage";
+import ConnectionsPage from "./components/ConnectionsPage";
+import RulesPage from "./components/RulesPage";
+import SubscriptionsPage from "./components/SubscriptionsPage";
+import SettingsPage from "./components/SettingsPage";
 import BrandMark from "./components/BrandMark";
 import HorizonMapCanvas from "./components/HorizonMapCanvas";
 import RoutingPolicySwitch from "./components/RoutingPolicySwitch";
 import TerminalCopyControl from "./components/TerminalCopyControl";
-import { Modal, Spinner, Toast } from "./components/ui";
+import { Spinner, Toast } from "./components/ui";
 import { KernelLiveProvider } from "./context/KernelLiveContext";
+import {
+  SpatialStageProvider,
+  useIslandPromptRegistration,
+  useSpatialStage,
+} from "./context/SpatialStageContext";
 import { useAppController } from "./hooks/useAppController";
-import { useGlideIndicator } from "./hooks/useGlideIndicator";
-import { connectionNotice, interactionState, routingNoticeDestination } from "./experience";
+import {
+  connectionNotice,
+  interactionState,
+  routingNoticeDestination,
+} from "./experience";
+import {
+  pageDirection,
+  pageStageVariants,
+  SPRING_GENTLE,
+  SPRING_SNAPPY,
+} from "./motion";
 import type { ConnectionMode, RoutingPolicy, ThemePreference } from "./types";
 import { cx } from "./utils";
 
-const loadNodesPage = () => import("./components/NodesPage");
-const loadConnectionsPage = () => import("./components/ConnectionsPage");
-const loadRulesPage = () => import("./components/RulesPage");
-const loadSubscriptionsPage = () => import("./components/SubscriptionsPage");
-const loadSettingsPage = () => import("./components/SettingsPage");
-
 const LINUX_RESIZE_EDGES: Array<{
-  edge: "North" | "South" | "East" | "West" | "NorthEast" | "NorthWest" | "SouthEast" | "SouthWest";
+  edge:
+    | "North"
+    | "South"
+    | "East"
+    | "West"
+    | "NorthEast"
+    | "NorthWest"
+    | "SouthEast"
+    | "SouthWest";
   className: string;
 }> = [
   { edge: "North", className: "n" },
@@ -57,17 +75,24 @@ const LINUX_RESIZE_EDGES: Array<{
   { edge: "SouthEast", className: "se" },
 ];
 
-const NodesPage = lazy(loadNodesPage);
-const ConnectionsPage = lazy(loadConnectionsPage);
-const RulesPage = lazy(loadRulesPage);
-const SubscriptionsPage = lazy(loadSubscriptionsPage);
-const SettingsPage = lazy(loadSettingsPage);
-
 export default function App() {
+  return (
+    <MotionConfig reducedMotion="user">
+      <SpatialStageProvider>
+        <AppContent />
+      </SpatialStageProvider>
+    </MotionConfig>
+  );
+}
+
+function AppContent() {
   const controller = useAppController();
+  const stage = useSpatialStage();
   const { snapshot, page, setPage } = controller;
   const [hoveredRegion, setHoveredRegion] = useState<string | null>(null);
-  const [hoveredSubRegions, setHoveredSubRegions] = useState<string[] | null>(null);
+  const [hoveredSubRegions, setHoveredSubRegions] = useState<string[] | null>(
+    null,
+  );
   const [liveExitCodes, setLiveExitCodes] = useState<string[]>([]);
   const [nodesFocusRegion, setNodesFocusRegion] = useState<string>(() => {
     try {
@@ -77,19 +102,30 @@ export default function App() {
       return "all";
     }
   });
-  const [overviewExitLatencyMs, setOverviewExitLatencyMs] = useState<number | null>(null);
+  const [overviewExitLatencyMs, setOverviewExitLatencyMs] = useState<
+    number | null
+  >(null);
+
   const pageScrollRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
-  const lastPage = useRef<Page>(page);
+  const prevPageRef = useRef<Page>(page);
+  const directionRef = useRef(0);
   const scrollPositions = useRef<Partial<Record<Page, number>>>({});
 
+  // Compute directional velocity synchronously before render so AnimatePresence receives exact custom direction.
+  if (prevPageRef.current !== page) {
+    directionRef.current = pageDirection(prevPageRef.current, page);
+    prevPageRef.current = page;
+  }
+  const direction = directionRef.current;
+
   useLayoutEffect(() => {
-    pageScrollRef.current?.scrollTo({ top: scrollPositions.current[page] || 0 });
+    pageScrollRef.current?.scrollTo({
+      top: scrollPositions.current[page] || 0,
+    });
   }, [page]);
 
   useEffect(() => {
-    if (lastPage.current === page) return;
-    lastPage.current = page;
     const frame = requestAnimationFrame(() => {
       mainRef.current?.focus({ preventScroll: true });
     });
@@ -106,10 +142,15 @@ export default function App() {
       "6": "settings",
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.shiftKey ||
+        !(event.metaKey || event.ctrlKey)
+      ) {
         return;
       }
-      if (document.querySelector(".modal-backdrop")) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const target = event.target as HTMLElement | null;
       const inRegionPanel = Boolean(target?.closest("#global-region-panel"));
       if (
@@ -167,23 +208,6 @@ export default function App() {
       unlisten?.();
     };
   }, [isMac, ready]);
-
-  useEffect(() => {
-    if (!ready) return;
-    const preload = () => {
-      void loadNodesPage().catch(() => {});
-      void loadRulesPage().catch(() => {});
-      void loadConnectionsPage().catch(() => {});
-      void loadSubscriptionsPage().catch(() => {});
-      void loadSettingsPage().catch(() => {});
-    };
-    if (typeof window.requestIdleCallback === "function") {
-      const id = window.requestIdleCallback(preload, { timeout: 600 });
-      return () => window.cancelIdleCallback(id);
-    }
-    const timer = window.setTimeout(preload, 300);
-    return () => window.clearTimeout(timer);
-  }, [ready]);
 
   const beginWindowDrag = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.button !== 0) return;
@@ -243,6 +267,38 @@ export default function App() {
     }
   }, [snapshot?.connection.connected]);
 
+  // Register TUN permission prompt into Living Dynamic Island (zero modal popup)
+  const tunPrompt = useMemo(
+    () =>
+      controller.permissionPrompt
+        ? {
+            tone: "info" as const,
+            title: "需要安装 TUN 特权助手",
+            description:
+              "仅 TUN 模式需管理员权限创建虚拟网卡；系统只询问一次授权，助手仅操作内置 Mihomo 内核。",
+            canClose: true,
+            onClose: () => controller.setPermissionPrompt(false),
+            actions: [
+              {
+                label: "取消",
+                tone: "ghost" as const,
+                onClick: () => controller.setPermissionPrompt(false),
+              },
+              {
+                label: "继续并授权",
+                tone: "primary" as const,
+                onClick: () => {
+                  controller.setPermissionPrompt(false);
+                  void controller.connect();
+                },
+              },
+            ],
+          }
+        : null,
+    [controller],
+  );
+  useIslandPromptRegistration("app-tun-permission", tunPrompt);
+
   if (!snapshot) {
     return (
       <div className="splash">
@@ -268,18 +324,19 @@ export default function App() {
     (snapshot.nodes.length > 0 ||
       snapshot.directOnly ||
       snapshot.connection.connected);
-  const shortcutMod = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
   const connected = snapshot.connection.connected;
-  const starting = snapshot.connection.starting || controller.busy === "connect";
+  const starting =
+    snapshot.connection.starting || controller.busy === "connect";
   const proxyPort = connected
-    ? snapshot.connection.proxyPort ?? snapshot.proxyPort
+    ? (snapshot.connection.proxyPort ?? snapshot.proxyPort)
     : snapshot.proxyPort;
   const terminalEndpoint =
     snapshot.allowLan && snapshot.lanEndpoint
       ? snapshot.lanEndpoint
       : `127.0.0.1:${proxyPort}`;
 
-  const firstFlight = !snapshot.nodes.length && !snapshot.directOnly && !connected;
+  const firstFlight =
+    !snapshot.nodes.length && !snapshot.directOnly && !connected;
   const network = connected ? snapshot.connection.exitGeo : snapshot.directExit;
   const overviewMapCode =
     !snapshot.directOnly &&
@@ -305,13 +362,21 @@ export default function App() {
         ? false
         : snapshot.directOnly;
   const mapRegionItem = mapActiveCode
-    ? snapshot.regions.find((r) => r.code.toUpperCase() === mapActiveCode.toUpperCase())
+    ? snapshot.regions.find(
+        (r) => r.code.toUpperCase() === mapActiveCode.toUpperCase(),
+      )
     : undefined;
   const mapActiveLatencyMs =
-    page === "overview" && connected && !snapshot.directOnly && overviewExitLatencyMs != null
+    page === "overview" &&
+    connected &&
+    !snapshot.directOnly &&
+    overviewExitLatencyMs != null
       ? overviewExitLatencyMs
       : (mapRegionItem?.bestLatencyMs ?? null);
-  const { routingBusy: mapSelectBusy } = interactionState(snapshot, controller.busy);
+  const { routingBusy: mapSelectBusy } = interactionState(
+    snapshot,
+    controller.busy,
+  );
   const policy: RoutingPolicy = snapshot.directOnly
     ? "direct"
     : snapshot.globalProxy
@@ -333,15 +398,19 @@ export default function App() {
   const ThemeIcon =
     currentTheme === "light" ? Sun : currentTheme === "dark" ? Moon : Monitor;
 
-  const mapMode =
-    page === "overview"
-      ? "overview"
-      : page === "connections" && !connected
-        ? "standby"
-        : "panorama";
+  const chainActive = Boolean(stage.chainStage?.active);
+  const mapMode = chainActive
+    ? ("chain" as const)
+    : page === "overview"
+      ? ("overview" as const)
+      : page === "nodes"
+        ? ("nodes" as const)
+        : page === "connections" && !connected
+          ? ("standby" as const)
+          : ("panorama" as const);
   const mapHighlightCodes =
     page === "subscriptions"
-      ? hoveredSubRegions ?? subscriptionRegionCodes
+      ? (hoveredSubRegions ?? subscriptionRegionCodes)
       : page === "connections" && connected
         ? liveExitCodes
         : undefined;
@@ -355,14 +424,22 @@ export default function App() {
       ? hoveredRegion
       : null;
 
+  const isRecessed = stage.recessedDepth > 0;
+
   return (
     <div
       className="app-shell"
       data-page={page}
       data-platform={isMac ? "macos" : "desktop"}
       data-maximized={windowMaximized ? "true" : "false"}
-      data-atlas-open={page === "overview" && controller.regionsOpen ? "true" : "false"}
-      data-conn-state={starting ? "starting" : connected ? "connected" : "disconnected"}
+      data-atlas-open={
+        page === "overview" && controller.regionsOpen ? "true" : "false"
+      }
+      data-chain-active={chainActive ? "true" : "false"}
+      data-recessed={isRecessed ? "true" : "false"}
+      data-conn-state={
+        starting ? "starting" : connected ? "connected" : "disconnected"
+      }
     >
       <div className="hz2-world-stage">
         <HorizonMapCanvas
@@ -378,8 +455,16 @@ export default function App() {
           directOnly={mapDirectOnly}
           hoveredCode={mapHoveredCode}
           atlasOpen={page === "overview" && controller.regionsOpen}
-          hasNotice={Boolean(overviewShowsNotice && (connectionError || controller.startupError || warning))}
-          onHoverRegion={page === "overview" || page === "nodes" ? setHoveredRegion : undefined}
+          hasNotice={Boolean(
+            overviewShowsNotice &&
+              (connectionError || controller.startupError || warning),
+          )}
+          chainStage={stage.chainStage}
+          onHoverRegion={
+            page === "overview" || page === "nodes"
+              ? setHoveredRegion
+              : undefined
+          }
           onSelectRegion={(code) => {
             if (page === "overview") {
               if (!mapSelectBusy) void controller.selectRegion(code);
@@ -407,21 +492,25 @@ export default function App() {
               <i /> 内核缺失
             </span>
           )}
-          {snapshot.connection.helperInstalled && snapshot.connection.helperOutdated && (
-            <span className="topbar-dot">
-              <i /> TUN 可升级
-            </span>
-          )}
-          {snapshot.connectionMode === "tun" && !snapshot.connection.helperInstalled && (
-            <span className="topbar-dot">
-              <i /> TUN 待授权
-            </span>
-          )}
-          {snapshot.connection.connected && snapshot.allowLan && snapshot.lanEndpoint && (
-            <span className="topbar-dot ready" title={snapshot.lanEndpoint}>
-              <i /> 局域网共享
-            </span>
-          )}
+          {snapshot.connection.helperInstalled &&
+            snapshot.connection.helperOutdated && (
+              <span className="topbar-dot">
+                <i /> TUN 可升级
+              </span>
+            )}
+          {snapshot.connectionMode === "tun" &&
+            !snapshot.connection.helperInstalled && (
+              <span className="topbar-dot">
+                <i /> TUN 待授权
+              </span>
+            )}
+          {snapshot.connection.connected &&
+            snapshot.allowLan &&
+            snapshot.lanEndpoint && (
+              <span className="topbar-dot ready" title={snapshot.lanEndpoint}>
+                <i /> 局域网共享
+              </span>
+            )}
         </div>
 
         <div className="topbar-meta" data-no-drag>
@@ -445,7 +534,11 @@ export default function App() {
               disabled={mapSelectBusy || scanning || !hasAvailableNodes}
               onClick={() => void controller.testNodeDelays()}
             >
-              {testingDelays ? <Spinner size={12.5} /> : <Gauge size={13} aria-hidden="true" />}
+              {testingDelays ? (
+                <Spinner size={12.5} />
+              ) : (
+                <Gauge size={13} aria-hidden="true" />
+              )}
             </button>
             <button
               type="button"
@@ -472,13 +565,21 @@ export default function App() {
             />
           </div>
           {!isMac && (
-            <div className="hz5-window-controls" role="group" aria-label="窗口控制">
+            <div
+              className="hz5-window-controls"
+              role="group"
+              aria-label="窗口控制"
+            >
               <button
                 type="button"
                 className="hz5-win-btn"
                 aria-label="最小化窗口"
                 title="最小化"
-                onClick={() => void getCurrentWindow().minimize().catch(() => {})}
+                onClick={() =>
+                  void getCurrentWindow()
+                    .minimize()
+                    .catch(() => {})
+                }
               >
                 <Minus size={12.5} aria-hidden="true" />
               </button>
@@ -487,7 +588,11 @@ export default function App() {
                 className="hz5-win-btn"
                 aria-label={windowMaximized ? "还原窗口" : "最大化窗口"}
                 title={windowMaximized ? "还原" : "最大化"}
-                onClick={() => void getCurrentWindow().toggleMaximize().catch(() => {})}
+                onClick={() =>
+                  void getCurrentWindow()
+                    .toggleMaximize()
+                    .catch(() => {})
+                }
               >
                 {windowMaximized ? (
                   <Copy size={11} aria-hidden="true" />
@@ -500,7 +605,11 @@ export default function App() {
                 className="hz5-win-btn close"
                 aria-label="关闭窗口"
                 title="关闭窗口（隐藏到托盘）"
-                onClick={() => void getCurrentWindow().close().catch(() => {})}
+                onClick={() =>
+                  void getCurrentWindow()
+                    .close()
+                    .catch(() => {})
+                }
               >
                 <X size={13} aria-hidden="true" />
               </button>
@@ -509,30 +618,47 @@ export default function App() {
         </div>
       </header>
 
-      <main
+      <motion.main
         ref={mainRef}
         className="app-main"
         data-page={page}
         id="main-content"
         tabIndex={-1}
         aria-label="页面内容"
+        animate={
+          chainActive
+            ? { scale: 0.968, y: 26, x: 0, opacity: 0 }
+            : isRecessed
+              ? { scale: 0.974, y: 0, x: -12, opacity: 0.52 }
+              : { scale: 1, y: 0, x: 0, opacity: 1 }
+        }
+        transition={SPRING_GENTLE}
+        style={{
+          pointerEvents: chainActive ? "none" : undefined,
+        }}
       >
-        {!overviewShowsNotice && (connectionError || controller.startupError) && (
-          <div className="app-banner error">
-            <AlertTriangle size={16} />
-            <span title={connectionError || controller.startupError || undefined}>{connectionError || controller.startupError}</span>
-            <button
-              type="button"
-              onClick={() => {
-                if (connectionError) controller.setDismissedError(connectionError);
-                else controller.setStartupError(null);
-              }}
-              aria-label="关闭错误提示"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        )}
+        {!overviewShowsNotice &&
+          (connectionError || controller.startupError) && (
+            <div className="app-banner error">
+              <AlertTriangle size={16} />
+              <span
+                title={connectionError || controller.startupError || undefined}
+              >
+                {connectionError || controller.startupError}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (connectionError)
+                    controller.setDismissedError(connectionError);
+                  else controller.setStartupError(null);
+                }}
+                aria-label="关闭错误提示"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
         {!overviewShowsNotice && warning && (
           <div className="app-banner warning">
             <AlertTriangle size={16} />
@@ -543,30 +669,38 @@ export default function App() {
                   type="button"
                   onClick={() => setPage(routingNoticeDestination(snapshot))}
                 >
-                  查看{routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}
+                  查看
+                  {routingNoticeDestination(snapshot) === "rules"
+                    ? "规则"
+                    : "线路"}
                 </button>
               )}
           </div>
         )}
-        <div
-          className="page-scroll"
-          ref={pageScrollRef}
-          onScroll={(event) => {
-            scrollPositions.current[page] = event.currentTarget.scrollTop;
-          }}
-        >
+
+        <div className="aura-page-stage">
           <KernelLiveProvider
             connected={snapshot.connection.connected}
             sessionId={snapshot.connection.startedAt}
             page={page}
           >
-            <div key={page} className="page-transition">
-              <Suspense
-                fallback={
-                  <div className="page page-loading" aria-busy="true">
-                    <Spinner size={18} />
-                  </div>
-                }
+            <AnimatePresence
+              mode="popLayout"
+              custom={direction}
+              initial={false}
+            >
+              <motion.div
+                key={page}
+                ref={pageScrollRef}
+                className="page-scroll aura-page-slot"
+                custom={direction}
+                variants={pageStageVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                onScroll={(event) => {
+                  scrollPositions.current[page] = event.currentTarget.scrollTop;
+                }}
               >
                 {page === "overview" && (
                   <Overview
@@ -582,7 +716,9 @@ export default function App() {
                     onRefreshNetworkExit={controller.refreshNetworkExit}
                     onToast={controller.showToast}
                     onActiveLatencyChange={setOverviewExitLatencyMs}
-                    notice={connectionError || controller.startupError || warning}
+                    notice={
+                      connectionError || controller.startupError || warning
+                    }
                     noticeTone={
                       connectionError || controller.startupError
                         ? "error"
@@ -624,7 +760,9 @@ export default function App() {
                 {page === "rules" && (
                   <RulesPage
                     resourceFilter={controller.resourceRules}
-                    onResourceFilterUsed={() => controller.setResourceRules(null)}
+                    onResourceFilterUsed={() =>
+                      controller.setResourceRules(null)
+                    }
                     snapshot={snapshot}
                     busy={controller.busy}
                     onHoverRegion={setHoveredRegion}
@@ -643,10 +781,18 @@ export default function App() {
                     onHoverRegions={setHoveredSubRegions}
                     onRefreshSubscription={controller.refreshSubscription}
                     onDeleteSubscription={controller.deleteSubscription}
-                    onSetSubscriptionRuleImport={controller.setSubscriptionRuleImport}
-                    onSetSubscriptionEnabled={controller.setSubscriptionEnabled}
-                    onSetSubscriptionAutoUpdate={controller.setSubscriptionAutoUpdate}
-                    onSetSubscriptionNodeFilter={controller.setSubscriptionNodeFilter}
+                    onSetSubscriptionRuleImport={
+                      controller.setSubscriptionRuleImport
+                    }
+                    onSetSubscriptionEnabled={
+                      controller.setSubscriptionEnabled
+                    }
+                    onSetSubscriptionAutoUpdate={
+                      controller.setSubscriptionAutoUpdate
+                    }
+                    onSetSubscriptionNodeFilter={
+                      controller.setSubscriptionNodeFilter
+                    }
                     onSaveNodeConfig={controller.saveNodeConfig}
                     onAddManualLinks={controller.addManualLinks}
                     onDeleteManualNode={controller.deleteManualNode}
@@ -672,15 +818,17 @@ export default function App() {
                     onCheckCoreUpdate={controller.checkCoreUpdate}
                     onInstallCoreUpdate={controller.installCoreUpdate}
                     onRecheckCore={controller.recheckCore}
-                    onSetCoreUpdatePreferences={controller.setCoreUpdatePreferences}
+                    onSetCoreUpdatePreferences={
+                      controller.setCoreUpdatePreferences
+                    }
                     onToast={controller.showToast}
                   />
                 )}
-              </Suspense>
-            </div>
+              </motion.div>
+            </AnimatePresence>
           </KernelLiveProvider>
         </div>
-      </main>
+      </motion.main>
 
       <CommandBar
         snapshot={snapshot}
@@ -707,57 +855,6 @@ export default function App() {
         />
       )}
 
-      {controller.permissionPrompt && (
-        <Modal
-          title="需要安装 TUN 助手"
-          description="只有 TUN 模式需要管理员权限创建虚拟网卡。Vela 会安装一个只用于启动和停止 Mihomo 的本地助手。"
-          onClose={() => controller.setPermissionPrompt(false)}
-          footer={
-            <>
-              <button
-                className="button ghost"
-                type="button"
-                onClick={() => controller.setPermissionPrompt(false)}
-              >
-                取消
-              </button>
-              <button
-                className="button primary"
-                type="button"
-                onClick={() => {
-                  controller.setPermissionPrompt(false);
-                  void controller.connect();
-                }}
-              >
-                <ShieldCheck size={16} />
-                继续并授权
-              </button>
-            </>
-          }
-        >
-          <div className="permission-body">
-            <div className="permission-row">
-              <Power size={17} />
-              <div>
-                <strong>只安装一次</strong>
-                <span>
-                  系统会弹出一次管理员授权，后续切换节点不会重复询问。
-                </span>
-              </div>
-            </div>
-            <div className="permission-row">
-              <ShieldCheck size={17} />
-              <div>
-                <strong>权限边界固定</strong>
-                <span>助手不接受任意命令，只能操作内置的 Mihomo 内核。</span>
-              </div>
-            </div>
-            <div className="permission-note">
-              如果系统要求输入密码，请输入当前系统管理员账户密码。
-            </div>
-          </div>
-        </Modal>
-      )}
       {isLinux && !windowMaximized && (
         <>
           {LINUX_RESIZE_EDGES.map(({ edge, className }) => (
@@ -768,7 +865,9 @@ export default function App() {
               onMouseDown={(event) => {
                 if (event.button !== 0) return;
                 event.preventDefault();
-                void getCurrentWindow().startResizeDragging(edge).catch(() => {});
+                void getCurrentWindow()
+                  .startResizeDragging(edge)
+                  .catch(() => {});
               }}
             />
           ))}
@@ -787,44 +886,49 @@ function TopbarModeSwitch({
   disabled?: boolean;
   onChange: (mode: ConnectionMode) => void;
 }) {
-  const groupRef = useRef<HTMLDivElement>(null);
-  const glide = useGlideIndicator(groupRef, "button.active", [value]);
   return (
     <div
-      ref={groupRef}
       className="hz4-topbar-seg mode-switch"
       role="group"
       aria-label="接管方式"
     >
-      <i
-        className="hz4-topbar-glide"
-        aria-hidden="true"
-        style={{
-          width: `${glide.width}px`,
-          transform: `translate3d(${glide.left}px, 0, 0)`,
-          opacity: glide.visible ? 1 : 0,
-        }}
-      />
-      <button
-        type="button"
-        className={cx(value === "systemProxy" && "active")}
-        aria-pressed={value === "systemProxy"}
-        disabled={disabled}
-        title="为支持系统代理的应用接管 HTTP/SOCKS 流量"
-        onClick={() => onChange("systemProxy")}
-      >
-        系统代理
-      </button>
-      <button
-        type="button"
-        className={cx(value === "tun" && "active")}
-        aria-pressed={value === "tun"}
-        disabled={disabled}
-        title="使用虚拟网卡全局接管（支持终端与全部应用）"
-        onClick={() => onChange("tun")}
-      >
-        TUN
-      </button>
+      {(
+        [
+          {
+            id: "systemProxy",
+            label: "系统代理",
+            title: "为支持系统代理的应用接管 HTTP/SOCKS 流量",
+          },
+          {
+            id: "tun",
+            label: "TUN",
+            title: "使用虚拟网卡全局接管（支持终端与全部应用）",
+          },
+        ] as const
+      ).map((item) => {
+        const active = value === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            className={cx(active && "active")}
+            aria-pressed={active}
+            disabled={disabled}
+            title={item.title}
+            onClick={() => onChange(item.id)}
+          >
+            {active && (
+              <motion.i
+                layoutId="aura-topbar-mode-pill"
+                className="hz4-topbar-pill"
+                aria-hidden="true"
+                transition={SPRING_SNAPPY}
+              />
+            )}
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
     </div>
   );
 }

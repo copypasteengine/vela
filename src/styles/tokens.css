@@ -87,11 +87,17 @@
   --shadow-dock: 0 18px 44px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.56);
 
-  /* Layout Rhythm */
+  /* Layout Rhythm & Horizon 6.0 Velvet Fluid Motion Grammar */
   --page-gutter: 28px;
   --content-width: 1140px;
-  --motion-fast: 140ms;
-  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-micro: 130ms;
+  --motion-fast: 170ms;
+  --motion-base: 240ms;
+  --motion-sheet: 280ms;
+  --ease-fluid: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out-quint: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-spring: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-exit: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 :root[data-theme="light"] {
@@ -203,20 +209,71 @@
   }
 }
 
-@keyframes modal-in {
+@keyframes backdrop-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.968);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.982);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes modal-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.984);
+  }
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.982);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes popover-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -3px, 0) scale(0.984);
   }
 }
 
 @keyframes hz0PageIn {
   from {
-    opacity: 0;
+    opacity: 0.22;
   }
   to {
     opacity: 1;
@@ -226,48 +283,28 @@
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 10px) scale(0.98);
+    transform: translate3d(-50%, 8px, 0) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, 0) scale(1);
+    transform: translate3d(-50%, 0, 0) scale(1);
   }
 }
 
-@keyframes region-loading-in {
+@keyframes toast-out {
   from {
-    opacity: 0;
-  }
-  to {
     opacity: 1;
-  }
-}
-
-@keyframes region-panel-in {
-  from {
-    opacity: 0;
-    transform: scale(0.94);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-@keyframes region-panel-out {
-  from {
-    opacity: var(--region-exit-opacity, 1);
-    transform: var(--region-exit-transform, scale(1));
+    transform: translate3d(-50%, 0, 0) scale(1);
   }
   to {
     opacity: 0;
-    transform: scale(0.94);
+    transform: translate3d(-50%, 6px, 0) scale(0.98);
   }
 }
 
-@keyframes region-scrim-out {
+@keyframes chain-flow {
   to {
-    opacity: 0;
+    stroke-dashoffset: -24;
   }
 }
 

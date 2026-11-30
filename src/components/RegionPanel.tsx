@@ -9,11 +9,12 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
+import { motion } from "motion/react";
 import { ArrowUpDown, Globe2, RefreshCw, Search, Star, X } from "lucide-react";
-import { useGlideIndicator } from "../hooks/useGlideIndicator";
+import { SPRING_SNAPPY } from "../motion";
 import type { ActionErrorHandler, RegionView } from "../types";
 import { countryMark, countryName, cx, latencyLabel, latencyTone } from "../utils";
-import { SearchClearButton, Spinner, clearSearchOnEscape } from "./ui";
+import { SearchInput, Spinner } from "./ui";
 
 const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
 const VIRTUAL_ROW_HEIGHT = 66;
@@ -87,7 +88,6 @@ function RegionPanel({
   const mounted = useRef(true);
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const tabsRef = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<string | null>(null);
   const listId = useId();
 
@@ -131,8 +131,6 @@ function RegionPanel({
     if (groupCounts.other > 0) tabs.push({ id: "other", label: `其它 ${groupCounts.other}` });
     return tabs;
   }, [groupCounts]);
-
-  const tabGlide = useGlideIndicator(tabsRef, ".r9-atlas-tab.active", [group, groupTabs.length, panelActive]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
@@ -288,12 +286,6 @@ function RegionPanel({
   const handleKeys = (event: KeyboardEvent<HTMLElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (
-      event.target === searchRef.current &&
-      clearSearchOnEscape(event, query, () => setQuery(""))
-    ) {
-      return;
-    }
-    if (
       ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key) &&
       (event.target !== searchRef.current ||
         event.key === "ArrowDown" ||
@@ -362,62 +354,58 @@ function RegionPanel({
           {headingNote && <span className="r9-atlas-note">{headingNote}</span>}
         </div>
 
-        <div className="r9-atlas-tabs" ref={tabsRef} role="tablist" aria-label="大洲分组">
-          <i
-            className="r9-tab-glide"
-            aria-hidden="true"
-            style={{
-              width: `${tabGlide.width}px`,
-              transform: `translate3d(${tabGlide.left}px, 0, 0)`,
-              opacity: tabGlide.visible ? 1 : 0,
-            }}
-          />
-          {groupTabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={group === tab.id}
-              className={cx("r9-atlas-tab", group === tab.id && "active")}
-              onClick={() => setGroup(tab.id)}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div className="r9-atlas-tabs" role="tablist" aria-label="大洲分组">
+          {groupTabs.map((tab) => {
+            const activeTab = group === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab}
+                className={cx("r9-atlas-tab", activeTab && "active")}
+                onClick={() => setGroup(tab.id)}
+              >
+                {activeTab && (
+                  <motion.i
+                    layoutId="aura-atlas-tab-pill"
+                    className="r9-tab-pill"
+                    aria-hidden="true"
+                    transition={SPRING_SNAPPY}
+                  />
+                )}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="r9-atlas-tools">
-          <div className="r9-atlas-search">
-            <Search size={12.5} aria-hidden="true" />
-            <input
-              ref={searchRef}
-              type="search"
-              placeholder="检索国家 / 代码…"
-              aria-label="搜索代理地区"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={panelActive}
-              aria-controls={listId}
-              aria-activedescendant={
-                active ? `${listId}-${active.code}` : undefined
-              }
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setError(null);
-              }}
-              onKeyDown={handleKeys}
-            />
-            <SearchClearButton
-              value={query}
-              className="region-clear-search"
-              label="清空地区搜索"
-              onClear={() => {
-                setQuery("");
-                searchRef.current?.focus({ preventScroll: true });
-              }}
-            />
-          </div>
+          <SearchInput
+            size="sm"
+            className="r9-atlas-search"
+            inputRef={searchRef}
+            value={query}
+            onChange={(val) => {
+              setQuery(val);
+              setError(null);
+            }}
+            onClear={() => {
+              setQuery("");
+              setError(null);
+            }}
+            onKeyDown={handleKeys}
+            placeholder="检索国家 / 代码…"
+            ariaLabel="搜索代理地区"
+            clearLabel="清空地区搜索"
+            inputProps={{
+              role: "combobox",
+              "aria-autocomplete": "list",
+              "aria-expanded": panelActive,
+              "aria-controls": listId,
+              "aria-activedescendant": active ? `${listId}-${active.code}` : undefined,
+            }}
+          />
 
           <button
             type="button"

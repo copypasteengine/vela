@@ -1857,7 +1857,7 @@
   border-radius: 16px;
   background: var(--surface-solid);
   box-shadow: var(--shadow-modal);
-  backdrop-filter: blur(22px);
+  transform-origin: top center;
 }
 
 .settings-search-popover ul {

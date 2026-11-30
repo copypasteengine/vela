@@ -8,20 +8,48 @@
   min-height: 0;
 }
 
+.rule-tester-toggle.active {
+  border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--line));
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+}
+
+.rule-tester-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-bottom: 0;
+  flex: 0 0 auto;
+  transition:
+    grid-template-rows 260ms var(--ease-fluid),
+    opacity 200ms var(--ease-fluid),
+    margin-bottom 260ms var(--ease-fluid);
+}
+
+.rule-tester-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-bottom: 10px;
+}
+
+.rule-tester-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
 .rules-pipeline-wrap {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-bottom: 10px;
-  flex: 0 0 auto;
+  padding: 2px 0;
 }
 
 .rules-pipeline {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 10px 7px 14px;
-  border: 1px solid var(--hz-card-border);
+  padding: 6px 8px 6px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, var(--hz-card-border));
   border-radius: 16px;
   background: var(--hz-card-bg);
   box-shadow: var(--hz-card-shadow);
@@ -88,10 +116,12 @@
 .rule-fallback-inline {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  margin-left: auto;
   flex: 0 0 auto;
   color: var(--muted);
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .rule-fallback-inline .segmented.compact-mode {
@@ -320,6 +350,12 @@
   min-width: 0;
 }
 
+body.is-dragging-rule,
+body.is-dragging-rule * {
+  user-select: none !important;
+  cursor: grabbing !important;
+}
+
 .rule-pass {
   position: relative;
   display: flex;
@@ -331,12 +367,21 @@
   border-radius: 16px;
   background: var(--hz-card-bg);
   box-shadow: var(--hz-card-shadow);
-  transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, transform var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+  transition:
+    border-color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-spring),
+    box-shadow var(--motion-fast) ease,
+    opacity var(--motion-fast) ease;
 }
 
 .rule-pass:hover {
   border-color: color-mix(in srgb, var(--accent-primary) 28%, var(--hz-card-border));
-  transform: translateY(-1px);
+  transform: translate3d(0, -1px, 0);
+}
+
+.rules-card-grid.is-dragging .rule-pass:hover {
+  transform: none;
 }
 
 .rule-pass.off {
@@ -345,6 +390,7 @@
 
 .rule-pass.draggable {
   cursor: grab;
+  touch-action: none;
 }
 
 .rule-pass.draggable:active {
@@ -352,17 +398,92 @@
 }
 
 .rule-pass.dragging {
-  opacity: 0.45;
+  opacity: 0.34;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, var(--hz-card-border));
+  background: var(--accent-primary-soft);
+  box-shadow: none;
+  transform: scale(0.988);
 }
 
-.rule-pass.drag-over-before {
-  box-shadow: inset 0 2px 0 var(--acid), var(--hz-card-shadow);
-  border-color: var(--acid);
-}
-
+.rule-pass.drag-over-before,
 .rule-pass.drag-over-after {
-  box-shadow: inset 0 -2px 0 var(--acid), var(--hz-card-shadow);
-  border-color: var(--acid);
+  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary-soft) 55%, var(--hz-card-bg));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 38%, transparent), var(--hz-card-shadow);
+}
+
+.rule-pass.drag-over-before::before,
+.rule-pass.drag-over-after::after {
+  content: "";
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  box-shadow: 0 0 10px rgba(var(--blue-rgb), 0.52);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.rule-pass.drag-over-before::before {
+  left: -7px;
+}
+
+.rule-pass.drag-over-after::after {
+  right: -7px;
+}
+
+.rule-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 220;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 15px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 62%, var(--hz-card-border));
+  border-radius: 16px;
+  background: var(--surface-solid);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent-primary) 26%, transparent),
+    0 20px 44px rgba(15, 28, 56, 0.24);
+  pointer-events: none;
+  will-change: transform;
+}
+
+:root:not([data-theme="light"]) .rule-drag-ghost {
+  background: rgba(16, 25, 44, 0.96);
+  box-shadow:
+    0 0 0 1px rgba(110, 168, 255, 0.36),
+    0 24px 52px rgba(0, 0, 0, 0.56);
+}
+
+.rule-drag-ghost-rank {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.rule-drag-ghost-rank strong {
+  color: var(--accent-primary);
+  font-weight: 760;
+}
+
+.rule-drag-ghost-tip {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--accent-primary);
+  white-space: nowrap;
 }
 
 .rule-pass-head {
@@ -402,15 +523,33 @@
   font-weight: 600;
 }
 
+.rule-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: -4px;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: grab;
+  transition: color var(--motion-fast) ease, background-color var(--motion-fast) ease;
+}
+
 .rule-drag-grip {
   flex: none;
-  opacity: 0.4;
-  transition: opacity 120ms ease;
+  opacity: 0.62;
+  transition: opacity var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.rule-pass:hover .rule-drag-handle {
+  background: var(--surface-hover);
+  color: var(--accent-primary);
 }
 
 .rule-pass:hover .rule-drag-grip {
-  opacity: 0.9;
-  color: var(--acid);
+  opacity: 1;
+  color: var(--accent-primary);
 }
 
 .match-kind-badge {
@@ -635,5 +774,20 @@
 @media (max-width: 860px) {
   .rules-card-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .rule-pass.drag-over-before::before,
+  .rule-pass.drag-over-after::after {
+    left: 14px;
+    right: 14px;
+    width: auto;
+    height: 3px;
+    top: auto;
+    bottom: auto;
+  }
+  .rule-pass.drag-over-before::before {
+    top: -7px;
+  }
+  .rule-pass.drag-over-after::after {
+    bottom: -7px;
   }
 }
