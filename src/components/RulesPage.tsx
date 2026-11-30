@@ -142,6 +142,7 @@ export default function RulesPage({
     onResourceFilterUsed();
   }, [resourceFilter, onResourceFilterUsed, setQuery, setSourceFilter, setEnabledFilter, setMatchTypeFilter, setOffset]);
   const [loadingRules, setLoadingRules] = useState(false);
+  const [loadedSource, setLoadedSource] = useState<RuleSourceFilter>(sourceFilter);
   const [rulesError, setRulesError] = useState<string | null>(null);
   const [strategyExits, setStrategyExits] =
     useState<StrategyExitSnapshot | null>(null);
@@ -217,6 +218,10 @@ export default function RulesPage({
     }
   }, [canDragRules]);
 
+  useEffect(() => {
+    dragCleanupRef.current?.();
+  }, [sourceFilter, enabledFilter, matchTypeFilter, query, offset]);
+
   const runRuleTest = async () => {
     if (testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())) {
       return;
@@ -273,6 +278,7 @@ export default function RulesPage({
           }
         }
         setRulePage(next);
+        setLoadedSource(sourceFilter);
         if (next.offset !== nextOffset) setOffset(next.offset);
         setRulesError(null);
         return next;
@@ -620,7 +626,10 @@ export default function RulesPage({
             type="button"
             className={cx(sourceFilter === "all" && "active")}
             aria-pressed={sourceFilter === "all"}
-            onClick={() => setSourceFilter("all")}
+            onClick={() => {
+              setSourceFilter("all");
+              setOffset(0);
+            }}
           >
             全部
           </button>
@@ -628,7 +637,10 @@ export default function RulesPage({
             type="button"
             className={cx(sourceFilter === "local" && "active")}
             aria-pressed={sourceFilter === "local"}
-            onClick={() => setSourceFilter("local")}
+            onClick={() => {
+              setSourceFilter("local");
+              setOffset(0);
+            }}
           >
             本地
           </button>
@@ -636,7 +648,10 @@ export default function RulesPage({
             type="button"
             className={cx(sourceFilter === "subscription" && "active")}
             aria-pressed={sourceFilter === "subscription"}
-            onClick={() => setSourceFilter("subscription")}
+            onClick={() => {
+              setSourceFilter("subscription");
+              setOffset(0);
+            }}
           >
             订阅
           </button>
@@ -899,6 +914,8 @@ export default function RulesPage({
           <div
             ref={gridRef}
             className={cx("rules-card-grid", dragSession && "is-dragging")}
+            data-rules-source={loadedSource}
+            data-rules-loading={loadingRules ? "true" : "false"}
           >
             {rulePage.items.map((rule, rowIndex) => (
               <RulePassCard

@@ -269,14 +269,15 @@ try {
   await until(`document.body.textContent.includes('latest-50.example')`);
   // Pointer-event rule drag-and-drop must work under both 全部 and 本地 source filters.
   await evaluate(`[...document.querySelectorAll('[aria-label="规则来源"] button')].find(el => el.textContent.trim() === '本地').click()`);
-  await until(`document.querySelectorAll('[data-draggable-rule-id]').length >= 3 && document.querySelectorAll('.rule-drag-handle').length >= 3`);
+  await until(`document.querySelector('.rules-card-grid')?.dataset.rulesSource === 'local' && document.querySelector('.rules-card-grid')?.dataset.rulesLoading === 'false' && document.body.textContent.includes('latest-0.example') && document.querySelectorAll('[data-draggable-rule-id]').length >= 3 && document.querySelectorAll('.rule-drag-handle').length >= 3`);
   const beforeDragOrder = await evaluate(`[...document.querySelectorAll('[data-draggable-rule-id]')].slice(0, 3).map(el => el.querySelector('.rule-pass-pattern').textContent.trim())`);
-  const dragCoords = await evaluate(`(() => {
+  const readDragCoords = () => evaluate(`(() => {
     const cards = [...document.querySelectorAll('[data-draggable-rule-id]')];
     const from = cards[2].querySelector('.rule-drag-handle').getBoundingClientRect();
     const to = cards[0].getBoundingClientRect();
     return { fx: from.left + from.width / 2, fy: from.top + from.height / 2, tx: to.left + to.width / 2, ty: to.top + to.height / 2 };
   })()`);
+  const dragCoords = await readDragCoords();
   await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragCoords.fx, y: dragCoords.fy, button: 'left', clickCount: 1 });
   await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.fx + 10, y: dragCoords.fy - 10, buttons: 1 });
   await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.tx, y: dragCoords.ty, buttons: 1 });
@@ -292,17 +293,18 @@ try {
     "Escape mid-drag must cancel without reordering",
   );
   // Real drop reorders card[2] ahead of card[0] via Rust move_rule.
-  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: dragCoords.fx, y: dragCoords.fy, button: 'left', clickCount: 1 });
-  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.fx + 10, y: dragCoords.fy - 10, buttons: 1 });
-  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dragCoords.tx, y: dragCoords.ty, buttons: 1 });
+  const dropCoords = await readDragCoords();
+  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: dropCoords.fx, y: dropCoords.fy, button: 'left', clickCount: 1 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dropCoords.fx + 10, y: dropCoords.fy - 10, buttons: 1 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: dropCoords.tx, y: dropCoords.ty, buttons: 1 });
   await until(`!!document.querySelector('.rule-drag-ghost') && !!document.querySelector('.rule-pass.drag-over-before')`);
-  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dragCoords.tx, y: dragCoords.ty, button: 'left', clickCount: 1 });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: dropCoords.tx, y: dropCoords.ty, button: 'left', clickCount: 1 });
   await until(`document.querySelectorAll('[data-draggable-rule-id]')[0]?.querySelector('.rule-pass-pattern')?.textContent.trim() === ${JSON.stringify(beforeDragOrder[2])}`);
   const afterDragOrder = await evaluate(`[...document.querySelectorAll('[data-draggable-rule-id]')].slice(0, 3).map(el => el.querySelector('.rule-pass-pattern').textContent.trim())`);
   assert.deepEqual(afterDragOrder, [beforeDragOrder[2], beforeDragOrder[0], beforeDragOrder[1]]);
   await evaluate(`document.querySelector('.toast-close')?.click()`);
   await evaluate(`[...document.querySelectorAll('[aria-label="规则来源"] button')].find(el => el.textContent.trim() === '全部').click()`);
-  await until(`document.querySelectorAll('[data-draggable-rule-id]').length >= 3`);
+  await until(`document.querySelector('.rules-card-grid')?.dataset.rulesSource === 'all' && document.querySelector('.rules-card-grid')?.dataset.rulesLoading === 'false' && document.querySelectorAll('[data-draggable-rule-id]').length >= 3`);
   console.log('PASS: pointer-event rule drag-and-drop reordering works in 本地 and 全部 filters with ghost preview, drop indicator, and Escape cancel');
   assert.deepEqual(errors, []);
   const screenshot = await cdp("Page.captureScreenshot", { format: "png" });
