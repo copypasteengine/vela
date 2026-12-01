@@ -1249,6 +1249,7 @@ function SubscriptionModal({
       title={preview ? "订阅导入预览" : "添加订阅"}
       description={preview ? `${preview.sourceName || "订阅"} · 确认后导入到本机。` : "订阅会保存在本机，节点密码不会发送到任何第三方服务。"}
       className={preview ? "subscription-preview" : undefined}
+      canClose={!busy}
       onClose={() => { if (busy) return; clear(); onClose(); }}
       footer={
         <>
@@ -1376,7 +1377,10 @@ function SubscriptionModal({
                   aria-invalid={Boolean(error)}
                   aria-describedby={error ? errorId : undefined}
                   value={url}
-                  onChange={(event) => setUrl(event.target.value)}
+                  onChange={(event) => {
+                    setUrl(event.target.value);
+                    setError(null);
+                  }}
                   placeholder="https://example.com/api/v1/client/subscribe?token=..."
                   autoFocus
                 />
@@ -1395,16 +1399,18 @@ function SubscriptionModal({
                 <span>更新通道</span>
                 <small>部分机场仅允许直连拉取，部分则需代理访问；可随时在订阅卡片上切换。</small>
               </div>
-              <Select
-                value={fetchMode}
-                onChange={(value) => setFetchMode(value as SubscriptionFetchMode)}
-                ariaLabel="新订阅更新通道"
-                options={[
-                  { value: "auto", label: "自动（直连优先）" },
-                  { value: "direct", label: "仅直连" },
-                  { value: "proxy", label: "仅走代理" },
-                ]}
-              />
+              <div className="settings-row-select">
+                <Select
+                  value={fetchMode}
+                  onChange={(value) => setFetchMode(value as SubscriptionFetchMode)}
+                  ariaLabel="新订阅更新通道"
+                  options={[
+                    { value: "auto", label: "自动（直连优先）" },
+                    { value: "direct", label: "仅直连" },
+                    { value: "proxy", label: "仅走代理" },
+                  ]}
+                />
+              </div>
             </div>
           </>
         ) : (
@@ -1456,7 +1462,18 @@ function SubscriptionModal({
                 event.preventDefault();
                 setDraggingFile(false);
                 const file = event.dataTransfer.files?.[0];
-                if (file) void loadLocalFile(file);
+                if (file) {
+                  void loadLocalFile(file);
+                  return;
+                }
+                const droppedText = event.dataTransfer.getData("text/plain")?.trim();
+                if (droppedText) {
+                  setContent(droppedText);
+                  setLoadedFileName(null);
+                  setError(null);
+                } else {
+                  setError("未能读取拖入文件，请点击上方「选择本地文件」导入");
+                }
               }}
             >
               <textarea
@@ -1468,6 +1485,7 @@ function SubscriptionModal({
                 onChange={(event) => {
                   setContent(event.target.value);
                   setLoadedFileName(null);
+                  setError(null);
                 }}
                 placeholder="拖拽 .yaml / .yml / .txt 文件到此处，或粘贴 Clash/Mihomo YAML、Base64 / 纯文本分享链接..."
                 rows={8}
@@ -1519,7 +1537,10 @@ function SubscriptionModal({
           </span>
           <input
             value={excludePattern}
-            onChange={(event) => setExcludePattern(event.target.value)}
+            onChange={(event) => {
+              setExcludePattern(event.target.value);
+              setError(null);
+            }}
             placeholder="关键词用 | 或逗号分隔，或使用 /正则/"
             aria-label="自定义排除规则"
           />

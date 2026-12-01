@@ -181,6 +181,59 @@ pub fn apply_with_bypass(
     }
 }
 
+pub fn update_bypass(
+    port: u16,
+    bypass: &SystemProxyBypassPreferences,
+    data_dir: &Path,
+) -> Result<usize> {
+    let bypass = bypass.clone().normalized()?;
+    #[cfg(target_os = "macos")]
+    {
+        let backup_path = data_dir.join(BACKUP_FILE);
+        let Ok(bytes) = std::fs::read(&backup_path) else {
+            return apply_with_bypass(port, &bypass, data_dir);
+        };
+        let mut backup: ProxyBackup =
+            serde_json::from_slice(&bytes).context("解析系统代理备份失败")?;
+        if backup.applied_port != port {
+            return apply_with_bypass(port, &bypass, data_dir);
+        }
+        let existing = existing_services()?;
+        let domains = bypass.macos_domains();
+        let previous_applied = backup.applied_bypass.clone();
+        backup.applied_bypass = Some(domains.clone());
+        write_backup(data_dir, &backup)?;
+        let mut updated = 0usize;
+        for service in &backup.services {
+            if !existing.contains(&service.name) {
+                continue;
+            }
+            if let Err(error) = set_bypass_domains(&service.name, &domains) {
+                if let Some(prev) = previous_applied.as_ref() {
+                    backup.applied_bypass = Some(prev.clone());
+                    let _ = write_backup(data_dir, &backup);
+                }
+                return Err(error);
+            }
+            updated += 1;
+        }
+        Ok(updated)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::update_bypass(port, &bypass, data_dir)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::update_bypass(port, &bypass, data_dir)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (port, bypass, data_dir);
+        anyhow::bail!("当前平台暂不支持系统代理接管，请改用 TUN 模式")
+    }
+}
+
 pub fn restore(data_dir: &Path) -> Result<usize> {
     #[cfg(target_os = "macos")]
     {
@@ -400,9 +453,14 @@ fn restore_backup(backup: &ProxyBackup) -> Result<()> {
         if !services.contains(&service.name) {
             continue;
         }
-        if let Err(error) = capture_service(&service.name)
-            .and_then(|current| restore_service(service, &current, backup.applied_port))
-        {
+        if let Err(error) = capture_service(&service.name).and_then(|current| {
+            restore_service(
+                service,
+                &current,
+                backup.applied_port,
+                backup.applied_bypass.as_deref(),
+            )
+        }) {
             errors.push(error.to_string());
         }
     }
@@ -414,7 +472,12 @@ fn restore_backup(backup: &ProxyBackup) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn restore_service(service: &ServiceBackup, current: &ServiceBackup, port: u16) -> Result<()> {
+fn restore_service(
+    service: &ServiceBackup,
+    current: &ServiceBackup,
+    port: u16,
+    applied_bypass: Option<&[String]>,
+) -> Result<()> {
     if proxy_owned(&current.web, port) {
         restore_proxy(
             &service.name,
@@ -445,7 +508,9 @@ fn restore_service(service: &ServiceBackup, current: &ServiceBackup, port: u16) 
         let owns_any = proxy_owned(&current.web, port)
             || proxy_owned(&current.secure_web, port)
             || proxy_owned(&current.socks, port);
-        if owns_any {
+        let bypass_owned = applied_bypass
+            .is_none_or(|applied| current.bypass.as_deref() == Some(applied));
+        if owns_any && bypass_owned {
             set_bypass_domains(&service.name, original_bypass)?;
         }
     }

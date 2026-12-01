@@ -382,6 +382,13 @@ pub fn encrypt_plain(archive: &Archive) -> Result<Vec<u8>> {
 pub fn validate_archive(archive: &Archive) -> Result<()> {
     archive.config.dns.validate()?;
     archive.config.tun.clone().normalized()?;
+    archive.config.system_proxy_bypass.clone().normalized()?;
+    archive
+        .config
+        .routing_strategy
+        .clone()
+        .normalized()
+        .map_err(|error| anyhow::anyhow!(error))?;
     crate::rule_resources::validate_all(&archive.config.rule_resources)?;
     ensure!(archive.config.proxy_port != 0, "备份中的代理端口无效");
     ensure!(
@@ -698,6 +705,8 @@ impl AppInner {
             next.ipv6_enabled = old.ipv6_enabled;
             next.close_connections_on_switch = old.close_connections_on_switch;
             next.silent_start = old.silent_start;
+            next.auto_connect = old.auto_connect;
+            next.system_proxy_bypass = old.system_proxy_bypass.clone();
             next.core_auto_check = old.core_auto_check;
             next.core_auto_update = old.core_auto_update;
             next.maintenance = old.maintenance.clone();
@@ -1126,6 +1135,37 @@ mod audit_additional {
             result.is_ok(),
             "export succeeded but restore rejected it: {:?}",
             result.err()
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_restore_without_device_preferences_preserves_auto_connect_and_bypass() {
+        let dir = crate::test_support::TestDir::new();
+        let mut local = crate::test_support::config();
+        local.nodes.clear();
+        local.auto_connect = true;
+        local.system_proxy_bypass = crate::system_proxy::SystemProxyBypassPreferences {
+            use_defaults: true,
+            custom_entries: vec!["*.corp.internal".into()],
+        };
+        let app = crate::test_support::app(dir.path(), local.clone());
+
+        let mut remote = crate::test_support::config();
+        remote.nodes.clear();
+        remote.auto_connect = false;
+        remote.system_proxy_bypass = Default::default();
+        let arc = archive(&remote, false, false, vec![], dir.path()).unwrap();
+        let preview = app
+            .stage_restore(arc, "test-backup".into())
+            .await
+            .unwrap();
+        app.apply_restore(preview.token).await.unwrap();
+
+        let restored = app.data.read().await;
+        assert!(restored.auto_connect, "local auto_connect must be preserved");
+        assert_eq!(
+            restored.system_proxy_bypass.custom_entries,
+            vec!["*.corp.internal"]
         );
     }
 }

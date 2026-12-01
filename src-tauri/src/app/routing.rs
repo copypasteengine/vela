@@ -574,7 +574,7 @@ impl AppInner {
                 let data_dir = self.data_dir.clone();
                 let next_bypass = normalized.clone();
                 if let Err(error) = tokio::task::spawn_blocking(move || {
-                    crate::system_proxy::apply_with_bypass(port, &next_bypass, &data_dir)
+                    crate::system_proxy::update_bypass(port, &next_bypass, &data_dir)
                 })
                 .await
                 .map_err(|err| anyhow!("应用系统代理忽略列表失败：{err}"))?

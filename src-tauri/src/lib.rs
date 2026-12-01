@@ -174,8 +174,10 @@ pub fn run() {
                     };
                     if should_connect {
                         if let Err(error) = inner.connect().await {
-                            let mut connection = inner.connection.lock().await;
-                            connection.error = Some(format!("启动后自动连接失败：{error:#}"));
+                            if !inner.shutting_down.load(Ordering::SeqCst) {
+                                let mut connection = inner.connection.lock().await;
+                                connection.error = Some(format!("启动后自动连接失败：{error:#}"));
+                            }
                         }
                         inner.invalidate_catalogue();
                     }
@@ -342,6 +344,7 @@ pub fn run() {
                 // Cancel pending scan resumption before waiting for a startup
                 // to finish. connect_locked refuses new starts during exit.
                 inner.scan_cancel.store(true, Ordering::SeqCst);
+                inner.cancel_node_probe();
                 inner.request_connection_cancel();
                 inner.scan_resume_connection.store(false, Ordering::SeqCst);
                 tauri::async_runtime::spawn(async move {
@@ -355,6 +358,12 @@ pub fn run() {
                         }
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
+                    // Let any running ephemeral probe core finish stopping cleanly.
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(5),
+                        inner.node_probe_lock.lock(),
+                    )
+                    .await;
                     {
                         let _config = inner.config_apply.lock().await;
                         let _ = inner.disconnect_locked().await;

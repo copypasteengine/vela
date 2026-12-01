@@ -328,9 +328,11 @@ export default function SettingsPage({
   onToast,
   onAction,
   onResourceRules,
+  requestedSection,
   globalErrorShown = false,
 }: {
   onResourceRules: (id: string) => void;
+  requestedSection?: { section: string; seq: number } | null;
   snapshot: Snapshot;
   busy: string | null;
   onInstallHelper: () => Promise<boolean>;
@@ -359,6 +361,12 @@ export default function SettingsPage({
     : storedSection === "network"
       ? "proxy"
       : "general";
+
+  useEffect(() => {
+    if (requestedSection && VALID_SECTIONS.has(requestedSection.section)) {
+      setSection(requestedSection.section);
+    }
+  }, [requestedSection, setSection]);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);

@@ -52,6 +52,14 @@ enum SettingKey {
     AutoDetect,
 }
 
+const CORE_MANAGED_KEYS: [SettingKey; 4] = [
+    SettingKey::ProxyServer,
+    SettingKey::AutoConfigURL,
+    SettingKey::AutoDetect,
+    // Enable manual mode only after every endpoint has been updated.
+    SettingKey::ProxyEnable,
+];
+
 const MANAGED_KEYS: [SettingKey; 5] = [
     SettingKey::ProxyServer,
     SettingKey::ProxyOverride,
@@ -142,6 +150,44 @@ pub fn apply_with_bypass(
             Ok(_) => error,
             Err(restore_error) => anyhow!("{error}；恢复原代理设置失败：{restore_error}"),
         });
+    }
+    refresh_wininet();
+    Ok(1)
+}
+
+pub fn update_bypass(
+    port: u16,
+    bypass: &super::bypass::SystemProxyBypassPreferences,
+    data_dir: &Path,
+) -> Result<usize> {
+    anyhow::ensure!(port != 0, "系统代理端口无效");
+    let path = backup_path(data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return apply_with_bypass(port, bypass, data_dir);
+    };
+    let mut backup: WindowsProxyBackup =
+        serde_json::from_slice(&bytes).context("解析 Windows 系统代理备份失败")?;
+    if backup.applied_port != port {
+        return apply_with_bypass(port, bypass, data_dir);
+    }
+    let next_override = bypass.windows_override();
+    let prev_override = backup.applied_bypass.clone();
+    backup.version = backup.version.max(3);
+    backup.applied_bypass = next_override.clone();
+    let applied = backup.applied.get_or_insert_with(Vec::new);
+    if !applied.contains(&SettingKey::ProxyOverride) {
+        applied.push(SettingKey::ProxyOverride);
+    }
+    write_backup(data_dir, &backup)?;
+    let intended = intended_value_for(
+        SettingKey::ProxyOverride,
+        backup.applied_port,
+        next_override.as_deref(),
+    );
+    if let Err(error) = restore_value(SettingKey::ProxyOverride.name(), intended.as_ref()) {
+        backup.applied_bypass = prev_override;
+        let _ = write_backup(data_dir, &backup);
+        return Err(error);
     }
     refresh_wininet();
     Ok(1)
@@ -456,7 +502,9 @@ fn restore_plan(backup: &WindowsProxyBackup, current: &ProxySettings) -> Restore
             .as_ref()
             .is_none_or(|keys| keys.contains(&key))
     };
-    let compatible = MANAGED_KEYS.iter().all(|key| {
+    // Treat ProxyOverride independently so legacy v1/v2 backups or manual user bypass
+    // edits never trigger third-party takeover mode and drop original AutoConfigURL/AutoDetect.
+    let compatible = CORE_MANAGED_KEYS.iter().all(|key| {
         values_equal(key.value(current), key.value(&backup.original))
             || (recorded(*key)
                 && matches_intended(
@@ -468,8 +516,22 @@ fn restore_plan(backup: &WindowsProxyBackup, current: &ProxySettings) -> Restore
     });
     let mut after = current.clone();
     if compatible {
-        for key in MANAGED_KEYS.into_iter().filter(|key| recorded(*key)) {
+        for key in CORE_MANAGED_KEYS.into_iter().filter(|key| recorded(*key)) {
             key.set(&mut after, key.value(&backup.original).clone());
+        }
+        if (backup.version >= 3 || backup.applied_bypass.is_some())
+            && recorded(SettingKey::ProxyOverride)
+            && (values_equal(
+                &current.proxy_override,
+                &backup.original.proxy_override,
+            ) || matches_intended(
+                SettingKey::ProxyOverride,
+                &current.proxy_override,
+                backup.applied_port,
+                backup.applied_bypass.as_deref(),
+            ))
+        {
+            after.proxy_override = backup.original.proxy_override.clone();
         }
     } else if let Some(server) = &current.proxy_server {
         // Another client/user took over. Leave its global settings alone, but
@@ -1152,6 +1214,52 @@ mod tests {
         assert_eq!(
             clean_taken_over_server("127.0.0.1:7890", "", 7890).as_deref(),
             Some("")
+        );
+    }
+
+    #[test]
+    fn legacy_v2_backup_and_manual_bypass_edits_still_restore_original_pac() {
+        let mut original = original_settings();
+        original.proxy_override = Some(RegistryValue {
+            kind: "REG_SZ".into(),
+            data: "corp.local;<local>".into(),
+        });
+        let mut legacy_v2 = WindowsProxyBackup {
+            version: 2,
+            applied_port: 7890,
+            applied_bypass: None,
+            original: original.clone(),
+            applied: Some(CORE_MANAGED_KEYS.to_vec()),
+            restoring: None,
+        };
+        let state = RefCell::new(ProxySettings {
+            proxy_enable: intended_value(SettingKey::ProxyEnable, 7890),
+            proxy_server: intended_value(SettingKey::ProxyServer, 7890),
+            proxy_override: Some(RegistryValue {
+                kind: "REG_SZ".into(),
+                data: "corp.local;extra.internal;<local>".into(),
+            }),
+            auto_config_url: None,
+            auto_detect: intended_value(SettingKey::AutoDetect, 7890),
+        });
+        restore_owned_values(
+            &mut legacy_v2,
+            || Ok(state.borrow().clone()),
+            |_| Ok(()),
+            |name, value| {
+                set_memory(&state, name, value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let after = state.borrow();
+        assert_eq!(after.auto_config_url, original.auto_config_url);
+        assert_eq!(after.auto_detect, original.auto_detect);
+        assert_eq!(after.proxy_server, original.proxy_server);
+        assert_eq!(after.proxy_enable, original.proxy_enable);
+        assert_eq!(
+            after.proxy_override.as_ref().map(|v| v.data.as_str()),
+            Some("corp.local;extra.internal;<local>")
         );
     }
 }

@@ -73,6 +73,12 @@ export default function SystemProxyBypassSettings({
     savedUseDefaults && savedCustomEntries.length === 0;
   const blocked = busy || saving;
 
+  const resetDraftTo = (next: SystemProxyBypassPreferences) => {
+    setUseDefaults(next.useDefaults);
+    setText((next.customEntries ?? []).join("\n"));
+    setError(null);
+  };
+
   const commit = async (next: SystemProxyBypassPreferences) => {
     for (const entry of next.customEntries) {
       const problem = validateEntry(entry);
@@ -92,10 +98,21 @@ export default function SystemProxyBypassSettings({
           throw cause;
         }
       });
-      if (ok) markSaved();
+      if (ok) {
+        resetDraftTo(next);
+        markSaved();
+      }
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleRestoreDefaults = () => {
+    if (isDefault) {
+      resetDraftTo(DEFAULT_PREFS);
+      return;
+    }
+    void commit(DEFAULT_PREFS);
   };
 
   return (
@@ -169,7 +186,7 @@ export default function SystemProxyBypassSettings({
           type="button"
           className="button ghost small"
           disabled={blocked || (isDefault && !dirty)}
-          onClick={() => void commit(DEFAULT_PREFS)}
+          onClick={handleRestoreDefaults}
         >
           <RotateCcw size={13} aria-hidden="true" />
           恢复默认

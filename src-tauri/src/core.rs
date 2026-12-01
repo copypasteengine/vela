@@ -933,15 +933,6 @@ fn udp_default_ipv4() -> Option<String> {
 }
 
 pub fn lan_ipv4() -> Option<String> {
-    if let Some(ip) = udp_default_ipv4() {
-        let is_fake = ip
-            .parse::<std::net::Ipv4Addr>()
-            .map(is_fake_ip_benchmark)
-            .unwrap_or(false);
-        if !is_fake {
-            return Some(ip);
-        }
-    }
     lan_addresses().into_iter().next().map(|entry| entry.ip)
 }
 
@@ -951,10 +942,19 @@ fn is_fake_ip_benchmark(v4: std::net::Ipv4Addr) -> bool {
     a == 198 && (b == 18 || b == 19)
 }
 
+fn is_indexed_prefix(lower: &str, prefix: &str) -> bool {
+    lower == prefix
+        || lower
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_virtual_lan_interface(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
+    if is_indexed_prefix(&lower, "lo") || is_indexed_prefix(&lower, "ap") {
+        return true;
+    }
     const VIRTUAL_PREFIXES: &[&str] = &[
-        "lo",
         "utun",
         "tun",
         "tap",
@@ -964,7 +964,6 @@ fn is_virtual_lan_interface(name: &str) -> bool {
         "awdl",
         "llw",
         "anpi",
-        "ap",
         "bridge",
         "br-",
         "docker",
@@ -981,20 +980,39 @@ fn is_virtual_lan_interface(name: &str) -> bool {
         "wintun",
         "vela",
     ];
-    VIRTUAL_PREFIXES
+    if VIRTUAL_PREFIXES
         .iter()
         .any(|prefix| lower == *prefix || lower.starts_with(prefix))
+    {
+        return true;
+    }
+    const VIRTUAL_CONTAINS: &[&str] = &[
+        "vethernet",
+        "hyper-v",
+        "wsl",
+        "loopback",
+        "vmware",
+        "virtualbox",
+        "teredo",
+        "isatap",
+    ];
+    VIRTUAL_CONTAINS.iter().any(|token| lower.contains(token))
 }
 
 fn lan_interface_priority(name: &str, v4: std::net::Ipv4Addr) -> u8 {
-    let lower = name.trim().to_ascii_lowercase();
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
     let is_physical_name = lower.starts_with("en")
         || lower.starts_with("eth")
         || lower.starts_with("wlan")
         || lower.starts_with("wl")
         || lower.contains("wi-fi")
         || lower.contains("wifi")
-        || lower.contains("ethernet");
+        || lower.contains("ethernet")
+        || lower.contains("local area connection")
+        || trimmed.contains("以太网")
+        || trimmed.contains("本地连接")
+        || trimmed.contains("无线网络");
     let is_rfc1918 = v4.is_private();
     match (is_physical_name, is_rfc1918) {
         (true, true) => 0,
@@ -1353,10 +1371,25 @@ mod tests {
         assert!(is_virtual_lan_interface("tun0"));
         assert!(is_virtual_lan_interface("docker0"));
         assert!(is_virtual_lan_interface("awdl0"));
+        assert!(is_virtual_lan_interface("lo"));
+        assert!(is_virtual_lan_interface("lo0"));
+        assert!(is_virtual_lan_interface("ap0"));
+        assert!(is_virtual_lan_interface("vEthernet (WSL)"));
+        assert!(is_virtual_lan_interface("vEthernet (Default Switch)"));
         assert!(!is_virtual_lan_interface("en0"));
         assert!(!is_virtual_lan_interface("eth0"));
         assert!(!is_virtual_lan_interface("Wi-Fi"));
+        assert!(!is_virtual_lan_interface("Local Area Connection"));
+        assert!(!is_virtual_lan_interface("以太网"));
 
+        assert_eq!(
+            lan_interface_priority("以太网", Ipv4Addr::new(192, 168, 1, 10)),
+            0
+        );
+        assert_eq!(
+            lan_interface_priority("Local Area Connection", Ipv4Addr::new(10, 0, 0, 5)),
+            0
+        );
         assert!(
             lan_interface_priority("en0", Ipv4Addr::new(192, 168, 5, 122))
                 < lan_interface_priority("custom0", Ipv4Addr::new(10, 0, 0, 2))

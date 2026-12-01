@@ -172,17 +172,6 @@ impl StoredState {
                         .as_deref()
                         .is_some_and(|id| node_ids.contains(id)))
         });
-        let source_order = self
-            .subscriptions
-            .iter()
-            .enumerate()
-            .map(|(index, source)| (source.id.as_str(), index + 1))
-            .collect::<std::collections::HashMap<_, _>>();
-        self.rules.sort_by_key(|rule| {
-            rule.subscription_id
-                .as_deref()
-                .map_or(0, |id| source_order.get(id).copied().unwrap_or(usize::MAX))
-        });
     }
 
     pub fn source_enabled(&self, id: Option<&str>) -> bool {
@@ -227,19 +216,7 @@ impl StoredState {
         }
     }
     pub fn ordered_rules(&self) -> Vec<&RouteRule> {
-        let source_order = self
-            .subscriptions
-            .iter()
-            .enumerate()
-            .map(|(index, source)| (source.id.as_str(), index + 1))
-            .collect::<std::collections::HashMap<_, _>>();
-        let mut rules = self.rules.iter().collect::<Vec<_>>();
-        rules.sort_by_key(|rule| {
-            rule.subscription_id
-                .as_deref()
-                .map_or(0, |id| source_order.get(id).copied().unwrap_or(usize::MAX))
-        });
-        rules
+        self.rules.iter().collect()
     }
     /// Resolve once per config/snapshot, never scan all earlier rules per row.
     pub fn rule_pause_reasons(&self) -> std::collections::HashMap<String, String> {
@@ -1324,10 +1301,10 @@ mod tests {
             enabled: true,
             subscription_id: source.map(String::from),
         };
-        // Refreshes replace a source's records at the end of the stored vector.
+        // Unified rule ordering preserves exact list order across local & subscription rules.
         state.rules = vec![
-            rule("b", Some("source-b"), TargetKind::Reject),
             rule("a", Some("source-a"), TargetKind::Direct),
+            rule("b", Some("source-b"), TargetKind::Reject),
         ];
         state.normalize();
         assert_eq!(state.rules[0].id, "a");
@@ -1340,7 +1317,9 @@ mod tests {
         state.rules[0].enabled = false;
         assert!(!state.rule_pause_reasons().contains_key("b"));
         state.rules[0].enabled = true;
-        state.rules.push(rule("local", None, TargetKind::Direct));
+        // Inserting a local rule at the top gives it highest priority; moving it below
+        // a subscription rule lets the subscription rule take precedence.
+        state.rules.insert(0, rule("local", None, TargetKind::Direct));
         state.normalize();
         let paused = state.rule_pause_reasons();
         assert!(!paused.contains_key("local"));

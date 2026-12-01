@@ -127,7 +127,12 @@ impl AppInner {
             if suggested_name.is_none() {
                 suggested_name = Some(fetched.host);
             }
-            (fetched.content, fetched.usage, used_port)
+            let resource_proxy_port = match fetch_mode {
+                crate::models::SubscriptionFetchMode::Direct => None,
+                crate::models::SubscriptionFetchMode::Auto
+                | crate::models::SubscriptionFetchMode::Proxy => used_port.or(active_proxy_port),
+            };
+            (fetched.content, fetched.usage, resource_proxy_port)
         };
         let source_id = format!("sub-{}", Uuid::new_v4().simple());
         if preview_only {
@@ -394,8 +399,6 @@ impl AppInner {
                 .filter(|rule| rule.subscription_id.as_deref() == Some(subscription_id.as_str()))
                 .map(|rule| (rule.id.clone(), rule.enabled))
                 .collect::<HashMap<_, _>>();
-            data.rules
-                .retain(|rule| rule.subscription_id.as_deref() != Some(subscription_id.as_str()));
             let (imported, note) = if let Some(parsed) = parsed.as_ref() {
                 crate::rule_resources::merge(data, parsed.resources.clone());
                 let (imported, invalid) =
@@ -406,7 +409,8 @@ impl AppInner {
                 (Vec::new(), None)
             };
             let count = imported.len();
-            data.rules.extend(imported);
+            data.rules =
+                merge_refreshed_subscription_rules(&data.rules, &subscription_id, imported);
             if let Some(item) = data
                 .subscriptions
                 .iter_mut()
@@ -659,6 +663,43 @@ impl AppInner {
         })
     }
 
+}
+
+pub(crate) fn merge_refreshed_subscription_rules(
+    existing: &[RouteRule],
+    subscription_id: &str,
+    refreshed: Vec<RouteRule>,
+) -> Vec<RouteRule> {
+    let refreshed_order: Vec<String> = refreshed.iter().map(|rule| rule.id.clone()).collect();
+    let mut remaining: HashMap<String, RouteRule> = refreshed
+        .into_iter()
+        .map(|rule| (rule.id.clone(), rule))
+        .collect();
+    let mut merged = Vec::with_capacity(existing.len() + remaining.len());
+    let mut last_sub_index: Option<usize> = None;
+
+    for rule in existing {
+        if rule.subscription_id.as_deref() != Some(subscription_id) {
+            merged.push(rule.clone());
+        } else if let Some(updated) = remaining.remove(&rule.id) {
+            merged.push(updated);
+            last_sub_index = Some(merged.len() - 1);
+        }
+    }
+
+    let added: Vec<RouteRule> = refreshed_order
+        .into_iter()
+        .filter_map(|id| remaining.remove(&id))
+        .collect();
+    if !added.is_empty() {
+        if let Some(pos) = last_sub_index {
+            let insert_at = pos + 1;
+            merged.splice(insert_at..insert_at, added);
+        } else {
+            merged.extend(added);
+        }
+    }
+    merged
 }
 
 pub(crate) fn build_imported_rules(

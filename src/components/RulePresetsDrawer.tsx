@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Sparkles, TriangleAlert } from "lucide-react";
 import { api } from "../api";
 import type {
@@ -32,6 +32,8 @@ export default function RulePresetsDrawer({
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [targets, setTargets] = useState<Record<string, { kind: TargetKind; region: string }>>({});
+  const defaultRegionRef = useRef(snapshot.selectedRegion || snapshot.regions[0]?.code || "");
+  defaultRegionRef.current = snapshot.selectedRegion || snapshot.regions[0]?.code || "";
 
   const loadPresets = useCallback(async () => {
     setLoading(true);
@@ -44,7 +46,7 @@ export default function RulePresetsDrawer({
           if (!updated[item.id]) {
             updated[item.id] = {
               kind: item.defaultTarget.kind,
-              region: snapshot.selectedRegion || snapshot.regions[0]?.code || "",
+              region: defaultRegionRef.current,
             };
           }
         }
@@ -56,7 +58,7 @@ export default function RulePresetsDrawer({
     } finally {
       setLoading(false);
     }
-  }, [snapshot.regions, snapshot.selectedRegion]);
+  }, []);
 
   useEffect(() => {
     void loadPresets();
@@ -69,14 +71,17 @@ export default function RulePresetsDrawer({
     if (preset.targetConfigurable) {
       const choice = targets[preset.id] ?? {
         kind: preset.defaultTarget.kind,
-        region: snapshot.selectedRegion || snapshot.regions[0]?.code || "",
+        region: defaultRegionRef.current,
       };
       if (choice.kind === "region") {
-        if (!choice.region) {
+        const validRegion = snapshot.regions.some((r) => r.code === choice.region)
+          ? choice.region
+          : snapshot.regions[0]?.code || "";
+        if (!validRegion) {
           setError("请先在节点页核验至少一个地区，或改选「默认出口」");
           return;
         }
-        target = { kind: "region", value: choice.region };
+        target = { kind: "region", value: validRegion };
       } else {
         target = { kind: choice.kind, value: null };
       }
@@ -166,7 +171,7 @@ export default function RulePresetsDrawer({
 
                 {preset.targetConfigurable && (
                   <div className="rule-preset-target-row">
-                    <span>导出目标</span>
+                    <span>目标出口</span>
                     <div className="rule-preset-target-controls">
                       <Select
                         value={choice.kind}
@@ -182,7 +187,7 @@ export default function RulePresetsDrawer({
                         disabled={busy || Boolean(applyingId)}
                         ariaLabel={`${preset.name} 目标类型`}
                         options={[
-                          { value: "default", label: "默认代理出口" },
+                          { value: "default", label: "默认出口" },
                           ...(snapshot.regions.length > 0
                             ? [{ value: "region", label: "指定地区" }]
                             : []),

@@ -241,13 +241,18 @@ export default function RulesPage({
     !batchMode &&
     !controlsDisabled &&
     nonSourceFilterCount === 0 &&
-    (sourceFilter === "all" || sourceFilter === "local") &&
-    (rulePage?.localTotal ?? 0) > 1;
+    (rulePage?.items.length ?? 0) > 1;
   const visibleLocalIds = useMemo(
     () => visibleRules.filter((rule) => !rule.subscriptionId).map((rule) => rule.id),
     [visibleRules],
   );
   const selectedLocalSet = useMemo(() => new Set(selectedRuleIds), [selectedRuleIds]);
+
+  useEffect(() => {
+    if (sourceFilter === "subscription" && batchMode) {
+      setBatchMode(false);
+    }
+  }, [sourceFilter, batchMode]);
 
   useEffect(() => {
     if (!batchMode) {
@@ -462,7 +467,7 @@ export default function RulesPage({
       rule: RuleListItem,
       rowIndex: number,
     ) => {
-      if (!canDragRules || rule.subscriptionId || !rulePage) return;
+      if (!canDragRules || !rulePage) return;
       if (event.button !== 0 || !event.isPrimary) return;
       const target = event.target as HTMLElement;
       const fromHandle = Boolean(target.closest(".rule-drag-handle"));
@@ -521,7 +526,7 @@ export default function RulesPage({
           return;
         }
         const entry = ruleById.get(hitId);
-        if (!entry || entry.item.subscriptionId) return;
+        if (!entry) return;
         const position: "before" | "after" = rowIndex > entry.idx ? "before" : "after";
         if (
           currentTarget?.id !== hitId ||
@@ -678,7 +683,7 @@ export default function RulesPage({
                   ? "全部直连模式 · 规则已暂停"
                   : globalProxy
                     ? "全局代理模式 · 规则已暂停"
-                    : `分流生效 · 本地 ${rulePage ? rulePage.localTotal : "—"} · 订阅 ${rulePage ? rulePage.subscriptionTotal : snapshot.ruleCount}`}
+                    : `分流生效 · 本地 ${rulePage ? rulePage.localTotal : snapshot.localRuleCount} · 订阅 ${rulePage ? rulePage.subscriptionTotal : snapshot.subscriptionRuleCount}`}
               </span>
             </div>
 
@@ -688,7 +693,9 @@ export default function RulesPage({
           </div>
 
           <div className="hz-hero-actions">
-            {onBatchUpdateRules && (rulePage?.localTotal ?? snapshot.localRuleCount) > 0 && (
+            {onBatchUpdateRules &&
+              sourceFilter !== "subscription" &&
+              (rulePage?.localTotal ?? snapshot.localRuleCount) > 0 && (
               <button
                 className={cx("button subtle", batchMode && "active")}
                 type="button"
@@ -1193,7 +1200,7 @@ export default function RulesPage({
                 batchMode={batchMode}
                 selected={selectedLocalSet.has(rule.id)}
                 onToggleSelect={() => toggleRuleSelection(rule.id)}
-                canDrag={canDragRules && !rule.subscriptionId}
+                canDrag={canDragRules}
                 isDragging={dragSession?.rule.id === rule.id}
                 enableFlip={
                   !dragSession && rulePage.items.length <= FLIP_LAYOUT_LIMIT
@@ -1236,7 +1243,7 @@ export default function RulesPage({
                 ? `筛选 ${rulePage.filteredTotal} / ${rulePage.total} 条`
                 : `共 ${snapshot.ruleCount} 条规则`}
               {rulePage.enabledTotal !== rulePage.total ? ` · 启用 ${rulePage.enabledTotal}` : ""}
-              {canDragRules ? " · 可拖拽本地规则调序" : ""}
+              {canDragRules ? " · 拖拽卡片或按钮可调整全部规则优先级" : ""}
             </span>
             {loadingRules && <small>更新中</small>}
           </div>
@@ -1301,10 +1308,16 @@ export default function RulesPage({
                 <span className="match-kind-badge">
                   {matchTypeLabels[dragSession.rule.matchType]}
                 </span>
-                <em className="local-rule-tag">本地规则</em>
+                {dragSession.rule.subscriptionId ? (
+                  <em className="subscription-rule-tag">
+                    <LockKeyhole size={10} /> {dragSession.rule.sourceName || "订阅"}
+                  </em>
+                ) : (
+                  <em className="local-rule-tag">本地规则</em>
+                )}
               </div>
               <span className="rule-drag-ghost-tip">
-                {dragOver ? "松开调整优先级" : "拖至目标本地规则上"}
+                {dragOver ? "松开调整优先级" : "拖至目标规则上"}
               </span>
             </div>
             <div className="rule-pass-flow">
@@ -1472,7 +1485,6 @@ function RulePassCard({
     strategyError,
     disabled,
   );
-  const showFooter = !imported || Boolean(caption);
   const copyPattern = async () => {
     try {
       await navigator.clipboard.writeText(rule.value);
@@ -1540,7 +1552,7 @@ function RulePassCard({
           </span>
           <span className="match-kind-badge">{matchTypeLabels[rule.matchType]}</span>
           {imported ? (
-            <em className="subscription-rule-tag" title={`${sourceLabel}（订阅只读 · 低于本地优先级）`}>
+            <em className="subscription-rule-tag" title={`${sourceLabel}（订阅规则 · 可调整优先级，内容只读）`}>
               <LockKeyhole size={10} /> {sourceLabel}
             </em>
           ) : (
@@ -1549,29 +1561,6 @@ function RulePassCard({
         </div>
 
         <div className="rule-head-controls">
-          {!showFooter && (
-            <div className="rule-actions rule-head-actions">
-              <button
-                className="icon-button small"
-                type="button"
-                onClick={() => void copyPattern()}
-                aria-label="复制规则内容"
-                title="复制规则内容"
-              >
-                <Copy size={12.5} />
-              </button>
-              <button
-                className="icon-button small"
-                type="button"
-                onClick={onDerive}
-                aria-label="修改或基于此订阅规则新建"
-                title="覆盖或基于此规则创建本地规则（订阅更新不会冲掉）"
-                disabled={controlsDisabled}
-              >
-                <Pencil size={12.5} />
-              </button>
-            </div>
-          )}
           <Switch
             checked={rule.enabled}
             onChange={onToggle}
@@ -1600,103 +1589,101 @@ function RulePassCard({
         </span>
       </div>
 
-      {showFooter && (
-        <div className="rule-pass-foot">
-          <span
-            className={cx("rule-runtime", runtime?.error && "has-error")}
-            title={rule.pauseReason || runtimeTitle(runtime)}
-          >
-            {caption || "本地优先级生效"}
-          </span>
+      <div className="rule-pass-foot">
+        <span
+          className={cx("rule-runtime", runtime?.error && "has-error")}
+          title={rule.pauseReason || runtimeTitle(runtime)}
+        >
+          {caption || (imported ? "可调整优先级 · 订阅刷新保留顺序" : "按列表顺序优先匹配")}
+        </span>
 
-          <div className="rule-actions">
+        <div className="rule-actions">
+          <button
+            className="icon-button small"
+            type="button"
+            onClick={() => void copyPattern()}
+            aria-label="复制规则内容"
+            title="复制规则内容"
+          >
+            <Copy size={12.5} />
+          </button>
+          <button
+            className="icon-button small"
+            type="button"
+            disabled={!rule.canMoveUp || controlsDisabled}
+            onClick={onPinTop}
+            aria-label="置顶规则"
+            title="置顶到最前"
+          >
+            <ArrowUpToLine size={13} />
+          </button>
+          <button
+            className="icon-button small"
+            type="button"
+            disabled={!rule.canMoveUp || controlsDisabled}
+            onClick={() => onMove(-1)}
+            aria-label="上移规则"
+            title="上移优先级"
+          >
+            <ArrowUp size={13} />
+          </button>
+          <button
+            className="icon-button small"
+            type="button"
+            disabled={!rule.canMoveDown || controlsDisabled}
+            onClick={() => onMove(1)}
+            aria-label="下移规则"
+            title="下移优先级"
+          >
+            <ArrowDown size={13} />
+          </button>
+          {imported ? (
             <button
               className="icon-button small"
               type="button"
-              onClick={() => void copyPattern()}
-              aria-label="复制规则内容"
-              title="复制规则内容"
+              onClick={onDerive}
+              aria-label="修改或基于此订阅规则新建"
+              title="覆盖或基于此规则创建本地规则（订阅更新不会冲掉）"
+              disabled={controlsDisabled}
             >
-              <Copy size={12.5} />
+              <Pencil size={13} />
             </button>
-            {imported ? (
+          ) : (
+            <>
               <button
                 className="icon-button small"
                 type="button"
                 onClick={onDerive}
-                aria-label="修改或基于此订阅规则新建"
-                title="覆盖或基于此规则创建本地规则（订阅更新不会冲掉）"
+                aria-label="基于此规则新建"
+                title="基于此规则新建，可置于其前方或首位"
+                disabled={controlsDisabled}
+              >
+                <CopyPlus size={13} />
+              </button>
+              <button
+                className="icon-button small"
+                type="button"
+                onClick={onEdit}
+                aria-label="编辑规则"
+                title="编辑规则"
                 disabled={controlsDisabled}
               >
                 <Pencil size={13} />
               </button>
-            ) : (
-              <>
-                <button
-                  className="icon-button small"
-                  type="button"
-                  disabled={!rule.canMoveUp || controlsDisabled}
-                  onClick={onPinTop}
-                  aria-label="置顶规则"
-                  title="置顶到最前"
-                >
-                  <ArrowUpToLine size={13} />
-                </button>
-                <button
-                  className="icon-button small"
-                  type="button"
-                  disabled={!rule.canMoveUp || controlsDisabled}
-                  onClick={() => onMove(-1)}
-                  aria-label="上移规则"
-                  title="上移优先级"
-                >
-                  <ArrowUp size={13} />
-                </button>
-                <button
-                  className="icon-button small"
-                  type="button"
-                  disabled={!rule.canMoveDown || controlsDisabled}
-                  onClick={() => onMove(1)}
-                  aria-label="下移规则"
-                  title="下移优先级"
-                >
-                  <ArrowDown size={13} />
-                </button>
-                <button
-                  className="icon-button small"
-                  type="button"
-                  onClick={onDerive}
-                  aria-label="基于此规则新建"
-                  title="基于此规则新建，可置于其前方或首位"
-                  disabled={controlsDisabled}
-                >
-                  <CopyPlus size={13} />
-                </button>
-                <button
-                  className="icon-button small"
-                  type="button"
-                  onClick={onEdit}
-                  aria-label="编辑规则"
-                  title="编辑规则"
-                  disabled={controlsDisabled}
-                >
-                  <Pencil size={13} />
-                </button>
-                <button
-                  className="icon-button small danger-hover"
-                  type="button"
-                  onClick={onDelete}
-                  aria-label="删除规则"
-                  title="删除规则"
-                  disabled={controlsDisabled}
-                >
-                  <Trash2 size={13} />
-                </button>
-              </>
-            )}
-          </div>
+              <button
+                className="icon-button small danger-hover"
+                type="button"
+                onClick={onDelete}
+                aria-label="删除规则"
+                title="删除规则"
+                disabled={controlsDisabled}
+              >
+                <Trash2 size={13} />
+              </button>
+            </>
+          )}
         </div>
-      )}
+      </div>
     </motion.article>
   );
 }
@@ -1748,9 +1735,15 @@ export function RuleModal({
   );
   const [value, setValue] = useState(seed?.value ?? "");
   const [probeUrlOverride, setProbeUrlOverride] = useState<string | null>(null);
-  const [targetProbe, setTargetProbe] = useState<TargetRouteProbeResult | null>(null);
+  const [targetProbe, setTargetProbe] = useState<{
+    scope: "regions" | "nodes";
+    url: string;
+    result: TargetRouteProbeResult;
+  } | null>(null);
   const [targetProbing, setTargetProbing] = useState(false);
   const [targetProbeError, setTargetProbeError] = useState<string | null>(null);
+  const targetProbeSeqRef = useRef(0);
+  const targetProbeCancelRef = useRef(false);
 
   const modalMatchTypes: MatchType[] = [
     "domainSuffix",
@@ -1941,13 +1934,16 @@ export function RuleModal({
       title={modalTitle}
       description={modalDescription}
       onClose={onClose}
+      canClose={!busy && !targetProbing}
       footer={
         <>
-          <ModalDismissButton onFallback={onClose}>取消</ModalDismissButton>
+          <ModalDismissButton onFallback={onClose} disabled={busy || targetProbing}>
+            取消
+          </ModalDismissButton>
           <button
             className="button primary"
             type="button"
-            disabled={busy}
+            disabled={busy || targetProbing}
             onClick={submit}
           >
             {busy ? <Spinner /> : <Plus size={16} />}
@@ -1967,7 +1963,7 @@ export function RuleModal({
             </span>
           </div>
         )}
-        {matchType === "geoIp" && <p className="form-note field full">IP 归属国规则依赖 GeoIP 数据库。请在设置 → 网络与资源下载或导入；关闭 GeoIP 时规则保留并暂停。保存和连接前会检查资源。</p>}
+        {matchType === "geoIp" && <p className="form-note field full">IP 归属国规则依赖 GeoIP 数据库。请在设置 → 规则与地理库下载或导入；关闭 GeoIP 时规则保留并暂停。保存和连接前会检查资源。</p>}
         {localError && localError.field !== "value" && (
           <div className="form-error" role="alert">
             {localError.message}
@@ -1978,9 +1974,17 @@ export function RuleModal({
           <Select
             value={matchType}
             onChange={(nextType) => {
+              const prevType = matchType;
               setMatchType(nextType);
-              if (nextType === "network" && !["tcp", "udp"].includes(value.trim().toLowerCase())) {
-                setValue("tcp");
+              setLocalError(null);
+              if (nextType === "network") {
+                if (!["tcp", "udp"].includes(value.trim().toLowerCase())) {
+                  setValue("tcp");
+                }
+              } else if (prevType === "network" && ["tcp", "udp"].includes(value.trim().toLowerCase())) {
+                setValue("");
+              } else if (nextType === "ruleSet" && !resources.some((r) => r.id === value)) {
+                setValue("");
               }
             }}
             ariaLabel="匹配方式"
@@ -2105,7 +2109,10 @@ export function RuleModal({
                 <button
                   type="button"
                   className="button subtle small"
-                  onClick={() => void api.cancelNodeProbe().catch(() => undefined)}
+                  onClick={() => {
+                    targetProbeCancelRef.current = true;
+                    void api.cancelNodeProbe().catch(() => undefined);
+                  }}
                 >
                   <Square size={12} aria-hidden="true" />
                   停止
@@ -2118,21 +2125,31 @@ export function RuleModal({
                   onClick={async () => {
                     const url = effectiveProbeUrl.trim();
                     if (!url) return;
+                    const scope: "regions" | "nodes" =
+                      targetKind === "node" ? "nodes" : "regions";
+                    const seq = ++targetProbeSeqRef.current;
+                    targetProbeCancelRef.current = false;
                     setTargetProbing(true);
                     setTargetProbeError(null);
                     try {
                       const res = await api.probeTargetRoutes({
                         targetUrl: url,
-                        scope: targetKind === "node" ? "nodes" : "regions",
+                        scope,
                         regionCode: null,
                       });
-                      setTargetProbe(res);
+                      if (seq !== targetProbeSeqRef.current) return;
+                      setTargetProbe({ scope, url, result: res });
                     } catch (cause) {
-                      setTargetProbeError(
-                        cause instanceof Error ? cause.message : String(cause),
-                      );
+                      if (seq !== targetProbeSeqRef.current) return;
+                      if (!targetProbeCancelRef.current) {
+                        setTargetProbeError(
+                          cause instanceof Error ? cause.message : String(cause),
+                        );
+                      }
                     } finally {
-                      setTargetProbing(false);
+                      if (seq === targetProbeSeqRef.current) {
+                        setTargetProbing(false);
+                      }
                     }
                   }}
                 >
@@ -2146,35 +2163,37 @@ export function RuleModal({
                 {targetProbeError}
               </small>
             )}
-            {targetProbe && (
+            {targetProbe &&
+              targetProbe.url === effectiveProbeUrl.trim() &&
+              targetProbe.scope === (targetKind === "node" ? "nodes" : "regions") && (
               <div className="rule-target-probe-results" role="list" aria-label="目标测速推荐线路">
                 <button
                   type="button"
                   className={cx(
                     "rule-probe-chip",
                     targetKind === "direct" && "selected",
-                    targetProbe.directMs == null && "failed",
+                    targetProbe.result.directMs == null && "failed",
                   )}
                   onClick={() => setTargetKind("direct")}
                   title={
-                    targetProbe.directMs != null
-                      ? `直连访问 ${targetProbe.targetUrl} 实测 ${targetProbe.directMs} ms，点击选用直连`
-                      : targetProbe.directError || "直连不可达或超时"
+                    targetProbe.result.directMs != null
+                      ? `直连访问 ${targetProbe.result.targetUrl} 实测 ${targetProbe.result.directMs} ms，点击选用直连`
+                      : targetProbe.result.directError || "直连不可达或超时"
                   }
                 >
                   <span>直连</span>
                   <em
                     className={
-                      targetProbe.directMs != null
-                        ? latencyTone(targetProbe.directMs)
+                      targetProbe.result.directMs != null
+                        ? latencyTone(targetProbe.result.directMs)
                         : "bad"
                     }
                   >
-                    {targetProbe.directMs != null ? `${targetProbe.directMs}ms` : "超时"}
+                    {targetProbe.result.directMs != null ? `${targetProbe.result.directMs}ms` : "超时"}
                   </em>
                 </button>
                 {targetKind === "node"
-                  ? targetProbe.nodes.slice(0, 8).map((item) => (
+                  ? targetProbe.result.nodes.slice(0, 8).map((item) => (
                       <button
                         key={item.nodeId}
                         type="button"
@@ -2207,7 +2226,8 @@ export function RuleModal({
                         </em>
                       </button>
                     ))
-                  : targetProbe.regions.slice(0, 8).map((item, idx) => (
+                  : targetProbe.result.regions.length > 0
+                    ? targetProbe.result.regions.slice(0, 8).map((item, idx) => (
                       <button
                         key={item.regionCode}
                         type="button"
@@ -2240,7 +2260,12 @@ export function RuleModal({
                           {item.bestMs != null ? `${item.bestMs}ms` : "超时"}
                         </em>
                       </button>
-                    ))}
+                    ))
+                    : (
+                      <small className="rule-probe-empty-hint">
+                        暂无已识别地区，请先在节点页完成出口核验，或切换「指定节点」测速。
+                      </small>
+                    )}
               </div>
             )}
           </div>
@@ -2413,7 +2438,7 @@ function hintFor(type: MatchType) {
     case "geoSite":
       return "保存时下载并验证 MetaCubeX GEOSITE 分类，支持如 google@cn 的属性筛选。";
     case "ruleSet":
-      return "可在设置 → 网络与资源中导入和刷新规则集。";
+      return "可在设置 → 规则与地理库中导入和刷新规则集。";
     case "geoIp":
       return "按目标 IP 的两位国家代码匹配，例如 JP、US。";
     case "dstPort":

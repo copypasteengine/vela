@@ -637,7 +637,9 @@ export function Modal({
   const closeRef = useRef(onClose);
   const canCloseRef = useRef(canClose);
   const closingRef = useRef(false);
+  const mountedRef = useRef(true);
   const closeTimerRef = useRef<number | null>(null);
+  const recoverTimerRef = useRef<number | null>(null);
   const [exiting, setExiting] = useState(false);
   const dragControls = useDragControls();
   const dragX = useMotionValue(0);
@@ -670,13 +672,29 @@ export function Modal({
     setExiting(true);
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
+      if (!canCloseRef.current) {
+        if (mountedRef.current) {
+          closingRef.current = false;
+          setExiting(false);
+        }
+        return;
+      }
       closeRef.current();
+      recoverTimerRef.current = window.setTimeout(() => {
+        recoverTimerRef.current = null;
+        if (mountedRef.current) {
+          closingRef.current = false;
+          setExiting(false);
+        }
+      }, 0);
     }, 165);
   }, []);
 
   useEffect(
     () => () => {
+      mountedRef.current = false;
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      if (recoverTimerRef.current) window.clearTimeout(recoverTimerRef.current);
     },
     [],
   );
@@ -859,7 +877,9 @@ export function SpatialDrillDown({
   const closeRef = useRef(onClose);
   const canCloseRef = useRef(canClose);
   const closingRef = useRef(false);
+  const mountedRef = useRef(true);
   const closeTimerRef = useRef<number | null>(null);
+  const recoverTimerRef = useRef<number | null>(null);
   const [exiting, setExiting] = useState(false);
 
   const [previousFocus] = useState(() =>
@@ -884,13 +904,29 @@ export function SpatialDrillDown({
     setExiting(true);
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
+      if (!canCloseRef.current) {
+        if (mountedRef.current) {
+          closingRef.current = false;
+          setExiting(false);
+        }
+        return;
+      }
       closeRef.current();
+      recoverTimerRef.current = window.setTimeout(() => {
+        recoverTimerRef.current = null;
+        if (mountedRef.current) {
+          closingRef.current = false;
+          setExiting(false);
+        }
+      }, 0);
     }, 155);
   }, []);
 
   useEffect(
     () => () => {
+      mountedRef.current = false;
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      if (recoverTimerRef.current) window.clearTimeout(recoverTimerRef.current);
     },
     [],
   );

@@ -261,6 +261,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         exit_check_revision: AtomicU64::new(0),
         node_probe_lock: Mutex::new(()),
         node_probe_cancel: AtomicBool::new(false),
+        node_probe_cancel_notify: tokio::sync::Notify::new(),
         scan_resume_connection: AtomicBool::new(false),
         runtime_proxy_port: AtomicU16::new(0),
         runtime_exit_probe_port: AtomicU16::new(0),

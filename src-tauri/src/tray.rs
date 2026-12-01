@@ -376,11 +376,13 @@ pub fn show_main_window(app: &AppHandle) {
     let _ = app.emit("vela://visibility", true);
 }
 pub fn hide_main_window(app: &AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() { let _ = state.inner.set_telemetry_demand(0); }
-    let _ = app.emit("vela://visibility", false);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
+    if let Some(state) = app.try_state::<AppState>() {
+        let _ = state.inner.set_telemetry_demand(0);
+    }
+    let _ = app.emit("vela://visibility", false);
     #[cfg(target_os = "macos")]
     {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);

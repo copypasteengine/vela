@@ -206,11 +206,12 @@ export default function NodeEditor({
           ? "保留现有参数，修改后自动检查配置并核验连接。"
           : "有分享链接时直接粘贴即可；没有链接时，再按服务商提供的信息手动填写。"
       }
+      canClose={!busy}
       onClose={onClose}
       className="node-editor"
       footer={
         <>
-          <button className="button ghost" type="button" onClick={onClose}>
+          <button className="button ghost" type="button" disabled={busy} onClick={onClose}>
             取消
           </button>
           <button

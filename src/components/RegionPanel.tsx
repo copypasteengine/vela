@@ -132,6 +132,12 @@ function RegionPanel({
     return tabs;
   }, [groupCounts]);
 
+  useEffect(() => {
+    if (group === "pinned" && groupCounts.pinned === 0) {
+      setGroup("all");
+    }
+  }, [group, groupCounts.pinned]);
+
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     return ordered.filter((region) => {
@@ -598,7 +604,7 @@ const RegionOption = memo(function RegionOption({
         aria-selected={selected}
         aria-disabled={disabled}
         className={cx(
-          "r9-tile-main region-list-option",
+          "r9-tile-main",
           active && "preview",
           selected && "selected",
         )}

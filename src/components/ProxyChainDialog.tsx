@@ -188,28 +188,76 @@ export default function ProxyChainDialog({
     }, 170);
   }, []);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const probeSeqRef = useRef(0);
+  const probeCancelledRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [previousFocus] = useState(() =>
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+
   useEffect(
     () => () => {
+      mountedRef.current = false;
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      probeSeqRef.current += 1;
+      probeCancelledRef.current = true;
       void api.cancelNodeProbe().catch(() => undefined);
     },
     [],
   );
 
   useEffect(() => {
+    probeSeqRef.current += 1;
+    probeCancelledRef.current = true;
+    void api.cancelNodeProbe().catch(() => undefined);
+    setProbingPair(false);
+    setProbingSlot(null);
     setPairProbe(null);
     setProbeError(null);
   }, [entryId, exitId]);
 
   useEffect(() => {
+    const focusable = () =>
+      [
+        ...(dialogRef.current?.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+        ) ?? []),
+      ].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);
+    if (!dialogRef.current?.contains(document.activeElement)) {
+      (entrySearchRef.current ?? focusable()[0] ?? dialogRef.current)?.focus({
+        preventScroll: true,
+      });
+    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      event.preventDefault();
-      requestClose();
+      if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        requestClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const items = focusable();
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!first) {
+        event.preventDefault();
+        return;
+      }
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [requestClose]);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [requestClose, previousFocus]);
 
   // Direct World Map click handler: pick best healthy node in clicked country for active slot!
   const handleSelectMapRegion = useCallback(
@@ -318,6 +366,8 @@ export default function ProxyChainDialog({
 
   const runPairProbe = async () => {
     if (!canProbePair || !entry || !exit) return;
+    const seq = ++probeSeqRef.current;
+    probeCancelledRef.current = false;
     setProbingPair(true);
     setProbeError(null);
     try {
@@ -325,12 +375,18 @@ export default function ProxyChainDialog({
         entryId: entry.id,
         exitId: exit.id,
       });
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
       setPairProbe(res);
       if (res.error) setProbeError(res.error);
     } catch (cause) {
-      setProbeError(cause instanceof Error ? cause.message : String(cause));
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
+      if (!probeCancelledRef.current) {
+        setProbeError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setProbingPair(false);
+      if (mountedRef.current && seq === probeSeqRef.current) {
+        setProbingPair(false);
+      }
     }
   };
 
@@ -343,6 +399,8 @@ export default function ProxyChainDialog({
     const fixedNodeId = fixedSlot === "exit" ? exitId : entryId;
     if (!fixedNodeId) return;
     const scope = `${fixedSlot}:${fixedNodeId}`;
+    const seq = ++probeSeqRef.current;
+    probeCancelledRef.current = false;
     setProbingSlot(slotToTest);
     setProbeError(null);
     try {
@@ -351,19 +409,26 @@ export default function ProxyChainDialog({
         fixedNodeId,
         candidateIds: candidateIds.slice(0, 12),
       });
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
       const map: Record<string, ChainCandidateLatency> = {};
       for (const item of res.results) {
         map[item.nodeId] = item;
       }
       setCandidateProbes({ scope, items: map });
     } catch (cause) {
-      setProbeError(cause instanceof Error ? cause.message : String(cause));
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
+      if (!probeCancelledRef.current) {
+        setProbeError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setProbingSlot(null);
+      if (mountedRef.current && seq === probeSeqRef.current) {
+        setProbingSlot(null);
+      }
     }
   };
 
   const cancelProbe = () => {
+    probeCancelledRef.current = true;
     void api.cancelNodeProbe().catch(() => undefined);
   };
 
@@ -418,6 +483,8 @@ export default function ProxyChainDialog({
 
   return createPortal(
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className={cx(
         "chain-flight-studio proxy-chain-dialog",
         saved && "result-mode",
@@ -786,6 +853,11 @@ export default function ProxyChainDialog({
                     ? "当前为全部直连，使用后将切换为分流。"
                     : "分流时，直连规则继续生效。"}
                 </p>
+                {error && (
+                  <p className="form-error" role="alert">
+                    {error}
+                  </p>
+                )}
               </div>
             </motion.div>
           ) : (
@@ -852,8 +924,8 @@ export default function ProxyChainDialog({
                           {pairProbe.chainMs != null ? `${pairProbe.chainMs} ms` : "连接失败"}
                         </strong>
                       </span>
-                      {pairProbe.error && (
-                        <span className="chain-probe-err">{pairProbe.error}</span>
+                      {(pairProbe.error || probeError) && (
+                        <span className="chain-probe-err">{pairProbe.error || probeError}</span>
                       )}
                     </>
                   ) : probeError ? (
@@ -874,6 +946,7 @@ export default function ProxyChainDialog({
                     value={entryId}
                     allowNone={editing}
                     searchRef={entrySearchRef}
+                    showProbeCandidates={Boolean(exit?.available)}
                     canProbeCandidates={Boolean(exit?.available) && !anyProbing}
                     probingCandidates={probingSlot === "entry"}
                     candidateProbes={
@@ -953,6 +1026,7 @@ export default function ProxyChainDialog({
                       nodes={nodes}
                       value={exitId}
                       searchRef={exitSearchRef}
+                      showProbeCandidates={Boolean(entry?.available)}
                       canProbeCandidates={Boolean(entry?.available) && !anyProbing}
                       probingCandidates={probingSlot === "exit"}
                       candidateProbes={
@@ -1031,6 +1105,7 @@ function ChainNodePicker({
   value,
   allowNone,
   searchRef,
+  showProbeCandidates,
   canProbeCandidates,
   probingCandidates,
   candidateProbes,
@@ -1049,6 +1124,7 @@ function ChainNodePicker({
   value: string;
   allowNone?: boolean;
   searchRef?: RefObject<HTMLInputElement | null>;
+  showProbeCandidates?: boolean;
   canProbeCandidates?: boolean;
   probingCandidates?: boolean;
   candidateProbes?: Record<string, ChainCandidateLatency>;
@@ -1156,7 +1232,7 @@ function ChainNodePicker({
           <p>{hint}</p>
         </div>
         <div className="chain-picker-head-right">
-          {onProbeCandidates && (canProbeCandidates || probingCandidates) && (
+          {onProbeCandidates && (showProbeCandidates || canProbeCandidates || probingCandidates) && (
             <button
               type="button"
               className="chain-picker-probe-btn"

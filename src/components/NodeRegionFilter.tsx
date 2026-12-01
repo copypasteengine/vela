@@ -117,6 +117,13 @@ export default function NodeRegionFilter({
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       if (event.defaultPrevented) return;
+      if (
+        search.trim().length > 0 &&
+        inputRef.current &&
+        document.activeElement === inputRef.current
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       close(true);
@@ -134,7 +141,7 @@ export default function NodeRegionFilter({
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);
     };
-  }, [close, open]);
+  }, [close, open, search]);
 
   if (!hasAnyOptions) return null;
 

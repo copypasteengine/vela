@@ -155,15 +155,24 @@ const CommandBar = memo(function CommandBar({
     }
   }, [islandPrompt, regionsOpen, onRegionsOpenChange, onHoverRegion]);
 
-  // Keyboard Escape + focus management when Living Dynamic Island is in Prompt Mode.
+  // Focus prompt only when a new prompt ID opens (avoid stealing focus on poll updates).
+  const islandPromptId = islandPrompt?.id ?? null;
   useEffect(() => {
-    if (!islandPrompt) return;
+    if (!islandPromptId) return;
     const raf = window.requestAnimationFrame(() => {
       const btn = promptRef.current?.querySelector<HTMLElement>(
         "button:not(:disabled)",
       );
       (btn ?? promptRef.current)?.focus({ preventScroll: true });
     });
+    return () => {
+      window.cancelAnimationFrame(raf);
+    };
+  }, [islandPromptId]);
+
+  // Keyboard Escape handling when Living Dynamic Island is in Prompt Mode.
+  useEffect(() => {
+    if (!islandPrompt) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (islandPrompt.canClose === false) return;
@@ -173,7 +182,6 @@ const CommandBar = memo(function CommandBar({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [islandPrompt]);

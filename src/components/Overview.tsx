@@ -98,9 +98,18 @@ export default function Overview({
   } | null>(null);
   const [probingExitDelay, setProbingExitDelay] = useState(false);
   const probingExitRef = useRef(false);
+  const probeEpochRef = useRef(0);
+  const mountedRef = useRef(true);
   const noticeBtnRef = useRef<HTMLButtonElement>(null);
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+      onActiveLatencyChange?.(null);
+    };
+  }, [onActiveLatencyChange]);
 
   const chooseChartMode = (next: TelemetryChartMode) => {
     setChartMode(next);
@@ -113,20 +122,30 @@ export default function Overview({
 
   const probeExitDelay = async (manual = false) => {
     if (!connected || snapshot.directOnly || probingExitRef.current) return;
+    const epoch = probeEpochRef.current;
     probingExitRef.current = true;
     if (manual) setProbingExitDelay(true);
     try {
       const res = await api.probeActiveExitDelay();
-      setActiveExit((prev) => ({
-        node: res.activeNode ?? prev?.node ?? null,
-        delayMs: res.delayMs ?? prev?.delayMs ?? null,
-        checkedAt: res.checkedAt,
-      }));
+      if (!mountedRef.current || probeEpochRef.current !== epoch) return;
+      setActiveExit((prev) => {
+        const sameNode = Boolean(res.activeNode && res.activeNode === prev?.node);
+        return {
+          node: res.activeNode ?? prev?.node ?? null,
+          delayMs: res.delayMs ?? (sameNode ? (prev?.delayMs ?? null) : null),
+          checkedAt:
+            res.delayMs != null
+              ? res.checkedAt
+              : sameNode
+                ? (prev?.checkedAt ?? null)
+                : null,
+        };
+      });
       if (manual && res.error) {
         onToast(`当前出口延迟刷新失败：${res.error}`, "error");
       }
     } catch (cause) {
-      if (manual) {
+      if (manual && mountedRef.current && probeEpochRef.current === epoch) {
         onToast(
           `当前出口延迟刷新失败：${cause instanceof Error ? cause.message : String(cause)}`,
           "error",
@@ -134,21 +153,24 @@ export default function Overview({
       }
     } finally {
       probingExitRef.current = false;
-      if (manual) setProbingExitDelay(false);
+      if (manual && mountedRef.current) setProbingExitDelay(false);
     }
   };
 
   useEffect(() => {
+    probeEpochRef.current += 1;
     if (!connected || snapshot.directOnly) {
       setActiveExit(null);
       return;
     }
+    setActiveExit(null);
     let active = true;
+    const epoch = probeEpochRef.current;
     const loadStrategy = () => {
       void api
         .strategyExits([])
         .then((res) => {
-          if (!active) return;
+          if (!active || probeEpochRef.current !== epoch) return;
           setActiveExit((prev) => ({
             node: res.defaultExit.activeNode ?? null,
             delayMs:
@@ -169,10 +191,10 @@ export default function Overview({
     let probeIntervalTimer: number | null = null;
     if (live.visible) {
       probeInitialTimer = window.setTimeout(() => {
-        if (active) void probeExitDelay(false);
+        if (active && probeEpochRef.current === epoch) void probeExitDelay(false);
       }, 600);
       probeIntervalTimer = window.setInterval(() => {
-        if (active) void probeExitDelay(false);
+        if (active && probeEpochRef.current === epoch) void probeExitDelay(false);
       }, 25000);
     }
     return () => {
@@ -181,7 +203,14 @@ export default function Overview({
       if (probeInitialTimer !== null) window.clearTimeout(probeInitialTimer);
       if (probeIntervalTimer !== null) window.clearInterval(probeIntervalTimer);
     };
-  }, [connected, snapshot.directOnly, snapshot.catalogueRevision, live.visible]);
+  }, [
+    connected,
+    snapshot.directOnly,
+    snapshot.selectedRegion,
+    snapshot.defaultExitMode,
+    snapshot.catalogueRevision,
+    live.visible,
+  ]);
 
   useEffect(() => {
     onActiveLatencyChange?.(activeExit?.delayMs ?? null);
@@ -238,15 +267,21 @@ export default function Overview({
       : stale
         ? "实时推送暂时中断，统计为上次收到的结果"
         : null);
+  useEffect(() => {
+    if (!message && showDetails) {
+      setShowDetails(false);
+    }
+  }, [message, showDetails]);
   const messageTone = notice ? noticeTone : exitError ? "error" : "warning";
   const memory =
     live.connections?.memoryBytes && live.connections.memoryBytes > 0
       ? live.connections.memoryBytes
       : null;
   const started = snapshot.connection.startedAt;
+  const startedMs = started ? Date.parse(started) : Number.NaN;
   const elapsed =
-    connected && started
-      ? Math.max(0, Math.floor((Date.now() - Date.parse(started)) / 1000))
+    connected && Number.isFinite(startedMs)
+      ? Math.max(0, Math.floor((Date.now() - startedMs) / 1000))
       : null;
   const uptime =
     elapsed == null
@@ -312,19 +347,30 @@ export default function Overview({
       : null;
 
   const firstConn =
-    connected && live.connectionsFresh
-      ? (live.connections?.leadConnection ?? live.connections?.connections?.[0] ?? null)
+    connected && live.connections
+      ? (live.connections.leadConnection ?? live.connections.connections?.[0] ?? null)
       : null;
+  const formatWhisperExit = (conn: NonNullable<typeof firstConn>) => {
+    const raw = conn.exitNode?.trim();
+    if (raw) {
+      if (raw.toUpperCase() === "DIRECT") return "直连";
+      if (raw.toUpperCase() === "REJECT") return "拒绝";
+      return raw;
+    }
+    return conn.countryCode ? countryName(conn.countryCode) : "直连";
+  };
   const liveWhisper = liveLabel
     ? liveLabel
     : firstConn
-      ? `${firstConn.process ? `${firstConn.process} · ` : ""}${firstConn.host} → ${firstConn.exitNode || (firstConn.countryCode ? countryName(firstConn.countryCode) : "直连")}`
+      ? `${firstConn.process ? `${firstConn.process} · ` : ""}${firstConn.host} → ${formatWhisperExit(firstConn)}`
       : connected
-        ? `${snapshot.nodes.filter((n) => n.available).length} 节点就绪`
+        ? snapshot.directOnly
+          ? "全部直连运行中"
+          : `${snapshot.nodes.filter((n) => n.available).length} 节点就绪`
         : null;
 
   const activeConnCount =
-    connected && live.connectionsFresh && live.connections
+    connected && live.connections
       ? (live.connections.activeCount ?? live.connections.connections.length)
       : null;
 

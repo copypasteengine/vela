@@ -94,6 +94,7 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
   const [now, setNow] = useState(Date.now);
   const [resumeUntil, setResumeUntil] = useState(0);
   const prevDemandRef = useRef(0);
+  const activeDemandRef = useRef(0);
 
   useEffect(() => {
     dispatch({ type: "reset" });
@@ -111,11 +112,19 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
       }
     };
     const connections = (value: ConnectionsSnapshot) => {
-      if (active && matches(value.sessionId)) {
-        dispatch({ type: "connections", value });
-        setError(null);
-        setNow(Date.now());
+      if (!active || !matches(value.sessionId)) return;
+      // Ignore stale demand=1 summary snapshots (empty rows with activeCount > 0)
+      // that arrive in-flight after switching to ConnectionsPage (demand=2).
+      if (
+        activeDemandRef.current === 2 &&
+        value.connections.length === 0 &&
+        (value.activeCount ?? 0) > 0
+      ) {
+        return;
       }
+      dispatch({ type: "connections", value });
+      setError(null);
+      setNow(Date.now());
     };
     const start = async () => {
       try {
@@ -180,6 +189,7 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
     const mode = connected && sessionId ? demand : 0;
     const prevMode = prevDemandRef.current;
     prevDemandRef.current = mode;
+    activeDemandRef.current = mode;
     if (mode === 0) {
       dispatch({ type: "clear-live" });
     } else if (prevMode === 1 && mode === 2) {
@@ -196,7 +206,17 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
       const history = (initial.history || []).filter(point => matches(point.sessionId));
       if (history.length) dispatch({ type: "history", value: history });
       if (initial.traffic && matches(initial.traffic.sessionId)) dispatch({ type: "traffic", value: initial.traffic });
-      if (initial.connections && matches(initial.connections.sessionId)) dispatch({ type: "connections", value: initial.connections });
+      if (
+        initial.connections &&
+        matches(initial.connections.sessionId) &&
+        !(
+          mode === 2 &&
+          initial.connections.connections.length === 0 &&
+          (initial.connections.activeCount ?? 0) > 0
+        )
+      ) {
+        dispatch({ type: "connections", value: initial.connections });
+      }
       setError(null);
       setNow(Date.now());
     }).catch(cause => { if (active) setError(String(cause)); });

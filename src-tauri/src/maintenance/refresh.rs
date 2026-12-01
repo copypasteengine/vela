@@ -3,7 +3,7 @@ use super::{
     SourceDiff, SubscriptionPreview, SubscriptionPreviewSource, same_source, subscription_due,
 };
 use crate::{
-    app::{build_imported_rules, subscription_rule_note},
+    app::{build_imported_rules, merge_refreshed_subscription_rules, subscription_rule_note},
     models::{ActionResult, ManagedNode, StoredState, SubscriptionFetchMode, SubscriptionSource},
     nodes,
     state::AppInner,
@@ -501,11 +501,16 @@ impl AppInner {
         let parsed = if unchanged {
             None
         } else {
+            let resource_port = match source.fetch_mode {
+                crate::models::SubscriptionFetchMode::Direct => None,
+                crate::models::SubscriptionFetchMode::Auto
+                | crate::models::SubscriptionFetchMode::Proxy => effective_port.or(port),
+            };
             let parsed = crate::rule_resources::resolve(
                 &fetched.content,
                 &source.id,
                 &self.data_dir,
-                effective_port,
+                resource_port,
                 source.import_rules,
             )
             .await?;
@@ -618,9 +623,7 @@ impl AppInner {
                 .import_rules
                 .then(|| subscription_rule_note(&parsed, rules.len(), invalid))
                 .flatten();
-            next.rules
-                .retain(|r| r.subscription_id.as_deref() != Some(&source.id));
-            next.rules.extend(rules);
+            next.rules = merge_refreshed_subscription_rules(&next.rules, &source.id, rules);
             next.normalize();
             if crate::backup::full_config_hash(before) != crate::backup::full_config_hash(next) {
                 status = "updated";

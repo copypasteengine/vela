@@ -65,13 +65,21 @@ export default function RoutingStrategySettings({
     strategy !== saved.strategy ||
     url.trim() !== saved.healthCheckUrl ||
     interval.trim() !== String(saved.intervalSecs) ||
-    tolerance.trim() !== String(saved.toleranceMs);
+    (strategy === "urlTest" && tolerance.trim() !== String(saved.toleranceMs));
   const isDefault =
     saved.strategy === DEFAULT_STRATEGY.strategy &&
     saved.healthCheckUrl === DEFAULT_STRATEGY.healthCheckUrl &&
     saved.intervalSecs === DEFAULT_STRATEGY.intervalSecs &&
     saved.toleranceMs === DEFAULT_STRATEGY.toleranceMs;
   const blocked = busy || saving;
+
+  const resetDraftTo = (next: RoutingStrategyPreferences) => {
+    setStrategy(next.strategy);
+    setUrl(next.healthCheckUrl);
+    setIntervalDraft(String(next.intervalSecs));
+    setToleranceDraft(String(next.toleranceMs));
+    setError(null);
+  };
 
   const commit = async (next: RoutingStrategyPreferences) => {
     const trimmedUrl = next.healthCheckUrl.trim();
@@ -83,7 +91,10 @@ export default function RoutingStrategySettings({
       setError("巡检间隔需为 30–600 之间的整数秒");
       return;
     }
-    if (!Number.isInteger(next.toleranceMs) || next.toleranceMs < 0 || next.toleranceMs > 500) {
+    if (
+      next.strategy === "urlTest" &&
+      (!Number.isInteger(next.toleranceMs) || next.toleranceMs < 0 || next.toleranceMs > 500)
+    ) {
       setError("延迟切换容差需为 0–500 之间的整数毫秒");
       return;
     }
@@ -101,10 +112,45 @@ export default function RoutingStrategySettings({
           throw cause;
         }
       });
-      if (ok) markSaved();
+      if (ok) {
+        resetDraftTo({ ...next, healthCheckUrl: trimmedUrl });
+        markSaved();
+      }
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleRestoreDefaults = () => {
+    if (isDefault) {
+      resetDraftTo(DEFAULT_STRATEGY);
+      return;
+    }
+    void commit(DEFAULT_STRATEGY);
+  };
+
+  const handleSave = () => {
+    const trimmedInterval = interval.trim();
+    if (!/^\d+$/.test(trimmedInterval)) {
+      setError("巡检间隔需为 30–600 之间的整数秒");
+      return;
+    }
+    const parsedInterval = Number.parseInt(trimmedInterval, 10);
+    let parsedTolerance = saved.toleranceMs;
+    if (strategy === "urlTest") {
+      const trimmedTolerance = tolerance.trim();
+      if (!/^\d+$/.test(trimmedTolerance)) {
+        setError("延迟切换容差需为 0–500 之间的整数毫秒");
+        return;
+      }
+      parsedTolerance = Number.parseInt(trimmedTolerance, 10);
+    }
+    void commit({
+      strategy,
+      healthCheckUrl: url,
+      intervalSecs: parsedInterval,
+      toleranceMs: parsedTolerance,
+    });
   };
 
   return (
@@ -252,7 +298,7 @@ export default function RoutingStrategySettings({
           type="button"
           className="button ghost small"
           disabled={blocked || (isDefault && !dirty)}
-          onClick={() => void commit(DEFAULT_STRATEGY)}
+          onClick={handleRestoreDefaults}
         >
           <RotateCcw size={13} aria-hidden="true" />
           恢复默认
@@ -261,14 +307,7 @@ export default function RoutingStrategySettings({
           type="button"
           className="button primary small"
           disabled={blocked || !dirty}
-          onClick={() =>
-            void commit({
-              strategy,
-              healthCheckUrl: url,
-              intervalSecs: Number(interval),
-              toleranceMs: Number(tolerance),
-            })
-          }
+          onClick={handleSave}
         >
           {saving ? <Spinner size={13} /> : null}
           {connected ? "保存并热重载" : "保存策略"}

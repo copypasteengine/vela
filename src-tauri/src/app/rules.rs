@@ -26,14 +26,6 @@ impl AppInner {
             .filter(|rule| rule.subscription_id.is_some())
             .count();
         let local_total = total.saturating_sub(subscription_total);
-        let local_positions = data
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, rule)| rule.subscription_id.is_none())
-            .enumerate()
-            .map(|(local_index, (index, _))| (index, local_index))
-            .collect::<HashMap<_, _>>();
         let filtered = data
             .rules
             .iter()
@@ -79,12 +71,8 @@ impl AppInner {
                     .as_deref()
                     .and_then(|id| source_names.get(id))
                     .map(|name| (*name).to_string()),
-                can_move_up: local_positions
-                    .get(&priority)
-                    .is_some_and(|local_index| *local_index > 0),
-                can_move_down: local_positions
-                    .get(&priority)
-                    .is_some_and(|local_index| *local_index + 1 < local_total),
+                can_move_up: priority > 0,
+                can_move_down: priority + 1 < total,
             })
             .collect::<Vec<_>>();
         let filtered_total = filtered.len();
@@ -178,21 +166,21 @@ impl AppInner {
                     *existing = rule;
                 }
             } else {
-                let local_end = data
+                let default_insert_at = data
                     .rules
                     .iter()
-                    .position(|rule| rule.subscription_id.is_some())
-                    .unwrap_or(data.rules.len());
+                    .rposition(|rule| rule.subscription_id.is_none())
+                    .map(|index| index + 1)
+                    .unwrap_or(0);
                 let insert_at = if input.insert_first {
                     0
                 } else if let Some(anchor_id) = input.before_rule_id.as_deref() {
                     data.rules
                         .iter()
                         .position(|rule| rule.id == anchor_id)
-                        .map(|pos| pos.min(local_end))
-                        .unwrap_or(local_end)
+                        .unwrap_or(default_insert_at)
                 } else {
-                    local_end
+                    default_insert_at
                 };
                 data.rules.insert(insert_at, rule);
             }
@@ -234,25 +222,11 @@ impl AppInner {
             let Some(index) = data.rules.iter().position(|rule| rule.id == rule_id) else {
                 bail!("规则不存在");
             };
-            if data.rules[index].subscription_id.is_some() {
-                bail!("订阅规则保持订阅顺序，不能单独移动");
-            }
-            let local_indices = data
-                .rules
-                .iter()
-                .enumerate()
-                .filter(|(_, rule)| rule.subscription_id.is_none())
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>();
-            let Some(local_position) = local_indices.iter().position(|item| *item == index) else {
-                bail!("规则不存在");
-            };
-            let target_position = if direction < 0 {
-                local_position.saturating_sub(1)
+            let target_index = if direction < 0 {
+                index.saturating_sub(1)
             } else {
-                (local_position + 1).min(local_indices.len().saturating_sub(1))
+                (index + 1).min(data.rules.len().saturating_sub(1))
             };
-            let target_index = local_indices[target_position];
             if target_index != index {
                 data.rules.swap(index, target_index);
             }
@@ -275,30 +249,20 @@ impl AppInner {
             let Some(from_index) = data.rules.iter().position(|rule| rule.id == rule_id) else {
                 bail!("规则不存在");
             };
-            if data.rules[from_index].subscription_id.is_some() {
-                bail!("订阅规则保持订阅顺序，不能单独移动");
-            }
-            let local_count = data
-                .rules
-                .iter()
-                .filter(|rule| rule.subscription_id.is_none())
-                .count();
             let dest_index = if to_top {
                 0
             } else if let Some(target_id) = target_rule_id.as_deref() {
                 let Some(target_idx) = data.rules.iter().position(|rule| rule.id == target_id) else {
                     bail!("目标规则不存在");
                 };
-                if data.rules[target_idx].subscription_id.is_some() {
-                    bail!("不能将本地规则移到订阅规则之后");
-                }
-                target_idx.min(local_count.saturating_sub(1))
+                target_idx
             } else {
                 return Ok(());
             };
             if dest_index != from_index {
                 let rule = data.rules.remove(from_index);
-                data.rules.insert(dest_index.min(local_count.saturating_sub(1)), rule);
+                let clamped = dest_index.min(data.rules.len());
+                data.rules.insert(clamped, rule);
             }
             Ok(())
         })
@@ -523,8 +487,9 @@ impl AppInner {
             let mut insert_at = data
                 .rules
                 .iter()
-                .position(|rule| rule.subscription_id.is_some())
-                .unwrap_or(data.rules.len());
+                .rposition(|rule| rule.subscription_id.is_none())
+                .map(|index| index + 1)
+                .unwrap_or(0);
             for item in preset.rules {
                 let no_resolve = item
                     .match_type
@@ -752,7 +717,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn move_rule_pins_to_top_reorders_between_local_and_rejects_subscription_rules() {
+    async fn move_rule_and_reorder_rule_support_unified_local_and_subscription_ordering() {
         let dir = TestDir::new();
         let mut data = test_support::config();
         data.subscriptions = vec![SubscriptionSource {
@@ -768,7 +733,7 @@ mod tests {
             node_count: 0,
             last_error: None,
             import_rules: true,
-            rule_count: 1,
+            rule_count: 2,
             rule_import_note: None,
             usage: None,
             refresh: Default::default(),
@@ -794,18 +759,18 @@ mod tests {
                 subscription_id: None,
             },
             RouteRule {
-                id: "l3".into(),
-                match_type: MatchType::Domain,
-                value: "three.example".into(),
-                target: RuleTarget { kind: TargetKind::Direct, value: None },
-                enabled: true,
-                no_resolve: None,
-                subscription_id: None,
-            },
-            RouteRule {
                 id: "s1".into(),
                 match_type: MatchType::Domain,
-                value: "sub.example".into(),
+                value: "sub1.example".into(),
+                target: RuleTarget { kind: TargetKind::Reject, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: Some("sub-src".into()),
+            },
+            RouteRule {
+                id: "s2".into(),
+                match_type: MatchType::Domain,
+                value: "sub2.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
                 enabled: true,
                 no_resolve: None,
@@ -818,15 +783,68 @@ mod tests {
             data.rules.iter().map(|r| r.id.as_str()).collect()
         }
 
-        app.move_rule("l3".into(), None, true).await.unwrap();
-        assert_eq!(ids(&*app.data.read().await), vec!["l3", "l1", "l2", "s1"]);
+        // Pin a subscription rule to #01 above all local rules
+        app.move_rule("s1".into(), None, true).await.unwrap();
+        assert_eq!(ids(&*app.data.read().await), vec!["s1", "l1", "l2", "s2"]);
 
-        app.move_rule("l3".into(), Some("l2".into()), false).await.unwrap();
-        assert_eq!(ids(&*app.data.read().await), vec!["l1", "l2", "l3", "s1"]);
+        // Drag a local rule below a subscription rule
+        app.move_rule("l1".into(), Some("s2".into()), false).await.unwrap();
+        assert_eq!(ids(&*app.data.read().await), vec!["s1", "l2", "s2", "l1"]);
 
-        assert!(app.move_rule("s1".into(), None, true).await.is_err());
-        assert!(app.move_rule("l1".into(), Some("s1".into()), false).await.is_err());
-        assert_eq!(ids(&*app.data.read().await), vec!["l1", "l2", "l3", "s1"]);
+        // Step reorder works across local/subscription boundary
+        app.reorder_rule("s2".into(), -1).await.unwrap();
+        assert_eq!(ids(&*app.data.read().await), vec!["s1", "s2", "l2", "l1"]);
+
+        // Verify query flags enable moving both subscription and local rules
+        let page = app
+            .rules(crate::models::RuleQuery {
+                query: String::new(),
+                source: crate::models::RuleSourceFilter::All,
+                enabled: None,
+                match_type: None,
+                offset: 0,
+                limit: 20,
+            })
+            .await;
+        assert!(!page.items[0].can_move_up && page.items[0].can_move_down);
+        assert!(page.items[1].can_move_up && page.items[1].can_move_down);
+        assert!(page.items[3].can_move_up && !page.items[3].can_move_down);
+
+        // Verify normalize() and ordered_rules() preserve the interleaved order
+        {
+            let mut guard = app.data.write().await;
+            guard.normalize();
+            assert_eq!(ids(&guard), vec!["s1", "s2", "l2", "l1"]);
+            let ordered_ids: Vec<&str> = guard.ordered_rules().iter().map(|r| r.id.as_str()).collect();
+            assert_eq!(ordered_ids, vec!["s1", "s2", "l2", "l1"]);
+        }
+
+        // Verify subscription refresh preserves interleaved order in-place and inserts new rules after last surviving sub rule
+        let refreshed = vec![
+            RouteRule {
+                id: "s1".into(),
+                match_type: MatchType::Domain,
+                value: "sub1.example".into(),
+                target: RuleTarget { kind: TargetKind::Reject, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: Some("sub-src".into()),
+            },
+            RouteRule {
+                id: "s3".into(),
+                match_type: MatchType::Domain,
+                value: "sub3.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: Some("sub-src".into()),
+            },
+        ];
+        let existing = app.data.read().await.rules.clone();
+        let merged = crate::app::merge_refreshed_subscription_rules(&existing, "sub-src", refreshed);
+        let merged_ids: Vec<&str> = merged.iter().map(|r| r.id.as_str()).collect();
+        // s1 stays at index 0, s2 was removed upstream, s3 inserts right after s1 (before l2, l1)
+        assert_eq!(merged_ids, vec!["s1", "s3", "l2", "l1"]);
     }
 
     #[tokio::test]

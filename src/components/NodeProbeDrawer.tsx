@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Gauge,
@@ -36,71 +36,112 @@ export default function NodeProbeDrawer({
 }) {
   const [speedBusy, setSpeedBusy] = useState(false);
   const [unlockBusy, setUnlockBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [speedResult, setSpeedResult] = useState<NodeSpeedResult | null>(null);
   const [unlockResult, setUnlockResult] = useState<NodeUnlockResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const cancelledRef = useRef(false);
 
   const running = speedBusy || unlockBusy;
 
   useEffect(() => {
     return () => {
+      mountedRef.current = false;
+      cancelledRef.current = true;
       void api.cancelNodeProbe().catch(() => {});
     };
   }, []);
 
   const runSpeed = async () => {
     if (running) return;
+    cancelledRef.current = false;
+    setCancelling(false);
     setSpeedBusy(true);
     setError(null);
     try {
       const res = await api.testNodeSpeed(node.id);
-      setSpeedResult(res);
+      if (mountedRef.current) setSpeedResult(res);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current && !cancelledRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setSpeedBusy(false);
+      if (mountedRef.current) {
+        setSpeedBusy(false);
+        setCancelling(false);
+      }
     }
   };
 
   const runUnlock = async () => {
     if (running) return;
+    cancelledRef.current = false;
+    setCancelling(false);
     setUnlockBusy(true);
     setError(null);
     try {
       const res = await api.testNodeUnlock(node.id);
-      setUnlockResult(res);
+      if (mountedRef.current) setUnlockResult(res);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current && !cancelledRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setUnlockBusy(false);
+      if (mountedRef.current) {
+        setUnlockBusy(false);
+        setCancelling(false);
+      }
     }
   };
 
   const runBoth = async () => {
     if (running) return;
+    cancelledRef.current = false;
+    setCancelling(false);
     setError(null);
     setUnlockBusy(true);
     try {
       const unlock = await api.testNodeUnlock(node.id);
+      if (!mountedRef.current) return;
       setUnlockResult(unlock);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setUnlockBusy(false);
+      if (mountedRef.current && !cancelledRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+      if (mountedRef.current) {
+        setUnlockBusy(false);
+        setCancelling(false);
+      }
+      return;
+    }
+    if (!mountedRef.current || cancelledRef.current) {
+      if (mountedRef.current) {
+        setUnlockBusy(false);
+        setCancelling(false);
+      }
       return;
     }
     setUnlockBusy(false);
     setSpeedBusy(true);
     try {
       const speed = await api.testNodeSpeed(node.id);
-      setSpeedResult(speed);
+      if (mountedRef.current) setSpeedResult(speed);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (mountedRef.current && !cancelledRef.current) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setSpeedBusy(false);
+      if (mountedRef.current) {
+        setSpeedBusy(false);
+        setCancelling(false);
+      }
     }
   };
 
   const cancel = () => {
+    cancelledRef.current = true;
+    setCancelling(true);
     void api.cancelNodeProbe().catch(() => {});
   };
 
@@ -120,9 +161,14 @@ export default function NodeProbeDrawer({
       footer={
         <>
           {running ? (
-            <button type="button" className="button ghost" onClick={cancel}>
-              <Square size={12.5} aria-hidden="true" />
-              停止检测
+            <button
+              type="button"
+              className="button ghost"
+              disabled={cancelling}
+              onClick={cancel}
+            >
+              {cancelling ? <Spinner size={12.5} /> : <Square size={12.5} aria-hidden="true" />}
+              {cancelling ? "正在停止…" : "停止检测"}
             </button>
           ) : (
             <button

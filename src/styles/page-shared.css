@@ -138,21 +138,6 @@
 
 :is(.node-search, .rule-search, .connection-search) input::placeholder { color: var(--faint); }
 
-.node-filter-count {
-  display: inline-flex;
-  align-items: center;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-recessed);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .node-book > .scan-strip,
 .node-book > .maintenance-note {
   margin: 0;
@@ -173,9 +158,10 @@
   padding: 8px 16px;
   gap: 11px;
   overflow: hidden;
-  border: 1px solid var(--hz-sheet-border);
+  border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--hz-sheet-bg);
+  box-shadow: var(--hz-sheet-shadow);
   color: var(--acid);
 }
 
@@ -401,7 +387,7 @@
   align-items: center;
   justify-content: center;
   min-height: 220px;
-  color: var(--text-muted);
+  color: var(--muted);
 }
 
 /* Shared Horizon Panorama Editorial Hero & Floating Pager */
@@ -409,7 +395,6 @@
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  height: 120px;
   min-height: 120px;
   padding: 36px 0 12px;
   flex: 0 0 auto;
@@ -534,6 +519,19 @@
   padding-bottom: 3px;
 }
 
+.hz-hero-actions .button:is(.ghost, .subtle),
+.hz-hero-actions .icon-button {
+  border-color: var(--hz-card-border);
+  background: var(--hz-card-bg);
+  box-shadow: var(--shadow-card);
+}
+
+.hz-hero-actions .button:is(.ghost, .subtle):hover:not(:disabled),
+.hz-hero-actions .icon-button:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-solid);
+}
+
 .hz-floating-pager {
   display: flex;
   align-items: center;
@@ -610,7 +608,6 @@
 
 @media (max-width: 1080px) {
   .hz-panorama-head {
-    height: 112px;
     min-height: 112px;
     padding-top: 32px;
   }

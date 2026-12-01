@@ -105,6 +105,10 @@ function AppContent() {
   const [overviewExitLatencyMs, setOverviewExitLatencyMs] = useState<
     number | null
   >(null);
+  const [settingsSectionReq, setSettingsSectionReq] = useState<{
+    section: string;
+    seq: number;
+  } | null>(null);
 
   const pageScrollRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -264,38 +268,44 @@ function AppContent() {
   useEffect(() => {
     if (!snapshot?.connection.connected) {
       setLiveExitCodes([]);
+      setOverviewExitLatencyMs(null);
     }
   }, [snapshot?.connection.connected]);
 
+  useEffect(() => {
+    setOverviewExitLatencyMs(null);
+  }, [snapshot?.selectedRegion, snapshot?.defaultExitMode, snapshot?.directOnly]);
+
   // Register TUN permission prompt into Living Dynamic Island (zero modal popup)
+  const { permissionPrompt, setPermissionPrompt, connect } = controller;
   const tunPrompt = useMemo(
     () =>
-      controller.permissionPrompt
+      permissionPrompt
         ? {
             tone: "info" as const,
             title: "需要安装 TUN 特权助手",
             description:
               "仅 TUN 模式需管理员权限创建虚拟网卡；系统只询问一次授权，助手仅操作内置 Mihomo 内核。",
             canClose: true,
-            onClose: () => controller.setPermissionPrompt(false),
+            onClose: () => setPermissionPrompt(false),
             actions: [
               {
                 label: "取消",
                 tone: "ghost" as const,
-                onClick: () => controller.setPermissionPrompt(false),
+                onClick: () => setPermissionPrompt(false),
               },
               {
                 label: "继续并授权",
                 tone: "primary" as const,
                 onClick: () => {
-                  controller.setPermissionPrompt(false);
-                  void controller.connect();
+                  setPermissionPrompt(false);
+                  void connect();
                 },
               },
             ],
           }
         : null,
-    [controller],
+    [permissionPrompt, setPermissionPrompt, connect],
   );
   useIslandPromptRegistration("app-tun-permission", tunPrompt);
 
@@ -557,6 +567,10 @@ function AppContent() {
               disabled={starting}
               onOpenSettings={() => {
                 controller.setRegionsOpen(false);
+                setSettingsSectionReq((prev) => ({
+                  section: "proxy",
+                  seq: (prev?.seq ?? 0) + 1,
+                }));
                 setPage("settings");
               }}
               onToast={controller.showToast}
@@ -805,6 +819,7 @@ function AppContent() {
                 {page === "settings" && (
                   <SettingsPage
                     onResourceRules={openResourceRules}
+                    requestedSection={settingsSectionReq}
                     snapshot={snapshot}
                     busy={controller.busy}
                     coreUpdating={controller.coreUpdating}

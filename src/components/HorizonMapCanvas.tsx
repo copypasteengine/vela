@@ -1133,7 +1133,7 @@ export default function HorizonMapCanvas({
           }
         }
         if (pills.length > 0) {
-          resolvePillCollisions(pills, 16, w - 16, 62, safeBottom - 16);
+          resolvePillCollisions(pills, 16, w - 16, 102, safeBottom - 16);
           for (const p of pills) {
             drawCalloutPill(ctx, p.text, p.x, p.y, isLight, p.sub, p.accent);
           }
@@ -1165,12 +1165,22 @@ export default function HorizonMapCanvas({
         }
       }
 
-      const minPillY = isPanorama ? 44 : hasNotice ? 122 : 74;
-      const maxPillY = isPanorama
-        ? Math.min(104, h * 0.14)
+      const minPillY = isPanorama
+        ? 58
         : atlasOpen
-          ? Math.min(310, h * 0.42)
-          : h - 196;
+          ? 108
+          : hasNotice
+            ? 122
+            : 64;
+      const maxPillY = isPanorama
+        ? Math.max(minPillY + 12, Math.min(104, h * 0.14))
+        : atlasOpen
+          ? Math.max(minPillY + 16, Math.min(310, h * 0.42))
+          : Math.max(minPillY + 16, h - 196);
+      const pillMinX = isPanorama ? Math.min(w * 0.26, 220) : 16;
+      const pillMaxX = isPanorama ? Math.max(pillMinX + 120, w - Math.min(w * 0.34, 340)) : w - 16;
+      const clampPillY = (rawY: number) => Math.max(minPillY, Math.min(maxPillY, rawY));
+      const stdPills: Array<PillBox & { alpha: number }> = [];
 
       const activeHoverCode =
         hovCode ||
@@ -1208,15 +1218,20 @@ export default function HorizonMapCanvas({
             hMs != null
               ? `${countryName(activeHoverCode)} ${activeHoverCode} · ${hMs}ms`
               : `${countryName(activeHoverCode)} ${activeHoverCode}`;
-          const hx = Math.max(82, Math.min(w - 82, hPos[0]));
-          const hy =
-            hPos[1] - 24 < minPillY
-              ? Math.min(maxPillY, hPos[1] + 22)
-              : Math.min(maxPillY, hPos[1] - 24);
-          ctx.save();
-          ctx.globalAlpha = hAlpha;
-          drawCalloutPill(ctx, hLabel, hx, hy, isLight, true);
-          ctx.restore();
+          ctx.font = '560 10px "PingFang SC", "SF Mono", sans-serif';
+          const hw = ctx.measureText(hLabel).width + 20;
+          const hy = clampPillY(
+            hPos[1] - 24 < minPillY ? hPos[1] + 22 : hPos[1] - 24,
+          );
+          stdPills.push({
+            text: hLabel,
+            x: hPos[0],
+            y: hy,
+            w: hw,
+            sub: true,
+            accent: "default",
+            alpha: hAlpha,
+          });
         }
       }
 
@@ -1349,16 +1364,32 @@ export default function HorizonMapCanvas({
                 : effectiveMs != null
                   ? `${targetCode} · ${effectiveMs}ms`
                   : `${targetCode} · READY`;
-            const bx = Math.max(
-              66,
-              Math.min(w - 66, destS[0] + (destS[0] > w * 0.84 ? -48 : 0)),
+            ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
+            const bw = ctx.measureText(activeLabel).width + 20;
+            const bx = destS[0] + (destS[0] > w * 0.84 ? -48 : 0);
+            const by = clampPillY(
+              destS[1] - 26 < minPillY ? destS[1] + 22 : destS[1] - 26,
             );
-            const by =
-              destS[1] - 26 < minPillY
-                ? Math.min(maxPillY, destS[1] + 22)
-                : Math.min(maxPillY, destS[1] - 26);
-            drawCalloutPill(ctx, activeLabel, bx, by, isLight);
+            stdPills.push({
+              text: activeLabel,
+              x: bx,
+              y: by,
+              w: bw,
+              sub: false,
+              accent: "default",
+              alpha: 1,
+            });
           }
+        }
+      }
+
+      if (stdPills.length > 0) {
+        resolvePillCollisions(stdPills, pillMinX, pillMaxX, minPillY, maxPillY);
+        for (const p of stdPills) {
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          drawCalloutPill(ctx, p.text, p.x, p.y, isLight, p.sub, p.accent);
+          ctx.restore();
         }
       }
     };

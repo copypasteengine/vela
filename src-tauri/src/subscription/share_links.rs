@@ -78,8 +78,15 @@ pub fn parse_share_link(line: &str) -> Result<Option<ParsedProxy>> {
     Ok(None)
 }
 
+fn strip_scheme_ci<'a>(line: &'a str, scheme: &str) -> &'a str {
+    line.get(..scheme.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+        .and_then(|_| line.get(scheme.len()..))
+        .unwrap_or_default()
+}
+
 fn parse_ss(line: &str) -> Result<ParsedProxy> {
-    let body = line.strip_prefix("ss://").unwrap_or_default();
+    let body = strip_scheme_ci(line, "ss://");
     let (body, fragment) = split_fragment(body);
     let name = decode_component(fragment)
         .filter(|value| !value.is_empty())
@@ -172,7 +179,7 @@ fn apply_ss_plugin(proxy: &mut Mapping, plugin: &str) {
 }
 
 fn parse_ssr(line: &str) -> Result<ParsedProxy> {
-    let body = line.strip_prefix("ssr://").unwrap_or_default();
+    let body = strip_scheme_ci(line, "ssr://");
     let decoded = decode_base64_text(body).ok_or_else(|| anyhow!("SSR Base64 内容无效"))?;
     let (main, params) = decoded
         .split_once("/?")
@@ -218,7 +225,7 @@ fn parse_ssr(line: &str) -> Result<ParsedProxy> {
 }
 
 fn parse_vmess(line: &str) -> Result<ParsedProxy> {
-    let body = line.strip_prefix("vmess://").unwrap_or_default();
+    let body = strip_scheme_ci(line, "vmess://");
     let decoded = decode_base64_text(body).ok_or_else(|| anyhow!("VMess Base64 内容无效"))?;
     let json: JsonValue = serde_json::from_str(&decoded).context("VMess 配置不是有效 JSON")?;
     let get = |key: &str| -> String {
@@ -621,10 +628,14 @@ fn parse_socks_like(line: &str, protocol: &str) -> Result<ParsedProxy> {
     if !password.is_empty() {
         insert_str(&mut proxy, "password", &password);
     }
-    if protocol == "http" && url.scheme() == "https" {
+    let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    if (protocol == "http" && url.scheme() == "https")
+        || query
+            .get("tls")
+            .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
         insert_bool(&mut proxy, "tls", true);
     }
-    let query = url.query_pairs().into_owned().collect();
     apply_tls_query(&mut proxy, &query);
     finish(name, protocol, server, port, proxy)
 }
@@ -1060,7 +1071,7 @@ pub fn export_node_share_link(node: &crate::models::ManagedNode) -> Result<NodeS
         .proxy
         .as_mapping()
         .and_then(|map| map_str(map, "dialer-proxy"))
-        .is_some();
+        .is_some_and(|dialer| !dialer.eq_ignore_ascii_case("DIRECT"));
     if is_chain {
         return Ok(NodeShareExport {
             node_id: node.id.clone(),
@@ -1224,8 +1235,15 @@ fn export_ss(map: &Mapping, name: &str, server: &str, port: u16) -> Option<Strin
 fn export_vmess(map: &Mapping, name: &str, server: &str, port: u16) -> Option<String> {
     use base64::Engine;
     let uuid = map_str(map, "uuid")?;
-    let net = map_str(map, "network").unwrap_or("tcp");
-    let (host, path, header_type) = extract_transport_fields(map, net);
+    let raw_net = map_str(map, "network").unwrap_or("tcp");
+    let (host, path, raw_header_type) = extract_transport_fields(map, raw_net);
+    let (net, header_type) = if raw_net.eq_ignore_ascii_case("ws")
+        && raw_header_type == "httpupgrade"
+    {
+        ("httpupgrade", "none".to_string())
+    } else {
+        (raw_net, raw_header_type)
+    };
     let tls = map_bool(map, "tls");
     let sni = map_str(map, "servername")
         .or_else(|| map_str(map, "sni"))
@@ -1433,6 +1451,9 @@ fn export_hysteria2(map: &Mapping, name: &str, server: &str, port: u16) -> Optio
     if !alpn.is_empty() {
         params.push(("alpn", alpn.join(",")));
     }
+    if let Some(fp) = map_str(map, "fingerprint") {
+        params.push(("fingerprint", fp.to_string()));
+    }
     let qs = encode_query(&params);
     let qpart = if qs.is_empty() {
         String::new()
@@ -1470,6 +1491,9 @@ fn export_tuic(map: &Mapping, name: &str, server: &str, port: u16) -> Option<Str
     if !alpn.is_empty() {
         params.push(("alpn", alpn.join(",")));
     }
+    if let Some(fp) = map_str(map, "fingerprint") {
+        params.push(("fingerprint", fp.to_string()));
+    }
     let qs = encode_query(&params);
     let qpart = if qs.is_empty() {
         String::new()
@@ -1492,7 +1516,8 @@ fn export_socks_or_http(
     server: &str,
     port: u16,
 ) -> Option<String> {
-    let scheme = if protocol == "http" && map_bool(map, "tls") {
+    let tls = map_bool(map, "tls");
+    let scheme = if protocol == "http" && tls {
         "https"
     } else {
         protocol
@@ -1502,14 +1527,25 @@ fn export_socks_or_http(
     let auth = match (user, pass) {
         (Some(u), Some(p)) => format!("{}:{}@", pct(u), pct(p)),
         (Some(u), None) => format!("{}@", pct(u)),
-        _ => String::new(),
+        (None, Some(p)) => format!(":{}@", pct(p)),
+        (None, None) => String::new(),
     };
     let mut params: Vec<(&str, String)> = Vec::new();
+    if protocol == "socks5" && tls {
+        params.push(("tls", "1".into()));
+    }
     if let Some(sni) = map_str(map, "sni") {
         params.push(("sni", sni.to_string()));
     }
     if map_bool(map, "skip-cert-verify") {
         params.push(("allowInsecure", "1".into()));
+    }
+    let alpn = map_str_seq(map, "alpn");
+    if !alpn.is_empty() {
+        params.push(("alpn", alpn.join(",")));
+    }
+    if let Some(fp) = map_str(map, "fingerprint") {
+        params.push(("fingerprint", fp.to_string()));
     }
     let qs = encode_query(&params);
     let qpart = if qs.is_empty() {
@@ -1555,15 +1591,28 @@ fn export_wireguard(map: &Mapping, name: &str, server: &str, port: u16) -> Optio
     if let Some(mtu) = map_u64(map, "mtu") {
         pairs.push(format!("mtu={mtu}"));
     }
-    if let Some(Value::Sequence(seq)) = map.get(Value::String("reserved".into())) {
-        let nums: Vec<String> = seq
-            .iter()
-            .filter_map(Value::as_u64)
-            .map(|n| n.to_string())
-            .collect();
-        if nums.len() == 3 {
-            pairs.push(format!("reserved={}", nums.join(",")));
+    match map.get(Value::String("reserved".into())) {
+        Some(Value::Sequence(seq)) => {
+            let nums: Vec<String> = seq
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|n| n.to_string())
+                .collect();
+            if nums.len() == 3 {
+                pairs.push(format!("reserved={}", nums.join(",")));
+            }
         }
+        Some(Value::String(raw)) if !raw.trim().is_empty() => {
+            pairs.push(format!("reserved={}", pct(raw.trim())));
+        }
+        _ => {}
+    }
+    let dns = map_str_seq(map, "dns");
+    if !dns.is_empty() {
+        pairs.push(format!("dns={}", pct(&dns.join(","))));
+    }
+    if map_bool(map, "remote-dns-resolve") {
+        pairs.push("remote-dns-resolve=1".into());
     }
     Some(format!(
         "wireguard://{}@{}?{}#{}",

@@ -104,6 +104,48 @@ pub fn apply_with_bypass(
     Ok(1)
 }
 
+pub fn update_bypass(
+    port: u16,
+    bypass: &super::bypass::SystemProxyBypassPreferences,
+    data_dir: &Path,
+) -> Result<usize> {
+    ensure_supported()?;
+    let path = backup_path(data_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return apply_with_bypass(port, bypass, data_dir);
+    };
+    let mut backup: LinuxProxyBackup =
+        serde_json::from_slice(&bytes).context("解析 Linux 系统代理备份失败")?;
+    if backup.applied_port != port || backup.version < 3 {
+        return apply_with_bypass(port, bypass, data_dir);
+    }
+    let ignore_hosts = bypass.linux_ignore_hosts_gvariant();
+    let previous = backup.applied_ignore_hosts.clone();
+    let previous_applied = backup.applied.clone();
+    backup.applied_ignore_hosts = Some(ignore_hosts.clone());
+    let applied = backup.applied.get_or_insert_with(Vec::new);
+    if let Some(entry) = applied
+        .iter_mut()
+        .find(|v| v.schema == PROXY_SCHEMA && v.key == "ignore-hosts")
+    {
+        entry.value = ignore_hosts.clone();
+    } else {
+        applied.push(SettingValue {
+            schema: PROXY_SCHEMA.into(),
+            key: "ignore-hosts".into(),
+            value: ignore_hosts.clone(),
+        });
+    }
+    write_backup(data_dir, &backup)?;
+    if let Err(error) = set_value(PROXY_SCHEMA, "ignore-hosts", &ignore_hosts) {
+        backup.applied_ignore_hosts = previous;
+        backup.applied = previous_applied;
+        let _ = write_backup(data_dir, &backup);
+        return Err(error);
+    }
+    Ok(1)
+}
+
 pub fn restore(data_dir: &Path) -> Result<usize> {
     let path = backup_path(data_dir);
     if !path.exists() {

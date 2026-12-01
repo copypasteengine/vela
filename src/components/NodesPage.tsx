@@ -113,13 +113,25 @@ export default function NodesPage({
   }, [focusRegion, setFilter, setPages]);
   const [editor, setEditor] = useState<string | null>(null);
   const [chainDialog, setChainDialog] = useState<{ node?: NodeView } | null>(null);
-  const [probingNode, setProbingNode] = useState<NodeView | null>(null);
-  const [sharingNode, setSharingNode] = useState<NodeView | null>(null);
+  const [probingNodeId, setProbingNodeId] = useState<string | null>(null);
+  const [sharingNodeId, setSharingNodeId] = useState<string | null>(null);
+  const probingNode = useMemo(
+    () => (probingNodeId ? snapshot.nodes.find((n) => n.id === probingNodeId) ?? null : null),
+    [probingNodeId, snapshot.nodes],
+  );
+  const sharingNode = useMemo(
+    () => (sharingNodeId ? snapshot.nodes.find((n) => n.id === sharingNodeId) ?? null : null),
+    [sharingNodeId, snapshot.nodes],
+  );
   const scanning = snapshot.scan.running;
   const testingDelays = busy === "delay-test";
   const { foregroundScan, routingBusy: controlsDisabled, backgroundScan } =
     interactionState(snapshot, busy);
-  const hasAvailableNodes = snapshot.nodes.some((node) => node.available);
+  const availableNodeCount = useMemo(
+    () => snapshot.nodes.filter((node) => node.available).length,
+    [snapshot.nodes],
+  );
+  const hasAvailableNodes = availableNodeCount > 0;
   const attentionNodeIds = useMemo(
     () =>
       snapshot.nodes
@@ -140,6 +152,17 @@ export default function NodesPage({
       ),
     [snapshot.regions],
   );
+
+  useEffect(() => {
+    if (
+      filter !== "all" &&
+      filter !== "unscanned" &&
+      !regions.some((r) => r.code === filter)
+    ) {
+      setFilter("all");
+      setPages({});
+    }
+  }, [filter, regions, setFilter, setPages]);
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -536,8 +559,9 @@ export default function NodesPage({
                   onHoverRegion={onHoverRegion}
                   onEdit={() => setEditor(node.id)}
                   onChain={() => setChainDialog({ node })}
-                  onProbe={() => setProbingNode(node)}
-                  onShare={() => setSharingNode(node)}
+                  canCreateChain={availableNodeCount >= 2 || Boolean(node.manual && node.dialerProxy)}
+                  onProbe={() => setProbingNodeId(node.id)}
+                  onShare={() => setSharingNodeId(node.id)}
                   onSetRegionPin={onSetRegionPin}
                   onUseNodeExit={onUseNodeExit}
                   onVerifyNodes={onVerifyNodes}
@@ -577,13 +601,13 @@ export default function NodesPage({
       {probingNode && (
         <NodeProbeDrawer
           node={probingNode}
-          onClose={() => setProbingNode(null)}
+          onClose={() => setProbingNodeId(null)}
         />
       )}
       {sharingNode && (
         <NodeShareDrawer
           node={sharingNode}
-          onClose={() => setSharingNode(null)}
+          onClose={() => setSharingNodeId(null)}
           onToast={onToast}
         />
       )}
@@ -602,6 +626,7 @@ function NodeCard({
   onHoverRegion,
   onEdit,
   onChain,
+  canCreateChain = true,
   onProbe,
   onShare,
   onSetRegionPin,
@@ -619,6 +644,7 @@ function NodeCard({
   onHoverRegion?: (code: string | null) => void;
   onEdit: () => void;
   onChain: () => void;
+  canCreateChain?: boolean;
   onProbe: () => void;
   onShare: () => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
@@ -766,9 +792,15 @@ function NodeCard({
           <button
             type="button"
             className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}
-            disabled={disabled || !node.available}
+            disabled={disabled || !node.available || !canCreateChain}
             onClick={onChain}
-            title={node.manual && node.dialerProxy ? "编辑链式代理" : "创建链式代理"}
+            title={
+              !canCreateChain
+                ? "至少需要 2 个可用节点才能创建链式代理"
+                : node.manual && node.dialerProxy
+                  ? "编辑链式代理"
+                  : "创建链式代理"
+            }
             aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}
           >
             <Link2 size={14} aria-hidden="true" />

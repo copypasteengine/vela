@@ -207,9 +207,44 @@ impl ProbeSession {
     }
 }
 
+async fn wait_cancelled(flag: &AtomicBool, notify: &tokio::sync::Notify) {
+    loop {
+        let notified = notify.notified();
+        if flag.load(Ordering::SeqCst) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn probe_direct_url_delay(
+    target_url: &str,
+    cancel: &AtomicBool,
+    notify: &tokio::sync::Notify,
+) -> Result<u32> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Vela-TargetProbe/0.1")
+        .build()?;
+    let started = Instant::now();
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel, notify) => bail!("已取消目标测速"),
+        res = client.get(target_url).header("Cache-Control", "no-store").send() => {
+            res.context("直连目标失败")?;
+            Ok(started.elapsed().as_millis().clamp(1, u32::MAX as u128) as u32)
+        }
+    }
+}
+
 impl AppInner {
     pub fn cancel_node_probe(&self) {
         self.node_probe_cancel.store(true, Ordering::SeqCst);
+        self.node_probe_cancel_notify.notify_waiters();
     }
 
     async fn acquire_probe_session(
@@ -225,7 +260,11 @@ impl AppInner {
             state_snapshot.node_available(&node),
             "该节点所属订阅已停用，请先启用订阅后再探测"
         );
-        let live_route = if !state_snapshot.direct_only && self.connection.lock().await.connected {
+        let scan_running = self.scan.lock().await.running;
+        let live_route = if !scan_running
+            && !state_snapshot.direct_only
+            && self.connection.lock().await.connected
+        {
             self.runtime_probe_routes.lock_recover().last().cloned()
         } else {
             None
@@ -275,10 +314,9 @@ impl AppInner {
         let (node_name, session) = self.acquire_probe_session(&node_id).await?;
         let route = session.route().clone();
         let outcome = async {
-            let _selection = route.lock_selection().await;
             route.select_global(&node_name).await?;
             let client = build_speed_client(&route)?;
-            run_speed_download(
+            run_speed_download_with_notify(
                 &client,
                 SPEED_TEST_URL,
                 &node_id,
@@ -286,6 +324,7 @@ impl AppInner {
                 SPEED_TEST_MAX_BYTES,
                 Duration::from_secs(SPEED_TEST_TIMEOUT_SECS),
                 &self.node_probe_cancel,
+                Some(&self.node_probe_cancel_notify),
             )
             .await
         }
@@ -303,19 +342,26 @@ impl AppInner {
         let (node_name, session) = self.acquire_probe_session(&node_id).await?;
         let route = session.route().clone();
         let outcome = async {
-            let _selection = route.lock_selection().await;
             route.select_global(&node_name).await?;
             if self.node_probe_cancel.load(Ordering::SeqCst) {
                 bail!("已取消解锁探测");
             }
             let client = build_unlock_client(&route)?;
-            let (chatgpt, claude, gemini, netflix, youtube) = tokio::join!(
-                probe_chatgpt(&client),
-                probe_claude(&client),
-                probe_gemini(&client),
-                probe_netflix(&client),
-                probe_youtube(&client),
-            );
+            let services = tokio::select! {
+                biased;
+                _ = wait_cancelled(&self.node_probe_cancel, &self.node_probe_cancel_notify) => {
+                    bail!("已取消解锁探测");
+                }
+                (chatgpt, claude, gemini, netflix, youtube) = async {
+                    tokio::join!(
+                        probe_chatgpt(&client),
+                        probe_claude(&client),
+                        probe_gemini(&client),
+                        probe_netflix(&client),
+                        probe_youtube(&client),
+                    )
+                } => vec![chatgpt, claude, gemini, netflix, youtube],
+            };
             if self.node_probe_cancel.load(Ordering::SeqCst) {
                 bail!("已取消解锁探测");
             }
@@ -323,7 +369,7 @@ impl AppInner {
                 node_id: node_id.clone(),
                 node_name: node_name.clone(),
                 checked_at: Utc::now(),
-                services: vec![chatgpt, claude, gemini, netflix, youtube],
+                services,
             })
         }
         .await;
@@ -398,7 +444,13 @@ impl AppInner {
                 &target_url,
                 6000,
             );
-            let (entry_res, chain_res) = tokio::join!(entry_fut, chain_fut);
+            let (entry_res, chain_res) = tokio::select! {
+                biased;
+                _ = wait_cancelled(&self.node_probe_cancel, &self.node_probe_cancel_notify) => {
+                    bail!("已取消链路测速");
+                }
+                pair = async { tokio::join!(entry_fut, chain_fut) } => pair,
+            };
             if self.node_probe_cancel.load(Ordering::SeqCst) {
                 bail!("已取消链路测速");
             }
@@ -407,16 +459,23 @@ impl AppInner {
                 (None, Some("UDP 协议，以全链路实测为准".to_string()))
             } else if entry_res.is_ok() {
                 match route.select_global(&entry.name).await {
-                    Ok(()) => match measure_hop_tcp_via_proxy(
-                        route.proxy_port(),
-                        &exit.server,
-                        exit.port,
-                    )
-                    .await
-                    {
-                        Ok(ms) => (Some(ms), None),
-                        Err(err) => (None, Some(format!("TCP 握手探测失败：{err}"))),
-                    },
+                    Ok(()) => {
+                        let hop_res = tokio::select! {
+                            biased;
+                            _ = wait_cancelled(&self.node_probe_cancel, &self.node_probe_cancel_notify) => {
+                                bail!("已取消链路测速");
+                            }
+                            res = measure_hop_tcp_via_proxy(
+                                route.proxy_port(),
+                                &exit.server,
+                                exit.port,
+                            ) => res,
+                        };
+                        match hop_res {
+                            Ok(ms) => (Some(ms), None),
+                            Err(err) => (None, Some(format!("TCP 握手探测失败：{err}"))),
+                        }
+                    }
                     Err(err) => (None, Some(format!("切换入口探测失败：{err}"))),
                 }
             } else {
@@ -560,10 +619,16 @@ impl AppInner {
                 }
             });
 
-        let mut results: Vec<ChainCandidateLatency> =
-            futures_util::stream::iter(jobs).buffer_unordered(6).collect().await;
+        let stream_outcome: Option<Vec<ChainCandidateLatency>> = tokio::select! {
+            biased;
+            _ = wait_cancelled(&self.node_probe_cancel, &self.node_probe_cancel_notify) => None,
+            list = futures_util::stream::iter(jobs).buffer_unordered(6).collect::<Vec<_>>() => Some(list),
+        };
         core.stop().await;
 
+        let Some(mut results) = stream_outcome else {
+            bail!("已取消候选链路测速");
+        };
         if self.node_probe_cancel.load(Ordering::SeqCst) {
             bail!("已取消候选链路测速");
         }
@@ -602,16 +667,35 @@ impl AppInner {
                 None
             };
 
+        if live_controller.is_none() && selected_nodes.is_empty() {
+            if self.node_probe_cancel.load(Ordering::SeqCst) {
+                bail!("已取消目标测速");
+            }
+            let direct_res = probe_direct_url_delay(
+                &target_url,
+                &self.node_probe_cancel,
+                &self.node_probe_cancel_notify,
+            )
+            .await;
+            if self.node_probe_cancel.load(Ordering::SeqCst) {
+                bail!("已取消目标测速");
+            }
+            return Ok(TargetRouteProbeResult {
+                target_url,
+                tested_at: Utc::now(),
+                direct_ms: direct_res.as_ref().ok().copied(),
+                direct_error: direct_res.err().map(|e| format!("{e:#}")),
+                regions: Vec::new(),
+                nodes: Vec::new(),
+            });
+        }
+
         let (ephemeral_core, controller) = if let Some(ctrl) = live_controller {
             (None, ctrl)
         } else {
             let mut probe_state = state_snapshot.clone();
             let requested: HashSet<&str> = selected_nodes.iter().map(|n| n.id.as_str()).collect();
-            probe_state.nodes = if requested.is_empty() {
-                Vec::new()
-            } else {
-                crate::nodes::probe_nodes(&probe_state, &requested)?
-            };
+            probe_state.nodes = crate::nodes::probe_nodes(&probe_state, &requested)?;
             let (core, route) = self.start_ephemeral_probe_core(&probe_state).await?;
             let ctrl = route.controller_info();
             (Some(core), ctrl)
@@ -619,6 +703,7 @@ impl AppInner {
 
         let client = mihomo_api::client()?;
         let cancel_source = &self.node_probe_cancel;
+        let cancel_notify = &self.node_probe_cancel_notify;
 
         let outcome = async {
             if cancel_source.load(Ordering::SeqCst) {
@@ -676,12 +761,20 @@ impl AppInner {
                 }
             });
 
-            let (direct_res, mut node_results) = tokio::join!(
-                direct_fut,
-                futures_util::stream::iter(node_jobs)
-                    .buffer_unordered(8)
-                    .collect::<Vec<_>>()
-            );
+            let (direct_res, mut node_results) = tokio::select! {
+                biased;
+                _ = wait_cancelled(cancel_source, cancel_notify) => {
+                    bail!("已取消目标测速");
+                }
+                pair = async {
+                    tokio::join!(
+                        direct_fut,
+                        futures_util::stream::iter(node_jobs)
+                            .buffer_unordered(8)
+                            .collect::<Vec<_>>()
+                    )
+                } => pair,
+            };
 
             if cancel_source.load(Ordering::SeqCst) {
                 bail!("已取消目标测速");
@@ -995,6 +1088,7 @@ fn build_unlock_client(route: &ProbeRoute) -> Result<reqwest::Client> {
         .build()?)
 }
 
+#[cfg(test)]
 pub(crate) async fn run_speed_download(
     client: &reqwest::Client,
     url: &str,
@@ -1004,16 +1098,46 @@ pub(crate) async fn run_speed_download(
     max_duration: Duration,
     cancel: &AtomicBool,
 ) -> Result<NodeSpeedResult> {
-    let started = Instant::now();
-    let deadline = started + max_duration;
-    let response = match tokio::time::timeout(
+    run_speed_download_with_notify(
+        client,
+        url,
+        node_id,
+        node_name,
+        max_bytes,
         max_duration,
-        client.get(url).header("Cache-Control", "no-store").send(),
+        cancel,
+        None,
     )
     .await
-    {
-        Ok(Ok(resp)) => resp,
-        Ok(Err(err)) => {
+}
+
+async fn run_speed_download_with_notify(
+    client: &reqwest::Client,
+    url: &str,
+    node_id: &str,
+    node_name: &str,
+    max_bytes: u64,
+    max_duration: Duration,
+    cancel: &AtomicBool,
+    cancel_notify: Option<&tokio::sync::Notify>,
+) -> Result<NodeSpeedResult> {
+    let started = Instant::now();
+    let deadline = started + max_duration;
+    let send_fut = tokio::time::timeout(
+        max_duration,
+        client.get(url).header("Cache-Control", "no-store").send(),
+    );
+    let send_result = if let Some(notify) = cancel_notify {
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel, notify) => None,
+            res = send_fut => Some(res),
+        }
+    } else {
+        Some(send_fut.await)
+    };
+    let response = match send_result {
+        None => {
             return Ok(NodeSpeedResult {
                 node_id: node_id.into(),
                 node_name: node_name.into(),
@@ -1022,11 +1146,13 @@ pub(crate) async fn run_speed_download(
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 tested_at: Utc::now(),
                 source: "Cloudflare 10 MB".into(),
-                cancelled: cancel.load(Ordering::SeqCst),
-                error: Some(format!("连接测速目标失败：{err}")),
+                cancelled: true,
+                error: Some("已取消测速".into()),
             });
         }
-        Err(_) => {
+        Some(Ok(Ok(resp))) => resp,
+        Some(Ok(Err(err))) => {
+            let was_cancelled = cancel.load(Ordering::SeqCst);
             return Ok(NodeSpeedResult {
                 node_id: node_id.into(),
                 node_name: node_name.into(),
@@ -1035,8 +1161,30 @@ pub(crate) async fn run_speed_download(
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 tested_at: Utc::now(),
                 source: "Cloudflare 10 MB".into(),
-                cancelled: false,
-                error: Some("测速连接超时".into()),
+                cancelled: was_cancelled,
+                error: Some(if was_cancelled {
+                    "已取消测速".into()
+                } else {
+                    format!("连接测速目标失败：{err}")
+                }),
+            });
+        }
+        Some(Err(_)) => {
+            let was_cancelled = cancel.load(Ordering::SeqCst);
+            return Ok(NodeSpeedResult {
+                node_id: node_id.into(),
+                node_name: node_name.into(),
+                download_mbps: None,
+                bytes_read: 0,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                tested_at: Utc::now(),
+                source: "Cloudflare 10 MB".into(),
+                cancelled: was_cancelled,
+                error: Some(if was_cancelled {
+                    "已取消测速".into()
+                } else {
+                    "测速连接超时".into()
+                }),
             });
         }
     };
@@ -1072,17 +1220,39 @@ pub(crate) async fn run_speed_download(
         if remaining.is_zero() {
             break;
         }
-        match tokio::time::timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
+        let chunk_outcome = if let Some(notify) = cancel_notify {
+            tokio::select! {
+                biased;
+                _ = wait_cancelled(cancel, notify) => None,
+                next = tokio::time::timeout(remaining, stream.next()) => Some(next),
+            }
+        } else {
+            Some(tokio::time::timeout(remaining, stream.next()).await)
+        };
+        match chunk_outcome {
+            None => {
+                cancelled = true;
+                break;
+            }
+            Some(Ok(Some(Ok(chunk)))) => {
                 let take = (chunk.len() as u64).min(max_bytes - bytes_read);
                 bytes_read = bytes_read.saturating_add(take);
             }
-            Ok(Some(Err(err))) => {
-                stream_error = Some(format!("读取测速流中断：{err}"));
+            Some(Ok(Some(Err(err)))) => {
+                if cancel.load(Ordering::SeqCst) {
+                    cancelled = true;
+                } else {
+                    stream_error = Some(format!("读取测速流中断：{err}"));
+                }
                 break;
             }
-            Ok(None) => break,
-            Err(_) => break,
+            Some(Ok(None)) => break,
+            Some(Err(_)) => {
+                if cancel.load(Ordering::SeqCst) {
+                    cancelled = true;
+                }
+                break;
+            }
         }
     }
 

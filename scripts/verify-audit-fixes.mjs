@@ -1298,8 +1298,60 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '取消').click()`);
   await until(`!document.querySelector('[role="dialog"]')`);
 
+  // Item A + Item B E2E verification:
+  // 1) Item A (while fixture connected): Connections cards have NO ambiguous bottom .conn-pass-meter, while ranking keeps .conn-ranking-bar
+  await navigate('连接');
+  await until(`document.querySelector('.conn-view-tabs')`);
+  await evaluate(`[...document.querySelectorAll('.conn-view-tabs button')].find(el => el.textContent.includes('活跃连接')).click()`);
+  await until(`document.querySelectorAll('.conn-pass').length > 0`);
+  assert.equal(await evaluate(`document.querySelectorAll('.conn-pass-meter').length`), 0, 'connection cards must not render ambiguous .conn-pass-meter');
+  await pause(250);
+  await writeFile(join(evidenceDir, 'fix-connections-clean-cards-light.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('.conn-view-tabs button')].find(el => el.textContent.includes('流量排行')).click()`);
+  await until(`document.querySelectorAll('.conn-ranking-bar').length > 0`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.connections-page button')].some(el => el.textContent.trim() === '批量')`), false, 'batch button must be hidden on ranking tab');
+
   await invoke('fixture_connection', { connected: false, count: 0 });
-  console.log('PASS: W1–W7 verified E2E (overview live activeCount/whisper/totals + active exit delay keepalive, nodes region filter solid contrast + elevated map framing, chain pair & candidate latency probing, rule modal all match types by default + target URL route speed comparison)');
+
+  // 2) Item B (disconnected so rule mutation commits cleanly without live mihomo core):
+  // Subscription rules can be dragged, pinned to #01 above local rules, and moved up/down
+  await navigate('规则');
+  await until(`document.querySelector('.rule-source-glide')`);
+  await evaluate(`[...document.querySelectorAll('.rule-source-glide button')].find(el => el.textContent.trim() === '订阅').click()`);
+  await until(`document.querySelector('.rules-card-grid')?.dataset.rulesSource === 'subscription' && document.querySelectorAll('.rule-pass .subscription-rule-tag').length > 0`);
+  // Verify batch button is hidden on subscription tab
+  assert.equal(await evaluate(`[...document.querySelectorAll('.rules-page button')].some(el => el.textContent.includes('批量管理'))`), false, 'batch button must be hidden on subscription tab');
+  const subRuleBefore = await evaluate(`(() => {
+    const subCard = document.querySelector('.rule-pass');
+    if (!subCard) return null;
+    return {
+      draggable: Boolean(subCard.dataset.draggableRuleId),
+      hasGrip: Boolean(subCard.querySelector('.rule-drag-handle')),
+      hasPinTop: Boolean(subCard.querySelector('button[aria-label="置顶规则"]')),
+      hasUp: Boolean(subCard.querySelector('button[aria-label="上移规则"]')),
+      hasDown: Boolean(subCard.querySelector('button[aria-label="下移规则"]')),
+      pattern: subCard.querySelector('.rule-pass-pattern')?.textContent?.trim() || '',
+      rank: subCard.querySelector('.rule-number')?.textContent?.trim() || '',
+    };
+  })()`);
+  assert(subRuleBefore, 'expected at least one subscription rule on RulesPage');
+  assert.equal(subRuleBefore.draggable, true, 'subscription rule must be draggable');
+  assert.equal(subRuleBefore.hasGrip, true, 'subscription rule must display drag grip');
+  assert.equal(subRuleBefore.hasPinTop, true, 'subscription rule must display pin-to-top button');
+  assert.equal(subRuleBefore.hasUp, true, 'subscription rule must display move-up button');
+  assert.equal(subRuleBefore.hasDown, true, 'subscription rule must display move-down button');
+  await evaluate(`document.querySelector('.rule-pass button[aria-label="置顶规则"]').click()`);
+  await until(`document.querySelector('.rule-pass .rule-number')?.textContent?.trim() === '#01'`);
+  // Switch back to "全部" tab and confirm the subscription rule is now #01 above local rules
+  await evaluate(`[...document.querySelectorAll('.rule-source-glide button')].find(el => el.textContent.trim() === '全部').click()`);
+  await until(`(() => {
+    const grid = document.querySelector('.rules-card-grid');
+    const first = document.querySelector('.rule-pass');
+    return grid?.dataset.rulesSource === 'all' && first && first.querySelector('.subscription-rule-tag') && first.querySelector('.rule-number')?.textContent?.trim() === '#01';
+  })()`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'fix-rules-unified-order-light.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  console.log('PASS: W1–W7 + Item A/B verified E2E (overview live activeCount/whisper/totals + active exit delay keepalive, nodes region filter solid contrast + elevated map framing, chain pair & candidate latency probing, rule modal all match types by default + target URL route speed comparison, clean connection cards without bottom progress bar, unified local & subscription rule ordering)');
 
   assert.equal(errors.length, 0, JSON.stringify(errors));
   await invoke("fixture_shutdown");

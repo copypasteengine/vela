@@ -110,6 +110,8 @@ fn looks_like_share_links(text: &str) -> bool {
             "socks://",
             "snell://",
             "anytls://",
+            "wireguard://",
+            "wg://",
             "http://",
             "https://",
         ]

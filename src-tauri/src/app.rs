@@ -9,7 +9,9 @@ mod scan;
 mod subscriptions;
 #[cfg(test)]
 use scan::reconcile_scan_results;
-pub(crate) use subscriptions::{build_imported_rules, subscription_rule_note};
+pub(crate) use subscriptions::{
+    build_imported_rules, merge_refreshed_subscription_rules, subscription_rule_note,
+};
 #[cfg(test)]
 use routing::prepare_routing_change;
 
@@ -316,6 +318,15 @@ impl AppInner {
             });
         };
         let node_name = exit.node;
+        if node_name.eq_ignore_ascii_case("REJECT") {
+            return Ok(crate::node_probe::ActiveExitDelayResult {
+                active_node: Some(node_name),
+                country_code: None,
+                delay_ms: None,
+                checked_at: Utc::now(),
+                error: Some("当前出口处于拦截状态".into()),
+            });
+        }
         let country_code = nodes_snapshot
             .iter()
             .find(|n| n.name == node_name)
@@ -325,10 +336,21 @@ impl AppInner {
             .await
         {
             Ok(delay_ms) => {
-                // Keep in-memory node latency fresh without triggering disk persistence or reloads.
-                if let Ok(mut data) = self.data.try_write() {
-                    if let Some(node) = data.nodes.iter_mut().find(|n| n.name == node_name) {
-                        node.latency_ms = Some(delay_ms);
+                // Keep in-memory node latency fresh without breaking pending preview/restore baselines or scan state.
+                let safe_to_update = self
+                    .pending_subscription
+                    .try_lock()
+                    .is_ok_and(|pending| pending.is_none())
+                    && self
+                        .pending_restore
+                        .try_lock()
+                        .is_ok_and(|pending| pending.is_none())
+                    && self.scan.try_lock().is_ok_and(|scan| !scan.running);
+                if safe_to_update {
+                    if let Ok(mut data) = self.data.try_write() {
+                        if let Some(node) = data.nodes.iter_mut().find(|n| n.name == node_name) {
+                            node.latency_ms = Some(delay_ms);
+                        }
                     }
                 }
                 Ok(crate::node_probe::ActiveExitDelayResult {

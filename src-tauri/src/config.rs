@@ -1234,7 +1234,8 @@ mod tests {
             .iter()
             .position(|rule| *rule == "DOMAIN-SUFFIX,imported.example,DIRECT")
             .unwrap();
-        assert!(local_index < imported_index);
+        // Unified rule ordering preserves the exact list order regardless of source.
+        assert!(imported_index < local_index);
     }
 
     #[test]

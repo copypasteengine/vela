@@ -35,6 +35,7 @@ export default function SyncRecovery({
     <Modal
       title="其他设备与同步恢复"
       description="日常无需输入密钥；换设备或重装前请先保存一份恢复资料。"
+      canClose={!busy}
       onClose={() => {
         if (!busy) onClose();
       }}

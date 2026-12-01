@@ -67,6 +67,10 @@ impl SessionConnectionTracker {
         }
     }
 
+    pub(crate) fn clear_active(&mut self) {
+        self.previous_active.clear();
+    }
+
     pub(crate) fn build_insights(
         &self,
         active: &[LiveConnectionView],
@@ -516,7 +520,7 @@ impl AppInner {
                 let mut memory_sample: Option<(u64, Instant)> = None;
                 let mut tracker = SessionConnectionTracker::default();
                 let mut latest_totals: (u64, u64) = (0, 0);
-                let mut latest_active_count: Option<usize> = None;
+                let mut latest_active_count: Option<(usize, Instant)> = None;
                 let mut latest_lead: Option<LeadConnectionView> = None;
                 while let Some(event) = receiver.recv().await {
                     match event {
@@ -538,6 +542,9 @@ impl AppInner {
                                 connection.upload_bps = Some(sample.up);
                                 connection.download_bps = Some(sample.down);
                                 connection.traffic_checked_at = Some(updated_at);
+                            }
+                            if inner.runtime_controller.lock_recover().as_ref() != Some(&controller) {
+                                break;
                             }
                             if let Some((up_total, down_total)) =
                                 sample.upload_total.zip(sample.download_total)
@@ -568,11 +575,22 @@ impl AppInner {
                                 status.traffic = Some(traffic.clone());
                             }
                             let demand = inner.telemetry_demand.load(Ordering::SeqCst);
-                            if demand != 0 {
-                                inner.emit("kernel-traffic", &traffic);
+                            if demand == 0 {
+                                latest_active_count = None;
+                                latest_lead = None;
+                                tracker.clear_active();
+                                continue;
+                            }
+                            inner.emit("kernel-traffic", &traffic);
+                            let fresh_active = latest_active_count
+                                .filter(|(_, at)| at.elapsed() < Duration::from_secs(7))
+                                .map(|(count, _)| count);
+                            if fresh_active.is_none() {
+                                latest_active_count = None;
+                                latest_lead = None;
                             }
                             if demand == 1
-                                && (sample.upload_total.is_some() || latest_active_count.is_some())
+                                && (sample.upload_total.is_some() || fresh_active.is_some())
                             {
                                 let snapshot = ConnectionsSnapshot {
                                     connected: true,
@@ -583,37 +601,54 @@ impl AppInner {
                                     memory_bytes: memory_sample
                                         .filter(|(_, at)| at.elapsed() < Duration::from_millis(4500))
                                         .map(|(bytes, _)| bytes),
-                                    active_count: latest_active_count.unwrap_or(0),
+                                    active_count: fresh_active.unwrap_or(0),
                                     lead_connection: latest_lead.clone(),
                                     connections: Vec::new(),
                                     recent_closed: Vec::new(),
                                     process_stats: Vec::new(),
                                     host_stats: Vec::new(),
                                 };
-                                inner.kernel_status.lock_recover().connections =
-                                    Some(snapshot.clone());
-                                inner.emit("kernel-connections", &snapshot);
+                                if inner.runtime_controller.lock_recover().as_ref()
+                                    != Some(&controller)
+                                {
+                                    break;
+                                }
+                                if inner.telemetry_demand.load(Ordering::SeqCst) == 1 {
+                                    inner.kernel_status.lock_recover().connections =
+                                        Some(snapshot.clone());
+                                    inner.emit("kernel-connections", &snapshot);
+                                }
                             }
                         }
                         ControllerEvent::Connections(raw) => {
                             let demand = inner.telemetry_demand.load(Ordering::SeqCst);
                             if demand == 0 {
+                                latest_active_count = None;
+                                latest_lead = None;
+                                tracker.clear_active();
                                 continue;
                             }
                             let mut snapshot = {
                                 let data = inner.data.read().await;
                                 enrich_connections(raw, &data.nodes, session_id)
                             };
+                            let current_demand = inner.telemetry_demand.load(Ordering::SeqCst);
+                            if current_demand == 0 {
+                                latest_active_count = None;
+                                latest_lead = None;
+                                tracker.clear_active();
+                                continue;
+                            }
                             latest_totals.0 = latest_totals.0.max(snapshot.upload_total);
                             latest_totals.1 = latest_totals.1.max(snapshot.download_total);
                             snapshot.upload_total = latest_totals.0;
                             snapshot.download_total = latest_totals.1;
-                            latest_active_count = Some(snapshot.active_count);
+                            latest_active_count = Some((snapshot.active_count, Instant::now()));
                             latest_lead = snapshot.lead_connection.clone();
                             // Feed session tracker while Overview or Connections is visible so
                             // closed history & rankings are warm immediately upon opening Connections.
                             tracker.ingest(&snapshot.connections, snapshot.updated_at);
-                            if demand >= 2 {
+                            if current_demand >= 2 {
                                 let (recent_closed, process_stats, host_stats) =
                                     tracker.build_insights(&snapshot.connections);
                                 snapshot.recent_closed = recent_closed;
@@ -630,6 +665,12 @@ impl AppInner {
                                 .map(|(bytes, _)| bytes);
                             if inner.runtime_controller.lock_recover().as_ref() != Some(&controller) {
                                 break;
+                            }
+                            if inner.telemetry_demand.load(Ordering::SeqCst) == 0 {
+                                latest_active_count = None;
+                                latest_lead = None;
+                                tracker.clear_active();
+                                continue;
                             }
                             inner.kernel_status.lock_recover().connections =
                                 Some(snapshot.clone());

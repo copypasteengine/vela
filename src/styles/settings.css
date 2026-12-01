@@ -299,8 +299,10 @@
   margin-bottom: 16px;
   padding: 12px 14px;
   gap: 9px;
-  border-left: 2px solid var(--red);
-  background: var(--red-soft);
+  border: 1px solid color-mix(in srgb, var(--red) 30%, var(--line));
+  border-left: 3px solid var(--red);
+  background: color-mix(in srgb, var(--red) 13%, var(--surface-solid));
+  box-shadow: var(--shadow-card);
   color: var(--red);
   border-radius: var(--radius-control);
   font-size: 12px;
@@ -1728,19 +1730,19 @@
 }
 
 .kernel-log-level.info {
-  border-color: rgba(var(--blue-rgb, 59, 130, 246), 0.28);
+  border-color: color-mix(in srgb, var(--blue) 32%, transparent);
   color: var(--blue);
 }
 
 .kernel-log-level.warning,
 .kernel-log-level.warn {
-  border-color: rgba(var(--orange-rgb, 245, 158, 11), 0.32);
+  border-color: color-mix(in srgb, var(--orange) 34%, transparent);
   color: var(--orange);
 }
 
 .kernel-log-level.error,
 .kernel-log-level.err {
-  border-color: rgba(var(--red-rgb, 239, 68, 68), 0.32);
+  border-color: color-mix(in srgb, var(--red) 34%, transparent);
   color: var(--red);
 }
 
@@ -1753,17 +1755,6 @@
 
 @media (max-width: 1080px) {
   .terminal-command-grid { grid-template-columns: minmax(0, 1fr); }
-}
-
-@media (max-width: 1060px) {
-  .settings-nav-pane {
-    width: 204px;
-    flex-basis: 204px;
-  }
-
-  .settings-detail-header { padding: 0 18px; }
-
-  .settings-detail-scroll { padding: 14px 18px 24px; }
 }
 
 @media (max-width: 880px) {
@@ -1790,20 +1781,6 @@
 
 .settings-workbench .settings-nav-list {
   padding: 2px 2px 12px;
-}
-
-@media (max-width: 1060px) {
-  .settings-workbench {
-    flex-direction: row;
-    gap: 14px;
-  }
-
-  .settings-nav-pane {
-    width: 196px;
-    flex: 0 0 196px;
-    border-right: 0;
-    border-bottom: 0;
-  }
 }
 
 @media (max-width: 820px) {
@@ -1952,9 +1929,7 @@
 }
 
 .settings-workbench .launch-strip,
-.settings-workbench .shortcut-settings,
-.settings-workbench .lan-card,
-.settings-workbench .network-card {
+.settings-workbench .shortcut-settings {
   grid-column: span 1;
 }
 
@@ -2446,13 +2421,18 @@
 .lan-nic-chip em {
   font-style: normal;
   font-size: 10.5px;
-  color: var(--acid);
+  font-weight: 600;
+  color: var(--acid-bright);
 }
 
 .lan-nic-chip.active {
   border-color: var(--accent-primary);
-  background: var(--accent-primary-soft);
+  background: color-mix(in srgb, var(--accent-primary) 13%, var(--surface-solid));
   color: var(--accent-primary);
+}
+
+.lan-nic-chip.active em {
+  color: var(--acid-bright);
 }
 
 .lan-params-grid {

@@ -20,8 +20,10 @@ export default function LanOnboardingCard({
   const [scheme, setScheme] = useState<"http" | "socks5">("http");
   const [showQr, setShowQr] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const refreshAddresses = async () => {
+  const refreshAddresses = async (manual = false) => {
+    if (manual) setRefreshing(true);
     try {
       const list = await api.lanAddresses();
       setAddresses(list);
@@ -29,8 +31,16 @@ export default function LanOnboardingCard({
         if (prev && list.some((a) => a.ip === prev)) return prev;
         return list.find((a) => a.preferred)?.ip ?? list[0]?.ip ?? "";
       });
+      if (manual) {
+        onToast(
+          list.length > 0 ? `已刷新 ${list.length} 个可用局域网地址` : "未检测到可用局域网网卡",
+          list.length > 0 ? "success" : "neutral",
+        );
+      }
     } catch {
-      // Fallback gracefully to snapshot.lanEndpoint if enumeration unavailable.
+      if (manual) onToast("刷新局域网网卡失败", "error");
+    } finally {
+      if (manual) setRefreshing(false);
     }
   };
 
@@ -76,11 +86,12 @@ export default function LanOnboardingCard({
           <button
             type="button"
             className="text-button small"
-            onClick={() => void refreshAddresses()}
+            disabled={refreshing}
+            onClick={() => void refreshAddresses(true)}
             title="刷新本机局域网网卡地址"
           >
-            <RefreshCw size={12} aria-hidden="true" />
-            刷新网卡
+            <RefreshCw size={12} className={cx(refreshing && "spin")} aria-hidden="true" />
+            {refreshing ? "刷新中…" : "刷新网卡"}
           </button>
           <button
             type="button"

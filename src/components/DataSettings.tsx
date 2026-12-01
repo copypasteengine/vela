@@ -622,6 +622,7 @@ export default function DataSettings({
                   ? "使用本机已保存的同步密钥，无需再设一个密码。"
                   : "设置备份密码，或使用已保存的同步密钥。"
           }
+          canClose={!busy && operation === null}
           onClose={closeBackup}
           footer={
             <>

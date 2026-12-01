@@ -299,45 +299,38 @@
   min-width: 0;
 }
 
-.overview-exit-delay,
 .overview-exit-delay-btn {
   flex-shrink: 0;
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-}
-
-.overview-exit-delay-btn {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border: 1px solid transparent;
+  padding: 1px 8px;
+  border: 1px solid var(--hz-card-border);
   border-radius: 999px;
-  background: transparent;
+  background: var(--hz-card-bg);
+  box-shadow: var(--shadow-card);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 
 .overview-exit-delay-btn:hover:not(:disabled) {
-  border-color: var(--line);
-  background: var(--hz-control-bg);
+  border-color: var(--line-strong);
+  background: var(--surface-solid);
 }
 
 .overview-exit-delay-btn:disabled {
-  opacity: 0.65;
+  opacity: 0.78;
   cursor: progress;
 }
 
-.overview-exit-delay.good,
-.overview-exit-delay-btn.good { color: var(--acid); }
-.overview-exit-delay.warn,
+.overview-exit-delay-btn.good { color: var(--acid-bright); }
 .overview-exit-delay-btn.warn { color: var(--orange); }
-.overview-exit-delay.bad,
 .overview-exit-delay-btn.bad { color: var(--red); }
-.overview-exit-delay.muted,
-.overview-exit-delay-btn.muted { color: var(--faint); }
+.overview-exit-delay-btn.muted { color: var(--muted); }
 
 .overview-exit-node-arrow {
   flex-shrink: 0;
