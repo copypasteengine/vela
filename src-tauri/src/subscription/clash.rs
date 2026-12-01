@@ -319,6 +319,8 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
         "GEOIP" => MatchType::GeoIp,
         "GEOSITE" => MatchType::GeoSite,
         "RULE-SET" => MatchType::RuleSet,
+        "DST-PORT" => MatchType::DstPort,
+        "NETWORK" => MatchType::Network,
         _ => return ParsedRuleOutcome::Unsupported("暂不支持此规则类型"),
     };
     if match_type != MatchType::DomainRegex

@@ -641,6 +641,7 @@ impl AppInner {
             close_connections_on_switch: data.close_connections_on_switch,
             auto_connect: data.auto_connect,
             system_proxy_bypass: data.system_proxy_bypass.clone(),
+            routing_strategy: data.routing_strategy.clone(),
             theme: data.theme,
             maintenance: data.maintenance.clone(),
         }

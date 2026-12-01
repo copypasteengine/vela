@@ -8,6 +8,16 @@ export interface SystemProxyBypassPreferences {
   useDefaults: boolean;
   customEntries: string[];
 }
+
+export type AutoSelectStrategy = "urlTest" | "fallback";
+
+export interface RoutingStrategyPreferences {
+  strategy: AutoSelectStrategy;
+  healthCheckUrl: string;
+  intervalSecs: number;
+  toleranceMs: number;
+}
+
 export type MatchType =
   | "domain"
   | "domainSuffix"
@@ -19,7 +29,9 @@ export type MatchType =
   | "geoSite"
   | "ruleSet"
   | "processName"
-  | "processPath";
+  | "processPath"
+  | "dstPort"
+  | "network";
 export type TargetKind = "default" | "region" | "node" | "direct" | "reject";
 export type ManualProtocol =
   "shadowsocks" | "trojan" | "vmess" | "vless" | "hysteria2" | "tuic";
@@ -224,6 +236,8 @@ export interface RuleTestInput {
   query: string;
   ip?: string | null;
   process?: string | null;
+  port?: number | null;
+  network?: string | null;
 }
 
 export interface RuleTestMatch {
@@ -240,6 +254,8 @@ export interface RuleTestResult {
   normalizedDomain?: string | null;
   normalizedIp?: string | null;
   normalizedProcess?: string | null;
+  normalizedPort?: number | null;
+  normalizedNetwork?: string | null;
   routingMode: string;
   effectiveTarget: RuleTarget;
   effectiveReason: string;
@@ -347,6 +363,7 @@ export interface Snapshot {
   ipv6Enabled: boolean;
   autoConnect?: boolean;
   systemProxyBypass?: SystemProxyBypassPreferences;
+  routingStrategy?: RoutingStrategyPreferences;
   theme: ThemePreference;
 }
 
@@ -397,6 +414,39 @@ export interface RuleInput {
   value: string;
   target: RuleTarget;
   enabled?: boolean | null;
+}
+
+export type RuleBatchAction =
+  | { kind: "enable" }
+  | { kind: "disable" }
+  | { kind: "setTarget"; target: RuleTarget }
+  | { kind: "delete" };
+
+export interface RuleBatchInput {
+  ruleIds: string[];
+  action: RuleBatchAction;
+}
+
+export interface RulePresetEntryView {
+  matchType: MatchType;
+  value: string;
+  noResolve: boolean;
+  alreadyExists: boolean;
+}
+
+export interface RulePresetView {
+  id: string;
+  name: string;
+  summary: string;
+  category: string;
+  defaultTarget: RuleTarget;
+  targetConfigurable: boolean;
+  requiresGeosite: boolean;
+  requiresGeoip: boolean;
+  totalCount: number;
+  newCount: number;
+  duplicateCount: number;
+  entries: RulePresetEntryView[];
 }
 
 export interface GeoPreferences { enabled: boolean; autoUpdate: boolean; url: string; viaProxy: boolean; }

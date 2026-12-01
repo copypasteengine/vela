@@ -586,6 +586,21 @@ export function useAppController() {
       }),
     [runAction],
   );
+  const batchUpdateRules = useCallback(
+    async (
+      input: import("../types").RuleBatchInput,
+      onError?: ActionErrorHandler,
+    ) => runAction("rule", () => api.batchUpdateRules(input), { onError }),
+    [runAction],
+  );
+  const applyRulePreset = useCallback(
+    async (
+      presetId: string,
+      target?: import("../types").RuleTarget | null,
+      onError?: ActionErrorHandler,
+    ) => runAction("rule", () => api.applyRulePreset(presetId, target), { onError }),
+    [runAction],
+  );
 
   const installHelper = useCallback(
     async () =>
@@ -685,6 +700,8 @@ export function useAppController() {
     deleteRule,
     reorderRule,
     moveRule,
+    batchUpdateRules,
+    applyRulePreset,
     installHelper,
     uninstallHelper,
     checkHelper,

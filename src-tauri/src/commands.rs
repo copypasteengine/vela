@@ -297,6 +297,18 @@ pub async fn set_system_proxy_bypass(
 }
 
 #[tauri::command]
+pub async fn set_routing_strategy_preferences(
+    state: State<'_, AppState>,
+    preferences: crate::models::RoutingStrategyPreferences,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_routing_strategy_preferences(preferences)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn set_allow_lan(state: State<'_, AppState>, allow: bool) -> CommandResult<ActionResult> {
     state.inner.set_allow_lan(allow).await.map_err(err)
 }
@@ -462,6 +474,34 @@ pub async fn test_rule_match(
     input: crate::rule_matcher::RuleTestInput,
 ) -> CommandResult<crate::rule_matcher::RuleTestResult> {
     state.inner.test_rule_match(input).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn batch_update_rules(
+    state: State<'_, AppState>,
+    input: crate::models::RuleBatchInput,
+) -> CommandResult<ActionResult> {
+    state.inner.batch_update_rules(input).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn list_rule_presets(
+    state: State<'_, AppState>,
+) -> CommandResult<Vec<crate::rule_presets::RulePresetView>> {
+    Ok(state.inner.list_rule_presets().await)
+}
+
+#[tauri::command]
+pub async fn apply_rule_preset(
+    state: State<'_, AppState>,
+    preset_id: String,
+    target: Option<crate::models::RuleTarget>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .apply_rule_preset(preset_id, target)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

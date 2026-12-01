@@ -1,4 +1,5 @@
 use super::*;
+use crate::models::RuleTarget;
 
 impl AppInner {
     pub(crate) fn runtime_rule_pause_reasons(&self, data: &StoredState) -> HashMap<String, String> {
@@ -316,6 +317,257 @@ impl AppInner {
         crate::rule_matcher::evaluate(&data, &self.data_dir, input)
     }
 
+    pub async fn batch_update_rules(
+        self: &Arc<Self>,
+        input: crate::models::RuleBatchInput,
+    ) -> Result<ActionResult> {
+        use crate::models::RuleBatchAction;
+        let mut seen = HashSet::new();
+        let ids: Vec<String> = input
+            .rule_ids
+            .into_iter()
+            .filter(|id| !id.trim().is_empty() && seen.insert(id.clone()))
+            .collect();
+        anyhow::ensure!(!ids.is_empty(), "请先选择至少一条本地规则");
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+
+        let normalized_target = match &input.action {
+            RuleBatchAction::SetTarget { target } => {
+                let mut t = target.clone();
+                if t.kind == TargetKind::Region {
+                    let code = t
+                        .value
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_uppercase();
+                    anyhow::ensure!(
+                        code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()),
+                        "请选择有效的国家或地区"
+                    );
+                    t.value = Some(code);
+                } else if t.kind == TargetKind::Node {
+                    anyhow::ensure!(
+                        !t.value.as_deref().unwrap_or_default().trim().is_empty(),
+                        "请选择目标节点"
+                    );
+                } else {
+                    t.value = None;
+                }
+                Some(t)
+            }
+            _ => None,
+        };
+
+        let mut affected = 0usize;
+        self.transact_routing_data(|data| {
+            if let Some(target) = &normalized_target {
+                if target.kind == TargetKind::Node {
+                    let node_id = target.value.as_deref().unwrap_or_default();
+                    data.node(node_id)
+                        .ok_or_else(|| anyhow!("规则指向的节点不存在"))?;
+                }
+            }
+            for id in &ids {
+                let Some(rule) = data.rules.iter().find(|rule| &rule.id == id) else {
+                    bail!("部分选中的规则已不存在，请刷新列表后重试");
+                };
+                if rule.subscription_id.is_some() {
+                    bail!("批量操作仅支持本地规则；订阅导入规则请通过订阅或单条开关管理");
+                }
+            }
+            match &input.action {
+                RuleBatchAction::Enable => {
+                    for rule in &mut data.rules {
+                        if id_set.contains(rule.id.as_str()) {
+                            rule.enabled = true;
+                            affected += 1;
+                        }
+                    }
+                }
+                RuleBatchAction::Disable => {
+                    for rule in &mut data.rules {
+                        if id_set.contains(rule.id.as_str()) {
+                            rule.enabled = false;
+                            affected += 1;
+                        }
+                    }
+                }
+                RuleBatchAction::SetTarget { .. } => {
+                    let target = normalized_target.clone().unwrap();
+                    for rule in &mut data.rules {
+                        if id_set.contains(rule.id.as_str()) {
+                            rule.target = target.clone();
+                            affected += 1;
+                        }
+                    }
+                }
+                RuleBatchAction::Delete => {
+                    let before = data.rules.len();
+                    data.rules.retain(|rule| !id_set.contains(rule.id.as_str()));
+                    affected = before.saturating_sub(data.rules.len());
+                }
+            }
+            Ok(())
+        })
+        .await?;
+
+        let verb = match input.action {
+            RuleBatchAction::Enable => "已批量启用",
+            RuleBatchAction::Disable => "已批量停用",
+            RuleBatchAction::SetTarget { .. } => "已批量更新目标",
+            RuleBatchAction::Delete => "已批量删除",
+        };
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(format!("{verb} {affected} 条本地规则")),
+        })
+    }
+
+    pub async fn list_rule_presets(&self) -> Vec<crate::rule_presets::RulePresetView> {
+        let data = self.data.read().await;
+        crate::rule_presets::list_views(&data)
+    }
+
+    pub async fn apply_rule_preset(
+        self: &Arc<Self>,
+        preset_id: String,
+        target: Option<RuleTarget>,
+    ) -> Result<ActionResult> {
+        let preset = crate::rule_presets::find_preset(preset_id.trim())
+            .ok_or_else(|| anyhow!("未找到指定的场景规则包"))?;
+        let mut resolved_target = if preset.target_configurable {
+            target.unwrap_or(RuleTarget {
+                kind: preset.default_target_kind,
+                value: None,
+            })
+        } else {
+            RuleTarget {
+                kind: preset.default_target_kind,
+                value: None,
+            }
+        };
+        if resolved_target.kind == TargetKind::Region {
+            let code = resolved_target
+                .value
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_uppercase();
+            anyhow::ensure!(
+                code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()),
+                "请选择有效的国家或地区"
+            );
+            resolved_target.value = Some(code);
+        } else if resolved_target.kind == TargetKind::Node {
+            anyhow::ensure!(
+                !resolved_target
+                    .value
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty(),
+                "请选择目标节点"
+            );
+        } else {
+            resolved_target.value = None;
+        }
+
+        // Pre-fetch any missing GeoSite resources needed by non-duplicate rules in this preset.
+        let mut geosite_resources = Vec::new();
+        {
+            let existing = crate::rule_presets::local_condition_keys(&*self.data.read().await);
+            let missing_geosites: Vec<&str> = {
+                let data = self.data.read().await;
+                preset
+                    .rules
+                    .iter()
+                    .filter(|item| item.match_type == crate::models::MatchType::GeoSite)
+                    .filter(|item| {
+                        let key = crate::models::rule_condition_key_with_resolution(
+                            item.match_type,
+                            item.value,
+                            false,
+                        );
+                        !existing.contains(&key)
+                    })
+                    .filter(|item| {
+                        crate::rule_resources::key(item.match_type, item.value)
+                            .is_some_and(|res_key| !data.rule_resources.contains_key(&res_key))
+                    })
+                    .map(|item| item.value)
+                    .collect()
+            };
+            for site in missing_geosites {
+                let resource = self.load_geosite(site).await?;
+                if let Some(res_key) =
+                    crate::rule_resources::key(crate::models::MatchType::GeoSite, site)
+                {
+                    geosite_resources.push((res_key, resource));
+                }
+            }
+        }
+
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        self.transact_routing_data(|data| {
+            if resolved_target.kind == TargetKind::Node {
+                let node_id = resolved_target.value.as_deref().unwrap_or_default();
+                data.node(node_id)
+                    .ok_or_else(|| anyhow!("规则指向的节点不存在"))?;
+            }
+            for (res_key, resource) in geosite_resources {
+                data.rule_resources.entry(res_key).or_insert(resource);
+            }
+            let mut existing = crate::rule_presets::local_condition_keys(data);
+            let mut insert_at = data
+                .rules
+                .iter()
+                .position(|rule| rule.subscription_id.is_some())
+                .unwrap_or(data.rules.len());
+            for item in preset.rules {
+                let no_resolve = item
+                    .match_type
+                    .supports_resolution()
+                    .then_some(item.no_resolve);
+                let rule = RouteRule {
+                    id: format!("rule-{}", Uuid::new_v4().simple()),
+                    match_type: item.match_type,
+                    value: normalize_rule_value(item.match_type, item.value),
+                    target: resolved_target.clone(),
+                    enabled: true,
+                    no_resolve,
+                    subscription_id: None,
+                };
+                rule.validate().map_err(|error| anyhow!(error))?;
+                if !existing.insert(rule.condition_key()) {
+                    skipped += 1;
+                    continue;
+                }
+                data.rules.insert(insert_at, rule);
+                insert_at += 1;
+                added += 1;
+            }
+            Ok(())
+        })
+        .await?;
+
+        let message = if added == 0 {
+            format!("「{}」的 {} 条规则均已存在，未重复添加", preset.name, skipped)
+        } else if skipped > 0 {
+            format!(
+                "已应用「{}」：新增 {} 条本地规则，跳过 {} 条已存在规则",
+                preset.name, added, skipped
+            )
+        } else {
+            format!("已应用「{}」：新增 {} 条本地规则", preset.name, added)
+        };
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(message),
+        })
+    }
+
 }
 
 fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> String {
@@ -335,13 +587,17 @@ fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> St
         crate::models::MatchType::GeoIp => trimmed.to_ascii_uppercase(),
         crate::models::MatchType::GeoSite => trimmed.to_ascii_lowercase(),
         crate::models::MatchType::RuleSet => trimmed.into(),
+        crate::models::MatchType::DstPort => {
+            crate::models::normalize_dst_port_spec(trimmed).unwrap_or_else(|_| trimmed.to_string())
+        }
+        crate::models::MatchType::Network => trimmed.to_ascii_lowercase(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{MatchType, RuleTarget, SubscriptionSource};
+    use crate::models::{MatchType, SubscriptionSource};
     use crate::test_support::{self, TestDir};
     use chrono::Utc;
 
@@ -571,6 +827,150 @@ mod tests {
         assert!(app.move_rule("s1".into(), None, true).await.is_err());
         assert!(app.move_rule("l1".into(), Some("s1".into()), false).await.is_err());
         assert_eq!(ids(&*app.data.read().await), vec!["l1", "l2", "l3", "s1"]);
+    }
+
+    #[tokio::test]
+    async fn batch_update_rules_is_atomic_and_protects_subscription_rules() {
+        use crate::models::{RuleBatchAction, RuleBatchInput};
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.subscriptions = vec![SubscriptionSource {
+            enabled: true,
+            auto_update: true,
+            fetch_mode: Default::default(),
+            id: "sub-src".into(),
+            name: "Sub".into(),
+            url: Some("https://sub.example".into()),
+            content: None,
+            created_at: Utc::now(),
+            updated_at: None,
+            node_count: 0,
+            last_error: None,
+            import_rules: true,
+            rule_count: 1,
+            rule_import_note: None,
+            usage: None,
+            refresh: Default::default(),
+            node_filter: Default::default(),
+        }];
+        data.rules = vec![
+            RouteRule {
+                id: "l1".into(),
+                match_type: MatchType::DstPort,
+                value: "443".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "l2".into(),
+                match_type: MatchType::Network,
+                value: "udp".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "s1".into(),
+                match_type: MatchType::Domain,
+                value: "sub.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                enabled: true,
+                no_resolve: None,
+                subscription_id: Some("sub-src".into()),
+            },
+        ];
+        let app = test_support::app(dir.path(), data);
+
+        // Including a subscription rule must reject the entire batch without mutating l1
+        assert!(
+            app.batch_update_rules(RuleBatchInput {
+                rule_ids: vec!["l1".into(), "s1".into()],
+                action: RuleBatchAction::Disable,
+            })
+            .await
+            .is_err()
+        );
+        assert!(app.data.read().await.rules[0].enabled);
+
+        // Disable, Retarget, Enable, Delete on local rules
+        app.batch_update_rules(RuleBatchInput {
+            rule_ids: vec!["l1".into(), "l2".into()],
+            action: RuleBatchAction::Disable,
+        })
+        .await
+        .unwrap();
+        assert!(!app.data.read().await.rules[0].enabled);
+        assert!(!app.data.read().await.rules[1].enabled);
+
+        app.batch_update_rules(RuleBatchInput {
+            rule_ids: vec!["l1".into(), "l2".into()],
+            action: RuleBatchAction::SetTarget {
+                target: RuleTarget::region("jp"),
+            },
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            app.data.read().await.rules[0].target.value.as_deref(),
+            Some("JP")
+        );
+
+        app.batch_update_rules(RuleBatchInput {
+            rule_ids: vec!["l1".into()],
+            action: RuleBatchAction::Delete,
+        })
+        .await
+        .unwrap();
+        assert_eq!(app.data.read().await.rules.len(), 2);
+        assert_eq!(app.data.read().await.rules[0].id, "l2");
+    }
+
+    #[tokio::test]
+    async fn rule_presets_preview_deduplicate_and_preserve_custom_local_rules() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.rules.push(RouteRule {
+            id: "existing-openai".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "openai.com".into(),
+            target: RuleTarget::region("SG"),
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        });
+        let app = test_support::app(dir.path(), data);
+
+        let presets = app.list_rule_presets().await;
+        let ai = presets.iter().find(|p| p.id == "ai-services").unwrap();
+        assert_eq!(ai.duplicate_count, 1);
+        assert_eq!(ai.new_count, ai.total_count - 1);
+
+        let res = app
+            .apply_rule_preset("ai-services".into(), Some(RuleTarget::region("us")))
+            .await
+            .unwrap();
+        assert!(res.message.as_deref().unwrap_or_default().contains("跳过 1"));
+        {
+            let guard = app.data.read().await;
+            assert_eq!(guard.rules.len(), ai.total_count);
+            // Existing custom rule target SG must never be overwritten
+            let existing = guard.rules.iter().find(|r| r.id == "existing-openai").unwrap();
+            assert_eq!(existing.target.value.as_deref(), Some("SG"));
+            // Newly inserted rules get target US
+            let claude = guard.rules.iter().find(|r| r.value == "claude.ai").unwrap();
+            assert_eq!(claude.target.value.as_deref(), Some("US"));
+        }
+
+        // Re-applying is a clean no-op
+        let again = app
+            .apply_rule_preset("ai-services".into(), Some(RuleTarget::region("us")))
+            .await
+            .unwrap();
+        assert!(again.message.as_deref().unwrap_or_default().contains("均已存在"));
+        assert_eq!(app.data.read().await.rules.len(), ai.total_count);
     }
 }
 

@@ -8,6 +8,7 @@ import GeoSettings from "./GeoSettings";
 import DnsSettings from "./DnsSettings";
 import TunSettings from "./TunSettings";
 import SystemProxyBypassSettings from "./SystemProxyBypassSettings";
+import RoutingStrategySettings from "./RoutingStrategySettings";
 import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
@@ -168,6 +169,14 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
     section: "proxy",
     selector: '[data-setting-card="system-proxy-bypass"]',
     keywords: "系统代理 忽略 绕过 bypass 内网 localhost 直连 proxyoverride ignore-hosts",
+  },
+  {
+    id: "routing-strategy",
+    title: "自动选路与健康检查（url-test / fallback）",
+    category: "代理与连接",
+    section: "proxy",
+    selector: '[data-setting-card="routing-strategy"]',
+    keywords: "选路 策略 url-test fallback 稳定主备 最低延迟 容差 tolerance 健康检查 health check 间隔",
   },
   {
     id: "network-basic",
@@ -1039,6 +1048,14 @@ export default function SettingsPage({
                 preferences={snapshot.systemProxyBypass}
                 busy={controlsDisabled}
                 activeSystemProxy={connected && snapshot.connectionMode === "systemProxy"}
+                onAction={onAction}
+              />
+
+              <RoutingStrategySettings
+                hidden={activeSection !== "proxy"}
+                preferences={snapshot.routingStrategy}
+                busy={controlsDisabled}
+                connected={connected}
                 onAction={onAction}
               />
 

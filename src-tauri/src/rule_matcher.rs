@@ -11,7 +11,7 @@ use std::{
     path::Path,
 };
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleTestInput {
     #[serde(default)]
@@ -20,6 +20,10 @@ pub struct RuleTestInput {
     pub ip: Option<String>,
     #[serde(default)]
     pub process: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub network: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +44,8 @@ pub struct RuleTestResult {
     pub normalized_domain: Option<String>,
     pub normalized_ip: Option<String>,
     pub normalized_process: Option<String>,
+    pub normalized_port: Option<u16>,
+    pub normalized_network: Option<String>,
     pub routing_mode: String,
     pub effective_target: RuleTarget,
     pub effective_reason: String,
@@ -55,6 +61,29 @@ struct ParsedTarget {
     ip: Option<IpAddr>,
     process_name: Option<String>,
     process_path: Option<String>,
+    port: Option<u16>,
+    network: Option<String>,
+}
+
+fn extract_port_from_target(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        let url = url::Url::parse(trimmed).ok()?;
+        return url.port_or_known_default();
+    }
+    let before_slash = trimmed.split(['/', '?', '#']).next().unwrap_or(trimmed);
+    if let Some(rest) = before_slash.strip_prefix('[') {
+        let (_, tail) = rest.split_once(']')?;
+        return tail.strip_prefix(':')?.parse::<u16>().ok().filter(|&p| p >= 1);
+    }
+    if before_slash.matches(':').count() == 1 {
+        let (_, port_raw) = before_slash.split_once(':')?;
+        return port_raw.parse::<u16>().ok().filter(|&p| p >= 1);
+    }
+    None
 }
 
 fn strip_host_port(raw: &str) -> &str {
@@ -160,10 +189,34 @@ fn parse_target(input: &RuleTestInput) -> Result<ParsedTarget> {
         }
     }
 
+    let explicit_network = input
+        .network
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            crate::models::normalize_network_spec(s)
+                .map_err(|error| anyhow::anyhow!(error))
+        })
+        .transpose()?;
+
+    if let Some(port) = input.port {
+        anyhow::ensure!(port >= 1, "测试端口需为 1–65535 的整数");
+    }
+
     let ip = explicit_ip.or(query_ip);
     let process_raw = explicit_process.or(query_process);
-    if domain.is_none() && ip.is_none() && process_raw.is_none() {
-        bail!("请输入要测试的域名、IP 或进程名");
+    let port = input
+        .port
+        .or_else(|| extract_port_from_target(query))
+        .or_else(|| input.ip.as_deref().and_then(extract_port_from_target));
+    if domain.is_none()
+        && ip.is_none()
+        && process_raw.is_none()
+        && port.is_none()
+        && explicit_network.is_none()
+    {
+        bail!("请输入要测试的域名、IP、进程、端口或协议");
     }
 
     let (process_name, process_path) = match process_raw {
@@ -180,6 +233,8 @@ fn parse_target(input: &RuleTestInput) -> Result<ParsedTarget> {
         ip,
         process_name,
         process_path,
+        port,
+        network: explicit_network,
     })
 }
 
@@ -304,6 +359,24 @@ fn match_process(candidate: &str, rule_value: &str) -> bool {
     }
 }
 
+fn match_dst_port(port: u16, spec: &str) -> bool {
+    for part in spec.trim().split('/') {
+        let part = part.trim();
+        if let Some((start, end)) = part.split_once('-') {
+            if let (Ok(s), Ok(e)) = (start.parse::<u16>(), end.parse::<u16>()) {
+                if port >= s && port <= e {
+                    return true;
+                }
+            }
+        } else if let Ok(exact) = part.parse::<u16>() {
+            if port == exact {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 enum AtomicMatch {
     Matched,
     SkippedIp,
@@ -415,6 +488,24 @@ fn evaluate_atomic(
                 AtomicMatch::NoMatch
             }
         }
+        MatchType::DstPort => {
+            if target.port.is_some_and(|p| match_dst_port(p, value)) {
+                AtomicMatch::Matched
+            } else {
+                AtomicMatch::NoMatch
+            }
+        }
+        MatchType::Network => {
+            if target
+                .network
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(value.trim()))
+            {
+                AtomicMatch::Matched
+            } else {
+                AtomicMatch::NoMatch
+            }
+        }
         MatchType::GeoSite | MatchType::RuleSet => AtomicMatch::NoMatch,
     }
 }
@@ -431,6 +522,8 @@ fn parse_classical_line(line: &str) -> Option<(MatchType, &str)> {
         "GEOIP" => MatchType::GeoIp,
         "PROCESS-NAME" => MatchType::ProcessName,
         "PROCESS-PATH" => MatchType::ProcessPath,
+        "DST-PORT" => MatchType::DstPort,
+        "NETWORK" => MatchType::Network,
         _ => return None,
     };
     let val = if match_type.supports_resolution() {
@@ -621,6 +714,8 @@ pub fn evaluate(data: &StoredState, data_dir: &Path, input: RuleTestInput) -> Re
         normalized_domain: target.domain,
         normalized_ip: target.ip.map(|ip| ip.to_string()),
         normalized_process: target.process_path.or(target.process_name),
+        normalized_port: target.port,
+        normalized_network: target.network,
         routing_mode,
         effective_target,
         effective_reason,
@@ -687,12 +782,12 @@ mod tests {
             dir.path(),
             RuleTestInput {
                 query: "https://api.github.com:443/users?a=1".into(),
-                ip: None,
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
         assert_eq!(hit_rs.normalized_domain.as_deref(), Some("api.github.com"));
+        assert_eq!(hit_rs.normalized_port, Some(443));
         assert_eq!(hit_rs.matched_rule.as_ref().unwrap().rule_id, "rs");
         assert_eq!(hit_rs.matched_rule.as_ref().unwrap().priority, 5);
         assert_eq!(hit_rs.matched_rule.as_ref().unwrap().matched_entry.as_deref(), Some("+.github.com"));
@@ -705,12 +800,12 @@ mod tests {
             dir.path(),
             RuleTestInput {
                 query: "10.1.2.3:8080".into(),
-                ip: None,
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
         assert_eq!(hit_ip.normalized_ip.as_deref(), Some("10.1.2.3"));
+        assert_eq!(hit_ip.normalized_port, Some(8080));
         assert_eq!(hit_ip.matched_rule.as_ref().unwrap().rule_id, "cidr");
 
         // Explicit IP alongside domain hits IP rules before lower-priority domain rules
@@ -720,7 +815,7 @@ mod tests {
             RuleTestInput {
                 query: "unmatched.example.org".into(),
                 ip: Some("10.9.8.7".into()),
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -732,8 +827,7 @@ mod tests {
             dir.path(),
             RuleTestInput {
                 query: "curl".into(),
-                ip: None,
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -745,8 +839,7 @@ mod tests {
             dir.path(),
             RuleTestInput {
                 query: "unmatched.example.org".into(),
-                ip: None,
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -784,8 +877,7 @@ mod tests {
             dir.path(),
             RuleTestInput {
                 query: "chat.openai.com".into(),
-                ip: None,
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -796,8 +888,7 @@ mod tests {
             dir.path(),
             RuleTestInput {
                 query: "2001:db8::1".into(),
-                ip: None,
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -822,13 +913,79 @@ mod tests {
             dir.path(),
             RuleTestInput {
                 query: "example.com".into(),
-                ip: None,
-                process: None,
+                ..Default::default()
             },
         )
         .unwrap();
         assert_eq!(res.routing_mode, "direct");
         assert!(res.matched_rule.is_none());
         assert_eq!(res.effective_target.kind, TargetKind::Direct);
+    }
+
+    #[test]
+    fn evaluates_dst_port_and_network_rules() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.direct_only = false;
+        data.global_proxy = false;
+        data.fallback = DefaultFallback::Direct;
+        data.rules = vec![
+            local_rule(
+                "quic-udp",
+                MatchType::Network,
+                "udp",
+                RuleTarget {
+                    kind: TargetKind::Reject,
+                    value: None,
+                },
+            ),
+            local_rule(
+                "ssh-web",
+                MatchType::DstPort,
+                "22/8000-8080",
+                RuleTarget::region("JP"),
+            ),
+        ];
+
+        let udp_hit = evaluate(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                query: "example.com:443".into(),
+                network: Some("UDP".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(udp_hit.matched_rule.as_ref().unwrap().rule_id, "quic-udp");
+        assert_eq!(udp_hit.normalized_network.as_deref(), Some("udp"));
+
+        let port_hit = evaluate(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                query: "dev.example.com:8042".into(),
+                network: Some("tcp".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(port_hit.matched_rule.as_ref().unwrap().rule_id, "ssh-web");
+        assert_eq!(port_hit.normalized_port, Some(8042));
+
+        let explicit_port = evaluate(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                query: "".into(),
+                port: Some(22),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            explicit_port.matched_rule.as_ref().unwrap().rule_id,
+            "ssh-web"
+        );
     }
 }

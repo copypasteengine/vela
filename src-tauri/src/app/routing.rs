@@ -8,6 +8,7 @@ fn needs_core_config_validation(previous: &StoredState, next: &StoredState) -> b
         || previous.ipv6_enabled != next.ipv6_enabled
         || previous.dns != next.dns
         || previous.tun != next.tun
+        || previous.routing_strategy != next.routing_strategy
         || previous.geoip.enabled != next.geoip.enabled
         || previous.geoip_unavailable != next.geoip_unavailable
         || (previous.direct_only && !next.direct_only)
@@ -590,6 +591,27 @@ impl AppInner {
                 "系统代理忽略列表已保存并应用到当前连接".into()
             } else {
                 "系统代理忽略列表已保存，连接系统代理时生效".into()
+            }),
+        })
+    }
+
+    pub async fn set_routing_strategy_preferences(
+        self: &Arc<Self>,
+        preferences: crate::models::RoutingStrategyPreferences,
+    ) -> Result<ActionResult> {
+        let normalized = preferences.normalized().map_err(|error| anyhow!(error))?;
+        let connected = self.connection.lock().await.connected;
+        self.transact_routing_data(|data| {
+            data.routing_strategy = normalized.clone();
+            Ok(())
+        })
+        .await?;
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(if connected {
+                "自动选路与健康检查设置已保存并热重载到当前连接".into()
+            } else {
+                "自动选路与健康检查设置已保存".into()
             }),
         })
     }

@@ -771,6 +771,8 @@ function AppContent() {
                     onDeleteRule={controller.deleteRule}
                     onReorderRule={controller.reorderRule}
                     onMoveRule={controller.moveRule}
+                    onBatchUpdateRules={controller.batchUpdateRules}
+                    onApplyRulePreset={controller.applyRulePreset}
                     onToast={controller.showToast}
                   />
                 )}

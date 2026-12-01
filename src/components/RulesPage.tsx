@@ -17,6 +17,8 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpToLine,
+  Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -29,6 +31,7 @@ import {
   Plus,
   Search,
   ShieldOff,
+  Sparkles,
   Trash2,
   TriangleAlert,
   X,
@@ -39,16 +42,19 @@ import type {
   DefaultFallback,
   MatchType,
   RouteRule,
+  RuleBatchInput,
   RuleInput,
   RuleListItem,
   RulePage,
   RuleSourceFilter,
+  RuleTarget,
   RuleTestResult,
   Snapshot,
   StrategyExitSnapshot,
   StrategyExitView,
   TargetKind,
 } from "../types";
+import RulePresetsDrawer from "./RulePresetsDrawer";
 import {
   countryName,
   cx,
@@ -71,6 +77,8 @@ const matchTypes: MatchType[] = [
   "ruleSet",
   "processName",
   "processPath",
+  "dstPort",
+  "network",
 ];
 
 const placeholders: Record<MatchType, string> = {
@@ -85,6 +93,8 @@ const placeholders: Record<MatchType, string> = {
   ruleSet: "从已导入资源中选择",
   processName: "firefox",
   processPath: "/usr/bin/firefox",
+  dstPort: "443、8000-8080 或 80/443",
+  network: "tcp 或 udp",
 };
 
 const RULE_PAGE_SIZE = 50;
@@ -106,6 +116,8 @@ export default function RulesPage({
   onDeleteRule,
   onReorderRule,
   onMoveRule,
+  onBatchUpdateRules,
+  onApplyRulePreset,
   onToast,
 }: {
   resourceFilter: string | null;
@@ -124,6 +136,15 @@ export default function RulesPage({
   onMoveRule: (
     ruleId: string,
     options: { targetRuleId?: string | null; toTop?: boolean },
+  ) => Promise<boolean>;
+  onBatchUpdateRules?: (
+    input: RuleBatchInput,
+    onError?: ActionErrorHandler,
+  ) => Promise<boolean>;
+  onApplyRulePreset?: (
+    presetId: string,
+    target?: RuleTarget | null,
+    onError?: ActionErrorHandler,
   ) => Promise<boolean>;
   onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
@@ -148,9 +169,19 @@ export default function RulesPage({
     useState<StrategyExitSnapshot | null>(null);
   const [strategyError, setStrategyError] = useState<string | null>(null);
   const [testerOpen, setTesterOpen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
+  const [batchTargetKind, setBatchTargetKind] = useState<TargetKind>("default");
+  const [batchRegionCode, setBatchRegionCode] = useState(
+    snapshot.selectedRegion || snapshot.regions[0]?.code || "",
+  );
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [testQuery, setTestQuery] = useState("");
   const [testIp, setTestIp] = useState("");
   const [testProcess, setTestProcess] = useState("");
+  const [testPort, setTestPort] = useState("");
+  const [testNetwork, setTestNetwork] = useState<"" | "tcp" | "udp">("");
   const [showTestExtras, setShowTestExtras] = useState(false);
   const [testingMatch, setTestingMatch] = useState(false);
   const [testResult, setTestResult] = useState<RuleTestResult | null>(null);
@@ -203,10 +234,59 @@ export default function RulesPage({
   const activeFilterCount =
     Number(Boolean(query.trim())) + dropdownFilterCount;
   const canDragRules =
+    !batchMode &&
     !controlsDisabled &&
     nonSourceFilterCount === 0 &&
     (sourceFilter === "all" || sourceFilter === "local") &&
     (rulePage?.localTotal ?? 0) > 1;
+  const visibleLocalIds = useMemo(
+    () => visibleRules.filter((rule) => !rule.subscriptionId).map((rule) => rule.id),
+    [visibleRules],
+  );
+  const selectedLocalSet = useMemo(() => new Set(selectedRuleIds), [selectedRuleIds]);
+
+  useEffect(() => {
+    if (!batchMode) {
+      setSelectedRuleIds([]);
+      setConfirmBatchDelete(false);
+    }
+  }, [batchMode]);
+
+  useEffect(() => {
+    if (!batchRegionCode && snapshot.regions.length > 0) {
+      setBatchRegionCode(snapshot.selectedRegion || snapshot.regions[0].code);
+    }
+  }, [batchRegionCode, snapshot.regions, snapshot.selectedRegion]);
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const valid = new Set(visibleLocalIds);
+    setSelectedRuleIds((prev) => {
+      const next = prev.filter((id) => valid.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [batchMode, visibleLocalIds]);
+
+  const toggleRuleSelection = (ruleId: string) => {
+    setSelectedRuleIds((prev) =>
+      prev.includes(ruleId) ? prev.filter((id) => id !== ruleId) : [...prev, ruleId],
+    );
+  };
+
+  const runBatchAction = async (action: RuleBatchInput["action"]) => {
+    if (!onBatchUpdateRules || selectedRuleIds.length === 0) return;
+    const ok = await onBatchUpdateRules({
+      ruleIds: selectedRuleIds,
+      action,
+    });
+    if (ok) {
+      if (action.kind === "delete") {
+        setSelectedRuleIds([]);
+        setConfirmBatchDelete(false);
+      }
+      await refreshCurrentPage();
+    }
+  };
 
   useEffect(() => () => {
     dragCleanupRef.current?.();
@@ -223,8 +303,23 @@ export default function RulesPage({
   }, [sourceFilter, enabledFilter, matchTypeFilter, query, offset]);
 
   const runRuleTest = async () => {
-    if (testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())) {
+    const hasAnyInput =
+      Boolean(testQuery.trim()) ||
+      Boolean(testIp.trim()) ||
+      Boolean(testProcess.trim()) ||
+      Boolean(testPort.trim()) ||
+      Boolean(testNetwork);
+    if (testingMatch || !hasAnyInput) {
       return;
+    }
+    let parsedPort: number | null = null;
+    if (testPort.trim()) {
+      const num = Number(testPort.trim());
+      if (!/^\d+$/.test(testPort.trim()) || !Number.isInteger(num) || num < 1 || num > 65535) {
+        setTestError("端口需为 1–65535 的整数");
+        return;
+      }
+      parsedPort = num;
     }
     setTestingMatch(true);
     setTestError(null);
@@ -233,6 +328,8 @@ export default function RulesPage({
         query: testQuery,
         ip: testIp.trim() || null,
         process: testProcess.trim() || null,
+        port: parsedPort,
+        network: testNetwork || null,
       });
       setTestResult(result);
     } catch (error) {
@@ -587,6 +684,28 @@ export default function RulesPage({
           </div>
 
           <div className="hz-hero-actions">
+            {onBatchUpdateRules && (rulePage?.localTotal ?? snapshot.localRuleCount) > 0 && (
+              <button
+                className={cx("button subtle", batchMode && "active")}
+                type="button"
+                aria-pressed={batchMode}
+                disabled={controlsDisabled}
+                onClick={() => setBatchMode((open) => !open)}
+              >
+                <CheckSquare size={15} aria-hidden="true" />
+                {batchMode ? "退出批量" : "批量管理"}
+              </button>
+            )}
+            {onApplyRulePreset && (
+              <button
+                className="button subtle"
+                type="button"
+                disabled={controlsDisabled}
+                onClick={() => setPresetsOpen(true)}
+              >
+                <Sparkles size={15} aria-hidden="true" /> 场景预设
+              </button>
+            )}
             <button
               className={cx("button subtle rule-tester-toggle", testerOpen && "active")}
               type="button"
@@ -739,12 +858,19 @@ export default function RulesPage({
                   className={cx("button subtle tiny", showTestExtras && "active")}
                   onClick={() => setShowTestExtras((v) => !v)}
                 >
-                  IP/进程
+                  高级条件
                 </button>
                 <button
                   type="submit"
                   className="button primary tiny"
-                  disabled={testingMatch || (!testQuery.trim() && !testIp.trim() && !testProcess.trim())}
+                  disabled={
+                    testingMatch ||
+                    (!testQuery.trim() &&
+                      !testIp.trim() &&
+                      !testProcess.trim() &&
+                      !testPort.trim() &&
+                      !testNetwork)
+                  }
                 >
                   {testingMatch ? <Spinner size={12} /> : null}
                   测试
@@ -783,6 +909,33 @@ export default function RulesPage({
                   placeholder="附加进程名或路径（可选），例如 curl"
                   aria-label="附加测试进程"
                 />
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={testPort}
+                  onChange={(event) => {
+                    setTestPort(event.target.value);
+                    setTestError(null);
+                  }}
+                  placeholder="目标端口（可选），例如 443"
+                  aria-label="附加测试端口"
+                />
+                <div className="rule-tester-network-select">
+                  <Select
+                    value={testNetwork}
+                    onChange={(value) => {
+                      setTestNetwork(value as "" | "tcp" | "udp");
+                      setTestError(null);
+                    }}
+                    ariaLabel="附加测试传输协议"
+                    options={[
+                      { value: "", label: "协议：不限" },
+                      { value: "tcp", label: "TCP" },
+                      { value: "udp", label: "UDP" },
+                    ]}
+                  />
+                </div>
               </div>
             )}
             {testError && (
@@ -800,6 +953,14 @@ export default function RulesPage({
                   </span>
                   {testResult.geoipCountry && (
                     <span className="rule-tester-chip">GeoIP {testResult.geoipCountry}</span>
+                  )}
+                  {testResult.normalizedPort != null && (
+                    <span className="rule-tester-chip">端口 {testResult.normalizedPort}</span>
+                  )}
+                  {testResult.normalizedNetwork && (
+                    <span className="rule-tester-chip">
+                      {testResult.normalizedNetwork.toUpperCase()}
+                    </span>
                   )}
                   {testResult.matchedRule && (
                     <span className="rule-tester-hit">
@@ -859,6 +1020,103 @@ export default function RulesPage({
               ? "当前为全部直连模式，以下规则暂时休眠。"
               : "当前为全局代理模式，以下规则暂不参与分流。"}
           </span>
+        </div>
+      )}
+
+      {batchMode && (
+        <div className="rules-batch-bar" role="region" aria-label="本地规则批量操作">
+          <div className="rules-batch-left">
+            <strong>已选 {selectedRuleIds.length} 条本地规则</strong>
+            <button
+              type="button"
+              className="text-button small"
+              disabled={visibleLocalIds.length === 0 || controlsDisabled}
+              onClick={() =>
+                setSelectedRuleIds(
+                  selectedRuleIds.length === visibleLocalIds.length ? [] : [...visibleLocalIds],
+                )
+              }
+            >
+              {selectedRuleIds.length > 0 && selectedRuleIds.length === visibleLocalIds.length
+                ? "取消全选"
+                : `全选本页本地 (${visibleLocalIds.length})`}
+            </button>
+          </div>
+          <div className="rules-batch-actions">
+            <button
+              type="button"
+              className="button subtle tiny"
+              disabled={selectedRuleIds.length === 0 || controlsDisabled}
+              onClick={() => void runBatchAction({ kind: "enable" })}
+            >
+              批量启用
+            </button>
+            <button
+              type="button"
+              className="button subtle tiny"
+              disabled={selectedRuleIds.length === 0 || controlsDisabled}
+              onClick={() => void runBatchAction({ kind: "disable" })}
+            >
+              批量停用
+            </button>
+            <div className="rules-batch-target-group">
+              <Select
+                value={batchTargetKind}
+                onChange={(value) => setBatchTargetKind(value as TargetKind)}
+                disabled={selectedRuleIds.length === 0 || controlsDisabled}
+                ariaLabel="批量修改目标类型"
+                options={[
+                  { value: "default", label: "目标：默认出口" },
+                  ...(snapshot.regions.length > 0
+                    ? [{ value: "region", label: "目标：指定地区" }]
+                    : []),
+                  { value: "direct", label: "目标：直连" },
+                  { value: "reject", label: "目标：拒绝" },
+                ]}
+              />
+              {batchTargetKind === "region" && snapshot.regions.length > 0 && (
+                <Select
+                  value={batchRegionCode}
+                  onChange={setBatchRegionCode}
+                  disabled={selectedRuleIds.length === 0 || controlsDisabled}
+                  ariaLabel="批量修改目标地区"
+                  options={snapshot.regions.map((region) => ({
+                    value: region.code,
+                    label: `${countryMark(region.code)} ${countryName(region.code)}`,
+                  }))}
+                />
+              )}
+              <button
+                type="button"
+                className="button subtle tiny"
+                disabled={
+                  selectedRuleIds.length === 0 ||
+                  controlsDisabled ||
+                  (batchTargetKind === "region" && !batchRegionCode)
+                }
+                onClick={() =>
+                  void runBatchAction({
+                    kind: "setTarget",
+                    target:
+                      batchTargetKind === "region"
+                        ? { kind: "region", value: batchRegionCode }
+                        : { kind: batchTargetKind, value: null },
+                  })
+                }
+              >
+                应用目标
+              </button>
+            </div>
+            <button
+              type="button"
+              className="button ghost tiny danger-text"
+              disabled={selectedRuleIds.length === 0 || controlsDisabled}
+              onClick={() => setConfirmBatchDelete(true)}
+            >
+              <Trash2 size={12.5} aria-hidden="true" />
+              批量删除
+            </button>
+          </div>
         </div>
       )}
 
@@ -928,6 +1186,9 @@ export default function RulesPage({
                 connected={snapshot.connection.connected}
                 strategyError={strategyError}
                 onHoverRegion={onHoverRegion}
+                batchMode={batchMode}
+                selected={selectedLocalSet.has(rule.id)}
+                onToggleSelect={() => toggleRuleSelection(rule.id)}
                 canDrag={canDragRules && !rule.subscriptionId}
                 isDragging={dragSession?.rule.id === rule.id}
                 enableFlip={
@@ -1080,6 +1341,31 @@ export default function RulesPage({
         />
       )}
 
+      {presetsOpen && onApplyRulePreset && (
+        <RulePresetsDrawer
+          snapshot={snapshot}
+          busy={controlsDisabled}
+          onClose={() => setPresetsOpen(false)}
+          onApply={async (presetId, target, onError) => {
+            const ok = await onApplyRulePreset(presetId, target, onError);
+            if (ok) await refreshCurrentPage();
+            return ok;
+          }}
+        />
+      )}
+
+      {confirmBatchDelete && selectedRuleIds.length > 0 && (
+        <ConfirmDialog
+          title={`删除选中的 ${selectedRuleIds.length} 条本地规则？`}
+          description="此操作仅删除勾选的本地自定义规则，订阅规则不受影响。"
+          confirmLabel="确认删除"
+          danger
+          busy={busy === "rule"}
+          onClose={() => setConfirmBatchDelete(false)}
+          onConfirm={() => void runBatchAction({ kind: "delete" })}
+        />
+      )}
+
       {deleting && (
         <ConfirmDialog
           title="删除这条规则？"
@@ -1116,6 +1402,9 @@ function RulePassCard({
   connected,
   strategyError,
   onHoverRegion,
+  batchMode = false,
+  selected = false,
+  onToggleSelect,
   canDrag,
   isDragging,
   enableFlip,
@@ -1137,6 +1426,9 @@ function RulePassCard({
   connected: boolean;
   strategyError: string | null;
   onHoverRegion?: (code: string | null) => void;
+  batchMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   canDrag: boolean;
   isDragging: boolean;
   enableFlip: boolean;
@@ -1194,12 +1486,23 @@ function RulePassCard({
         "rule-pass",
         (disabled || !rule.effective) && "inactive",
         !rule.enabled && "off",
+        batchMode && !imported && "batch-selectable",
+        batchMode && selected && "batch-selected",
         canDrag && "draggable",
         isDragging && "dragging",
         dragPosition === "before" && "drag-over-before",
         dragPosition === "after" && "drag-over-after",
       )}
       data-draggable-rule-id={canDrag ? rule.id : undefined}
+      onClick={
+        batchMode && !imported
+          ? (event) => {
+              const target = event.target as HTMLElement;
+              if (target.closest("button, a, input, select, [role='switch']")) return;
+              onToggleSelect?.();
+            }
+          : undefined
+      }
       onPointerDown={canDrag ? onPointerDragStart : undefined}
       onMouseEnter={() => {
         if (code) onHoverRegion?.(code);
@@ -1208,6 +1511,17 @@ function RulePassCard({
     >
       <div className="rule-pass-head">
         <div className="rule-pass-badges">
+          {batchMode && !imported && (
+            <button
+              type="button"
+              className={cx("rule-batch-check", selected && "checked")}
+              aria-pressed={selected}
+              aria-label={`选择规则 ${rule.value}`}
+              onClick={() => onToggleSelect?.()}
+            >
+              {selected && <Check size={11} aria-hidden="true" />}
+            </button>
+          )}
           {canDrag && (
             <span
               className="rule-drag-handle"
@@ -1611,7 +1925,12 @@ export function RuleModal({
           <span>匹配方式</span>
           <Select
             value={matchType}
-            onChange={setMatchType}
+            onChange={(nextType) => {
+              setMatchType(nextType);
+              if (nextType === "network" && !["tcp", "udp"].includes(value.trim().toLowerCase())) {
+                setValue("tcp");
+              }
+            }}
             ariaLabel="匹配方式"
             options={(moreMatchTypes ? matchTypes : basicMatchTypes).map(type => ({ value: type, label: ({ domainSuffix: "网站及其子域名 · 常用", domain: "仅这个网站", ipCidr: "IP 地址或网段", processName: "指定应用" } as Partial<Record<MatchType, string>>)[type] || matchTypeLabels[type] }))}
           />
@@ -1619,7 +1938,7 @@ export function RuleModal({
         </div>
         <label className="field">
           <span>匹配内容</span>
-          {matchType === "ruleSet" ? <Select value={value} onChange={setValue} disabled={busy} options={[{ value: "", label: "选择规则集资源" }, ...resources.map(resource => ({ value: resource.id, label: `${resource.name} · ${resource.entries} 条` }))]} /> : (
+          {matchType === "ruleSet" ? <Select value={value} onChange={setValue} disabled={busy} options={[{ value: "", label: "选择规则集资源" }, ...resources.map(resource => ({ value: resource.id, label: `${resource.name} · ${resource.entries} 条` }))]} /> : matchType === "network" ? <Select value={value.trim().toLowerCase() === "udp" ? "udp" : "tcp"} onChange={setValue} disabled={busy} ariaLabel="选择传输协议" options={[{ value: "tcp", label: "TCP" }, { value: "udp", label: "UDP" }]} /> : (
           <input
             ref={valueRef}
             aria-invalid={localError?.field === "value"}
@@ -1873,6 +2192,10 @@ function hintFor(type: MatchType) {
       return "可在设置 → 网络与资源中导入和刷新规则集。";
     case "geoIp":
       return "按目标 IP 的两位国家代码匹配，例如 JP、US。";
+    case "dstPort":
+      return "按目标端口匹配，支持单端口（443）、范围（8000-8080）或斜杠组合（80/443）。";
+    case "network":
+      return "按传输层协议匹配（TCP 或 UDP），例如拦截 UDP 可强制浏览器回退至 TCP。";
   }
 }
 

@@ -40,6 +40,7 @@ mod reliability_tests;
 #[cfg(test)]
 mod round2_tests;
 mod rule_matcher;
+mod rule_presets;
 mod rule_resources;
 mod shortcuts;
 mod state;
@@ -277,8 +278,12 @@ pub fn run() {
             commands::reorder_rule,
             commands::move_rule,
             commands::test_rule_match,
+            commands::batch_update_rules,
+            commands::list_rule_presets,
+            commands::apply_rule_preset,
             commands::set_connection_mode,
             commands::set_system_proxy_bypass,
+            commands::set_routing_strategy_preferences,
             commands::set_allow_lan,
             commands::set_proxy_port,
             commands::set_dns_enhanced,

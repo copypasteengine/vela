@@ -131,6 +131,8 @@ export const matchTypeLabels: Record<MatchType, string> = {
   ruleSet: "规则集",
   processName: "进程名",
   processPath: "进程路径",
+  dstPort: "目标端口",
+  network: "传输协议",
 };
 
 export const matchTypeClash: Record<MatchType, string> = {
@@ -145,6 +147,8 @@ export const matchTypeClash: Record<MatchType, string> = {
   ruleSet: "RULE-SET",
   processName: "PROCESS-NAME",
   processPath: "PROCESS-PATH",
+  dstPort: "DST-PORT",
+  network: "NETWORK",
 };
 
 export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {

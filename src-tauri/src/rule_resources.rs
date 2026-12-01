@@ -109,6 +109,8 @@ fn validate_classical(line: &str) -> bool {
         "GEOIP" => Some(MatchType::GeoIp),
         "PROCESS-NAME" => Some(MatchType::ProcessName),
         "PROCESS-PATH" => Some(MatchType::ProcessPath),
+        "DST-PORT" => Some(MatchType::DstPort),
+        "NETWORK" => Some(MatchType::Network),
         _ => None,
     }) else {
         return false;

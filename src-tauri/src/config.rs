@@ -1,11 +1,10 @@
 use crate::models::{
-    DefaultExitMode, DefaultFallback, ManagedNode, MatchType, RouteRule, StoredState, TargetKind,
+    AutoSelectStrategy, DefaultExitMode, DefaultFallback, ManagedNode, MatchType, RouteRule,
+    RoutingStrategyPreferences, StoredState, TargetKind,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use serde_yaml::{Mapping, Value};
 use std::path::Path;
-
-const HEALTH_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
 
 #[allow(dead_code)]
 pub struct RuntimeConfig {
@@ -250,7 +249,11 @@ fn build_runtime_document_inner(
         groups.push(match selection.code {
             Some(code) => region_group(state, "PIN-CURRENT", &code, &selection.nodes),
             None if selection.nodes.is_empty() => selector_group("PIN-CURRENT", &["REJECT".into()]),
-            None => url_test_group("PIN-CURRENT", &node_names(&selection.nodes)),
+            None => auto_select_group(
+                "PIN-CURRENT",
+                &node_names(&selection.nodes),
+                &state.routing_strategy,
+            ),
         });
     }
 
@@ -800,18 +803,32 @@ fn region_group(state: &StoredState, name: &str, country: &str, nodes: &[Managed
     if nodes.is_empty() || state.region_pins.contains_key(country) {
         return selector_group(name, &["REJECT".into()]);
     }
-    url_test_group(name, &node_names(nodes))
+    auto_select_group(name, &node_names(nodes), &state.routing_strategy)
 }
 
-fn url_test_group(name: &str, proxies: &[String]) -> Value {
+fn auto_select_group(
+    name: &str,
+    proxies: &[String],
+    strategy: &RoutingStrategyPreferences,
+) -> Value {
+    let normalized = strategy.clone().normalized().unwrap_or_default();
     let mut group = Mapping::new();
     insert_str(&mut group, "name", name);
-    insert_str(&mut group, "type", "url-test");
-    insert_str(&mut group, "url", HEALTH_CHECK_URL);
-    insert_num(&mut group, "interval", 60u64);
+    insert_str(
+        &mut group,
+        "type",
+        match normalized.strategy {
+            AutoSelectStrategy::UrlTest => "url-test",
+            AutoSelectStrategy::Fallback => "fallback",
+        },
+    );
+    insert_str(&mut group, "url", &normalized.health_check_url);
+    insert_num(&mut group, "interval", normalized.interval_secs);
     insert_num(&mut group, "timeout", 3000u64);
     insert_num(&mut group, "max-failed-times", 1u64);
-    insert_num(&mut group, "tolerance", 100u64);
+    if normalized.strategy == AutoSelectStrategy::UrlTest {
+        insert_num(&mut group, "tolerance", normalized.tolerance_ms);
+    }
     insert_bool(&mut group, "lazy", true);
     group.insert(
         Value::String("proxies".into()),
@@ -1664,5 +1681,73 @@ mod tests {
         let mut disable_jp_sub = healthy.clone();
         disable_jp_sub.subscriptions[0].enabled = false;
         assert!(validate_live_routing_change(&healthy, &disable_jp_sub).is_err());
+    }
+
+    #[test]
+    fn routing_strategy_controls_url_test_vs_fallback_and_health_check_parameters() {
+        let mut state = state_with_nodes();
+        state.selected_region = Some("JP".into());
+        state.routing_strategy = RoutingStrategyPreferences {
+            strategy: AutoSelectStrategy::Fallback,
+            health_check_url: "https://cp.cloudflare.com/generate_204".into(),
+            interval_secs: 120,
+            tolerance_ms: 150,
+        };
+        let built = build_runtime_config(&state, 7890, false, Path::new(".")).unwrap();
+        let doc: Value = serde_yaml::from_str(&built.yaml).unwrap();
+        let pin = doc["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"].as_str() == Some("PIN-CURRENT"))
+            .unwrap();
+        assert_eq!(pin["type"].as_str(), Some("fallback"));
+        assert_eq!(
+            pin["url"].as_str(),
+            Some("https://cp.cloudflare.com/generate_204")
+        );
+        assert_eq!(pin["interval"].as_u64(), Some(120));
+        assert!(
+            pin.get("tolerance").is_none(),
+            "fallback groups must omit url-test tolerance"
+        );
+
+        state.routing_strategy.strategy = AutoSelectStrategy::UrlTest;
+        let built = build_runtime_config(&state, 7890, false, Path::new(".")).unwrap();
+        let doc: Value = serde_yaml::from_str(&built.yaml).unwrap();
+        let pin = doc["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"].as_str() == Some("PIN-CURRENT"))
+            .unwrap();
+        assert_eq!(pin["type"].as_str(), Some("url-test"));
+        assert_eq!(pin["tolerance"].as_u64(), Some(150));
+
+        // Validation rejects out-of-range values
+        assert!(
+            RoutingStrategyPreferences {
+                interval_secs: 10,
+                ..Default::default()
+            }
+            .normalized()
+            .is_err()
+        );
+        assert!(
+            RoutingStrategyPreferences {
+                tolerance_ms: 800,
+                ..Default::default()
+            }
+            .normalized()
+            .is_err()
+        );
+        assert!(
+            RoutingStrategyPreferences {
+                health_check_url: "ftp://example.com".into(),
+                ..Default::default()
+            }
+            .normalized()
+            .is_err()
+        );
     }
 }

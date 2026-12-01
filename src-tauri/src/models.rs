@@ -43,6 +43,11 @@ pub struct StoredState {
         skip_serializing_if = "crate::system_proxy::SystemProxyBypassPreferences::is_default"
     )]
     pub system_proxy_bypass: crate::system_proxy::SystemProxyBypassPreferences,
+    #[serde(
+        default,
+        skip_serializing_if = "RoutingStrategyPreferences::is_default"
+    )]
+    pub routing_strategy: RoutingStrategyPreferences,
     pub theme: ThemePreference,
     pub core_auto_check: bool,
     pub core_auto_update: bool,
@@ -82,6 +87,7 @@ impl Default for StoredState {
             silent_start: true,
             auto_connect: false,
             system_proxy_bypass: Default::default(),
+            routing_strategy: Default::default(),
             theme: ThemePreference::default(),
             core_auto_check: true,
             core_auto_update: false,
@@ -453,6 +459,71 @@ pub enum ThemePreference {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoSelectStrategy {
+    #[default]
+    UrlTest,
+    Fallback,
+}
+
+pub const DEFAULT_HEALTH_CHECK_URL: &str = "https://www.gstatic.com/generate_204";
+pub const DEFAULT_HEALTH_CHECK_INTERVAL_SECS: u64 = 60;
+pub const DEFAULT_HEALTH_CHECK_TOLERANCE_MS: u64 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RoutingStrategyPreferences {
+    pub strategy: AutoSelectStrategy,
+    pub health_check_url: String,
+    pub interval_secs: u64,
+    pub tolerance_ms: u64,
+}
+
+impl Default for RoutingStrategyPreferences {
+    fn default() -> Self {
+        Self {
+            strategy: AutoSelectStrategy::UrlTest,
+            health_check_url: DEFAULT_HEALTH_CHECK_URL.into(),
+            interval_secs: DEFAULT_HEALTH_CHECK_INTERVAL_SECS,
+            tolerance_ms: DEFAULT_HEALTH_CHECK_TOLERANCE_MS,
+        }
+    }
+}
+
+impl RoutingStrategyPreferences {
+    pub fn is_default(&self) -> bool {
+        self.strategy == AutoSelectStrategy::UrlTest
+            && self.health_check_url == DEFAULT_HEALTH_CHECK_URL
+            && self.interval_secs == DEFAULT_HEALTH_CHECK_INTERVAL_SECS
+            && self.tolerance_ms == DEFAULT_HEALTH_CHECK_TOLERANCE_MS
+    }
+
+    pub fn normalized(mut self) -> Result<Self, String> {
+        let trimmed = self.health_check_url.trim();
+        let url_str = if trimmed.is_empty() {
+            DEFAULT_HEALTH_CHECK_URL
+        } else {
+            trimmed
+        };
+        if url_str.len() > 256 || url_str.chars().any(char::is_whitespace) {
+            return Err("健康检查 URL 格式无效或过长".into());
+        }
+        let parsed = url::Url::parse(url_str).map_err(|_| "健康检查 URL 格式无效".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err("健康检查 URL 必须是有效的 http 或 https 地址".into());
+        }
+        if !(30..=600).contains(&self.interval_secs) {
+            return Err("巡检间隔需在 30–600 秒之间".into());
+        }
+        if self.tolerance_ms > 500 {
+            return Err("延迟切换容差需在 0–500 ms 之间".into());
+        }
+        self.health_check_url = url_str.to_string();
+        Ok(self)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MatchType {
@@ -467,6 +538,8 @@ pub enum MatchType {
     GeoIp,
     GeoSite,
     RuleSet,
+    DstPort,
+    Network,
 }
 
 impl MatchType {
@@ -499,7 +572,61 @@ impl MatchType {
             Self::GeoIp => "GEOIP",
             Self::GeoSite => "GEOSITE",
             Self::RuleSet => "RULE-SET",
+            Self::DstPort => "DST-PORT",
+            Self::Network => "NETWORK",
         }
+    }
+}
+
+pub fn normalize_dst_port_spec(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("端口规则不能为空，例如 443、8000-8080 或 80/443".into());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("端口规则不能包含空白字符".into());
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.len() > 16 {
+        return Err("单条端口规则最多包含 16 个端口或范围分段".into());
+    }
+    let mut normalized = Vec::with_capacity(parts.len());
+    for part in parts {
+        if part.is_empty() {
+            return Err("端口规则格式无效，不能出现空的 / 分段".into());
+        }
+        if let Some((start_raw, end_raw)) = part.split_once('-') {
+            let start = start_raw
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p >= 1)
+                .ok_or_else(|| format!("端口范围起始值无效：{start_raw}"))?;
+            let end = end_raw
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p >= 1)
+                .ok_or_else(|| format!("端口范围结束值无效：{end_raw}"))?;
+            if start > end {
+                return Err(format!("端口范围起始值不能大于结束值：{part}"));
+            }
+            normalized.push(format!("{start}-{end}"));
+        } else {
+            let port = part
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p >= 1)
+                .ok_or_else(|| format!("端口号需为 1–65535 的整数：{part}"))?;
+            normalized.push(port.to_string());
+        }
+    }
+    Ok(normalized.join("/"))
+}
+
+pub fn normalize_network_spec(value: &str) -> Result<String, String> {
+    let lower = value.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "tcp" | "udp" => Ok(lower),
+        _ => Err("传输协议仅支持 tcp 或 udp".into()),
     }
 }
 
@@ -518,6 +645,8 @@ pub fn rule_condition_key(match_type: MatchType, value: &str) -> String {
             .parse::<ipnet::IpNet>()
             .map(|net| net.trunc().to_string())
             .unwrap_or_else(|_| trimmed.into()),
+        MatchType::DstPort => normalize_dst_port_spec(trimmed).unwrap_or_else(|_| trimmed.into()),
+        MatchType::Network => trimmed.to_ascii_lowercase(),
         MatchType::DomainRegex | MatchType::ProcessName | MatchType::ProcessPath => trimmed.into(),
     };
     format!("{}|{normalized}", match_type.clash_name())
@@ -659,6 +788,12 @@ impl RouteRule {
                     return Err("GEOIP 需要使用两位国家代码，例如 CN".into());
                 }
             }
+            MatchType::DstPort => {
+                normalize_dst_port_spec(value)?;
+            }
+            MatchType::Network => {
+                normalize_network_spec(value)?;
+            }
         }
         match self.target.kind {
             TargetKind::Region => {
@@ -691,6 +826,22 @@ pub struct RuleInput {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub no_resolve: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RuleBatchAction {
+    Enable,
+    Disable,
+    SetTarget { target: RuleTarget },
+    Delete,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleBatchInput {
+    pub rule_ids: Vec<String>,
+    pub action: RuleBatchAction,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1005,6 +1156,7 @@ pub struct AppSnapshot {
     pub close_connections_on_switch: bool,
     pub auto_connect: bool,
     pub system_proxy_bypass: crate::system_proxy::SystemProxyBypassPreferences,
+    pub routing_strategy: RoutingStrategyPreferences,
     pub theme: ThemePreference,
     pub maintenance: crate::maintenance::MaintenancePreferences,
 }

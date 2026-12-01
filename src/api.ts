@@ -21,11 +21,15 @@ import type {
   RegionView,
   RestorePreview,
   RoutingPolicy,
+  RoutingStrategyPreferences,
+  RuleBatchInput,
   RuleInput,
   RulePage,
+  RulePresetView,
   RuleQuery,
   RuleResource,
   RuleResourceInput,
+  RuleTarget,
   RuleTestInput,
   RuleTestResult,
   ShortcutPreferences,
@@ -155,6 +159,8 @@ export const api = {
     invoke<ActionResult>("set_connection_mode", { mode }),
   setSystemProxyBypass: (preferences: SystemProxyBypassPreferences) =>
     invoke<ActionResult>("set_system_proxy_bypass", { preferences }),
+  setRoutingStrategyPreferences: (preferences: RoutingStrategyPreferences) =>
+    invoke<ActionResult>("set_routing_strategy_preferences", { preferences }),
   setAllowLan: (allow: boolean) =>
     invoke<ActionResult>("set_allow_lan", { allow }),
   setProxyPort: (port: number) => invoke<ActionResult>("set_proxy_port", { port }),
@@ -192,6 +198,11 @@ export const api = {
     }),
   testRuleMatch: (input: RuleTestInput) =>
     invoke<RuleTestResult>("test_rule_match", { input }),
+  batchUpdateRules: (input: RuleBatchInput) =>
+    invoke<ActionResult>("batch_update_rules", { input }),
+  listRulePresets: () => invoke<RulePresetView[]>("list_rule_presets"),
+  applyRulePreset: (presetId: string, target?: RuleTarget | null) =>
+    invoke<ActionResult>("apply_rule_preset", { presetId, target: target ?? null }),
   startScan: (nodeIds?: string[]) =>
     invoke<Snapshot>("start_scan", { nodeIds: nodeIds ?? null }),
   testNodeDelays: (nodeIds?: string[]) =>

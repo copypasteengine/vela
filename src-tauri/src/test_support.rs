@@ -463,6 +463,19 @@ async fn browser_backend() {
                 "test_rule_match" => match app.test_rule_match(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
                 },
+                "batch_update_rules" => match app.batch_update_rules(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")})
+                },
+                "list_rule_presets" => serde_json::to_value(app.list_rule_presets().await).unwrap(),
+                "apply_rule_preset" => match app.apply_rule_preset(
+                    request["args"]["presetId"].as_str().unwrap().into(),
+                    request["args"].get("target").and_then(|v| if v.is_null() { None } else { serde_json::from_value(v.clone()).ok() }),
+                ).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")})
+                },
+                "set_routing_strategy_preferences" => match app.set_routing_strategy_preferences(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")})
+                },
                 "get_launch_settings" => {
                     let data = app.data.read().await;
                     serde_json::json!({
