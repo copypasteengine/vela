@@ -26,7 +26,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager, tray::TrayIconBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager,
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::Notify;
 
@@ -83,6 +86,22 @@ fn notice(app: &AppHandle, page: Option<Page>, message: Option<String>, error: b
     let _ = app.emit("vela://tray", ());
 }
 
+fn show_menu_on_left_click(is_windows: bool) -> bool {
+    !is_windows
+}
+
+fn should_show_window_on_tray_event(is_windows: bool, event: &TrayIconEvent) -> bool {
+    is_windows
+        && matches!(
+            event,
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+        )
+}
+
 pub fn setup(app: &AppHandle) -> Result<()> {
     let snapshot = tauri::async_runtime::block_on(app.state::<AppState>().inner.snapshot());
     let entries = model::menu(&snapshot, false, None, chrono::Utc::now());
@@ -102,7 +121,7 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     });
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu.menu)
-        .show_menu_on_left_click(true)
+        .show_menu_on_left_click(show_menu_on_left_click(cfg!(target_os = "windows")))
         .tooltip("Vela");
     #[cfg(target_os = "macos")]
     {
@@ -116,6 +135,11 @@ pub fn setup(app: &AppHandle) -> Result<()> {
     }
     let tray = builder
         .on_menu_event(|app, event| handle_event(app, event.id().as_ref()))
+        .on_tray_icon_event(|tray, event| {
+            if should_show_window_on_tray_event(cfg!(target_os = "windows"), &event) {
+                show_main_window(tray.app_handle());
+            }
+        })
         .build(app)?;
     start_route_updates(app.clone());
     struct Presentation {

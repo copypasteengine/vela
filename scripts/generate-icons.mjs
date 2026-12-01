@@ -6,6 +6,7 @@ import { mirrorPng } from "./icon-png.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const icons = join(root, "src-tauri/icons");
+const masterSvg = join(root, "assets/vela-icon.svg");
 const master = join(root, "assets/vela-icon.png");
 const work = mkdtempSync(join(tmpdir(), "vela-icons-"));
 const sizes = [16, 24, 32, 48, 64, 128, 256, 512, 1024];
@@ -20,6 +21,8 @@ function mirrorTree(directory) {
   }
 }
 try {
+  render(masterSvg, join(work, "master"), ["--png", "1024"]);
+  writeFileSync(master, mirrorPng(readFileSync(join(work, "master", "1024x1024.png"))));
   render(master, icons);
   render(master, join(work, "sizes"), sizes.flatMap(size => ["--png", String(size)]));
   render(join(root, "assets/vela-tray.svg"), join(work, "tray"), ["--png", "72"]);

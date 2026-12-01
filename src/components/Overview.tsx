@@ -345,17 +345,19 @@ export default function Overview({
                   onClick={() => onNavigate("nodes")}
                 >
                   <span className="hz0-meta-sep">·</span>
-                  <span className="overview-exit-node-name">{activeExit.node}</span>
-                  {activeExit.delayMs != null && (
-                    <span
-                      className={cx(
-                        "overview-exit-delay",
-                        latencyTone(activeExit.delayMs),
-                      )}
-                    >
-                      {activeExit.delayMs} ms
-                    </span>
-                  )}
+                  <span className="overview-exit-node-label">
+                    <span className="overview-exit-node-name">{activeExit.node}</span>
+                    {activeExit.delayMs != null && (
+                      <span
+                        className={cx(
+                          "overview-exit-delay",
+                          latencyTone(activeExit.delayMs),
+                        )}
+                      >
+                        {activeExit.delayMs} ms
+                      </span>
+                    )}
+                  </span>
                   <ChevronRight
                     size={12.5}
                     className="overview-exit-node-arrow"

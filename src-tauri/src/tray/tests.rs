@@ -451,3 +451,60 @@ async fn tray_terminal_proxy_command_tracks_platform_and_active_port() {
     assert!(win_cmd.contains("$env:http_proxy=\"http://127.0.0.1:9911\""));
     assert!(win_cmd.contains("$env:all_proxy=\"socks5h://127.0.0.1:9911\""));
 }
+
+#[test]
+fn windows_tray_opens_window_on_left_click_and_keeps_menu_on_right_click() {
+    use tauri::{
+        PhysicalPosition, Rect,
+        tray::{MouseButton, MouseButtonState, TrayIconEvent, TrayIconId},
+    };
+
+    assert!(!super::show_menu_on_left_click(true));
+    assert!(super::show_menu_on_left_click(false));
+
+    let click = |button: MouseButton, button_state: MouseButtonState| TrayIconEvent::Click {
+        id: TrayIconId::new("main"),
+        position: PhysicalPosition::new(0.0, 0.0),
+        rect: Rect::default(),
+        button,
+        button_state,
+    };
+
+    assert!(super::should_show_window_on_tray_event(
+        true,
+        &click(MouseButton::Left, MouseButtonState::Up)
+    ));
+    assert!(!super::should_show_window_on_tray_event(
+        true,
+        &click(MouseButton::Left, MouseButtonState::Down)
+    ));
+    assert!(!super::should_show_window_on_tray_event(
+        true,
+        &click(MouseButton::Right, MouseButtonState::Up)
+    ));
+    assert!(!super::should_show_window_on_tray_event(
+        true,
+        &click(MouseButton::Middle, MouseButtonState::Up)
+    ));
+    assert!(!super::should_show_window_on_tray_event(
+        true,
+        &TrayIconEvent::DoubleClick {
+            id: TrayIconId::new("main"),
+            position: PhysicalPosition::new(0.0, 0.0),
+            rect: Rect::default(),
+            button: MouseButton::Left,
+        }
+    ));
+    assert!(!super::should_show_window_on_tray_event(
+        true,
+        &TrayIconEvent::Enter {
+            id: TrayIconId::new("main"),
+            position: PhysicalPosition::new(0.0, 0.0),
+            rect: Rect::default(),
+        }
+    ));
+    assert!(!super::should_show_window_on_tray_event(
+        false,
+        &click(MouseButton::Left, MouseButtonState::Up)
+    ));
+}

@@ -112,7 +112,7 @@ a { -webkit-tap-highlight-color: transparent; }
 .splash-brand {
   width: 96px;
   height: 96px;
-  color: var(--acid);
+  color: var(--text);
 }
 
 input,

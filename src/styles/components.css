@@ -203,7 +203,7 @@
 .title-brand {
   width: 16px;
   height: 16px;
-  color: var(--acid);
+  color: var(--text);
   flex: none;
 }
 

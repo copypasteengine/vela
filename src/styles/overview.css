@@ -209,6 +209,7 @@
   flex-wrap: wrap;
   gap: 6px;
   font-size: 12.5px;
+  line-height: 1.4;
   color: var(--muted);
   min-width: 0;
 }
@@ -223,7 +224,7 @@
 
 .hz0-meta-sep {
   color: var(--faint);
-  margin-right: 4px;
+  flex-shrink: 0;
 }
 
 .hz0-meta-isp {
@@ -263,7 +264,7 @@
 .overview-exit-node-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   max-width: 300px;
   padding: 0;
   margin: 0;
@@ -271,11 +272,20 @@
   background: transparent;
   color: var(--muted);
   font-size: 12.5px;
+  line-height: 1.4;
   cursor: pointer;
   transition: color var(--motion-fast);
 }
 
+.overview-exit-node-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
 .overview-exit-node-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -285,7 +295,9 @@
 .overview-exit-delay {
   flex-shrink: 0;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
 

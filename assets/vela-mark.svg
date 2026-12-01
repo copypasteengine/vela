@@ -1,4 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs><path id="half" d="M240 240L484 784V496Z"/></defs>
-  <g fill="#DDBB7C"><use href="#half"/><use href="#half" transform="translate(1024 0) scale(-1 1)"/></g>
+  <g fill="#dce3ee"><use href="#half"/><use href="#half" transform="translate(1024 0) scale(-1 1)"/></g>
 </svg>
