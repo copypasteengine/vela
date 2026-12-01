@@ -66,6 +66,9 @@ pub fn parse_share_link(line: &str) -> Result<Option<ParsedProxy>> {
     if lower.starts_with("snell://") {
         return parse_snell(line).map(Some);
     }
+    if lower.starts_with("wireguard://") || lower.starts_with("wg://") {
+        return parse_wireguard(line).map(Some);
+    }
     if lower.starts_with("socks5://") || lower.starts_with("socks://") {
         return parse_socks_like(line, "socks5").map(Some);
     }
@@ -624,6 +627,203 @@ fn parse_socks_like(line: &str, protocol: &str) -> Result<ParsedProxy> {
     let query = url.query_pairs().into_owned().collect();
     apply_tls_query(&mut proxy, &query);
     finish(name, protocol, server, port, proxy)
+}
+
+fn parse_wireguard(line: &str) -> Result<ParsedProxy> {
+    let start = line
+        .find("://")
+        .map(|index| index + 3)
+        .ok_or_else(|| anyhow!("WireGuard 链接格式不正确"))?;
+    let body = line.get(start..).unwrap_or_default();
+    let (body, fragment) = split_fragment(body);
+    let (main, query) = body
+        .split_once('?')
+        .map(|(main, query)| (main, parse_raw_query_lowercase(query)))
+        .unwrap_or((body, HashMap::new()));
+    let (userinfo_private_key, hostport) = match main.rsplit_once('@') {
+        Some((userinfo, hostport)) => (
+            decode_component(userinfo)
+                .unwrap_or_else(|| userinfo.to_string())
+                .trim()
+                .to_string(),
+            hostport,
+        ),
+        None => (String::new(), main),
+    };
+    let (server, port) = split_host_port(hostport).context("WireGuard 节点缺少服务器地址或端口")?;
+    let private_key = if !userinfo_private_key.is_empty() {
+        userinfo_private_key
+    } else {
+        query
+            .get("privatekey")
+            .or_else(|| query.get("private-key"))
+            .or_else(|| query.get("private_key"))
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default()
+    };
+    if private_key.is_empty() {
+        bail!("WireGuard 缺少私钥");
+    }
+    let public_key = query
+        .get("publickey")
+        .or_else(|| query.get("public-key"))
+        .or_else(|| query.get("public_key"))
+        .or_else(|| query.get("peer-public-key"))
+        .or_else(|| query.get("pbk"))
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    if public_key.is_empty() {
+        bail!("WireGuard 缺少服务端公钥 publickey");
+    }
+
+    let mut ipv4: Option<String> = None;
+    let mut ipv6: Option<String> = None;
+    let mut push_addr = |raw: &str| {
+        for part in raw.split(',') {
+            let candidate = part.trim().split('/').next().unwrap_or_default().trim();
+            if let Ok(addr) = candidate.parse::<std::net::IpAddr>() {
+                match addr {
+                    std::net::IpAddr::V4(v4) if ipv4.is_none() => ipv4 = Some(v4.to_string()),
+                    std::net::IpAddr::V6(v6) if ipv6.is_none() => ipv6 = Some(v6.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    };
+    for key in ["address", "ip", "ipv4", "ipv6"] {
+        if let Some(value) = query.get(key) {
+            push_addr(value);
+        }
+    }
+    if ipv4.is_none() && ipv6.is_none() {
+        bail!("WireGuard 缺少有效的本地隧道地址（address / ip）");
+    }
+
+    let name = decode_component(fragment)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| format!("WireGuard {server}"));
+
+    let mut proxy = base_proxy("wireguard", &name, &server, port);
+    insert_str(&mut proxy, "private-key", &private_key);
+    insert_str(&mut proxy, "public-key", &public_key);
+    if let Some(ip) = ipv4 {
+        insert_str(&mut proxy, "ip", &ip);
+    }
+    if let Some(ip6) = ipv6 {
+        insert_str(&mut proxy, "ipv6", &ip6);
+    }
+    if let Some(psk) = query
+        .get("presharedkey")
+        .or_else(|| query.get("preshared-key"))
+        .or_else(|| query.get("pre-shared-key"))
+        .or_else(|| query.get("preshared_key"))
+        .or_else(|| query.get("psk"))
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        insert_str(&mut proxy, "pre-shared-key", psk);
+    }
+    if let Some(mtu_raw) = query
+        .get("mtu")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        let mtu = mtu_raw
+            .parse::<u64>()
+            .ok()
+            .filter(|&value| (576..=65535).contains(&value))
+            .ok_or_else(|| anyhow!("WireGuard MTU 参数无效：{mtu_raw}"))?;
+        insert_num(&mut proxy, "mtu", mtu);
+    }
+    if let Some(reserved_raw) = query
+        .get("reserved")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        let reserved = parse_wireguard_reserved(reserved_raw)?;
+        proxy.insert(
+            Value::String("reserved".into()),
+            Value::Sequence(
+                reserved
+                    .into_iter()
+                    .map(|byte| Value::Number(serde_yaml::Number::from(byte as u64)))
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(dns_raw) = query
+        .get("dns")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    {
+        let servers: Vec<Value> = dns_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| Value::String(value.to_string()))
+            .collect();
+        if !servers.is_empty() {
+            proxy.insert(Value::String("dns".into()), Value::Sequence(servers));
+            insert_bool(&mut proxy, "remote-dns-resolve", true);
+        }
+    }
+    if query
+        .get("remote-dns-resolve")
+        .or_else(|| query.get("remotednsresolve"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+    {
+        insert_bool(&mut proxy, "remote-dns-resolve", true);
+    }
+    insert_bool(&mut proxy, "udp", true);
+    finish(name, "wireguard", server, port, proxy)
+}
+
+fn parse_raw_query_lowercase(value: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for pair in value.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode_component(k)
+            .unwrap_or_else(|| k.to_string())
+            .to_ascii_lowercase();
+        let val = decode_component(v).unwrap_or_else(|| v.to_string());
+        map.insert(key, val);
+    }
+    map
+}
+
+fn parse_wireguard_reserved(raw: &str) -> Result<[u8; 3]> {
+    let trimmed = raw.trim().trim_matches(['[', ']']);
+    if trimmed.contains(',') {
+        let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+        if parts.len() != 3 {
+            bail!("WireGuard reserved 需为 3 个 0-255 字节或对应 Base64");
+        }
+        let mut out = [0u8; 3];
+        for (slot, part) in out.iter_mut().zip(parts) {
+            *slot = part
+                .parse::<u8>()
+                .map_err(|_| anyhow!("WireGuard reserved 字节无效：{part}"))?;
+        }
+        return Ok(out);
+    }
+    use base64::Engine;
+    for engine in [
+        base64::engine::general_purpose::STANDARD,
+        base64::engine::general_purpose::STANDARD_NO_PAD,
+        base64::engine::general_purpose::URL_SAFE,
+        base64::engine::general_purpose::URL_SAFE_NO_PAD,
+    ] {
+        if let Ok(bytes) = engine.decode(trimmed) {
+            if bytes.len() == 3 {
+                return Ok([bytes[0], bytes[1], bytes[2]]);
+            }
+        }
+    }
+    bail!("WireGuard reserved 需为 3 个 0-255 字节或 3 字节 Base64")
 }
 
 fn apply_tls_query(proxy: &mut Mapping, query: &HashMap<String, String>) {

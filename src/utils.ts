@@ -198,6 +198,7 @@ export function protocolLabel(protocol: string): string {
     tuic: "TUIC",
     snell: "Snell",
     anytls: "AnyTLS",
+    wireguard: "WireGuard",
     socks5: "SOCKS5",
     http: "HTTP",
   };

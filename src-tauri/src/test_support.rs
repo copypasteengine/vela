@@ -464,8 +464,35 @@ async fn browser_backend() {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
                 },
                 "get_launch_settings" => {
-                    serde_json::json!({"autostartEnabled":false,"silentStart":true})
+                    let data = app.data.read().await;
+                    serde_json::json!({
+                        "autostartEnabled": false,
+                        "silentStart": data.silent_start,
+                        "autoConnect": data.auto_connect,
+                    })
                 }
+                "set_auto_connect" => match app.set_auto_connect(request["args"]["enabled"].as_bool().unwrap_or(false)).await {
+                    Ok(()) => {
+                        let data = app.data.read().await;
+                        serde_json::json!({
+                            "autostartEnabled": false,
+                            "silentStart": data.silent_start,
+                            "autoConnect": data.auto_connect,
+                        })
+                    }
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "set_system_proxy_bypass" => match app.set_system_proxy_bypass(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "set_subscription_fetch_mode" => match app.set_subscription_fetch_mode(
+                    request["args"]["subscriptionId"].as_str().unwrap().into(),
+                    serde_json::from_value(request["args"]["mode"].clone()).unwrap(),
+                ).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
                 "get_geo_status" => serde_json::to_value(app.geo_status().await).unwrap(),
                 "set_theme" => serde_json::to_value(
                     app.set_theme(

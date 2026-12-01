@@ -235,9 +235,12 @@ impl AppInner {
             0
         } else {
             let data_dir = self.data_dir.clone();
-            tokio::task::spawn_blocking(move || system_proxy::apply(proxy_port, &data_dir))
-                .await
-                .map_err(|error| anyhow!("应用系统代理任务失败：{error}"))??
+            let bypass = state.system_proxy_bypass.clone();
+            tokio::task::spawn_blocking(move || {
+                system_proxy::apply_with_bypass(proxy_port, &bypass, &data_dir)
+            })
+            .await
+            .map_err(|error| anyhow!("应用系统代理任务失败：{error}"))??
         };
         self.ensure_connect_current(revision)?;
         {

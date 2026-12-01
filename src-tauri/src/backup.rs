@@ -110,6 +110,8 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         config.ipv6_enabled = defaults.ipv6_enabled;
         config.close_connections_on_switch = false;
         config.silent_start = defaults.silent_start;
+        config.auto_connect = defaults.auto_connect;
+        config.system_proxy_bypass = defaults.system_proxy_bypass;
         config.core_auto_check = defaults.core_auto_check;
         config.core_auto_update = defaults.core_auto_update;
         config.maintenance = defaults.maintenance;

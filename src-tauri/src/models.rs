@@ -36,6 +36,13 @@ pub struct StoredState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub close_connections_on_switch: bool,
     pub silent_start: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_connect: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::system_proxy::SystemProxyBypassPreferences::is_default"
+    )]
+    pub system_proxy_bypass: crate::system_proxy::SystemProxyBypassPreferences,
     pub theme: ThemePreference,
     pub core_auto_check: bool,
     pub core_auto_update: bool,
@@ -73,6 +80,8 @@ impl Default for StoredState {
             ipv6_enabled: false,
             close_connections_on_switch: false,
             silent_start: true,
+            auto_connect: false,
+            system_proxy_bypass: Default::default(),
             theme: ThemePreference::default(),
             core_auto_check: true,
             core_auto_update: false,
@@ -312,6 +321,21 @@ impl NodeFilter {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubscriptionFetchMode {
+    #[default]
+    Auto,
+    Direct,
+    Proxy,
+}
+
+impl SubscriptionFetchMode {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Auto
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionSource {
@@ -319,6 +343,8 @@ pub struct SubscriptionSource {
     pub enabled: bool,
     #[serde(default = "default_enabled")]
     pub auto_update: bool,
+    #[serde(default, skip_serializing_if = "SubscriptionFetchMode::is_default")]
+    pub fetch_mode: SubscriptionFetchMode,
     pub id: String,
     pub name: String,
     pub url: Option<String>,
@@ -676,6 +702,8 @@ pub struct SubscriptionInput {
     pub import_rules: Option<bool>,
     pub auto_update: Option<bool>,
     #[serde(default)]
+    pub fetch_mode: Option<SubscriptionFetchMode>,
+    #[serde(default)]
     pub node_filter: Option<NodeFilter>,
 }
 
@@ -684,6 +712,7 @@ pub struct SubscriptionInput {
 pub struct LaunchSettings {
     pub autostart_enabled: bool,
     pub silent_start: bool,
+    pub auto_connect: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -791,6 +820,7 @@ pub struct NodeView {
 pub struct SubscriptionView {
     pub enabled: bool,
     pub auto_update: bool,
+    pub fetch_mode: SubscriptionFetchMode,
     pub id: String,
     pub name: String,
     pub url: Option<String>,
@@ -973,6 +1003,8 @@ pub struct AppSnapshot {
     pub tun: crate::tun::TunPreferences,
     pub ipv6_enabled: bool,
     pub close_connections_on_switch: bool,
+    pub auto_connect: bool,
+    pub system_proxy_bypass: crate::system_proxy::SystemProxyBypassPreferences,
     pub theme: ThemePreference,
     pub maintenance: crate::maintenance::MaintenancePreferences,
 }

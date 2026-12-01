@@ -108,15 +108,18 @@ impl AppInner {
         if preview_only {
             self.subscription_job.phase("下载订阅");
         }
-        let (content, usage) = if let Some(content) = inline.clone() {
-            (content, None)
+        let fetch_mode = input.fetch_mode.unwrap_or_default();
+        let active_proxy_port = self.subscription_proxy_port().await;
+        let (content, usage, effective_proxy_port) = if let Some(content) = inline.clone() {
+            (content, None, active_proxy_port)
         } else {
             let url = url.as_deref().expect("url exists");
-            let fetched = crate::subscription::fetch_subscription_progress(
+            let (fetched, used_port) = crate::subscription::fetch_subscription_with_mode(
                 url,
                 None,
                 None,
-                self.subscription_proxy_port().await,
+                fetch_mode,
+                active_proxy_port,
                 preview_only.then_some(&self.subscription_job),
             )
             .await
@@ -124,7 +127,7 @@ impl AppInner {
             if suggested_name.is_none() {
                 suggested_name = Some(fetched.host);
             }
-            (fetched.content, fetched.usage)
+            (fetched.content, fetched.usage, used_port)
         };
         let source_id = format!("sub-{}", Uuid::new_v4().simple());
         if preview_only {
@@ -134,7 +137,7 @@ impl AppInner {
             &content,
             &source_id,
             &self.data_dir,
-            self.subscription_proxy_port().await,
+            effective_proxy_port,
             import_rules,
         )
         .await?;
@@ -154,6 +157,11 @@ impl AppInner {
             id: source_id.clone(),
             enabled: true,
             auto_update: !is_inline && input.auto_update.unwrap_or(true),
+            fetch_mode: if is_inline {
+                crate::models::SubscriptionFetchMode::Auto
+            } else {
+                fetch_mode
+            },
             name: suggested_name.unwrap_or_else(|| "订阅".into()),
             url: if is_inline { None } else { url },
             content: if is_inline {

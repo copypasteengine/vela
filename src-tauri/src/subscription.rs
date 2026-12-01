@@ -24,7 +24,7 @@ pub(crate) use clash::{decoded_clash, validate_clash_mapping};
 use fetch::parse_subscription_userinfo;
 #[cfg(test)]
 pub use fetch::fetch_subscription;
-pub use fetch::{fetch_subscription_progress, read_subscription_bundle};
+pub use fetch::{fetch_subscription_with_mode, read_subscription_bundle};
 pub use filter::{filter_proxies, validate_node_filter};
 #[cfg(test)]
 pub use share_links::parse_share_link;
@@ -72,6 +72,7 @@ pub struct ParsedSubscriptionRule {
 
 pub const USER_AGENT: &str = "clash.meta/1.19.33";
 
+#[derive(Debug)]
 pub struct FetchedSubscription {
     pub content: String,
     pub host: String,

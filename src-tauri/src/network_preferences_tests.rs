@@ -341,3 +341,121 @@ async fn real_process_rules_reject_only_matching_local_processes() {
         core.stop().await;
     }
 }
+
+#[tokio::test]
+async fn phase1_auto_connect_bypass_and_subscription_fetch_mode_persist_and_validate() {
+    use crate::models::{SubscriptionFetchMode, SubscriptionSource};
+    use crate::system_proxy::SystemProxyBypassPreferences;
+
+    let dir = TestDir::new();
+    let mut state = StoredState::default();
+    state.subscriptions.push(SubscriptionSource {
+        id: "sub-remote".into(),
+        enabled: true,
+        auto_update: true,
+        fetch_mode: SubscriptionFetchMode::Auto,
+        name: "Remote".into(),
+        url: Some("https://example.com/sub".into()),
+        content: None,
+        created_at: chrono::Utc::now(),
+        updated_at: None,
+        node_count: 0,
+        last_error: None,
+        import_rules: true,
+        rule_count: 0,
+        rule_import_note: None,
+        usage: None,
+        refresh: Default::default(),
+        node_filter: Default::default(),
+    });
+    state.subscriptions.push(SubscriptionSource {
+        id: "sub-inline".into(),
+        enabled: true,
+        auto_update: false,
+        fetch_mode: SubscriptionFetchMode::Auto,
+        name: "Inline".into(),
+        url: None,
+        content: Some("proxies: []".into()),
+        created_at: chrono::Utc::now(),
+        updated_at: None,
+        node_count: 0,
+        last_error: None,
+        import_rules: true,
+        rule_count: 0,
+        rule_import_note: None,
+        usage: None,
+        refresh: Default::default(),
+        node_filter: Default::default(),
+    });
+    let inner = test_support::app(dir.path(), state);
+
+    // auto_connect persists and resets in non-device backup
+    inner.set_auto_connect(true).await.unwrap();
+    assert!(inner.snapshot().await.auto_connect);
+    let portable = crate::backup::portable_config(&*inner.data.read().await, false);
+    assert!(!portable.auto_connect);
+    let device_portable = crate::backup::portable_config(&*inner.data.read().await, true);
+    assert!(device_portable.auto_connect);
+
+    // system_proxy_bypass rejects malformed entries and normalizes valid entries
+    assert!(
+        inner
+            .set_system_proxy_bypass(SystemProxyBypassPreferences {
+                use_defaults: true,
+                custom_entries: vec!["bad host".into()],
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        inner
+            .set_system_proxy_bypass(SystemProxyBypassPreferences {
+                use_defaults: true,
+                custom_entries: vec!["a;b".into()],
+            })
+            .await
+            .is_err()
+    );
+    let result = inner
+        .set_system_proxy_bypass(SystemProxyBypassPreferences {
+            use_defaults: true,
+            custom_entries: vec![
+                " *.corp.internal ".into(),
+                "*.CORP.INTERNAL".into(),
+                "10.88.0.0/16".into(),
+            ],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        result.snapshot.system_proxy_bypass.custom_entries,
+        vec!["*.corp.internal".to_string(), "10.88.0.0/16".to_string()]
+    );
+    let portable = crate::backup::portable_config(&*inner.data.read().await, false);
+    assert_eq!(
+        portable.system_proxy_bypass,
+        SystemProxyBypassPreferences::default()
+    );
+
+    // subscription fetch_mode persists on remote and rejects inline
+    let result = inner
+        .set_subscription_fetch_mode("sub-remote".into(), SubscriptionFetchMode::Direct)
+        .await
+        .unwrap();
+    assert_eq!(
+        result
+            .snapshot
+            .subscriptions
+            .iter()
+            .find(|s| s.id == "sub-remote")
+            .unwrap()
+            .fetch_mode,
+        SubscriptionFetchMode::Direct
+    );
+    assert!(
+        inner
+            .set_subscription_fetch_mode("sub-inline".into(), SubscriptionFetchMode::Proxy)
+            .await
+            .is_err()
+    );
+}

@@ -4,10 +4,10 @@ use super::{
 };
 use crate::{
     app::{build_imported_rules, subscription_rule_note},
-    models::{ActionResult, ManagedNode, StoredState, SubscriptionSource},
+    models::{ActionResult, ManagedNode, StoredState, SubscriptionFetchMode, SubscriptionSource},
     nodes,
     state::AppInner,
-    subscription::fetch_subscription_progress,
+    subscription::fetch_subscription_with_mode,
 };
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
@@ -38,6 +38,51 @@ impl AppInner {
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(if enabled { "此订阅已开启自动更新" } else { "此订阅已关闭自动更新，仍可手动刷新" }.into()),
+        })
+    }
+
+    pub async fn set_subscription_fetch_mode(
+        self: &Arc<Self>,
+        id: String,
+        mode: SubscriptionFetchMode,
+    ) -> Result<ActionResult> {
+        let _guard = self.config_apply.lock().await;
+        let old = {
+            let mut data = self.data.write().await;
+            let source = data
+                .subscriptions
+                .iter_mut()
+                .find(|s| s.id == id)
+                .context("订阅不存在")?;
+            ensure!(
+                source.url.is_some() && source.content.is_none(),
+                "本地粘贴内容的订阅无需设置网络通道"
+            );
+            std::mem::replace(&mut source.fetch_mode, mode)
+        };
+        if let Err(error) = self.persist().await {
+            if let Some(source) = self
+                .data
+                .write()
+                .await
+                .subscriptions
+                .iter_mut()
+                .find(|s| s.id == id)
+            {
+                source.fetch_mode = old;
+            }
+            return Err(error);
+        }
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(
+                match mode {
+                    SubscriptionFetchMode::Auto => "订阅通道已设为自动（直连失败时自动回退代理）",
+                    SubscriptionFetchMode::Direct => "订阅通道已设为仅直连更新",
+                    SubscriptionFetchMode::Proxy => "订阅通道已设为仅走本地代理更新",
+                }
+                .into(),
+            ),
         })
     }
 
@@ -403,15 +448,18 @@ impl AppInner {
         Option<String>,
         bool,
     )> {
-        let fetched = if let Some(content) = &source.content {
-            crate::subscription::FetchedSubscription {
-                content: content.clone(),
-                host: String::new(),
-                usage: source.usage.clone(),
-                etag: None,
-                last_modified: None,
-                not_modified: false,
-            }
+        let (fetched, effective_port) = if let Some(content) = &source.content {
+            (
+                crate::subscription::FetchedSubscription {
+                    content: content.clone(),
+                    host: String::new(),
+                    usage: source.usage.clone(),
+                    etag: None,
+                    last_modified: None,
+                    not_modified: false,
+                },
+                port,
+            )
         } else {
             let can_revalidate = conditional
                 && !source.refresh.has_resources
@@ -420,7 +468,7 @@ impl AppInner {
                     .refresh
                     .fetched_at
                     .is_some_and(|at| (0..24).contains(&(Utc::now() - at).num_hours()));
-            fetch_subscription_progress(
+            fetch_subscription_with_mode(
                 source.url.as_deref().context("订阅没有下载地址")?,
                 source.refresh.etag.as_deref().filter(|_| can_revalidate),
                 source
@@ -428,6 +476,7 @@ impl AppInner {
                     .last_modified
                     .as_deref()
                     .filter(|_| can_revalidate),
+                source.fetch_mode,
                 port,
                 report_progress.then_some(&self.subscription_job),
             )
@@ -456,7 +505,7 @@ impl AppInner {
                 &fetched.content,
                 &source.id,
                 &self.data_dir,
-                port,
+                effective_port,
                 source.import_rules,
             )
             .await?;

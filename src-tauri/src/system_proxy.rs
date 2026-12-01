@@ -1,3 +1,6 @@
+pub mod bypass;
+pub use bypass::SystemProxyBypassPreferences;
+
 use anyhow::Result;
 #[cfg(target_os = "macos")]
 use anyhow::{Context, anyhow, bail};
@@ -83,6 +86,8 @@ struct ProxyBackup {
     version: u32,
     applied_port: u16,
     services: Vec<ServiceBackup>,
+    #[serde(default)]
+    applied_bypass: Option<Vec<String>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -94,6 +99,8 @@ struct ServiceBackup {
     secure_web: ProxySetting,
     socks: ProxySetting,
     auto: AutoProxySetting,
+    #[serde(default)]
+    bypass: Option<Vec<String>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -113,7 +120,17 @@ struct AutoProxySetting {
     url: String,
 }
 
+#[allow(dead_code)]
 pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
+    apply_with_bypass(port, &SystemProxyBypassPreferences::default(), data_dir)
+}
+
+pub fn apply_with_bypass(
+    port: u16,
+    bypass: &SystemProxyBypassPreferences,
+    data_dir: &Path,
+) -> Result<usize> {
+    let bypass = bypass.clone().normalized()?;
     #[cfg(target_os = "macos")]
     {
         let backup_path = data_dir.join(BACKUP_FILE);
@@ -124,17 +141,19 @@ pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
         if services.is_empty() {
             bail!("没有找到可配置的 macOS 网络服务");
         }
+        let domains = bypass.macos_domains();
         let backup = ProxyBackup {
-            version: 1,
+            version: 2,
             applied_port: port,
             services: services
                 .iter()
                 .map(|service| capture_service(service))
                 .collect::<Result<Vec<_>>>()?,
+            applied_bypass: Some(domains.clone()),
         };
         write_backup(data_dir, &backup)?;
         if let Err(error) =
-            enable_services(&services, port).and_then(|_| verify_enabled(&backup, port))
+            enable_services(&services, port, &domains).and_then(|_| verify_enabled(&backup, port))
         {
             let restore_result = restore_backup(&backup);
             if restore_result.is_ok() {
@@ -149,15 +168,15 @@ pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
     }
     #[cfg(target_os = "windows")]
     {
-        windows::apply(port, data_dir)
+        windows::apply_with_bypass(port, &bypass, data_dir)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::apply(port, data_dir)
+        linux::apply_with_bypass(port, &bypass, data_dir)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
-        let _ = (port, data_dir);
+        let _ = (port, bypass, data_dir);
         anyhow::bail!("当前平台暂不支持系统代理接管，请改用 TUN 模式")
     }
 }
@@ -253,7 +272,44 @@ fn capture_service(service: &str) -> Result<ServiceBackup> {
         secure_web: get_proxy(service, "-getsecurewebproxy")?,
         socks: get_proxy(service, "-getsocksfirewallproxy")?,
         auto: get_auto_proxy(service)?,
+        bypass: Some(get_bypass_domains(service)?),
     })
+}
+
+#[cfg(target_os = "macos")]
+fn get_bypass_domains(service: &str) -> Result<Vec<String>> {
+    let output = networksetup(&["-getproxybypassdomains", service])?;
+    Ok(parse_bypass_domains(&output))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_bypass_domains(output: &str) -> Vec<String> {
+    let trimmed = output.trim();
+    if trimmed.is_empty() || trimmed.starts_with("There aren't any bypass domains") {
+        return Vec::new();
+    }
+    trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn set_bypass_domains(service: &str, domains: &[String]) -> Result<()> {
+    let mut args = Vec::with_capacity(domains.len() + 2);
+    args.push("-setproxybypassdomains");
+    args.push(service);
+    if domains.is_empty() {
+        args.push("Empty");
+    } else {
+        for domain in domains {
+            args.push(domain.as_str());
+        }
+    }
+    networksetup(&args)?;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -304,7 +360,7 @@ fn parse_auto_proxy(output: &str) -> AutoProxySetting {
 }
 
 #[cfg(target_os = "macos")]
-fn enable_services(services: &[String], port: u16) -> Result<()> {
+fn enable_services(services: &[String], port: u16, bypass_domains: &[String]) -> Result<()> {
     let port = port.to_string();
     for service in services {
         networksetup(&["-setwebproxy", service, PROXY_HOST, &port])?;
@@ -314,6 +370,7 @@ fn enable_services(services: &[String], port: u16) -> Result<()> {
         networksetup(&["-setsocksfirewallproxy", service, PROXY_HOST, &port])?;
         networksetup(&["-setsocksfirewallproxystate", service, "on"])?;
         networksetup(&["-setautoproxystate", service, "off"])?;
+        set_bypass_domains(service, bypass_domains)?;
     }
     Ok(())
 }
@@ -384,6 +441,14 @@ fn restore_service(service: &ServiceBackup, current: &ServiceBackup, port: u16) 
     }
     // PAC was disabled, but its URL was never changed. Preserve later edits
     // and avoid enabling an old PAC over another client's manual proxy.
+    if let Some(original_bypass) = &service.bypass {
+        let owns_any = proxy_owned(&current.web, port)
+            || proxy_owned(&current.secure_web, port)
+            || proxy_owned(&current.socks, port);
+        if owns_any {
+            set_bypass_domains(&service.name, original_bypass)?;
+        }
+    }
     if restore_auto_allowed(service, current, port) {
         if !service.auto.url.is_empty() {
             networksetup(&["-setautoproxyurl", &service.name, &service.auto.url])?;
@@ -498,6 +563,7 @@ mod tests {
             secure_web: proxy.clone(),
             socks: proxy,
             auto: Default::default(),
+            bypass: None,
         };
         assert_eq!(service_change(&original, 7890), None);
         for protocol in 0..3 {
@@ -534,6 +600,7 @@ mod tests {
                 enabled: true,
                 url: "https://example.com/proxy.pac".into(),
             },
+            bypass: None,
         };
         let owned = ProxySetting {
             enabled: true,

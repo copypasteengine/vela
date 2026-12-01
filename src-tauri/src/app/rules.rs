@@ -352,6 +352,7 @@ mod tests {
         data.subscriptions = vec![SubscriptionSource {
             enabled: true,
             auto_update: true,
+            fetch_mode: Default::default(),
             id: "sub-src".into(),
             name: "Test Sub".into(),
             url: Some("https://sub.example".into()),
@@ -501,6 +502,7 @@ mod tests {
         data.subscriptions = vec![SubscriptionSource {
             enabled: true,
             auto_update: true,
+            fetch_mode: Default::default(),
             id: "sub-src".into(),
             name: "Test Sub".into(),
             url: Some("https://sub.example".into()),

@@ -790,6 +790,9 @@ function AppContent() {
                     onSetSubscriptionAutoUpdate={
                       controller.setSubscriptionAutoUpdate
                     }
+                    onSetSubscriptionFetchMode={
+                      controller.setSubscriptionFetchMode
+                    }
                     onSetSubscriptionNodeFilter={
                       controller.setSubscriptionNodeFilter
                     }

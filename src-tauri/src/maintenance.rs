@@ -128,6 +128,7 @@ pub(super) fn same_source(a: &SubscriptionSource, b: &SubscriptionSource) -> boo
         && a.content == b.content
         && a.import_rules == b.import_rules
         && a.enabled == b.enabled
+        && a.fetch_mode == b.fetch_mode
         && a.auto_update == b.auto_update
         && a.node_filter == b.node_filter
 }

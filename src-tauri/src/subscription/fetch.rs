@@ -1,5 +1,5 @@
 use super::{FetchedSubscription, ParsedSubscription, USER_AGENT};
-use crate::models::{SubscriptionSource, SubscriptionUsage};
+use crate::models::{SubscriptionFetchMode, SubscriptionSource, SubscriptionUsage};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use url::Url;
@@ -11,25 +11,79 @@ pub async fn read_subscription_bundle(
     data_dir: &std::path::Path,
     proxy_port: Option<u16>,
 ) -> Result<(ParsedSubscription, Option<SubscriptionUsage>)> {
-    let (content, usage) = if let Some(content) = source.content.clone() {
-        (content, source.usage.clone())
+    let (content, usage, effective_proxy_port) = if let Some(content) = source.content.clone() {
+        (content, source.usage.clone(), proxy_port)
     } else if let Some(url) = source.url.as_deref() {
-        let fetched = fetch_subscription(url, proxy_port)
-            .await
-            .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
-        (fetched.content, fetched.usage)
+        let (fetched, used_port) =
+            fetch_subscription_with_mode(url, None, None, source.fetch_mode, proxy_port, None)
+                .await
+                .map_err(|error| anyhow!("下载订阅失败：{error}"))?;
+        (fetched.content, fetched.usage, used_port)
     } else {
         bail!("订阅没有可用的下载地址");
     };
-    let parsed =
-        crate::rule_resources::resolve(&content, &source.id, data_dir, proxy_port, true).await?;
+    let parsed = crate::rule_resources::resolve(
+        &content,
+        &source.id,
+        data_dir,
+        effective_proxy_port,
+        true,
+    )
+    .await?;
     Ok((parsed, usage))
 }
 
+pub async fn fetch_subscription_with_mode(
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+    mode: SubscriptionFetchMode,
+    proxy_port: Option<u16>,
+    job: Option<&crate::operations::Operation>,
+) -> Result<(FetchedSubscription, Option<u16>)> {
+    match mode {
+        SubscriptionFetchMode::Direct => {
+            let fetched =
+                fetch_subscription_progress(url, etag, last_modified, None, job).await?;
+            Ok((fetched, None))
+        }
+        SubscriptionFetchMode::Proxy => {
+            let port = proxy_port
+                .ok_or_else(|| anyhow!("此订阅已设为仅走代理更新，请先连接代理后再刷新"))?;
+            let fetched =
+                fetch_subscription_progress(url, etag, last_modified, Some(port), job).await?;
+            Ok((fetched, Some(port)))
+        }
+        SubscriptionFetchMode::Auto => {
+            match fetch_subscription_progress(url, etag, last_modified, None, job).await {
+                Ok(fetched) => Ok((fetched, None)),
+                Err(direct_error) => {
+                    let Some(port) = proxy_port else {
+                        return Err(direct_error);
+                    };
+                    if let Some(op) = job {
+                        op.phase("直连下载失败，正在自动切换本地代理重试");
+                    }
+                    match fetch_subscription_progress(url, etag, last_modified, Some(port), job)
+                        .await
+                    {
+                        Ok(fetched) => Ok((fetched, Some(port))),
+                        Err(proxy_error) => Err(anyhow!(
+                            "直连失败（{direct_error}），通过代理重试也失败（{proxy_error}）"
+                        )),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub async fn fetch_subscription(url: &str, proxy_port: Option<u16>) -> Result<FetchedSubscription> {
     fetch_subscription_conditional(url, None, None, proxy_port).await
 }
 
+#[cfg(test)]
 pub async fn fetch_subscription_conditional(
     url: &str,
     etag: Option<&str>,

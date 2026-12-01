@@ -34,11 +34,13 @@ import type {
   SnapshotUpdate,
   SnapshotView,
   StrategyExitSnapshot,
+  SubscriptionFetchMode,
   SubscriptionInput,
   SubscriptionPreview,
   SyncPreferences,
   SyncProvider,
   SyncStatus,
+  SystemProxyBypassPreferences,
   ThemePreference,
   TunPreferences,
 } from "./types";
@@ -65,6 +67,7 @@ export const api = {
   setMaintenancePreferences: (preferences: MaintenancePreferences) => invoke<ActionResult>("set_maintenance_preferences", { preferences }),
   setSubscriptionEnabled: (subscriptionId: string, enabled: boolean, pauseProxy = false) => invoke<ActionResult>("set_subscription_enabled", { subscriptionId, enabled, pauseProxy }),
   setSubscriptionAutoUpdate: (subscriptionId: string, enabled: boolean) => invoke<ActionResult>("set_subscription_auto_update", { subscriptionId, enabled }),
+  setSubscriptionFetchMode: (subscriptionId: string, mode: SubscriptionFetchMode) => invoke<ActionResult>("set_subscription_fetch_mode", { subscriptionId, mode }),
   setSubscriptionNodeFilter: (subscriptionId: string, filter: NodeFilter) => invoke<ActionResult>("set_subscription_node_filter", { subscriptionId, filter }),
   nodeConfig: (nodeId: string) => invoke<NodeConfig>("get_node_config", { nodeId }),
   saveNodeConfig: (nodeId: string | null, value: NodeConfig) => invoke<ActionResult>("save_node_config", { nodeId, value }),
@@ -114,6 +117,8 @@ export const api = {
     invoke<LaunchSettings>("set_autostart", { enabled }),
   setSilentStart: (enabled: boolean) =>
     invoke<LaunchSettings>("set_silent_start", { enabled }),
+  setAutoConnect: (enabled: boolean) =>
+    invoke<LaunchSettings>("set_auto_connect", { enabled }),
   quitApp: () => invoke<void>("quit_app"),
   addSubscription: (input: SubscriptionInput) =>
     invoke<ActionResult>("add_subscription", { input }),
@@ -148,6 +153,8 @@ export const api = {
     invoke<ActionResult>("set_fallback", { fallback }),
   setConnectionMode: (mode: ConnectionMode) =>
     invoke<ActionResult>("set_connection_mode", { mode }),
+  setSystemProxyBypass: (preferences: SystemProxyBypassPreferences) =>
+    invoke<ActionResult>("set_system_proxy_bypass", { preferences }),
   setAllowLan: (allow: boolean) =>
     invoke<ActionResult>("set_allow_lan", { allow }),
   setProxyPort: (port: number) => invoke<ActionResult>("set_proxy_port", { port }),

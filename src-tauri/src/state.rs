@@ -553,6 +553,7 @@ impl AppInner {
                 SubscriptionView {
                     enabled: source.enabled,
                     auto_update: source.auto_update && source.url.is_some() && source.content.is_none(),
+                    fetch_mode: source.fetch_mode,
                     id: source.id.clone(),
                     name: source.name.clone(),
                     url: source.url.clone(),
@@ -638,6 +639,8 @@ impl AppInner {
             tun: data.tun.clone(),
             ipv6_enabled: data.ipv6_enabled,
             close_connections_on_switch: data.close_connections_on_switch,
+            auto_connect: data.auto_connect,
+            system_proxy_bypass: data.system_proxy_bypass.clone(),
             theme: data.theme,
             maintenance: data.maintenance.clone(),
         }

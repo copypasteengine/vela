@@ -6,7 +6,7 @@ const BACKUP_FILE: &str = "system-proxy-backup-linux.json";
 const PROXY_HOST: &str = "127.0.0.1";
 const PROXY_SCHEMA: &str = "org.gnome.system.proxy";
 
-const MANAGED_KEYS: [(&str, &str); 9] = [
+const LEGACY_MANAGED_KEYS: [(&str, &str); 9] = [
     ("org.gnome.system.proxy.http", "host"),
     ("org.gnome.system.proxy.http", "port"),
     ("org.gnome.system.proxy.https", "host"),
@@ -15,6 +15,20 @@ const MANAGED_KEYS: [(&str, &str); 9] = [
     ("org.gnome.system.proxy.socks", "port"),
     ("org.gnome.system.proxy.http", "enabled"),
     (PROXY_SCHEMA, "use-same-proxy"),
+    // Enable the global manual mode only after endpoints are in place.
+    (PROXY_SCHEMA, "mode"),
+];
+
+const MANAGED_KEYS: [(&str, &str); 10] = [
+    ("org.gnome.system.proxy.http", "host"),
+    ("org.gnome.system.proxy.http", "port"),
+    ("org.gnome.system.proxy.https", "host"),
+    ("org.gnome.system.proxy.https", "port"),
+    ("org.gnome.system.proxy.socks", "host"),
+    ("org.gnome.system.proxy.socks", "port"),
+    ("org.gnome.system.proxy.http", "enabled"),
+    (PROXY_SCHEMA, "use-same-proxy"),
+    (PROXY_SCHEMA, "ignore-hosts"),
     // Enable the global manual mode only after endpoints are in place.
     (PROXY_SCHEMA, "mode"),
 ];
@@ -32,6 +46,8 @@ struct SettingValue {
 struct LinuxProxyBackup {
     version: u32,
     applied_port: u16,
+    #[serde(default)]
+    applied_ignore_hosts: Option<String>,
     settings: Vec<SettingValue>,
     // Write-ahead record: persist each intended value before invoking gsettings.
     // None keeps recovery compatible with backups made by older versions.
@@ -39,12 +55,27 @@ struct LinuxProxyBackup {
     applied: Option<Vec<SettingValue>>,
 }
 
+#[allow(dead_code)]
 pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
+    apply_with_bypass(
+        port,
+        &super::bypass::SystemProxyBypassPreferences::default(),
+        data_dir,
+    )
+}
+
+pub fn apply_with_bypass(
+    port: u16,
+    bypass: &super::bypass::SystemProxyBypassPreferences,
+    data_dir: &Path,
+) -> Result<usize> {
     ensure_supported()?;
     restore(data_dir)?;
+    let ignore_hosts = bypass.linux_ignore_hosts_gvariant();
     let mut backup = LinuxProxyBackup {
-        version: 2,
+        version: 3,
         applied_port: port,
+        applied_ignore_hosts: Some(ignore_hosts),
         applied: Some(Vec::new()),
         settings: MANAGED_KEYS
             .iter()
@@ -83,18 +114,23 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
     let backup: LinuxProxyBackup =
         serde_json::from_slice(&bytes).context("解析 Linux 系统代理备份失败")?;
     anyhow::ensure!(
-        matches!(backup.version, 1 | 2) && backup.applied_port != 0,
+        matches!(backup.version, 1 | 2 | 3) && backup.applied_port != 0,
         "Linux 系统代理备份版本或端口无效"
     );
+    let expected_keys: &[(&str, &str)] = if backup.version >= 3 {
+        &MANAGED_KEYS
+    } else {
+        &LEGACY_MANAGED_KEYS
+    };
     let keys = backup
         .settings
         .iter()
         .map(|v| (v.schema.as_str(), v.key.as_str()))
         .collect::<std::collections::HashSet<_>>();
     anyhow::ensure!(
-        keys.len() == MANAGED_KEYS.len()
-            && backup.settings.len() == MANAGED_KEYS.len()
-            && MANAGED_KEYS.iter().all(|key| keys.contains(key)),
+        keys.len() == expected_keys.len()
+            && backup.settings.len() == expected_keys.len()
+            && expected_keys.iter().all(|key| keys.contains(key)),
         "Linux 系统代理备份字段不完整"
     );
     if let Some(applied) = &backup.applied {
@@ -102,7 +138,12 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
             applied
                 .iter()
                 .all(|v| keys.contains(&(v.schema.as_str(), v.key.as_str()))
-                    && v.value == expected_value(&v.key, backup.applied_port)),
+                    && v.value
+                        == expected_value_with_bypass(
+                            &v.key,
+                            backup.applied_port,
+                            backup.applied_ignore_hosts.as_deref(),
+                        )),
             "Linux 系统代理写入记录无效"
         );
     }
@@ -136,9 +177,14 @@ fn write_backup(data_dir: &Path, backup: &LinuxProxyBackup) -> Result<()> {
 }
 
 fn expected_value(key: &str, port: u16) -> String {
+    expected_value_with_bypass(key, port, None)
+}
+
+fn expected_value_with_bypass(key: &str, port: u16, ignore_hosts: Option<&str>) -> String {
     match key {
         "mode" => "'manual'".into(),
         "use-same-proxy" => "false".into(),
+        "ignore-hosts" => ignore_hosts.unwrap_or("@as []").into(),
         "enabled" => "true".into(),
         "host" => format!("'{PROXY_HOST}'"),
         "port" => port.to_string(),
@@ -155,8 +201,17 @@ fn apply_values(
     mut save: impl FnMut(&LinuxProxyBackup) -> Result<()>,
     mut set: impl FnMut(&str, &str, &str) -> Result<()>,
 ) -> Result<()> {
-    for (schema, key) in MANAGED_KEYS {
-        let value = expected_value(key, backup.applied_port);
+    let keys: &[(&str, &str)] = if backup.version >= 3 {
+        &MANAGED_KEYS
+    } else {
+        &LEGACY_MANAGED_KEYS
+    };
+    for &(schema, key) in keys {
+        let value = expected_value_with_bypass(
+            key,
+            backup.applied_port,
+            backup.applied_ignore_hosts.as_deref(),
+        );
         backup
             .applied
             .get_or_insert_with(Vec::new)
@@ -179,7 +234,7 @@ fn verify_enabled(port: u16) -> Result<()> {
 }
 
 pub fn active_change(port: u16) -> Result<Option<String>> {
-    let settings = MANAGED_KEYS
+    let settings = LEGACY_MANAGED_KEYS
         .iter()
         .map(|(schema, key)| {
             Ok(SettingValue {
@@ -193,7 +248,7 @@ pub fn active_change(port: u16) -> Result<Option<String>> {
 }
 
 fn settings_change(settings: &[SettingValue], port: u16) -> Option<String> {
-    for (schema, key) in MANAGED_KEYS {
+    for (schema, key) in LEGACY_MANAGED_KEYS {
         if !settings
             .iter()
             .any(|v| v.schema == schema && v.key == key && v.value == expected_value(key, port))
@@ -303,7 +358,7 @@ mod tests {
 
     #[test]
     fn detects_each_changed_proxy_key_and_missing_values() {
-        let original = MANAGED_KEYS
+        let original = LEGACY_MANAGED_KEYS
             .iter()
             .map(|(schema, key)| SettingValue {
                 schema: (*schema).into(),
@@ -323,7 +378,7 @@ mod tests {
 
     #[test]
     fn restoring_preserves_foreign_endpoints_and_global_mode() {
-        let settings = MANAGED_KEYS
+        let settings = LEGACY_MANAGED_KEYS
             .iter()
             .map(|(schema, key)| SettingValue {
                 schema: (*schema).into(),
@@ -339,6 +394,7 @@ mod tests {
         let backup = LinuxProxyBackup {
             version: 1,
             applied_port: 7890,
+            applied_ignore_hosts: None,
             settings,
             applied: None,
         };
@@ -462,6 +518,7 @@ mod audit_additional {
                     "host" => "'old.proxy'".into(),
                     "port" => "8080".into(),
                     "use-same-proxy" => "true".into(),
+                    "ignore-hosts" => "['localhost', '127.0.0.0/8']".into(),
                     _ => "false".into(),
                 },
             })
@@ -474,8 +531,9 @@ mod audit_additional {
         restore(dir.path()).unwrap();
         for fail_at in 0..MANAGED_KEYS.len() {
             let mut backup = LinuxProxyBackup {
-                version: 2,
+                version: 3,
                 applied_port: 17890,
+                applied_ignore_hosts: Some("['localhost', '*.corp.internal']".into()),
                 settings: original.clone(),
                 applied: Some(Vec::new()),
             };
@@ -522,14 +580,16 @@ mod audit_additional {
                         "host" => "'old.proxy'".into(),
                         "port" => "8080".into(),
                         "use-same-proxy" => "true".into(),
+                        "ignore-hosts" => "['localhost', '127.0.0.0/8']".into(),
                         _ => "false".into(),
                     },
                 })
                 .collect::<Vec<_>>();
             let current = RefCell::new(original.clone());
             let mut backup = LinuxProxyBackup {
-                version: 2,
+                version: 3,
                 applied_port: 7890,
+                applied_ignore_hosts: Some("['localhost', '*.corp.internal']".into()),
                 settings: original.clone(),
                 applied: Some(Vec::new()),
             };
@@ -584,7 +644,7 @@ mod audit_additional {
 
     #[test]
     fn audit_partial_apply_must_restore_original_endpoint_and_mode() {
-        let settings = MANAGED_KEYS
+        let settings = LEGACY_MANAGED_KEYS
             .iter()
             .map(|(schema, key)| SettingValue {
                 schema: (*schema).into(),
@@ -600,6 +660,7 @@ mod audit_additional {
         let backup = LinuxProxyBackup {
             version: 1,
             applied_port: 7890,
+            applied_ignore_hosts: None,
             settings: settings.clone(),
             applied: None,
         };

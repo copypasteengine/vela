@@ -18,6 +18,8 @@ struct RegistryValue {
 struct WindowsProxyBackup {
     version: u32,
     applied_port: u16,
+    #[serde(default)]
+    applied_bypass: Option<String>,
     #[serde(flatten)]
     original: ProxySettings,
     // Persist each intended write before touching the registry. None denotes
@@ -35,6 +37,8 @@ struct WindowsProxyBackup {
 struct ProxySettings {
     proxy_enable: Option<RegistryValue>,
     proxy_server: Option<RegistryValue>,
+    #[serde(default)]
+    proxy_override: Option<RegistryValue>,
     auto_config_url: Option<RegistryValue>,
     auto_detect: Option<RegistryValue>,
 }
@@ -43,12 +47,14 @@ struct ProxySettings {
 enum SettingKey {
     ProxyEnable,
     ProxyServer,
+    ProxyOverride,
     AutoConfigURL,
     AutoDetect,
 }
 
-const MANAGED_KEYS: [SettingKey; 4] = [
+const MANAGED_KEYS: [SettingKey; 5] = [
     SettingKey::ProxyServer,
+    SettingKey::ProxyOverride,
     SettingKey::AutoConfigURL,
     SettingKey::AutoDetect,
     // Enable manual mode only after every endpoint has been updated.
@@ -60,6 +66,7 @@ impl SettingKey {
         match self {
             Self::ProxyEnable => "ProxyEnable",
             Self::ProxyServer => "ProxyServer",
+            Self::ProxyOverride => "ProxyOverride",
             Self::AutoConfigURL => "AutoConfigURL",
             Self::AutoDetect => "AutoDetect",
         }
@@ -69,6 +76,7 @@ impl SettingKey {
         match self {
             Self::ProxyEnable => &settings.proxy_enable,
             Self::ProxyServer => &settings.proxy_server,
+            Self::ProxyOverride => &settings.proxy_override,
             Self::AutoConfigURL => &settings.auto_config_url,
             Self::AutoDetect => &settings.auto_detect,
         }
@@ -78,6 +86,7 @@ impl SettingKey {
         *match self {
             Self::ProxyEnable => &mut settings.proxy_enable,
             Self::ProxyServer => &mut settings.proxy_server,
+            Self::ProxyOverride => &mut settings.proxy_override,
             Self::AutoConfigURL => &mut settings.auto_config_url,
             Self::AutoDetect => &mut settings.auto_detect,
         } = value;
@@ -94,12 +103,26 @@ struct RestorePlan {
     disabled_first: bool,
 }
 
+#[allow(dead_code)]
 pub fn apply(port: u16, data_dir: &Path) -> Result<usize> {
+    apply_with_bypass(
+        port,
+        &super::bypass::SystemProxyBypassPreferences::default(),
+        data_dir,
+    )
+}
+
+pub fn apply_with_bypass(
+    port: u16,
+    bypass: &super::bypass::SystemProxyBypassPreferences,
+    data_dir: &Path,
+) -> Result<usize> {
     anyhow::ensure!(port != 0, "系统代理端口无效");
     restore(data_dir)?;
     let mut backup = WindowsProxyBackup {
-        version: 2,
+        version: 3,
         applied_port: port,
+        applied_bypass: bypass.windows_override(),
         original: query_settings()?,
         applied: Some(Vec::new()),
         restoring: None,
@@ -134,7 +157,7 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
     let mut backup: WindowsProxyBackup =
         serde_json::from_slice(&bytes).context("解析 Windows 系统代理备份失败")?;
     anyhow::ensure!(
-        matches!(backup.version, 1 | 2)
+        matches!(backup.version, 1 | 2 | 3)
             && backup.applied_port != 0
             && (backup.version == 1 || backup.applied.is_some()),
         "Windows 系统代理备份版本或端口无效"
@@ -195,6 +218,7 @@ fn parse_settings(stdout: &str) -> ProxySettings {
         match name.to_ascii_lowercase().as_str() {
             "proxyenable" => settings.proxy_enable = value,
             "proxyserver" => settings.proxy_server = value,
+            "proxyoverride" => settings.proxy_override = value,
             "autoconfigurl" => settings.auto_config_url = value,
             "autodetect" => settings.auto_detect = value,
             _ => {}
@@ -204,12 +228,26 @@ fn parse_settings(stdout: &str) -> ProxySettings {
 }
 
 fn intended_value(key: SettingKey, port: u16) -> Option<RegistryValue> {
+    intended_value_for(key, port, None)
+}
+
+fn intended_value_for(
+    key: SettingKey,
+    port: u16,
+    bypass: Option<&str>,
+) -> Option<RegistryValue> {
     let (kind, data) = match key {
         SettingKey::ProxyEnable => ("REG_DWORD", "0x1".into()),
         SettingKey::ProxyServer => (
             "REG_SZ",
             format!("http={PROXY_HOST}:{port};https={PROXY_HOST}:{port};socks={PROXY_HOST}:{port}"),
         ),
+        SettingKey::ProxyOverride => {
+            return bypass.map(|value| RegistryValue {
+                kind: "REG_SZ".into(),
+                data: value.to_string(),
+            });
+        }
         SettingKey::AutoConfigURL => return None,
         SettingKey::AutoDetect => ("REG_DWORD", "0x0".into()),
     };
@@ -219,12 +257,20 @@ fn intended_value(key: SettingKey, port: u16) -> Option<RegistryValue> {
     })
 }
 
-fn matches_intended(key: SettingKey, value: &Option<RegistryValue>, port: u16) -> bool {
+fn matches_intended(
+    key: SettingKey,
+    value: &Option<RegistryValue>,
+    port: u16,
+    bypass: Option<&str>,
+) -> bool {
     match key {
         SettingKey::ProxyEnable => values_equal(value, &intended_value(key, port)),
         SettingKey::ProxyServer => value
             .as_ref()
             .is_some_and(|value| value.kind == "REG_SZ" && server_matches(&value.data, port)),
+        SettingKey::ProxyOverride => {
+            values_equal(value, &intended_value_for(key, port, bypass))
+        }
         SettingKey::AutoConfigURL => value
             .as_ref()
             .is_none_or(|value| value.kind == "REG_SZ" && value.data.trim().is_empty()),
@@ -244,7 +290,8 @@ fn apply_values(
         save(backup)?;
         set(
             key.name(),
-            intended_value(key, backup.applied_port).as_ref(),
+            intended_value_for(key, backup.applied_port, backup.applied_bypass.as_deref())
+                .as_ref(),
         )?;
     }
     Ok(())
@@ -411,7 +458,13 @@ fn restore_plan(backup: &WindowsProxyBackup, current: &ProxySettings) -> Restore
     };
     let compatible = MANAGED_KEYS.iter().all(|key| {
         values_equal(key.value(current), key.value(&backup.original))
-            || (recorded(*key) && matches_intended(*key, key.value(current), backup.applied_port))
+            || (recorded(*key)
+                && matches_intended(
+                    *key,
+                    key.value(current),
+                    backup.applied_port,
+                    backup.applied_bypass.as_deref(),
+                ))
     });
     let mut after = current.clone();
     if compatible {
@@ -475,6 +528,7 @@ fn restore_owned_values(
         .is_some_and(|value| parse_dword(&value.data) == Some(1));
     let endpoint_change = [
         SettingKey::ProxyServer,
+        SettingKey::ProxyOverride,
         SettingKey::AutoConfigURL,
         SettingKey::AutoDetect,
     ]
@@ -556,6 +610,7 @@ fn delete_value(name: &str) -> Result<()> {
         let remaining = match name {
             "ProxyEnable" => current.proxy_enable,
             "ProxyServer" => current.proxy_server,
+            "ProxyOverride" => current.proxy_override,
             "AutoConfigURL" => current.auto_config_url,
             "AutoDetect" => current.auto_detect,
             _ => bail!("未知的 Windows 系统代理设置：{name}"),
@@ -605,8 +660,9 @@ mod tests {
 
     fn backup() -> WindowsProxyBackup {
         WindowsProxyBackup {
-            version: 2,
+            version: 3,
             applied_port: 7890,
+            applied_bypass: Some("localhost;127.*;*.local;<local>".into()),
             original: original_settings(),
             applied: Some(Vec::new()),
             restoring: None,

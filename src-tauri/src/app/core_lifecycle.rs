@@ -241,6 +241,19 @@ impl AppInner {
         Ok(())
     }
 
+    pub(crate) async fn set_auto_connect(&self, enabled: bool) -> Result<()> {
+        let _config = self.config_apply.lock().await;
+        let previous = {
+            let mut data = self.data.write().await;
+            std::mem::replace(&mut data.auto_connect, enabled)
+        };
+        if let Err(error) = self.persist().await {
+            self.data.write().await.auto_connect = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn current_core_dir(&self) -> Result<std::path::PathBuf> {
         let path = self.core.read_recover().path.clone();
         core_manager::current_core_dir(path.as_deref())

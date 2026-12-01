@@ -2310,3 +2310,25 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.system-proxy-bypass-card {
+  grid-column: 1 / -1;
+}
+
+.bypass-textarea-field {
+  margin-top: 12px;
+}
+
+.bypass-textarea-field textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+  min-height: 92px;
+}
+
+.bypass-actions {
+  margin-top: 12px;
+  justify-content: flex-end;
+  gap: 8px;
+}

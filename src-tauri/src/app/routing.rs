@@ -549,6 +549,51 @@ impl AppInner {
         })
     }
 
+    pub async fn set_system_proxy_bypass(
+        self: &Arc<Self>,
+        preferences: crate::system_proxy::SystemProxyBypassPreferences,
+    ) -> Result<ActionResult> {
+        let normalized = preferences.normalized()?;
+        let _guard = self.lock_config_after_background_scan().await?;
+        self.ensure_not_scanning().await?;
+        let connection = self.connection.lock().await.clone();
+        anyhow::ensure!(!connection.starting, "正在连接，请稍候");
+        let (previous, mode) = {
+            let mut data = self.data.write().await;
+            let prev = std::mem::replace(&mut data.system_proxy_bypass, normalized.clone());
+            (prev, data.connection_mode)
+        };
+        if let Err(error) = self.persist().await {
+            self.data.write().await.system_proxy_bypass = previous;
+            return Err(error);
+        }
+        let applied_live = connection.connected && mode == ConnectionMode::SystemProxy;
+        if applied_live {
+            if let Some(port) = connection.proxy_port {
+                let data_dir = self.data_dir.clone();
+                let next_bypass = normalized.clone();
+                if let Err(error) = tokio::task::spawn_blocking(move || {
+                    crate::system_proxy::apply_with_bypass(port, &next_bypass, &data_dir)
+                })
+                .await
+                .map_err(|err| anyhow!("应用系统代理忽略列表失败：{err}"))?
+                {
+                    self.data.write().await.system_proxy_bypass = previous;
+                    let _ = self.persist().await;
+                    return Err(error);
+                }
+            }
+        }
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(if applied_live {
+                "系统代理忽略列表已保存并应用到当前连接".into()
+            } else {
+                "系统代理忽略列表已保存，连接系统代理时生效".into()
+            }),
+        })
+    }
+
     pub async fn set_allow_lan(self: &Arc<Self>, allow_lan: bool) -> Result<ActionResult> {
         let connected = {
             let connection = self.connection.lock().await;

@@ -7,6 +7,7 @@ import RuleResourceSettings from "./RuleResourceSettings";
 import GeoSettings from "./GeoSettings";
 import DnsSettings from "./DnsSettings";
 import TunSettings from "./TunSettings";
+import SystemProxyBypassSettings from "./SystemProxyBypassSettings";
 import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
@@ -138,11 +139,11 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
   },
   {
     id: "launch",
-    title: "启动与托盘 / 退出应用",
+    title: "启动与托盘 / 自动连接 / 退出应用",
     category: "通用",
     section: "general",
     selector: '[data-setting-card="launch"]',
-    keywords: "开机 自启 启动 静默 托盘 退出 autostart silent quit",
+    keywords: "开机 自启 启动 静默 自动连接 托盘 退出 autostart silent autoconnect quit",
   },
   {
     id: "shortcuts",
@@ -159,6 +160,14 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
     section: "proxy",
     selector: '[data-setting-card="lan-port"]',
     keywords: "端口 port 7890 socks http 局域网 lan 共享 切换线路 结束连接",
+  },
+  {
+    id: "system-proxy-bypass",
+    title: "系统代理忽略列表（Bypass）",
+    category: "代理与连接",
+    section: "proxy",
+    selector: '[data-setting-card="system-proxy-bypass"]',
+    keywords: "系统代理 忽略 绕过 bypass 内网 localhost 直连 proxyoverride ignore-hosts",
   },
   {
     id: "network-basic",
@@ -360,7 +369,9 @@ export default function SettingsPage({
   const [confirmQuit, setConfirmQuit] = useState(false);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
   const [launchRevision, setLaunchRevision] = useState(0);
-  const [launchBusy, setLaunchBusy] = useState<"autostart" | "silent" | null>(null);
+  const [launchBusy, setLaunchBusy] = useState<
+    "autostart" | "silent" | "autoconnect" | null
+  >(null);
 
   const helperReady = snapshot.connection.helperInstalled;
   const helperOutdated = snapshot.connection.helperOutdated;
@@ -522,6 +533,22 @@ export default function SettingsPage({
       setLaunchSettings(settings);
       onToast(
         enabled ? "自动启动时将隐藏主窗口" : "自动启动时将显示主窗口",
+        "success",
+      );
+    } catch (error) {
+      onToast(humanError(error), "error");
+    } finally {
+      setLaunchBusy(null);
+    }
+  };
+
+  const setAutoConnect = async (enabled: boolean) => {
+    setLaunchBusy("autoconnect");
+    try {
+      const settings = await api.setAutoConnect(enabled);
+      setLaunchSettings(settings);
+      onToast(
+        enabled ? "下次启动 Vela 后将自动连接" : "已关闭启动后自动连接",
         "success",
       );
     } catch (error) {
@@ -848,6 +875,18 @@ export default function SettingsPage({
                 </div>
                 <div className="settings-item-row">
                   <div>
+                    <span>启动后自动连接</span>
+                    <small>打开 Vela 后自动连接上次所选出口；若尚无可用节点则静默跳过。</small>
+                  </div>
+                  <Switch
+                    checked={launchSettings?.autoConnect ?? snapshot.autoConnect ?? false}
+                    onChange={setAutoConnect}
+                    disabled={!launchSettings || launchBusy !== null}
+                    label="启动后自动连接"
+                  />
+                </div>
+                <div className="settings-item-row">
+                  <div>
                     <span>退出应用</span>
                     <small>停止内核并恢复系统网络设置。</small>
                   </div>
@@ -994,6 +1033,14 @@ export default function SettingsPage({
                   />
                 </div>
               </section>
+
+              <SystemProxyBypassSettings
+                hidden={activeSection !== "proxy"}
+                preferences={snapshot.systemProxyBypass}
+                busy={controlsDisabled}
+                activeSystemProxy={connected && snapshot.connectionMode === "systemProxy"}
+                onAction={onAction}
+              />
 
               <section className="setting-section network-card" hidden={activeSection !== "proxy"} data-setting-card="network-basic">
                 <div className="settings-card-head">

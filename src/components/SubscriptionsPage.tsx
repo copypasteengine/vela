@@ -6,6 +6,7 @@ import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "rea
 import {
   Check,
   ChevronRight,
+  ClipboardPaste,
   Copy,
   Filter,
   Pencil,
@@ -16,6 +17,7 @@ import {
   Server,
   Trash2,
   TriangleAlert,
+  Upload,
 } from "lucide-react";
 import type {
   ActionErrorHandler,
@@ -23,6 +25,7 @@ import type {
   NodeView,
   NodeConfig,
   Snapshot,
+  SubscriptionFetchMode,
   SubscriptionTraffic,
   SubscriptionView,
 } from "../types";
@@ -170,6 +173,7 @@ export default function SubscriptionsPage({
   onSetSubscriptionRuleImport,
   onSetSubscriptionEnabled,
   onSetSubscriptionAutoUpdate,
+  onSetSubscriptionFetchMode,
   onSetSubscriptionNodeFilter,
   onSaveNodeConfig,
   onAddManualLinks,
@@ -187,6 +191,10 @@ export default function SubscriptionsPage({
   ) => Promise<boolean>;
   onSetSubscriptionEnabled: (id: string, enabled: boolean, pauseProxy?: boolean, onError?: ActionErrorHandler) => Promise<boolean>;
   onSetSubscriptionAutoUpdate: (id: string, enabled: boolean) => Promise<boolean>;
+  onSetSubscriptionFetchMode: (
+    id: string,
+    mode: SubscriptionFetchMode,
+  ) => Promise<boolean>;
   onSetSubscriptionNodeFilter: (
     id: string,
     filter: NodeFilter,
@@ -814,6 +822,41 @@ export default function SubscriptionsPage({
                                   label={`${source.name} 订阅规则导入`}
                                 />
                               </label>
+                              {source.url && (
+                                <>
+                                  <span className="source-switch-sep" aria-hidden="true" />
+                                  <div
+                                    className="source-inline-channel"
+                                    title={
+                                      (source.fetchMode ?? "auto") === "direct"
+                                        ? "仅直连更新：始终绕过本地代理下载此订阅"
+                                        : (source.fetchMode ?? "auto") === "proxy"
+                                          ? "仅走代理：连接代理后通过本地代理更新此订阅"
+                                          : "自动回退：优先直连下载，失败时自动改走本地代理"
+                                    }
+                                  >
+                                    <span>通道</span>
+                                    <div className="source-channel-select">
+                                      <Select
+                                        value={source.fetchMode ?? "auto"}
+                                        onChange={(value) =>
+                                          void onSetSubscriptionFetchMode(
+                                            source.id,
+                                            value as SubscriptionFetchMode,
+                                          )
+                                        }
+                                        disabled={controlsDisabled}
+                                        ariaLabel={`${source.name} 更新通道`}
+                                        options={[
+                                          { value: "auto", label: "自动" },
+                                          { value: "direct", label: "仅直连" },
+                                          { value: "proxy", label: "仅代理" },
+                                        ]}
+                                      />
+                                    </div>
+                                  </div>
+                                </>
+                              )}
                             </div>
 
                             <div className="source-deck-right">
@@ -1122,9 +1165,55 @@ function SubscriptionModal({
   const [content, setContent] = useState("");
   const [importRules, setImportRules] = useState(true);
   const [autoUpdate, setAutoUpdate] = useState(true);
+  const [fetchMode, setFetchMode] = useState<SubscriptionFetchMode>("auto");
   const [excludeInfoNodes, setExcludeInfoNodes] = useState(true);
   const [excludePattern, setExcludePattern] = useState("");
+  const [draggingFile, setDraggingFile] = useState(false);
+  const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const errorId = useId();
+
+  const loadLocalFile = async (file: File) => {
+    if (file.size > 8 * 1024 * 1024) {
+      setError("文件超过 8 MB 上限，请选择标准的订阅 YAML 或分享链接文本文件");
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setError("所选文件内容为空");
+        return;
+      }
+      setContent(text);
+      setLoadedFileName(file.name);
+      if (!name.trim()) {
+        const stem = file.name.replace(/\.(ya?ml|txt|conf)$/i, "").trim();
+        if (stem) setName(stem);
+      }
+      setError(null);
+    } catch {
+      setError("读取本地文件失败，请重试");
+    }
+  };
+
+  const readFromClipboard = async (target: "url" | "content") => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        setError("剪贴板为空");
+        return;
+      }
+      if (target === "url") {
+        setUrl(text);
+      } else {
+        setContent(text);
+        setLoadedFileName(null);
+      }
+      setError(null);
+    } catch {
+      setError("无法自动读取剪贴板，请直接在输入框按 Ctrl/⌘+V 粘贴");
+    }
+  };
 
   const submit = async () => {
     setError(null);
@@ -1134,7 +1223,7 @@ function SubscriptionModal({
       return;
     }
     if (mode === "content" && !content.trim()) {
-      setError("请粘贴订阅内容");
+      setError("请粘贴订阅内容或选择本地文件");
       document.getElementById(`${errorId}-value`)?.focus();
       return;
     }
@@ -1146,6 +1235,7 @@ function SubscriptionModal({
         content: mode === "content" ? content : null,
         importRules,
         autoUpdate: mode === "url" && autoUpdate,
+        fetchMode: mode === "url" ? fetchMode : null,
         nodeFilter: {
           excludeInfoNodes,
           excludePattern: excludePattern.trim() || null,
@@ -1266,48 +1356,133 @@ function SubscriptionModal({
           />
         </label>
         {mode === "url" ? (
-          <label className="field full">
-            <span>订阅链接</span>
-            <div className="input-with-icon">
-              <Link2 size={16} />
-              <input
+          <>
+            <label className="field full">
+              <div className="field-label-row">
+                <span>订阅链接</span>
+                <button
+                  type="button"
+                  className="text-button small"
+                  onClick={() => void readFromClipboard("url")}
+                >
+                  <ClipboardPaste size={12.5} aria-hidden="true" />
+                  从剪贴板粘贴
+                </button>
+              </div>
+              <div className="input-with-icon">
+                <Link2 size={16} />
+                <input
+                  id={`${errorId}-value`}
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? errorId : undefined}
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                  placeholder="https://example.com/api/v1/client/subscribe?token=..."
+                  autoFocus
+                />
+              </div>
+              {error && (
+                <small className="field-error" role="alert" id={errorId}>
+                  {error}
+                </small>
+              )}
+              <small>
+                默认优先直连下载并在失败时自动回退代理；也可按订阅单独指定“仅直连”或“仅代理”。
+              </small>
+            </label>
+            <div className="field full inline-field">
+              <div>
+                <span>更新通道</span>
+                <small>部分机场仅允许直连拉取，部分则需代理访问；可随时在订阅卡片上切换。</small>
+              </div>
+              <Select
+                value={fetchMode}
+                onChange={(value) => setFetchMode(value as SubscriptionFetchMode)}
+                ariaLabel="新订阅更新通道"
+                options={[
+                  { value: "auto", label: "自动（直连优先）" },
+                  { value: "direct", label: "仅直连" },
+                  { value: "proxy", label: "仅走代理" },
+                ]}
+              />
+            </div>
+          </>
+        ) : (
+          <div className="field full">
+            <div className="field-label-row">
+              <span>订阅内容</span>
+              <div className="sub-import-quick-actions">
+                <button
+                  type="button"
+                  className="text-button small"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={12.5} aria-hidden="true" />
+                  选择本地文件
+                </button>
+                <button
+                  type="button"
+                  className="text-button small"
+                  onClick={() => void readFromClipboard("content")}
+                >
+                  <ClipboardPaste size={12.5} aria-hidden="true" />
+                  从剪贴板读取
+                </button>
+              </div>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".yaml,.yml,.txt,.conf,text/plain,application/x-yaml,text/yaml"
+              hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void loadLocalFile(file);
+              }}
+            />
+            <div
+              className={cx("sub-drop-zone", draggingFile && "dragging")}
+              onDragOver={(event) => {
+                event.preventDefault();
+                setDraggingFile(true);
+              }}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setDraggingFile(false);
+                }
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDraggingFile(false);
+                const file = event.dataTransfer.files?.[0];
+                if (file) void loadLocalFile(file);
+              }}
+            >
+              <textarea
                 id={`${errorId}-value`}
+                aria-label="订阅内容"
                 aria-invalid={Boolean(error)}
                 aria-describedby={error ? errorId : undefined}
-                value={url}
-                onChange={(event) => setUrl(event.target.value)}
-                placeholder="https://example.com/api/v1/client/subscribe?token=..."
+                value={content}
+                onChange={(event) => {
+                  setContent(event.target.value);
+                  setLoadedFileName(null);
+                }}
+                placeholder="拖拽 .yaml / .yml / .txt 文件到此处，或粘贴 Clash/Mihomo YAML、Base64 / 纯文本分享链接..."
+                rows={8}
                 autoFocus
               />
+              {loadedFileName && (
+                <small className="sub-drop-file-pill">已载入本地文件：{loadedFileName}</small>
+              )}
             </div>
             {error && (
               <small className="field-error" role="alert" id={errorId}>
                 {error}
               </small>
             )}
-            <small>
-              首次导入会直接下载；如果链接失效，可以改用“粘贴内容”。
-            </small>
-          </label>
-        ) : (
-          <label className="field full">
-            <span>订阅内容</span>
-            <textarea
-              id={`${errorId}-value`}
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? errorId : undefined}
-              value={content}
-              onChange={(event) => setContent(event.target.value)}
-              placeholder="粘贴 Clash/Mihomo YAML，或 Base64/纯文本分享链接..."
-              rows={8}
-              autoFocus
-            />
-            {error && (
-              <small className="field-error" role="alert" id={errorId}>
-                {error}
-              </small>
-            )}
-          </label>
+          </div>
         )}
         {mode === "url" && <div className="field full inline-field">
           <div><span>自动更新</span><small>按全局更新周期自动检查；不支持自动更新的订阅请关闭，之后仍可手动刷新。</small></div>
@@ -1354,7 +1529,7 @@ function SubscriptionModal({
           <span>Clash/Mihomo YAML · Base64 URI 列表 · 纯文本分享链接</span>
           <span>
             SS / SSR / VMess / VLESS / Trojan / Hysteria / Hysteria2 / TUIC /
-            AnyTLS / Snell
+            AnyTLS / Snell / WireGuard
           </span>
         </div>
       </fieldset>}

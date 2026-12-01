@@ -2,6 +2,12 @@ export type DefaultFallback = "direct" | "proxy";
 export type RoutingPolicy = "direct" | "split" | "global";
 export type ConnectionMode = "systemProxy" | "tun";
 export type ThemePreference = "system" | "dark" | "light";
+export type SubscriptionFetchMode = "auto" | "direct" | "proxy";
+
+export interface SystemProxyBypassPreferences {
+  useDefaults: boolean;
+  customEntries: string[];
+}
 export type MatchType =
   | "domain"
   | "domainSuffix"
@@ -57,6 +63,7 @@ export interface NodeFilter {
 
 export interface SubscriptionView {
   autoUpdate: boolean;
+  fetchMode?: SubscriptionFetchMode;
   checkedAt?: string | null;
   refreshNote?: string | null;
   enabled: boolean;
@@ -164,6 +171,7 @@ export interface KernelStatus {
 export interface LaunchSettings {
   autostartEnabled: boolean;
   silentStart: boolean;
+  autoConnect: boolean;
 }
 
 export interface RuleTarget {
@@ -337,6 +345,8 @@ export interface Snapshot {
   dns: DnsPreferences;
   tun?: TunPreferences;
   ipv6Enabled: boolean;
+  autoConnect?: boolean;
+  systemProxyBypass?: SystemProxyBypassPreferences;
   theme: ThemePreference;
 }
 
@@ -356,6 +366,7 @@ export interface ActionResult {
 
 export interface SubscriptionInput {
   autoUpdate?: boolean | null;
+  fetchMode?: SubscriptionFetchMode | null;
   name?: string | null;
   url?: string | null;
   content?: string | null;

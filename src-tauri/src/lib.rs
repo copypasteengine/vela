@@ -116,8 +116,9 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             crate::macos_registration::start();
             let _ = crate::launch::refresh_autostart_path();
-            let silent_start = tauri::async_runtime::block_on(async {
-                state.inner.data.read().await.silent_start
+            let (silent_start, auto_connect) = tauri::async_runtime::block_on(async {
+                let data = state.inner.data.read().await;
+                (data.silent_start, data.auto_connect)
             });
             let hide_on_start = (crate::launch::launched_by_autostart() && silent_start)
                 || std::env::args_os().any(|arg| arg == "--silent");
@@ -139,23 +140,42 @@ pub fn run() {
                 crate::tray::show_main_window(app.handle());
             }
             tauri::async_runtime::spawn(async move {
-                let _config = inner.config_apply.lock().await;
-                let connection = inner.connection.lock().await;
-                if connection.connected
-                    || connection.starting
-                    || inner.shutting_down.load(Ordering::SeqCst)
                 {
-                    return;
+                    let _config = inner.config_apply.lock().await;
+                    let connection = inner.connection.lock().await;
+                    if connection.connected
+                        || connection.starting
+                        || inner.shutting_down.load(Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                    drop(connection);
+                    if let Ok(status) = crate::helper::status(&inner.helper_token).await {
+                        if status.running {
+                            let _ = crate::helper::request_async(
+                                inner.helper_token.clone(),
+                                HelperCommand::Stop,
+                                Duration::from_secs(5),
+                            )
+                            .await;
+                        }
+                    }
                 }
-                drop(connection);
-                if let Ok(status) = crate::helper::status(&inner.helper_token).await {
-                    if status.running {
-                        let _ = crate::helper::request_async(
-                            inner.helper_token.clone(),
-                            HelperCommand::Stop,
-                            Duration::from_secs(5),
-                        )
-                        .await;
+                if auto_connect && !inner.shutting_down.load(Ordering::SeqCst) {
+                    let should_connect = {
+                        let data = inner.data.read().await;
+                        let connection = inner.connection.lock().await;
+                        data.auto_connect
+                            && !connection.connected
+                            && !connection.starting
+                            && data.nodes.iter().any(|node| data.node_available(node))
+                    };
+                    if should_connect {
+                        if let Err(error) = inner.connect().await {
+                            let mut connection = inner.connection.lock().await;
+                            connection.error = Some(format!("启动后自动连接失败：{error:#}"));
+                        }
+                        inner.invalidate_catalogue();
                     }
                 }
             });
@@ -227,6 +247,7 @@ pub fn run() {
             commands::get_launch_settings,
             commands::set_autostart,
             commands::set_silent_start,
+            commands::set_auto_connect,
             commands::quit_app,
             commands::add_subscription,
             commands::preview_new_subscription,
@@ -241,6 +262,7 @@ pub fn run() {
             commands::delete_subscription,
             commands::set_subscription_rule_import,
             commands::set_subscription_auto_update,
+            commands::set_subscription_fetch_mode,
             commands::set_subscription_node_filter,
             commands::add_manual_node,
             commands::add_manual_links,
@@ -256,6 +278,7 @@ pub fn run() {
             commands::move_rule,
             commands::test_rule_match,
             commands::set_connection_mode,
+            commands::set_system_proxy_bypass,
             commands::set_allow_lan,
             commands::set_proxy_port,
             commands::set_dns_enhanced,

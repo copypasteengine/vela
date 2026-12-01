@@ -481,6 +481,13 @@ export function useAppController() {
       ),
     [runAction],
   );
+  const setSubscriptionFetchMode = useCallback(
+    async (id: string, mode: import("../types").SubscriptionFetchMode) =>
+      runAction(`source-fetch:${id}`, () =>
+        api.setSubscriptionFetchMode(id, mode),
+      ),
+    [runAction],
+  );
   const setSubscriptionNodeFilter = useCallback(
     async (
       id: string,
@@ -667,6 +674,7 @@ export function useAppController() {
     setSubscriptionRuleImport,
     setSubscriptionEnabled,
     setSubscriptionAutoUpdate,
+    setSubscriptionFetchMode,
     setSubscriptionNodeFilter,
     saveNodeConfig,
     saveProxyChain,

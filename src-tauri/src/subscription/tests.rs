@@ -139,6 +139,7 @@ async fn failed_rule_read_does_not_poison_a_later_node_refresh() {
     let source = SubscriptionSource {
         enabled: true,
         auto_update: true,
+        fetch_mode: Default::default(),
         id: "retry-source".into(),
         name: "Retry".into(),
         url: Some(url),
@@ -389,4 +390,164 @@ fn imported_duplicates_preserve_case_sensitive_regex_and_conflicting_targets() {
     let bundle = parse_subscription_bundle(text).unwrap();
     assert_eq!(bundle.duplicate_rules, 1);
     assert_eq!(bundle.rules.len(), 4);
+}
+
+#[test]
+fn parses_wireguard_and_wg_share_links_with_reserved_and_ipv6() {
+    let link = "wireguard://cHJpdmF0ZS9rZXk+@engage.cloudflareclient.com:2408?publickey=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=&address=172.16.0.2/32,2606:4700:110::2/128&reserved=1,2,3&mtu=1280&presharedkey=cHNrLWtleQ==#WARP%20JP";
+    let parsed = parse_share_links(link).unwrap();
+    assert_eq!(parsed.len(), 1);
+    let node = &parsed[0];
+    assert_eq!(node.protocol, "wireguard");
+    assert_eq!(node.name, "WARP JP");
+    assert_eq!(node.server, "engage.cloudflareclient.com");
+    assert_eq!(node.port, 2408);
+    assert_eq!(node.proxy["private-key"].as_str(), Some("cHJpdmF0ZS9rZXk+"));
+    assert_eq!(
+        node.proxy["public-key"].as_str(),
+        Some("bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=")
+    );
+    assert_eq!(node.proxy["ip"].as_str(), Some("172.16.0.2"));
+    assert_eq!(node.proxy["ipv6"].as_str(), Some("2606:4700:110::2"));
+    assert_eq!(node.proxy["mtu"].as_u64(), Some(1280));
+    assert_eq!(node.proxy["pre-shared-key"].as_str(), Some("cHNrLWtleQ=="));
+    assert_eq!(node.proxy["udp"].as_bool(), Some(true));
+    assert_eq!(
+        node.proxy["reserved"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+
+    // wg:// scheme with base64 reserved ([1, 2, 3] -> AQID) and privatekey in query
+    let wg_link = "wg://198.51.100.10:51820?privatekey=priv123&public-key=pub456&ip=10.0.0.2/24&reserved=AQID#WG-Home";
+    let parsed_wg = parse_share_links(wg_link).unwrap();
+    assert_eq!(parsed_wg[0].name, "WG-Home");
+    assert_eq!(parsed_wg[0].proxy["ip"].as_str(), Some("10.0.0.2"));
+    assert_eq!(
+        parsed_wg[0].proxy["reserved"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+
+    // Reject missing publickey or missing address
+    assert!(parse_share_links("wireguard://priv@1.2.3.4:51820?address=10.0.0.2").is_err());
+    assert!(parse_share_links("wireguard://priv@1.2.3.4:51820?publickey=pub").is_err());
+    assert!(
+        parse_share_links(
+            "wireguard://priv@1.2.3.4:51820?publickey=pub&address=10.0.0.2&mtu=100"
+        )
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn fetch_subscription_with_mode_respects_direct_proxy_and_auto_fallback() {
+    use crate::models::SubscriptionFetchMode;
+    use crate::test_support::{HttpFixture, http_response};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let direct_hits = Arc::new(AtomicUsize::new(0));
+    let direct_counter = direct_hits.clone();
+    let origin = HttpFixture::new(move |_| {
+        direct_counter.fetch_add(1, Ordering::SeqCst);
+        http_response("200 OK", "", b"proxies: []\n")
+    })
+    .await;
+
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let proxy_counter = proxy_hits.clone();
+    let proxy = HttpFixture::new(move |_| {
+        proxy_counter.fetch_add(1, Ordering::SeqCst);
+        http_response("200 OK", "", b"proxies: []\n")
+    })
+    .await;
+
+    // 1. Direct ignores proxy even when a proxy port is present
+    let (_, used_port) = fetch_subscription_with_mode(
+        &origin.url(),
+        None,
+        None,
+        SubscriptionFetchMode::Direct,
+        Some(proxy.port),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(used_port, None);
+    assert_eq!(direct_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Proxy fails cleanly when disconnected (proxy_port = None)
+    let err = fetch_subscription_with_mode(
+        &origin.url(),
+        None,
+        None,
+        SubscriptionFetchMode::Proxy,
+        None,
+        None,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("仅走代理"), "{err}");
+
+    // 3. Proxy uses the proxy port when connected
+    let (_, used_port) = fetch_subscription_with_mode(
+        &origin.url(),
+        None,
+        None,
+        SubscriptionFetchMode::Proxy,
+        Some(proxy.port),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(used_port, Some(proxy.port));
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+
+    // 4. Auto tries direct first (does not touch proxy when direct works)
+    let (_, used_port) = fetch_subscription_with_mode(
+        &origin.url(),
+        None,
+        None,
+        SubscriptionFetchMode::Auto,
+        Some(proxy.port),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(used_port, None);
+    assert_eq!(direct_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
+
+    // 5. Auto falls back to proxy when direct fails
+    let dead = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let dead_url = format!("http://127.0.0.1:{}/sub", dead.local_addr().unwrap().port());
+    drop(dead);
+    let (_, used_port) = fetch_subscription_with_mode(
+        &dead_url,
+        None,
+        None,
+        SubscriptionFetchMode::Auto,
+        Some(proxy.port),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(used_port, Some(proxy.port));
+    assert_eq!(proxy_hits.load(Ordering::SeqCst), 2);
+
+    origin.stop().await;
+    proxy.stop().await;
 }

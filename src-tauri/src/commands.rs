@@ -97,10 +97,11 @@ pub fn get_kernel_logs(state: State<'_, AppState>) -> Vec<crate::models::KernelL
 
 #[tauri::command]
 pub async fn get_launch_settings(state: State<'_, AppState>) -> CommandResult<LaunchSettings> {
-    let silent_start = state.inner.data.read().await.silent_start;
+    let data = state.inner.data.read().await;
     Ok(LaunchSettings {
         autostart_enabled: crate::launch::is_autostart_enabled(),
-        silent_start,
+        silent_start: data.silent_start,
+        auto_connect: data.auto_connect,
     })
 }
 
@@ -110,10 +111,11 @@ pub async fn set_autostart(
     enabled: bool,
 ) -> CommandResult<LaunchSettings> {
     crate::launch::set_autostart(enabled).map_err(err)?;
-    let silent_start = state.inner.data.read().await.silent_start;
+    let data = state.inner.data.read().await;
     Ok(LaunchSettings {
         autostart_enabled: crate::launch::is_autostart_enabled(),
-        silent_start,
+        silent_start: data.silent_start,
+        auto_connect: data.auto_connect,
     })
 }
 
@@ -123,9 +125,25 @@ pub async fn set_silent_start(
     enabled: bool,
 ) -> CommandResult<LaunchSettings> {
     state.inner.set_silent_start(enabled).await.map_err(err)?;
+    let auto_connect = state.inner.data.read().await.auto_connect;
     Ok(LaunchSettings {
         autostart_enabled: crate::launch::is_autostart_enabled(),
         silent_start: enabled,
+        auto_connect,
+    })
+}
+
+#[tauri::command]
+pub async fn set_auto_connect(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> CommandResult<LaunchSettings> {
+    state.inner.set_auto_connect(enabled).await.map_err(err)?;
+    let silent_start = state.inner.data.read().await.silent_start;
+    Ok(LaunchSettings {
+        autostart_enabled: crate::launch::is_autostart_enabled(),
+        silent_start,
+        auto_connect: enabled,
     })
 }
 
@@ -205,6 +223,19 @@ pub async fn set_subscription_auto_update(
 }
 
 #[tauri::command]
+pub async fn set_subscription_fetch_mode(
+    state: State<'_, AppState>,
+    subscription_id: String,
+    mode: crate::models::SubscriptionFetchMode,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_subscription_fetch_mode(subscription_id, mode)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn add_manual_node(
     state: State<'_, AppState>,
     input: ManualNodeInput,
@@ -251,6 +282,18 @@ pub async fn set_connection_mode(
     mode: ConnectionMode,
 ) -> CommandResult<ActionResult> {
     state.inner.set_connection_mode(mode).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_system_proxy_bypass(
+    state: State<'_, AppState>,
+    preferences: crate::system_proxy::SystemProxyBypassPreferences,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_system_proxy_bypass(preferences)
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]
