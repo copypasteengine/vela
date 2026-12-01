@@ -367,11 +367,9 @@ function AppContent() {
       )
     : undefined;
   const mapActiveLatencyMs =
-    page === "overview" &&
-    connected &&
-    !snapshot.directOnly &&
-    overviewExitLatencyMs != null
-      ? overviewExitLatencyMs
+    page === "overview" && connected && !snapshot.directOnly
+      ? (overviewExitLatencyMs ??
+        (mapRegionItem?.pinnedNodeId ? null : (mapRegionItem?.bestLatencyMs ?? null)))
       : (mapRegionItem?.bestLatencyMs ?? null);
   const { routingBusy: mapSelectBusy } = interactionState(
     snapshot,

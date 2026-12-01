@@ -539,7 +539,7 @@ try {
   for (const [label, matchType, value] of [["指定应用", "processName", "ExampleApp"], ["进程路径", "processPath", "/Applications/Example App.app/Contents/MacOS/App"]]) {
     await evaluate(`document.querySelector('.rules-page .hz-hero-actions .primary').click()`);
     await until(`document.querySelector('[role="dialog"] [aria-label="匹配方式"]')`);
-    if (matchType === "processPath") await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('更多匹配方式')).click()`);
+    assert.equal(await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].some(el => el.textContent.includes('更多匹配方式'))`), false, 'all match types must be available by default without extra toggle');
     await choose('匹配方式', label);
     await until(`document.querySelector('[role="dialog"]')?.textContent.includes('仅匹配本机可识别的进程')`);
     await evaluate(`(() => { const input = document.querySelector('[role="dialog"] input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', {bubbles:true})); })(); [...document.querySelectorAll('.target-tabs button')].find(el => el.textContent === '拒绝').click()`);
@@ -1237,8 +1237,69 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await writeFile(join(evidenceDir, 'phase3-connections-ranking-dark.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await evaluate(`[...document.querySelectorAll('[aria-label="流量排行维度"] button')].find(el => el.textContent.includes('按域名')).click()`);
   await until(`document.querySelector('.connections-page')?.textContent.includes('api.openai.com')`);
-  await invoke('fixture_connection', { connected: false, count: 0 });
   console.log('PASS: Phase 1–3 enhancements verified E2E (auto-connect, bypass, fallback strategy, LAN onboarding QR, rule presets + dedup, DST-PORT matching, batch toggle, on-demand speedtest & unlock probe, node share QR, closed connections & traffic rankings)');
+
+  // --- W1–W7 fixes & smart probing E2E verification + before/after visual captures ---
+  // W1 + W7: Overview live connection count, lead whisper, precise totals, and active exit delay
+  await invoke('fixture_connection', { connected: true, count: 8 });
+  await invoke('fixture_traffic', { count: 16 });
+  await navigate('概览');
+  await until(`document.querySelector('[aria-label="网络统计"]')?.textContent.includes('8') && document.querySelector('.hz0-live-whisper')?.textContent.includes('api.openai.com')`);
+  await until(`document.querySelector('.overview-exit-delay-btn')?.textContent.includes('58 ms')`);
+  await pause(300);
+  await writeFile(join(evidenceDir, 'fix-overview-live-dark.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+
+  // W2: NodesPage connected + US filter contrast fix (Dark & Light)
+  await navigate('节点');
+  await until(`document.querySelector('.hz-region-trigger')`);
+  await evaluate(`document.querySelector('.hz-region-trigger').click()`);
+  await until(`document.querySelector('.hz-region-popover')`);
+  await evaluate(`[...document.querySelectorAll('.hz-region-popover button')].find(el => el.textContent.includes('美国')).click()`);
+  await until(`document.querySelector('.hz-region-trigger.filtered')`);
+  await pause(900);
+  await writeFile(join(evidenceDir, 'fix-nodes-filter-dark-connected.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+
+  await invoke('set_theme', { theme: 'light' });
+  await until(`document.documentElement.dataset.theme === 'light'`);
+  await pause(450);
+  await writeFile(join(evidenceDir, 'fix-nodes-filter-light-connected.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`document.querySelector('.hz-region-clear-btn').click()`);
+  await until(`!document.querySelector('.hz-region-trigger.filtered')`);
+
+  // W3: ProxyChainDialog chain pair probe + candidate optimization probe
+  await evaluate(`[...document.querySelectorAll('.nodes-page button')].find(el => el.textContent.includes('链式代理')).click()`);
+  await until(`document.querySelector('.chain-studio-console')`);
+  await evaluate(`document.querySelector('input[aria-label="入口节点：Node 001"]').click()`);
+  await evaluate(`document.querySelector('input[aria-label="落地节点：Node 002"]').click()`);
+  await until(`[...document.querySelectorAll('.chain-studio-console button')].some(el => el.textContent.includes('实测链路') && !el.disabled)`);
+  await evaluate(`[...document.querySelectorAll('.chain-studio-console button')].find(el => el.textContent.includes('实测链路')).click()`);
+  await until(`document.querySelector('.chain-probe-strip')?.textContent.includes('158 ms') && document.querySelector('.chain-probe-strip')?.textContent.includes('114 ms')`);
+  await evaluate(`[...document.querySelectorAll('.chain-studio-console button')].find(el => el.textContent.includes('优选入口')).click()`);
+  await until(`document.querySelector('.chain-opt-chain-ms')?.textContent.includes('链 118ms')`);
+  await pause(300);
+  await writeFile(join(evidenceDir, 'fix-chain-probe-light.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('.chain-studio-console button')].find(el => el.textContent.trim() === '取消').click()`);
+  await until(`!document.querySelector('.chain-studio-console')`);
+
+  // W4 + W5: RuleModal default all match types + target URL route speed comparison & 1-click adopt
+  await navigate('规则');
+  await until(`document.querySelector('.rules-page .hz-hero-actions .primary')`);
+  await evaluate(`document.querySelector('.rules-page .hz-hero-actions .primary').click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="目标测速地址"]')`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].some(el => el.textContent.includes('更多匹配方式'))`), false);
+  await evaluate(`(() => { const input = [...document.querySelectorAll('[role="dialog"] input')].find(el => el.getAttribute('aria-label') !== '目标测速地址'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'openai.com'); input.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="目标测速地址"]').value === 'https://openai.com/'`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('按目标测速')).click()`);
+  await until(`document.querySelector('.rule-target-probe-results')?.textContent.includes('64ms') && document.querySelector('.rule-target-probe-results')?.textContent.includes('142ms')`);
+  await evaluate(`[...document.querySelectorAll('.rule-probe-chip')].find(el => el.textContent.includes('美国')).click()`);
+  await until(`[...document.querySelectorAll('.target-tabs button')].find(el => el.textContent === '按地区')?.getAttribute('aria-pressed') === 'true'`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'fix-rule-target-probe-light.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '取消').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+
+  await invoke('fixture_connection', { connected: false, count: 0 });
+  console.log('PASS: W1–W7 verified E2E (overview live activeCount/whisper/totals + active exit delay keepalive, nodes region filter solid contrast + elevated map framing, chain pair & candidate latency probing, rule modal all match types by default + target URL route speed comparison)');
 
   assert.equal(errors.length, 0, JSON.stringify(errors));
   await invoke("fixture_shutdown");

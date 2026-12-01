@@ -171,6 +171,13 @@ export interface TrafficRankingItem {
   activeCount: number;
 }
 
+export interface LeadConnectionView {
+  process?: string | null;
+  host: string;
+  exitNode?: string | null;
+  countryCode?: string | null;
+}
+
 export interface ConnectionsSnapshot {
   connected: boolean;
   sessionId: string | null;
@@ -178,6 +185,8 @@ export interface ConnectionsSnapshot {
   uploadTotal: number;
   downloadTotal: number;
   memoryBytes: number | null;
+  activeCount?: number;
+  leadConnection?: LeadConnectionView | null;
   connections: LiveConnectionView[];
   recentClosed?: ClosedConnectionView[];
   processStats?: TrafficRankingItem[];
@@ -587,4 +596,87 @@ export interface LanAddress {
   interface: string;
   ip: string;
   preferred: boolean;
+}
+
+export interface ActiveExitDelayResult {
+  activeNode?: string | null;
+  countryCode?: string | null;
+  delayMs?: number | null;
+  checkedAt: string;
+  error?: string | null;
+}
+
+export interface ChainProbeRequest {
+  entryId: string;
+  exitId: string;
+  targetUrl?: string | null;
+}
+
+export interface ChainProbeResult {
+  entryId: string;
+  exitId: string;
+  entryMs?: number | null;
+  hopTcpMs?: number | null;
+  hopTcpNote?: string | null;
+  chainMs?: number | null;
+  targetUrl: string;
+  testedAt: string;
+  error?: string | null;
+}
+
+export type ChainFixedSlot = "entry" | "exit";
+
+export interface ChainCandidatesProbeRequest {
+  fixedSlot: ChainFixedSlot;
+  fixedNodeId: string;
+  candidateIds: string[];
+  targetUrl?: string | null;
+}
+
+export interface ChainCandidateLatency {
+  nodeId: string;
+  chainMs?: number | null;
+  error?: string | null;
+}
+
+export interface ChainCandidatesProbeResult {
+  fixedSlot: ChainFixedSlot;
+  fixedNodeId: string;
+  targetUrl: string;
+  testedAt: string;
+  results: ChainCandidateLatency[];
+}
+
+export type TargetProbeScope = "regions" | "nodes";
+
+export interface TargetRouteProbeRequest {
+  targetUrl: string;
+  scope: TargetProbeScope;
+  regionCode?: string | null;
+}
+
+export interface TargetRegionLatency {
+  regionCode: string;
+  bestMs?: number | null;
+  bestNodeId?: string | null;
+  bestNodeName?: string | null;
+  testedCount: number;
+  error?: string | null;
+}
+
+export interface TargetNodeLatency {
+  nodeId: string;
+  nodeName: string;
+  regionCode?: string | null;
+  delayMs?: number | null;
+  error?: string | null;
+}
+
+export interface TargetRouteProbeResult {
+  targetUrl: string;
+  testedAt: string;
+  directMs?: number | null;
+  directError?: string | null;
+  regions: TargetRegionLatency[];
+  nodes: TargetNodeLatency[];
 }

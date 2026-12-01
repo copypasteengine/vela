@@ -38,6 +38,7 @@ import {
   formatBytes,
   formatRate,
   formatRelative,
+  formatTrafficBytes,
   latencyTone,
 } from "../utils";
 import type { Page } from "./CommandBar";
@@ -93,7 +94,10 @@ export default function Overview({
   const [activeExit, setActiveExit] = useState<{
     node: string | null;
     delayMs: number | null;
+    checkedAt?: string | null;
   } | null>(null);
+  const [probingExitDelay, setProbingExitDelay] = useState(false);
+  const probingExitRef = useRef(false);
   const noticeBtnRef = useRef<HTMLButtonElement>(null);
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
@@ -107,31 +111,77 @@ export default function Overview({
     }
   };
 
+  const probeExitDelay = async (manual = false) => {
+    if (!connected || snapshot.directOnly || probingExitRef.current) return;
+    probingExitRef.current = true;
+    if (manual) setProbingExitDelay(true);
+    try {
+      const res = await api.probeActiveExitDelay();
+      setActiveExit((prev) => ({
+        node: res.activeNode ?? prev?.node ?? null,
+        delayMs: res.delayMs ?? prev?.delayMs ?? null,
+        checkedAt: res.checkedAt,
+      }));
+      if (manual && res.error) {
+        onToast(`当前出口延迟刷新失败：${res.error}`, "error");
+      }
+    } catch (cause) {
+      if (manual) {
+        onToast(
+          `当前出口延迟刷新失败：${cause instanceof Error ? cause.message : String(cause)}`,
+          "error",
+        );
+      }
+    } finally {
+      probingExitRef.current = false;
+      if (manual) setProbingExitDelay(false);
+    }
+  };
+
   useEffect(() => {
     if (!connected || snapshot.directOnly) {
       setActiveExit(null);
       return;
     }
     let active = true;
-    const load = () => {
+    const loadStrategy = () => {
       void api
         .strategyExits([])
         .then((res) => {
           if (!active) return;
-          setActiveExit({
+          setActiveExit((prev) => ({
             node: res.defaultExit.activeNode ?? null,
-            delayMs: res.defaultExit.delayMs ?? null,
-          });
+            delayMs:
+              res.defaultExit.activeNode === prev?.node && prev?.delayMs != null
+                ? (res.defaultExit.delayMs ?? prev.delayMs)
+                : (res.defaultExit.delayMs ?? null),
+            checkedAt:
+              res.defaultExit.activeNode === prev?.node ? prev?.checkedAt ?? null : null,
+          }));
         })
         .catch(() => undefined);
     };
-    load();
-    const timer = window.setInterval(load, 8000);
+    loadStrategy();
+    const strategyTimer = window.setInterval(loadStrategy, 8000);
+
+    // Lightweight single-exit delay keepalive (25s) only while Overview is visible.
+    let probeInitialTimer: number | null = null;
+    let probeIntervalTimer: number | null = null;
+    if (live.visible) {
+      probeInitialTimer = window.setTimeout(() => {
+        if (active) void probeExitDelay(false);
+      }, 600);
+      probeIntervalTimer = window.setInterval(() => {
+        if (active) void probeExitDelay(false);
+      }, 25000);
+    }
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearInterval(strategyTimer);
+      if (probeInitialTimer !== null) window.clearTimeout(probeInitialTimer);
+      if (probeIntervalTimer !== null) window.clearInterval(probeIntervalTimer);
     };
-  }, [connected, snapshot.directOnly, snapshot.catalogueRevision]);
+  }, [connected, snapshot.directOnly, snapshot.catalogueRevision, live.visible]);
 
   useEffect(() => {
     onActiveLatencyChange?.(activeExit?.delayMs ?? null);
@@ -263,7 +313,7 @@ export default function Overview({
 
   const firstConn =
     connected && live.connectionsFresh
-      ? live.connections?.connections?.[0]
+      ? (live.connections?.leadConnection ?? live.connections?.connections?.[0] ?? null)
       : null;
   const liveWhisper = liveLabel
     ? liveLabel
@@ -275,7 +325,7 @@ export default function Overview({
 
   const activeConnCount =
     connected && live.connectionsFresh && live.connections
-      ? live.connections.connections.length
+      ? (live.connections.activeCount ?? live.connections.connections.length)
       : null;
 
   return (
@@ -338,32 +388,45 @@ export default function Overview({
               </span>
 
               {connected && !snapshot.directOnly && activeExit?.node ? (
-                <button
-                  type="button"
-                  className="overview-exit-node-btn"
-                  title={`前往节点页查看或固定：${activeExit.node}`}
-                  onClick={() => onNavigate("nodes")}
-                >
-                  <span className="hz0-meta-sep">·</span>
-                  <span className="overview-exit-node-label">
-                    <span className="overview-exit-node-name">{activeExit.node}</span>
-                    {activeExit.delayMs != null && (
-                      <span
-                        className={cx(
-                          "overview-exit-delay",
-                          latencyTone(activeExit.delayMs),
-                        )}
-                      >
-                        {activeExit.delayMs} ms
-                      </span>
+                <span className="overview-exit-inline">
+                  <button
+                    type="button"
+                    className="overview-exit-node-btn"
+                    title={`前往节点页查看或固定：${activeExit.node}`}
+                    onClick={() => onNavigate("nodes")}
+                  >
+                    <span className="hz0-meta-sep">·</span>
+                    <span className="overview-exit-node-label">
+                      <span className="overview-exit-node-name">{activeExit.node}</span>
+                    </span>
+                    <ChevronRight
+                      size={12.5}
+                      className="overview-exit-node-arrow"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(
+                      "overview-exit-delay-btn",
+                      activeExit.delayMs != null ? latencyTone(activeExit.delayMs) : "muted",
                     )}
-                  </span>
-                  <ChevronRight
-                    size={12.5}
-                    className="overview-exit-node-arrow"
-                    aria-hidden="true"
-                  />
-                </button>
+                    disabled={probingExitDelay}
+                    onClick={() => void probeExitDelay(true)}
+                    aria-label="刷新当前出口延迟"
+                    title={
+                      activeExit.checkedAt
+                        ? `点击立即重测当前出口延迟 · 上次测于 ${formatRelative(activeExit.checkedAt)}`
+                        : "点击立即实测当前出口延迟"
+                    }
+                  >
+                    {probingExitDelay
+                      ? "测速中…"
+                      : activeExit.delayMs != null
+                        ? `${activeExit.delayMs} ms`
+                        : "测延迟"}
+                  </button>
+                </span>
               ) : ispLabel ? (
                 <span
                   className="hz0-meta-isp"
@@ -483,8 +546,8 @@ export default function Overview({
               className={cx("hz0-stats-inline", stale && "stale")}
               aria-label="网络统计"
             >
-              <Metric label="下载" value={formatBytes(live.connections?.downloadTotal)} />
-              <Metric label="上传" value={formatBytes(live.connections?.uploadTotal)} />
+              <Metric label="下载" value={formatTrafficBytes(live.connections?.downloadTotal)} />
+              <Metric label="上传" value={formatTrafficBytes(live.connections?.uploadTotal)} />
               <Metric
                 label="连接"
                 value={activeConnCount != null ? String(activeConnCount) : "—"}

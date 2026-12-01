@@ -487,9 +487,10 @@
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 26%, var(--line));
-  background: var(--accent-primary-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 34%, var(--line));
+  background: color-mix(in srgb, var(--accent-primary) 13%, var(--surface-solid));
   color: var(--accent-primary);
+  box-shadow: var(--shadow-card);
   font-size: 12px;
   font-weight: 620;
   line-height: 1;
@@ -500,7 +501,7 @@
 
 .hz-hero-filter-pill:hover {
   border-color: var(--accent-primary);
-  background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 20%, var(--surface-solid));
 }
 
 .hz-hero-filter-pill svg {

@@ -155,6 +155,8 @@ impl AppInner {
             upload_total: 0,
             download_total: 0,
             memory_bytes: None,
+            active_count: 0,
+            lead_connection: None,
             connections: Vec::new(),
             recent_closed: Vec::new(),
             process_stats: Vec::new(),
@@ -266,6 +268,85 @@ impl AppInner {
             default_exit,
             rules,
         })
+    }
+
+    pub async fn probe_active_exit_delay(&self) -> Result<crate::node_probe::ActiveExitDelayResult> {
+        let (connected, direct_only, controller, check_url, nodes_snapshot) = {
+            let data = self.data.read().await;
+            let connected = self.connection.lock().await.connected;
+            let controller = self.runtime_controller.lock_recover().clone();
+            let check_url = data
+                .routing_strategy
+                .clone()
+                .normalized()
+                .unwrap_or_default()
+                .health_check_url;
+            (
+                connected,
+                data.direct_only,
+                controller,
+                check_url,
+                data.nodes.clone(),
+            )
+        };
+        if !connected || direct_only {
+            return Ok(crate::node_probe::ActiveExitDelayResult {
+                active_node: None,
+                country_code: None,
+                delay_ms: None,
+                checked_at: Utc::now(),
+                error: Some(if !connected {
+                    "内核未连接".into()
+                } else {
+                    "当前为全部直连模式".into()
+                }),
+            });
+        }
+        let controller = controller.ok_or_else(|| anyhow!("内核控制器尚未就绪"))?;
+        let client = mihomo_api::client()?;
+        let proxies =
+            mihomo_api::proxy_paths(&client, &controller, vec!["PIN-CURRENT".to_string()]).await?;
+        let Some(exit) = proxies.group_exit("PIN-CURRENT") else {
+            return Ok(crate::node_probe::ActiveExitDelayResult {
+                active_node: None,
+                country_code: None,
+                delay_ms: None,
+                checked_at: Utc::now(),
+                error: Some("尚未解析到当前默认出口节点".into()),
+            });
+        };
+        let node_name = exit.node;
+        let country_code = nodes_snapshot
+            .iter()
+            .find(|n| n.name == node_name)
+            .and_then(|n| n.geo.as_ref().map(|g| g.country_code.to_ascii_uppercase()));
+        let checked_at = Utc::now();
+        match mihomo_api::proxy_delay_with_url(&client, &controller, &node_name, &check_url, 4000)
+            .await
+        {
+            Ok(delay_ms) => {
+                // Keep in-memory node latency fresh without triggering disk persistence or reloads.
+                if let Ok(mut data) = self.data.try_write() {
+                    if let Some(node) = data.nodes.iter_mut().find(|n| n.name == node_name) {
+                        node.latency_ms = Some(delay_ms);
+                    }
+                }
+                Ok(crate::node_probe::ActiveExitDelayResult {
+                    active_node: Some(node_name),
+                    country_code,
+                    delay_ms: Some(delay_ms),
+                    checked_at,
+                    error: None,
+                })
+            }
+            Err(error) => Ok(crate::node_probe::ActiveExitDelayResult {
+                active_node: Some(node_name),
+                country_code,
+                delay_ms: exit.delay_ms,
+                checked_at,
+                error: Some(format!("{error:#}")),
+            }),
+        }
     }
 
     pub async fn refresh_direct_exit(&self) -> Result<()> {

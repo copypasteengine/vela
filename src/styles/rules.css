@@ -1024,3 +1024,103 @@ body.is-dragging-rule * {
   font-size: 10.5px;
   color: var(--acid);
 }
+
+.rule-target-probe-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-recessed);
+}
+
+.rule-target-probe-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rule-target-probe-head span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.rule-target-probe-head small {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.rule-target-probe-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rule-target-probe-bar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.rule-target-probe-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rule-probe-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--hz-card-bg);
+  color: var(--text-soft);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.rule-probe-chip:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+  color: var(--text);
+}
+
+.rule-probe-chip.selected {
+  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 13%, var(--surface-solid));
+  color: var(--accent-primary);
+}
+
+.rule-probe-chip.failed {
+  opacity: 0.62;
+}
+
+.rule-probe-chip i {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 650;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--acid-soft);
+  color: var(--acid);
+}
+
+.rule-probe-chip em {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+
+.rule-probe-chip em.good { color: var(--acid); }
+.rule-probe-chip em.warn { color: var(--orange); }
+.rule-probe-chip em.bad { color: var(--red, #e5484d); }

@@ -1,20 +1,28 @@
 use crate::config::build_probe_config_with_interface;
 use crate::core::{ProbeCore, ProbePorts, ProbeRoute};
+use crate::mihomo_api;
+use crate::models::{ManagedNode, StoredState};
 use crate::state::AppInner;
 use crate::sync_util::MutexExt;
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
-use serde::Serialize;
-use std::collections::HashSet;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub const SPEED_TEST_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub const SPEED_TEST_TIMEOUT_SECS: u64 = 8;
 const SPEED_TEST_URL: &str = "https://speed.cloudflare.com/__down?bytes=10000000";
+const DEFAULT_DELAY_URL: &str = "https://www.gstatic.com/generate_204";
 const UNLOCK_PROBE_TIMEOUT_SECS: u64 = 6;
+const CHAIN_CANDIDATE_MAX: usize = 12;
+const TARGET_REGIONS_PER_COUNTRY_MAX: usize = 2;
+const TARGET_REGIONS_TOTAL_MAX: usize = 24;
+const TARGET_NODES_TOTAL_MAX: usize = 16;
 
 const OPENAI_BLOCKED_COUNTRIES: &[&str] = &["CN", "HK", "MO", "RU", "BY", "IR", "KP", "SY", "CU"];
 const CLAUDE_BLOCKED_COUNTRIES: &[&str] = &["CN", "HK", "MO", "RU", "BY", "IR", "KP", "SY", "CU"];
@@ -61,6 +69,122 @@ pub struct NodeUnlockResult {
     pub node_name: String,
     pub checked_at: DateTime<Utc>,
     pub services: Vec<ServiceUnlockItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveExitDelayResult {
+    pub active_node: Option<String>,
+    pub country_code: Option<String>,
+    pub delay_ms: Option<u32>,
+    pub checked_at: DateTime<Utc>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainProbeRequest {
+    pub entry_id: String,
+    pub exit_id: String,
+    #[serde(default)]
+    pub target_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainProbeResult {
+    pub entry_id: String,
+    pub exit_id: String,
+    pub entry_ms: Option<u32>,
+    pub hop_tcp_ms: Option<u32>,
+    pub hop_tcp_note: Option<String>,
+    pub chain_ms: Option<u32>,
+    pub target_url: String,
+    pub tested_at: DateTime<Utc>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChainFixedSlot {
+    Entry,
+    Exit,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainCandidatesProbeRequest {
+    pub fixed_slot: ChainFixedSlot,
+    pub fixed_node_id: String,
+    pub candidate_ids: Vec<String>,
+    #[serde(default)]
+    pub target_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainCandidateLatency {
+    pub node_id: String,
+    pub chain_ms: Option<u32>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainCandidatesProbeResult {
+    pub fixed_slot: ChainFixedSlot,
+    pub fixed_node_id: String,
+    pub target_url: String,
+    pub tested_at: DateTime<Utc>,
+    pub results: Vec<ChainCandidateLatency>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TargetProbeScope {
+    Regions,
+    Nodes,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetRouteProbeRequest {
+    pub target_url: String,
+    pub scope: TargetProbeScope,
+    #[serde(default)]
+    pub region_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetRegionLatency {
+    pub region_code: String,
+    pub best_ms: Option<u32>,
+    pub best_node_id: Option<String>,
+    pub best_node_name: Option<String>,
+    pub tested_count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetNodeLatency {
+    pub node_id: String,
+    pub node_name: String,
+    pub region_code: Option<String>,
+    pub delay_ms: Option<u32>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetRouteProbeResult {
+    pub target_url: String,
+    pub tested_at: DateTime<Utc>,
+    pub direct_ms: Option<u32>,
+    pub direct_error: Option<String>,
+    pub regions: Vec<TargetRegionLatency>,
+    pub nodes: Vec<TargetNodeLatency>,
 }
 
 enum ProbeSession {
@@ -206,6 +330,644 @@ impl AppInner {
         session.finish().await;
         outcome
     }
+
+    pub async fn probe_chain_latency(
+        self: &Arc<Self>,
+        request: ChainProbeRequest,
+    ) -> Result<ChainProbeResult> {
+        let _lock = self
+            .node_probe_lock
+            .try_lock()
+            .map_err(|_| anyhow!("已有测速或解锁检测正在运行，请等待完成或先取消"))?;
+        self.node_probe_cancel.store(false, Ordering::SeqCst);
+
+        let state_snapshot = self.data.read().await.clone();
+        let fallback_url = state_snapshot
+            .routing_strategy
+            .clone()
+            .normalized()
+            .unwrap_or_default()
+            .health_check_url;
+        let target_url = normalize_probe_url(request.target_url.as_deref(), &fallback_url)?;
+        let entry = state_snapshot
+            .node(&request.entry_id)
+            .ok_or_else(|| anyhow!("入口节点不存在"))?
+            .clone();
+        let exit = state_snapshot
+            .node(&request.exit_id)
+            .ok_or_else(|| anyhow!("落地节点不存在"))?
+            .clone();
+        anyhow::ensure!(
+            state_snapshot.node_available(&entry),
+            "入口节点所属订阅已停用"
+        );
+        anyhow::ensure!(
+            state_snapshot.node_available(&exit),
+            "落地节点所属订阅已停用"
+        );
+        anyhow::ensure!(entry.id != exit.id, "入口不能与落地节点相同");
+        anyhow::ensure!(
+            !would_create_chain_cycle(&state_snapshot.nodes, &entry, &exit),
+            "所选入口与落地节点会形成循环链路"
+        );
+
+        let synth_name = format!("__vela_chain_probe_{}", uuid::Uuid::new_v4().simple());
+        let probe_state = build_chain_probe_state(
+            &state_snapshot,
+            &[(entry.clone(), exit.clone(), synth_name.clone())],
+        )?;
+        let (core, route) = self.start_ephemeral_probe_core(&probe_state).await?;
+        let controller = route.controller_info();
+        let client = mihomo_api::client()?;
+
+        let outcome = async {
+            if self.node_probe_cancel.load(Ordering::SeqCst) {
+                bail!("已取消链路测速");
+            }
+            let entry_fut = mihomo_api::proxy_delay_with_url(
+                &client,
+                &controller,
+                &entry.name,
+                &target_url,
+                5000,
+            );
+            let chain_fut = mihomo_api::proxy_delay_with_url(
+                &client,
+                &controller,
+                &synth_name,
+                &target_url,
+                6000,
+            );
+            let (entry_res, chain_res) = tokio::join!(entry_fut, chain_fut);
+            if self.node_probe_cancel.load(Ordering::SeqCst) {
+                bail!("已取消链路测速");
+            }
+
+            let (hop_tcp_ms, hop_tcp_note) = if is_udp_only_protocol(&exit.protocol) {
+                (None, Some("UDP 协议，以全链路实测为准".to_string()))
+            } else if entry_res.is_ok() {
+                match route.select_global(&entry.name).await {
+                    Ok(()) => match measure_hop_tcp_via_proxy(
+                        route.proxy_port(),
+                        &exit.server,
+                        exit.port,
+                    )
+                    .await
+                    {
+                        Ok(ms) => (Some(ms), None),
+                        Err(err) => (None, Some(format!("TCP 握手探测失败：{err}"))),
+                    },
+                    Err(err) => (None, Some(format!("切换入口探测失败：{err}"))),
+                }
+            } else {
+                (None, Some("入口节点未连通，已跳过跳点握手".to_string()))
+            };
+
+            let error = match (&entry_res, &chain_res) {
+                (_, Ok(_)) => None,
+                (Err(e), Err(_)) => Some(format!("入口节点不可达：{e}")),
+                (Ok(_), Err(e)) => Some(format!("经入口连接落地失败：{e}")),
+            };
+
+            Ok(ChainProbeResult {
+                entry_id: request.entry_id,
+                exit_id: request.exit_id,
+                entry_ms: entry_res.ok(),
+                hop_tcp_ms,
+                hop_tcp_note,
+                chain_ms: chain_res.ok(),
+                target_url,
+                tested_at: Utc::now(),
+                error,
+            })
+        }
+        .await;
+
+        core.stop().await;
+        outcome
+    }
+
+    pub async fn probe_chain_candidates(
+        self: &Arc<Self>,
+        request: ChainCandidatesProbeRequest,
+    ) -> Result<ChainCandidatesProbeResult> {
+        let _lock = self
+            .node_probe_lock
+            .try_lock()
+            .map_err(|_| anyhow!("已有测速或解锁检测正在运行，请等待完成或先取消"))?;
+        self.node_probe_cancel.store(false, Ordering::SeqCst);
+
+        let state_snapshot = self.data.read().await.clone();
+        let fallback_url = state_snapshot
+            .routing_strategy
+            .clone()
+            .normalized()
+            .unwrap_or_default()
+            .health_check_url;
+        let target_url = normalize_probe_url(request.target_url.as_deref(), &fallback_url)?;
+        let fixed = state_snapshot
+            .node(&request.fixed_node_id)
+            .ok_or_else(|| anyhow!("已选固定跳点不存在"))?
+            .clone();
+        anyhow::ensure!(
+            state_snapshot.node_available(&fixed),
+            "已选节点所属订阅已停用"
+        );
+
+        let mut seen = HashSet::new();
+        let mut pairs: Vec<(ManagedNode, ManagedNode, String, String)> = Vec::new();
+        for cand_id in request.candidate_ids {
+            if pairs.len() >= CHAIN_CANDIDATE_MAX {
+                break;
+            }
+            if !seen.insert(cand_id.clone()) || cand_id == fixed.id {
+                continue;
+            }
+            let Some(cand) = state_snapshot.node(&cand_id).cloned() else {
+                continue;
+            };
+            if !state_snapshot.node_available(&cand) {
+                continue;
+            }
+            let (entry, exit) = match request.fixed_slot {
+                ChainFixedSlot::Exit => (cand.clone(), fixed.clone()),
+                ChainFixedSlot::Entry => (fixed.clone(), cand.clone()),
+            };
+            if would_create_chain_cycle(&state_snapshot.nodes, &entry, &exit) {
+                continue;
+            }
+            let synth = format!("__vela_chain_cand_{}", pairs.len());
+            pairs.push((entry, exit, synth, cand_id));
+        }
+
+        if pairs.is_empty() {
+            return Ok(ChainCandidatesProbeResult {
+                fixed_slot: request.fixed_slot,
+                fixed_node_id: request.fixed_node_id,
+                target_url,
+                tested_at: Utc::now(),
+                results: Vec::new(),
+            });
+        }
+
+        let config_pairs: Vec<(ManagedNode, ManagedNode, String)> = pairs
+            .iter()
+            .map(|(en, ex, synth, _)| (en.clone(), ex.clone(), synth.clone()))
+            .collect();
+        let probe_state = build_chain_probe_state(&state_snapshot, &config_pairs)?;
+        let (core, route) = self.start_ephemeral_probe_core(&probe_state).await?;
+        let controller = route.controller_info();
+        let client = mihomo_api::client()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_source = &self.node_probe_cancel;
+
+        let jobs = pairs
+            .into_iter()
+            .map(|(_, _, synth, cand_id)| {
+                let client = client.clone();
+                let controller = controller.clone();
+                let target_url = target_url.clone();
+                let cancel = Arc::clone(&cancel);
+                async move {
+                    if cancel.load(Ordering::SeqCst) || cancel_source.load(Ordering::SeqCst) {
+                        cancel.store(true, Ordering::SeqCst);
+                        return ChainCandidateLatency {
+                            node_id: cand_id,
+                            chain_ms: None,
+                            error: Some("已取消".into()),
+                        };
+                    }
+                    match mihomo_api::proxy_delay_with_url(
+                        &client,
+                        &controller,
+                        &synth,
+                        &target_url,
+                        6000,
+                    )
+                    .await
+                    {
+                        Ok(ms) => ChainCandidateLatency {
+                            node_id: cand_id,
+                            chain_ms: Some(ms),
+                            error: None,
+                        },
+                        Err(err) => ChainCandidateLatency {
+                            node_id: cand_id,
+                            chain_ms: None,
+                            error: Some(format!("{err:#}")),
+                        },
+                    }
+                }
+            });
+
+        let mut results: Vec<ChainCandidateLatency> =
+            futures_util::stream::iter(jobs).buffer_unordered(6).collect().await;
+        core.stop().await;
+
+        if self.node_probe_cancel.load(Ordering::SeqCst) {
+            bail!("已取消候选链路测速");
+        }
+        results.sort_by_key(|item| item.chain_ms.unwrap_or(u32::MAX));
+        Ok(ChainCandidatesProbeResult {
+            fixed_slot: request.fixed_slot,
+            fixed_node_id: request.fixed_node_id,
+            target_url,
+            tested_at: Utc::now(),
+            results,
+        })
+    }
+
+    pub async fn probe_target_routes(
+        self: &Arc<Self>,
+        request: TargetRouteProbeRequest,
+    ) -> Result<TargetRouteProbeResult> {
+        let _lock = self
+            .node_probe_lock
+            .try_lock()
+            .map_err(|_| anyhow!("已有测速或解锁检测正在运行，请等待完成或先取消"))?;
+        self.node_probe_cancel.store(false, Ordering::SeqCst);
+
+        let state_snapshot = self.data.read().await.clone();
+        let target_url = normalize_probe_url(Some(&request.target_url), DEFAULT_DELAY_URL)?;
+        let selected_nodes = select_target_probe_nodes(
+            &state_snapshot,
+            request.scope,
+            request.region_code.as_deref(),
+        );
+
+        let live_controller =
+            if !state_snapshot.direct_only && self.connection.lock().await.connected {
+                self.runtime_controller.lock_recover().clone()
+            } else {
+                None
+            };
+
+        let (ephemeral_core, controller) = if let Some(ctrl) = live_controller {
+            (None, ctrl)
+        } else {
+            let mut probe_state = state_snapshot.clone();
+            let requested: HashSet<&str> = selected_nodes.iter().map(|n| n.id.as_str()).collect();
+            probe_state.nodes = if requested.is_empty() {
+                Vec::new()
+            } else {
+                crate::nodes::probe_nodes(&probe_state, &requested)?
+            };
+            let (core, route) = self.start_ephemeral_probe_core(&probe_state).await?;
+            let ctrl = route.controller_info();
+            (Some(core), ctrl)
+        };
+
+        let client = mihomo_api::client()?;
+        let cancel_source = &self.node_probe_cancel;
+
+        let outcome = async {
+            if cancel_source.load(Ordering::SeqCst) {
+                bail!("已取消目标测速");
+            }
+            let direct_fut = mihomo_api::proxy_delay_with_url(
+                &client,
+                &controller,
+                "DIRECT",
+                &target_url,
+                5000,
+            );
+            let node_jobs = selected_nodes.iter().cloned().map(|node| {
+                let client = client.clone();
+                let controller = controller.clone();
+                let target_url = target_url.clone();
+                async move {
+                    let region_code = node
+                        .geo
+                        .as_ref()
+                        .map(|g| g.country_code.to_ascii_uppercase());
+                    if cancel_source.load(Ordering::SeqCst) {
+                        return TargetNodeLatency {
+                            node_id: node.id,
+                            node_name: node.name,
+                            region_code,
+                            delay_ms: None,
+                            error: Some("已取消".into()),
+                        };
+                    }
+                    match mihomo_api::proxy_delay_with_url(
+                        &client,
+                        &controller,
+                        &node.name,
+                        &target_url,
+                        5000,
+                    )
+                    .await
+                    {
+                        Ok(ms) => TargetNodeLatency {
+                            node_id: node.id,
+                            node_name: node.name,
+                            region_code,
+                            delay_ms: Some(ms),
+                            error: None,
+                        },
+                        Err(err) => TargetNodeLatency {
+                            node_id: node.id,
+                            node_name: node.name,
+                            region_code,
+                            delay_ms: None,
+                            error: Some(format!("{err:#}")),
+                        },
+                    }
+                }
+            });
+
+            let (direct_res, mut node_results) = tokio::join!(
+                direct_fut,
+                futures_util::stream::iter(node_jobs)
+                    .buffer_unordered(8)
+                    .collect::<Vec<_>>()
+            );
+
+            if cancel_source.load(Ordering::SeqCst) {
+                bail!("已取消目标测速");
+            }
+
+            node_results.sort_by_key(|item| item.delay_ms.unwrap_or(u32::MAX));
+            let regions = aggregate_target_regions(&node_results);
+
+            Ok(TargetRouteProbeResult {
+                target_url,
+                tested_at: Utc::now(),
+                direct_ms: direct_res.as_ref().ok().copied(),
+                direct_error: direct_res.err().map(|e| format!("{e:#}")),
+                regions,
+                nodes: node_results,
+            })
+        }
+        .await;
+
+        if let Some(core) = ephemeral_core {
+            core.stop().await;
+        }
+        outcome
+    }
+
+    async fn start_ephemeral_probe_core(
+        self: &Arc<Self>,
+        probe_state: &StoredState,
+    ) -> Result<(ProbeCore, ProbeRoute)> {
+        let core_path = self
+            .core_path()
+            .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
+        let network = self.network_diagnostics().await?;
+        network.ensure_probe_safe()?;
+        let ports = ProbePorts::allocate()?;
+        let yaml = build_probe_config_with_interface(
+            probe_state,
+            ports.proxy_port,
+            ports.controller_port,
+            &ports.secret,
+            &self.runtime_dir,
+            network.outbound_interface.as_deref(),
+        )?;
+        let (core, mut routes) = ProbeCore::start_parallel_cancellable(
+            &core_path,
+            &self.runtime_dir,
+            &yaml,
+            ports,
+            1,
+            Some(&self.node_probe_cancel),
+        )
+        .await
+        .context("启动按需探测内核失败")?;
+        let route = routes
+            .pop()
+            .ok_or_else(|| anyhow!("按需探测通道初始化失败"))?;
+        Ok((core, route))
+    }
+}
+
+pub(crate) fn normalize_probe_url(raw: Option<&str>, fallback: &str) -> Result<String> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
+    let candidate = match trimmed {
+        Some(value) if value.contains("://") => value.to_string(),
+        Some(value) => format!("https://{value}"),
+        None => fallback.trim().to_string(),
+    };
+    anyhow::ensure!(candidate.len() <= 512, "测速目标 URL 过长");
+    let parsed = url::Url::parse(&candidate).context("请输入有效的 http:// 或 https:// 测速目标")?;
+    anyhow::ensure!(
+        matches!(parsed.scheme(), "http" | "https"),
+        "仅支持 http:// 或 https:// 测速目标"
+    );
+    anyhow::ensure!(parsed.host_str().is_some(), "测速目标缺少有效域名或主机");
+    Ok(parsed.to_string())
+}
+
+fn is_udp_only_protocol(protocol: &str) -> bool {
+    matches!(
+        protocol.trim().to_ascii_lowercase().as_str(),
+        "hysteria" | "hysteria2" | "hy2" | "tuic" | "wireguard" | "wg" | "masque"
+    )
+}
+
+fn would_create_chain_cycle(nodes: &[ManagedNode], entry: &ManagedNode, exit: &ManagedNode) -> bool {
+    let by_name: HashMap<&str, &ManagedNode> =
+        nodes.iter().map(|n| (n.name.as_str(), n)).collect();
+    let mut visited = HashSet::new();
+    let mut current: Option<&ManagedNode> = Some(entry);
+    while let Some(node) = current {
+        if node.name == exit.name {
+            return true;
+        }
+        if !visited.insert(node.name.as_str()) {
+            return true;
+        }
+        current = node
+            .proxy
+            .get("dialer-proxy")
+            .and_then(|v| v.as_str())
+            .and_then(|dep| by_name.get(dep).copied());
+    }
+    false
+}
+
+pub(crate) fn build_chain_probe_state(
+    state: &StoredState,
+    pairs: &[(ManagedNode, ManagedNode, String)],
+) -> Result<StoredState> {
+    let mut base_ids: HashSet<&str> = HashSet::new();
+    for (entry, _, _) in pairs {
+        base_ids.insert(entry.id.as_str());
+    }
+    let mut nodes = if base_ids.is_empty() {
+        Vec::new()
+    } else {
+        crate::nodes::probe_nodes(state, &base_ids)?
+    };
+    for (entry, exit, synth_name) in pairs {
+        let mut cloned = exit.clone();
+        cloned.id = format!("probe-{}", synth_name);
+        cloned.name = synth_name.clone();
+        if let Some(map) = cloned.proxy.as_mapping_mut() {
+            map.insert(
+                serde_yaml::Value::String("name".into()),
+                serde_yaml::Value::String(synth_name.clone()),
+            );
+            map.insert(
+                serde_yaml::Value::String("dialer-proxy".into()),
+                serde_yaml::Value::String(entry.name.clone()),
+            );
+            map.remove(serde_yaml::Value::String("interface-name".into()));
+        }
+        nodes.push(cloned);
+    }
+    let mut probe_state = state.clone();
+    probe_state.nodes = nodes;
+    Ok(probe_state)
+}
+
+async fn measure_hop_tcp_via_proxy(proxy_port: u16, host: &str, port: u16) -> Result<u32> {
+    let host_trimmed = host.trim();
+    anyhow::ensure!(!host_trimmed.is_empty() && port > 0, "落地地址无效");
+    let authority = if host_trimmed.contains(':') && !host_trimmed.starts_with('[') {
+        format!("[{host_trimmed}]:{port}")
+    } else {
+        format!("{host_trimmed}:{port}")
+    };
+    let req = format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: close\r\n\r\n"
+    );
+    let started = Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", proxy_port))
+            .await
+            .context("连接本地探测代理失败")?;
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .context("发送 CONNECT 请求失败")?;
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        reader
+            .read_line(&mut status_line)
+            .await
+            .context("读取代理 CONNECT 响应失败")?;
+        let ok = status_line
+            .split_whitespace()
+            .nth(1)
+            .is_some_and(|code| code == "200");
+        anyhow::ensure!(ok, "入口连接落地返回：{}", status_line.trim());
+        Ok::<u32, anyhow::Error>(started.elapsed().as_millis().max(1) as u32)
+    })
+    .await
+    .context("连接超时（5s）")??;
+    Ok(result)
+}
+
+pub(crate) fn select_target_probe_nodes(
+    state: &StoredState,
+    scope: TargetProbeScope,
+    region_code: Option<&str>,
+) -> Vec<ManagedNode> {
+    let mut available: Vec<ManagedNode> = state
+        .nodes
+        .iter()
+        .filter(|n| state.node_available(n) && n.probe_error.is_none())
+        .cloned()
+        .collect();
+    if available.is_empty() {
+        available = state
+            .nodes
+            .iter()
+            .filter(|n| state.node_available(n))
+            .cloned()
+            .collect();
+    }
+    available.sort_by(|a, b| {
+        a.latency_ms
+            .unwrap_or(u32::MAX)
+            .cmp(&b.latency_ms.unwrap_or(u32::MAX))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    match scope {
+        TargetProbeScope::Regions => {
+            let mut per_region: HashMap<String, usize> = HashMap::new();
+            let mut picked = Vec::new();
+            for node in available {
+                let Some(code) = node
+                    .geo
+                    .as_ref()
+                    .map(|g| g.country_code.to_ascii_uppercase())
+                else {
+                    continue;
+                };
+                let count = per_region.entry(code).or_insert(0);
+                if *count >= TARGET_REGIONS_PER_COUNTRY_MAX {
+                    continue;
+                }
+                *count += 1;
+                picked.push(node);
+                if picked.len() >= TARGET_REGIONS_TOTAL_MAX {
+                    break;
+                }
+            }
+            picked
+        }
+        TargetProbeScope::Nodes => {
+            let filter_upper = region_code
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_uppercase);
+            available
+                .into_iter()
+                .filter(|n| {
+                    if let Some(ref want) = filter_upper {
+                        n.geo
+                            .as_ref()
+                            .is_some_and(|g| g.country_code.eq_ignore_ascii_case(want))
+                    } else {
+                        true
+                    }
+                })
+                .take(TARGET_NODES_TOTAL_MAX)
+                .collect()
+        }
+    }
+}
+
+pub(crate) fn aggregate_target_regions(nodes: &[TargetNodeLatency]) -> Vec<TargetRegionLatency> {
+    let mut by_region: HashMap<String, TargetRegionLatency> = HashMap::new();
+    for item in nodes {
+        let Some(ref code) = item.region_code else {
+            continue;
+        };
+        let entry = by_region
+            .entry(code.clone())
+            .or_insert_with(|| TargetRegionLatency {
+                region_code: code.clone(),
+                best_ms: None,
+                best_node_id: None,
+                best_node_name: None,
+                tested_count: 0,
+                error: None,
+            });
+        entry.tested_count += 1;
+        if let Some(ms) = item.delay_ms {
+            if entry.best_ms.is_none_or(|cur| ms < cur) {
+                entry.best_ms = Some(ms);
+                entry.best_node_id = Some(item.node_id.clone());
+                entry.best_node_name = Some(item.node_name.clone());
+                entry.error = None;
+            }
+        } else if entry.best_ms.is_none() && entry.error.is_none() {
+            entry.error = item.error.clone();
+        }
+    }
+    let mut out: Vec<TargetRegionLatency> = by_region.into_values().collect();
+    out.sort_by(|a, b| {
+        a.best_ms
+            .unwrap_or(u32::MAX)
+            .cmp(&b.best_ms.unwrap_or(u32::MAX))
+            .then_with(|| a.region_code.cmp(&b.region_code))
+    });
+    out
 }
 
 fn build_speed_client(route: &ProbeRoute) -> Result<reqwest::Client> {
@@ -785,5 +1547,128 @@ mod tests {
             extract_netflix_region("https://www.netflix.com/jp/title/70143836").as_deref(),
             Some("JP")
         );
+    }
+
+    #[test]
+    fn probe_url_normalization_and_chain_clone_logic_enforce_safety() {
+        assert_eq!(
+            normalize_probe_url(Some("openai.com"), DEFAULT_DELAY_URL).unwrap(),
+            "https://openai.com/"
+        );
+        assert_eq!(
+            normalize_probe_url(Some("https://api.github.com/zen"), DEFAULT_DELAY_URL).unwrap(),
+            "https://api.github.com/zen"
+        );
+        assert_eq!(
+            normalize_probe_url(None, DEFAULT_DELAY_URL).unwrap(),
+            DEFAULT_DELAY_URL
+        );
+        assert!(normalize_probe_url(Some("ftp://example.com"), DEFAULT_DELAY_URL).is_err());
+
+        assert!(is_udp_only_protocol("hysteria2"));
+        assert!(is_udp_only_protocol("TUIC"));
+        assert!(is_udp_only_protocol("wireguard"));
+        assert!(!is_udp_only_protocol("vless"));
+        assert!(!is_udp_only_protocol("ss"));
+
+        let mut state = StoredState::default();
+        let make_node = |id: &str, name: &str, cc: &str, latency: u32, dialer: Option<&str>| {
+            let mut proxy = serde_yaml::Mapping::new();
+            proxy.insert("name".into(), name.into());
+            proxy.insert("type".into(), "ss".into());
+            proxy.insert("server".into(), "1.2.3.4".into());
+            proxy.insert("port".into(), 443.into());
+            proxy.insert("cipher".into(), "aes-128-gcm".into());
+            proxy.insert("password".into(), "secret".into());
+            proxy.insert("interface-name".into(), "en0".into());
+            if let Some(d) = dialer {
+                proxy.insert("dialer-proxy".into(), d.into());
+            }
+            ManagedNode {
+                id: id.into(),
+                name: name.into(),
+                protocol: "ss".into(),
+                server: "1.2.3.4".into(),
+                port: 443,
+                subscription_id: None,
+                manual: true,
+                proxy: serde_yaml::Value::Mapping(proxy),
+                geo: Some(crate::models::GeoInfo {
+                    ip: "203.0.113.1".into(),
+                    country_code: cc.into(),
+                    country: cc.into(),
+                    region: None,
+                    city: None,
+                    asn: None,
+                    organization: None,
+                    source: "test".into(),
+                    checked_at: Utc::now(),
+                }),
+                latency_ms: Some(latency),
+                checked_at: Some(Utc::now()),
+                probe_error: None,
+            }
+        };
+        let n_hk = make_node("hk1", "HK-1", "HK", 30, None);
+        let n_jp1 = make_node("jp1", "JP-1", "JP", 55, None);
+        let n_jp2 = make_node("jp2", "JP-2", "JP", 70, None);
+        let n_jp3 = make_node("jp3", "JP-3", "JP", 90, None);
+        let n_us = make_node("us1", "US-1", "US", 150, Some("HK-1"));
+        state.nodes = vec![n_hk.clone(), n_jp1.clone(), n_jp2.clone(), n_jp3.clone(), n_us.clone()];
+
+        // Cycle check: using US-1 (which depends on HK-1) as entry into HK-1 would cycle.
+        assert!(would_create_chain_cycle(&state.nodes, &n_us, &n_hk));
+        assert!(!would_create_chain_cycle(&state.nodes, &n_hk, &n_jp1));
+
+        // Cloned chain probe node injects dialer-proxy & strips interface-name.
+        let built = build_chain_probe_state(
+            &state,
+            &[(n_hk.clone(), n_jp1.clone(), "__vela_chain_probe_0".into())],
+        )
+        .unwrap();
+        let synth = built
+            .nodes
+            .iter()
+            .find(|n| n.name == "__vela_chain_probe_0")
+            .unwrap();
+        assert_eq!(synth.proxy["dialer-proxy"].as_str(), Some("HK-1"));
+        assert!(synth.proxy.get("interface-name").is_none());
+
+        // Target probe selects at most 2 fastest nodes per region.
+        let picked = select_target_probe_nodes(&state, TargetProbeScope::Regions, None);
+        let jp_picked = picked
+            .iter()
+            .filter(|n| n.geo.as_ref().is_some_and(|g| g.country_code == "JP"))
+            .count();
+        assert_eq!(jp_picked, 2);
+
+        // Region aggregation picks fastest node per region & sorts regions ascending.
+        let agg = aggregate_target_regions(&[
+            TargetNodeLatency {
+                node_id: "us1".into(),
+                node_name: "US-1".into(),
+                region_code: Some("US".into()),
+                delay_ms: Some(180),
+                error: None,
+            },
+            TargetNodeLatency {
+                node_id: "jp2".into(),
+                node_name: "JP-2".into(),
+                region_code: Some("JP".into()),
+                delay_ms: Some(95),
+                error: None,
+            },
+            TargetNodeLatency {
+                node_id: "jp1".into(),
+                node_name: "JP-1".into(),
+                region_code: Some("JP".into()),
+                delay_ms: Some(62),
+                error: None,
+            },
+        ]);
+        assert_eq!(agg[0].region_code, "JP");
+        assert_eq!(agg[0].best_ms, Some(62));
+        assert_eq!(agg[0].best_node_id.as_deref(), Some("jp1"));
+        assert_eq!(agg[1].region_code, "US");
     }
 }

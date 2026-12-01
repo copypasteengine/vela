@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   ActionResult,
+  ActiveExitDelayResult,
+  ChainCandidatesProbeRequest,
+  ChainCandidatesProbeResult,
+  ChainProbeRequest,
+  ChainProbeResult,
   CloudHistoryView,
   ConnectionMode,
   ConnectionsSnapshot,
@@ -43,6 +48,8 @@ import type {
   SnapshotView,
   StrategyExitSnapshot,
   SubscriptionFetchMode,
+  TargetRouteProbeRequest,
+  TargetRouteProbeResult,
   SubscriptionInput,
   SubscriptionPreview,
   SyncPreferences,
@@ -216,6 +223,14 @@ export const api = {
   testNodeUnlock: (nodeId: string) =>
     invoke<NodeUnlockResult>("test_node_unlock", { nodeId }),
   cancelNodeProbe: () => invoke<void>("cancel_node_probe"),
+  probeActiveExitDelay: () =>
+    invoke<ActiveExitDelayResult>("probe_active_exit_delay"),
+  probeChainLatency: (request: ChainProbeRequest) =>
+    invoke<ChainProbeResult>("probe_chain_latency", { request }),
+  probeChainCandidates: (request: ChainCandidatesProbeRequest) =>
+    invoke<ChainCandidatesProbeResult>("probe_chain_candidates", { request }),
+  probeTargetRoutes: (request: TargetRouteProbeRequest) =>
+    invoke<TargetRouteProbeResult>("probe_target_routes", { request }),
   exportNodeShareLink: (nodeId: string) =>
     invoke<NodeShareExport>("export_node_share_link", { nodeId }),
   lanAddresses: () => invoke<LanAddress[]>("get_lan_addresses"),

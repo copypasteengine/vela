@@ -1254,6 +1254,17 @@ impl ProbeRoute {
         format!("http://127.0.0.1:{}", self.proxy_port)
     }
 
+    pub fn proxy_port(&self) -> u16 {
+        self.proxy_port
+    }
+
+    pub fn controller_info(&self) -> crate::mihomo_api::ControllerInfo {
+        crate::mihomo_api::ControllerInfo {
+            port: self.controller_port,
+            secret: self.secret.clone(),
+        }
+    }
+
     pub fn proxied_client(&self) -> Result<reqwest::Client> {
         // Never reuse a reqwest Client or idle connection pool across node switches:
         // Mihomo's PUT /proxies/{group} only affects new connections, so a pooled

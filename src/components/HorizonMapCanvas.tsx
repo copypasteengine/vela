@@ -511,10 +511,10 @@ export default function HorizonMapCanvas({
           REGION_COORDINATES[targetCode][1],
         );
         return {
-          zoom: 0.74,
-          focusX: worldCenterX + (g[0] - worldCenterX) * 0.26,
-          focusY: worldCenterY + (g[1] - worldCenterY) * 0.16,
-          viewY: 0.21,
+          zoom: 0.66,
+          focusX: worldCenterX + (g[0] - worldCenterX) * 0.24,
+          focusY: worldCenterY + (g[1] - worldCenterY) * 0.14,
+          viewY: 0.135,
         };
       }
 

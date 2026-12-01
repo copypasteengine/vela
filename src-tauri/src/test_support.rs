@@ -462,8 +462,18 @@ async fn browser_backend() {
                         Vec::new()
                     };
                     let traffic_status = app.kernel_status.lock().unwrap().clone();
+                    let lead_connection = if session.is_some() && connection_count > 0 {
+                        Some(serde_json::json!({
+                            "process": "Cursor",
+                            "host": "api.openai.com",
+                            "exitNode": "Node 000",
+                            "countryCode": "US"
+                        }))
+                    } else {
+                        None
+                    };
                     serde_json::json!({"traffic":traffic_status.traffic, "history":traffic_status.history, "connections": {"sessionId":session, "connected":session.is_some(),
-                        "updatedAt":now, "connections":connections, "recentClosed":recent_closed, "processStats":process_stats, "hostStats":host_stats, "uploadTotal":604_050, "downloadTotal":5_088_100, "memoryBytes":null}})
+                        "updatedAt":now, "activeCount":connection_count, "leadConnection":lead_connection, "connections":connections, "recentClosed":recent_closed, "processStats":process_stats, "hostStats":host_stats, "uploadTotal":604_050, "downloadTotal":5_088_100, "memoryBytes":18_432_000}})
                 }
                 "set_tun_preferences" => match app.set_tun_preferences(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
@@ -743,6 +753,100 @@ async fn browser_backend() {
                 "cancel_node_probe" => {
                     app.cancel_node_probe();
                     serde_json::Value::Null
+                }
+                "probe_active_exit_delay" => {
+                    let (connected, direct_only, node) = {
+                        let data = app.data.read().await;
+                        let connected = app.connection.lock().await.connected;
+                        (connected, data.direct_only, data.nodes.first().cloned())
+                    };
+                    serde_json::to_value(crate::node_probe::ActiveExitDelayResult {
+                        active_node: (connected && !direct_only).then(|| node.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "Node 000".into())),
+                        country_code: (connected && !direct_only).then(|| node.as_ref().and_then(|n| n.geo.as_ref().map(|g| g.country_code.clone())).unwrap_or_else(|| "US".into())),
+                        delay_ms: (connected && !direct_only).then_some(58),
+                        checked_at: chrono::Utc::now(),
+                        error: None,
+                    })
+                    .unwrap()
+                }
+                "probe_chain_latency" => {
+                    let req: crate::node_probe::ChainProbeRequest =
+                        serde_json::from_value(request["args"]["request"].clone()).unwrap();
+                    let target_url = crate::node_probe::normalize_probe_url(
+                        req.target_url.as_deref(),
+                        "https://www.gstatic.com/generate_204",
+                    )
+                    .unwrap_or_else(|_| "https://www.gstatic.com/generate_204".into());
+                    serde_json::to_value(crate::node_probe::ChainProbeResult {
+                        entry_id: req.entry_id,
+                        exit_id: req.exit_id,
+                        entry_ms: Some(32),
+                        hop_tcp_ms: Some(114),
+                        hop_tcp_note: None,
+                        chain_ms: Some(158),
+                        target_url,
+                        tested_at: chrono::Utc::now(),
+                        error: None,
+                    })
+                    .unwrap()
+                }
+                "probe_chain_candidates" => {
+                    let req: crate::node_probe::ChainCandidatesProbeRequest =
+                        serde_json::from_value(request["args"]["request"].clone()).unwrap();
+                    let results = req
+                        .candidate_ids
+                        .iter()
+                        .enumerate()
+                        .map(|(i, id)| crate::node_probe::ChainCandidateLatency {
+                            node_id: id.clone(),
+                            chain_ms: Some(118 + (i as u32) * 24),
+                            error: None,
+                        })
+                        .collect();
+                    serde_json::to_value(crate::node_probe::ChainCandidatesProbeResult {
+                        fixed_slot: req.fixed_slot,
+                        fixed_node_id: req.fixed_node_id,
+                        target_url: "https://www.gstatic.com/generate_204".into(),
+                        tested_at: chrono::Utc::now(),
+                        results,
+                    })
+                    .unwrap()
+                }
+                "probe_target_routes" => {
+                    let req: crate::node_probe::TargetRouteProbeRequest =
+                        serde_json::from_value(request["args"]["request"].clone()).unwrap();
+                    match crate::node_probe::normalize_probe_url(
+                        Some(&req.target_url),
+                        "https://www.gstatic.com/generate_204",
+                    ) {
+                        Ok(target_url) => {
+                            let data = app.data.read().await;
+                            let nodes: Vec<crate::node_probe::TargetNodeLatency> = data
+                                .nodes
+                                .iter()
+                                .take(6)
+                                .enumerate()
+                                .map(|(i, n)| crate::node_probe::TargetNodeLatency {
+                                    node_id: n.id.clone(),
+                                    node_name: n.name.clone(),
+                                    region_code: n.geo.as_ref().map(|g| g.country_code.clone()),
+                                    delay_ms: Some(64 + (i as u32) * 18),
+                                    error: None,
+                                })
+                                .collect();
+                            let regions = crate::node_probe::aggregate_target_regions(&nodes);
+                            serde_json::to_value(crate::node_probe::TargetRouteProbeResult {
+                                target_url,
+                                tested_at: chrono::Utc::now(),
+                                direct_ms: Some(142),
+                                direct_error: None,
+                                regions,
+                                nodes,
+                            })
+                            .unwrap()
+                        }
+                        Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                    }
                 }
                 "test_node_speed" => {
                     let node_id = request["args"]["nodeId"].as_str().unwrap().to_string();

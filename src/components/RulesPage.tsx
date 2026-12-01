@@ -24,6 +24,7 @@ import {
   Copy,
   CopyPlus,
   FlaskConical,
+  Gauge,
   GripVertical,
   ListFilter,
   LockKeyhole,
@@ -32,6 +33,7 @@ import {
   Search,
   ShieldOff,
   Sparkles,
+  Square,
   Trash2,
   TriangleAlert,
   X,
@@ -53,6 +55,7 @@ import type {
   StrategyExitSnapshot,
   StrategyExitView,
   TargetKind,
+  TargetRouteProbeResult,
 } from "../types";
 import RulePresetsDrawer from "./RulePresetsDrawer";
 import {
@@ -60,6 +63,7 @@ import {
   cx,
   countryMark,
   formatRelative,
+  latencyTone,
   matchTypeLabels,
   targetLabel,
 } from "../utils";
@@ -1742,9 +1746,57 @@ export function RuleModal({
   const [matchType, setMatchType] = useState<MatchType>(
     seed?.matchType ?? "domainSuffix",
   );
-  const basicMatchTypes: MatchType[] = ["domainSuffix", "domain", "ipCidr", "processName"];
-  const [moreMatchTypes, setMoreMatchTypes] = useState(Boolean(seed && !basicMatchTypes.includes(seed.matchType)));
   const [value, setValue] = useState(seed?.value ?? "");
+  const [probeUrlOverride, setProbeUrlOverride] = useState<string | null>(null);
+  const [targetProbe, setTargetProbe] = useState<TargetRouteProbeResult | null>(null);
+  const [targetProbing, setTargetProbing] = useState(false);
+  const [targetProbeError, setTargetProbeError] = useState<string | null>(null);
+
+  const modalMatchTypes: MatchType[] = [
+    "domainSuffix",
+    "domain",
+    "ipCidr",
+    "processName",
+    "domainKeyword",
+    "domainRegex",
+    "ipCidr6",
+    "geoIp",
+    "geoSite",
+    "dstPort",
+    "network",
+    "processPath",
+    "ruleSet",
+  ];
+
+  const derivedProbeUrl = useMemo(() => {
+    const raw = value.trim();
+    if (!raw) return "";
+    if (matchType === "domain" || matchType === "domainSuffix") {
+      if (/^https?:\/\//i.test(raw)) {
+        try {
+          const u = new URL(raw);
+          return u.hostname ? `https://${u.hostname}/` : "";
+        } catch {
+          return "";
+        }
+      }
+      const cleaned = raw.replace(/^(?:\+\.|\*\.|\.)+/, "").split("/")[0];
+      return cleaned.includes(".") && !/\s/.test(cleaned) ? `https://${cleaned}/` : "";
+    }
+    if (matchType === "domainKeyword" && raw.includes(".") && !/\s/.test(raw)) {
+      return `https://${raw}/`;
+    }
+    return "";
+  }, [matchType, value]);
+
+  const effectiveProbeUrl = probeUrlOverride ?? derivedProbeUrl;
+
+  useEffect(
+    () => () => {
+      void api.cancelNodeProbe().catch(() => undefined);
+    },
+    [],
+  );
   const normalizedValue = (input = value) => {
     const text = input.trim();
     if (["domain", "domainSuffix"].includes(matchType) && /^https?:\/\//i.test(text)) {
@@ -1932,9 +1984,18 @@ export function RuleModal({
               }
             }}
             ariaLabel="匹配方式"
-            options={(moreMatchTypes ? matchTypes : basicMatchTypes).map(type => ({ value: type, label: ({ domainSuffix: "网站及其子域名 · 常用", domain: "仅这个网站", ipCidr: "IP 地址或网段", processName: "指定应用" } as Partial<Record<MatchType, string>>)[type] || matchTypeLabels[type] }))}
+            options={modalMatchTypes.map((type) => ({
+              value: type,
+              label:
+                ({
+                  domainSuffix: "网站及其子域名 · 常用",
+                  domain: "仅这个网站",
+                  ipCidr: "IP 地址或网段",
+                  processName: "指定应用",
+                } as Partial<Record<MatchType, string>>)[type] ||
+                matchTypeLabels[type],
+            }))}
           />
-          {!moreMatchTypes && <button type="button" className="text-button" disabled={busy} onClick={() => setMoreMatchTypes(true)}>更多匹配方式…</button>}
         </div>
         <label className="field">
           <span>匹配内容</span>
@@ -2021,6 +2082,169 @@ export function RuleModal({
             </small>
           )}
         </div>
+
+        {snapshot.nodes.some((n) => n.available) && (
+          <div className="field full rule-target-probe-box">
+            <div className="rule-target-probe-head">
+              <span>按目标实测最快线路</span>
+              <small>按实际访问目标 URL 并发测速，点击结果即可选用</small>
+            </div>
+            <div className="rule-target-probe-bar">
+              <input
+                type="url"
+                value={effectiveProbeUrl}
+                disabled={busy || targetProbing}
+                aria-label="目标测速地址"
+                placeholder="https://openai.com（填写域名后自动预填，可自定义）"
+                onChange={(event) => {
+                  setProbeUrlOverride(event.target.value);
+                  setTargetProbeError(null);
+                }}
+              />
+              {targetProbing ? (
+                <button
+                  type="button"
+                  className="button subtle small"
+                  onClick={() => void api.cancelNodeProbe().catch(() => undefined)}
+                >
+                  <Square size={12} aria-hidden="true" />
+                  停止
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="button subtle small"
+                  disabled={busy || !effectiveProbeUrl.trim()}
+                  onClick={async () => {
+                    const url = effectiveProbeUrl.trim();
+                    if (!url) return;
+                    setTargetProbing(true);
+                    setTargetProbeError(null);
+                    try {
+                      const res = await api.probeTargetRoutes({
+                        targetUrl: url,
+                        scope: targetKind === "node" ? "nodes" : "regions",
+                        regionCode: null,
+                      });
+                      setTargetProbe(res);
+                    } catch (cause) {
+                      setTargetProbeError(
+                        cause instanceof Error ? cause.message : String(cause),
+                      );
+                    } finally {
+                      setTargetProbing(false);
+                    }
+                  }}
+                >
+                  <Gauge size={13.5} aria-hidden="true" />
+                  按目标测速
+                </button>
+              )}
+            </div>
+            {targetProbeError && (
+              <small className="field-error" role="alert">
+                {targetProbeError}
+              </small>
+            )}
+            {targetProbe && (
+              <div className="rule-target-probe-results" role="list" aria-label="目标测速推荐线路">
+                <button
+                  type="button"
+                  className={cx(
+                    "rule-probe-chip",
+                    targetKind === "direct" && "selected",
+                    targetProbe.directMs == null && "failed",
+                  )}
+                  onClick={() => setTargetKind("direct")}
+                  title={
+                    targetProbe.directMs != null
+                      ? `直连访问 ${targetProbe.targetUrl} 实测 ${targetProbe.directMs} ms，点击选用直连`
+                      : targetProbe.directError || "直连不可达或超时"
+                  }
+                >
+                  <span>直连</span>
+                  <em
+                    className={
+                      targetProbe.directMs != null
+                        ? latencyTone(targetProbe.directMs)
+                        : "bad"
+                    }
+                  >
+                    {targetProbe.directMs != null ? `${targetProbe.directMs}ms` : "超时"}
+                  </em>
+                </button>
+                {targetKind === "node"
+                  ? targetProbe.nodes.slice(0, 8).map((item) => (
+                      <button
+                        key={item.nodeId}
+                        type="button"
+                        className={cx(
+                          "rule-probe-chip",
+                          targetKind === "node" && nodeId === item.nodeId && "selected",
+                          item.delayMs == null && "failed",
+                        )}
+                        disabled={!verifiedNodes.some((n) => n.id === item.nodeId)}
+                        onClick={() => {
+                          setTargetKind("node");
+                          setNodeId(item.nodeId);
+                        }}
+                        title={
+                          item.delayMs != null
+                            ? `${item.nodeName} 实测 ${item.delayMs} ms，点击选用此节点`
+                            : item.error || "连接超时"
+                        }
+                      >
+                        <span>
+                          {item.regionCode ? `${countryMark(item.regionCode)} ` : ""}
+                          {item.nodeName}
+                        </span>
+                        <em
+                          className={
+                            item.delayMs != null ? latencyTone(item.delayMs) : "bad"
+                          }
+                        >
+                          {item.delayMs != null ? `${item.delayMs}ms` : "超时"}
+                        </em>
+                      </button>
+                    ))
+                  : targetProbe.regions.slice(0, 8).map((item, idx) => (
+                      <button
+                        key={item.regionCode}
+                        type="button"
+                        className={cx(
+                          "rule-probe-chip",
+                          targetKind === "region" &&
+                            regionCode === item.regionCode &&
+                            "selected",
+                          item.bestMs == null && "failed",
+                        )}
+                        onClick={() => {
+                          setTargetKind("region");
+                          setRegionCode(item.regionCode);
+                        }}
+                        title={
+                          item.bestMs != null
+                            ? `${countryName(item.regionCode)} 最快节点 ${item.bestNodeName || ""} 实测 ${item.bestMs} ms，点击按此地区分流`
+                            : item.error || "该地区代表节点超时"
+                        }
+                      >
+                        {idx === 0 && item.bestMs != null && <i>最快</i>}
+                        <span>
+                          {countryMark(item.regionCode)} {countryName(item.regionCode)}
+                        </span>
+                        <em
+                          className={
+                            item.bestMs != null ? latencyTone(item.bestMs) : "bad"
+                          }
+                        >
+                          {item.bestMs != null ? `${item.bestMs}ms` : "超时"}
+                        </em>
+                      </button>
+                    ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {targetKind === "region" && (
           <div className="field full">

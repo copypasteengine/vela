@@ -1,9 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use crate::app::{join_host_port, process_name};
 use crate::mihomo_api::{self, ConnectionsResponse, ControllerEvent, ControllerInfo};
 use crate::models::{
     ClosedConnectionView, ConnectionsSnapshot, KernelLogEntry, KernelStatus, KernelTraffic,
-    LiveConnectionView, ManagedNode, TrafficRankingItem,
+    LeadConnectionView, LiveConnectionView, ManagedNode, TrafficRankingItem,
 };
 use crate::state::AppInner;
 use crate::sync_util::MutexExt;
@@ -285,7 +285,9 @@ pub fn enrich_connections(
                 download: connection.download,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let active_count = connections.len();
+    let lead_connection = pick_lead_connection(&connections);
     ConnectionsSnapshot {
         connected: true,
         session_id: Some(session_id),
@@ -293,11 +295,29 @@ pub fn enrich_connections(
         upload_total: snapshot.upload_total,
         download_total: snapshot.download_total,
         memory_bytes: None,
+        active_count,
+        lead_connection,
         connections,
         recent_closed: Vec::new(),
         process_stats: Vec::new(),
         host_stats: Vec::new(),
     }
+}
+
+fn pick_lead_connection(connections: &[LiveConnectionView]) -> Option<LeadConnectionView> {
+    let lead = connections
+        .iter()
+        .max_by_key(|c| {
+            let proxy_priority = u8::from(c.exit_kind == "proxy");
+            let total_bytes = c.upload.saturating_add(c.download);
+            (proxy_priority, total_bytes, c.started_at)
+        })?;
+    Some(LeadConnectionView {
+        process: lead.process.clone(),
+        host: lead.host.clone(),
+        exit_node: lead.exit_node.clone(),
+        country_code: lead.country_code.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -442,10 +462,7 @@ impl AppInner {
         self.kernel_logs.lock_recover().clear();
         let inner = Arc::clone(self);
         let monitor = tokio::spawn(async move {
-            let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
-            // Current cores include cumulative counters in /traffic. Only older
-            // cores without those fields need a connection snapshot for overview.
-            let overview_needs_connections = AtomicBool::new(false);
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
             // Streams live inside this task: aborting it drops the sockets and retries.
             let traffic = async {
                 loop {
@@ -457,16 +474,19 @@ impl AppInner {
                 loop {
                     let changed = inner.telemetry_notify.notified();
                     let mode = inner.telemetry_demand.load(Ordering::SeqCst);
-                    if mode == 0 || (mode == 1 && !overview_needs_connections.load(Ordering::SeqCst)) {
+                    if mode == 0 {
                         changed.await;
                         continue;
                     }
+                    // Overview (mode 1) uses a low-frequency 2.5s cadence purely to derive
+                    // accurate active_count, lead_connection, and session rankings on the backend
+                    // without serializing full connection lists over IPC.
+                    let interval_ms = if mode == 1 { 2500 } else { 1000 };
                     tokio::select! {
                         _ = changed => continue,
-                        _ = mihomo_api::stream_connections_interval(controller.clone(), sender.clone(), if mode == 1 { 3000 } else { 1000 }) => {},
+                        _ = mihomo_api::stream_connections_interval(controller.clone(), sender.clone(), interval_ms) => {},
                     }
                     tokio::select! { _ = sleep(Duration::from_secs(1)) => {}, _ = inner.telemetry_notify.notified() => {} }
-
                 }
             };
             let memory = async {
@@ -495,6 +515,9 @@ impl AppInner {
             let consume = async {
                 let mut memory_sample: Option<(u64, Instant)> = None;
                 let mut tracker = SessionConnectionTracker::default();
+                let mut latest_totals: (u64, u64) = (0, 0);
+                let mut latest_active_count: Option<usize> = None;
+                let mut latest_lead: Option<LeadConnectionView> = None;
                 while let Some(event) = receiver.recv().await {
                     match event {
                         ControllerEvent::Memory(sample) => {
@@ -502,21 +525,26 @@ impl AppInner {
                                 (sample.inuse > 0).then(|| (sample.inuse, Instant::now()));
                         }
                         ControllerEvent::Traffic(sample) => {
-                            let totals = sample.upload_total.zip(sample.download_total);
-                            if overview_needs_connections.swap(totals.is_none(), Ordering::SeqCst) != totals.is_none()
-                                && inner.telemetry_demand.load(Ordering::SeqCst) == 1
-                            {
-                                inner.telemetry_notify.notify_one();
-                            }
-                            let mut connection = inner.connection.lock().await;
-                            let current = inner.runtime_controller.lock_recover();
-                            if current.as_ref() != Some(&controller) || !connection.connected {
+                            if inner.runtime_controller.lock_recover().as_ref() != Some(&controller) {
                                 break;
                             }
                             let updated_at = Utc::now();
-                            connection.upload_bps = Some(sample.up);
-                            connection.download_bps = Some(sample.down);
-                            connection.traffic_checked_at = Some(updated_at);
+                            // Keep lock scope minimal so slow operations never stall telemetry ticks.
+                            {
+                                let mut connection = inner.connection.lock().await;
+                                if !connection.connected {
+                                    break;
+                                }
+                                connection.upload_bps = Some(sample.up);
+                                connection.download_bps = Some(sample.down);
+                                connection.traffic_checked_at = Some(updated_at);
+                            }
+                            if let Some((up_total, down_total)) =
+                                sample.upload_total.zip(sample.download_total)
+                            {
+                                latest_totals.0 = latest_totals.0.max(up_total);
+                                latest_totals.1 = latest_totals.1.max(down_total);
+                            }
                             let traffic = KernelTraffic {
                                 session_id,
                                 updated_at,
@@ -525,63 +553,82 @@ impl AppInner {
                             };
                             {
                                 // Traffic sampling belongs to the connection, independent of
-                                // which page requests the more expensive connection list.
+                                // which page requests the connection list.
                                 let mut status = inner.kernel_status.lock_recover();
-                                status.history.retain(|point| point.session_id == session_id && updated_at.signed_duration_since(point.updated_at).num_milliseconds() < 60_000);
+                                status.history.retain(|point| {
+                                    point.session_id == session_id
+                                        && updated_at
+                                            .signed_duration_since(point.updated_at)
+                                            .num_milliseconds()
+                                            < 60_000
+                                });
                                 status.history.push(traffic.clone());
                                 let excess = status.history.len().saturating_sub(60);
                                 status.history.drain(..excess);
                                 status.traffic = Some(traffic.clone());
                             }
-                            if inner.telemetry_demand.load(Ordering::SeqCst) != 0 { inner.emit("kernel-traffic", &traffic); }
-                            if inner.telemetry_demand.load(Ordering::SeqCst) == 1 {
-                                if let Some((upload_total, download_total)) = totals {
-                                    let snapshot = ConnectionsSnapshot {
-                                        connected: true,
-                                        session_id: Some(session_id),
-                                        updated_at,
-                                        upload_total,
-                                        download_total,
-                                        memory_bytes: memory_sample
-                                            .filter(|(_, at)| at.elapsed() < Duration::from_millis(4500))
-                                            .map(|(bytes, _)| bytes),
-                                        connections: Vec::new(),
-                                        recent_closed: Vec::new(),
-                                        process_stats: Vec::new(),
-                                        host_stats: Vec::new(),
-                                    };
-                                    inner.kernel_status.lock_recover().connections = Some(snapshot.clone());
-                                    inner.emit("kernel-connections", &snapshot);
-                                }
+                            let demand = inner.telemetry_demand.load(Ordering::SeqCst);
+                            if demand != 0 {
+                                inner.emit("kernel-traffic", &traffic);
+                            }
+                            if demand == 1
+                                && (sample.upload_total.is_some() || latest_active_count.is_some())
+                            {
+                                let snapshot = ConnectionsSnapshot {
+                                    connected: true,
+                                    session_id: Some(session_id),
+                                    updated_at,
+                                    upload_total: latest_totals.0,
+                                    download_total: latest_totals.1,
+                                    memory_bytes: memory_sample
+                                        .filter(|(_, at)| at.elapsed() < Duration::from_millis(4500))
+                                        .map(|(bytes, _)| bytes),
+                                    active_count: latest_active_count.unwrap_or(0),
+                                    lead_connection: latest_lead.clone(),
+                                    connections: Vec::new(),
+                                    recent_closed: Vec::new(),
+                                    process_stats: Vec::new(),
+                                    host_stats: Vec::new(),
+                                };
+                                inner.kernel_status.lock_recover().connections =
+                                    Some(snapshot.clone());
+                                inner.emit("kernel-connections", &snapshot);
                             }
                         }
-                        ControllerEvent::Connections(mut raw) => {
+                        ControllerEvent::Connections(raw) => {
                             let demand = inner.telemetry_demand.load(Ordering::SeqCst);
-                            match demand {
-                                0 => continue,
-                                1 if !overview_needs_connections.load(Ordering::SeqCst) => continue,
-                                1 => raw.connections.clear(),
-                                _ => {},
+                            if demand == 0 {
+                                continue;
                             }
                             let mut snapshot = {
                                 let data = inner.data.read().await;
                                 enrich_connections(raw, &data.nodes, session_id)
                             };
+                            latest_totals.0 = latest_totals.0.max(snapshot.upload_total);
+                            latest_totals.1 = latest_totals.1.max(snapshot.download_total);
+                            snapshot.upload_total = latest_totals.0;
+                            snapshot.download_total = latest_totals.1;
+                            latest_active_count = Some(snapshot.active_count);
+                            latest_lead = snapshot.lead_connection.clone();
+                            // Feed session tracker while Overview or Connections is visible so
+                            // closed history & rankings are warm immediately upon opening Connections.
+                            tracker.ingest(&snapshot.connections, snapshot.updated_at);
                             if demand >= 2 {
-                                tracker.ingest(&snapshot.connections, snapshot.updated_at);
                                 let (recent_closed, process_stats, host_stats) =
                                     tracker.build_insights(&snapshot.connections);
                                 snapshot.recent_closed = recent_closed;
                                 snapshot.process_stats = process_stats;
                                 snapshot.host_stats = host_stats;
+                            } else {
+                                // Overview never needs the full per-connection rows over IPC.
+                                snapshot.connections.clear();
                             }
                             snapshot.memory_bytes = memory_sample
                                 .filter(|(_, received_at)| {
                                     received_at.elapsed() < Duration::from_millis(4500)
                                 })
                                 .map(|(bytes, _)| bytes);
-                            let current = inner.runtime_controller.lock_recover();
-                            if current.as_ref() != Some(&controller) {
+                            if inner.runtime_controller.lock_recover().as_ref() != Some(&controller) {
                                 break;
                             }
                             inner.kernel_status.lock_recover().connections =
@@ -692,28 +739,30 @@ mod demand_tests {
         if traffic_totals {
             app.set_telemetry_demand(1).unwrap();
             tokio::time::timeout(Duration::from_secs(3), async {
-                while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.memory_bytes == Some(1024)) {
+                while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| {
+                    c.memory_bytes == Some(1024) && c.active_count == 1 && c.lead_connection.is_some()
+                }) {
                     sleep(Duration::from_millis(10)).await;
                 }
             }).await.unwrap();
             let summary = app.kernel_status.lock().unwrap().connections.clone().unwrap();
-            assert_eq!((summary.upload_total, summary.download_total), (0, 0), "zero counters are valid totals");
-            assert!(summary.connections.is_empty());
-            assert!(intervals.lock().unwrap().is_empty(), "overview must never start a detailed stream on a core with totals");
+            assert_eq!((summary.upload_total, summary.download_total), (10, 20), "monotonic totals align with connections");
+            assert_eq!(summary.active_count, 1, "overview must report real active connection count");
+            assert_eq!(summary.lead_connection.as_ref().map(|c| c.host.as_str()), Some("example.test"));
+            assert!(summary.connections.is_empty(), "overview must never ship full connection rows over IPC");
+            assert!(intervals.lock().unwrap().iter().any(|p| p.contains("interval=2500")));
         }
         app.set_telemetry_demand(2).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async { while !app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.len() == 1) { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
         app.set_telemetry_demand(1).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                let empty = app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.is_empty());
-                let expected_stream = if traffic_totals { active.load(Ordering::SeqCst) == 0 }
-                    else { intervals.lock().unwrap().iter().any(|p| p.contains("interval=3000")) };
-                if empty && expected_stream { break; }
+                let ok = app.kernel_status.lock().unwrap().connections.as_ref().is_some_and(|c| c.connections.is_empty() && c.active_count == 1);
+                let expected_stream = intervals.lock().unwrap().iter().any(|p| p.contains("interval=2500"));
+                if ok && expected_stream { break; }
                 sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
-        if traffic_totals { assert!(intervals.lock().unwrap().iter().all(|p| p.contains("interval=1000"))); }
         app.set_telemetry_demand(0).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async { while active.load(Ordering::SeqCst) != 0 { sleep(Duration::from_millis(10)).await; } }).await.unwrap();
         assert!(app.kernel_status.lock().unwrap().connections.is_none());

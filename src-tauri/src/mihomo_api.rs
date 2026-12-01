@@ -252,12 +252,26 @@ pub async fn proxy_delay(
     node_name: &str,
     timeout_ms: u32,
 ) -> Result<u32> {
+    proxy_delay_with_url(
+        client,
+        controller,
+        node_name,
+        "https://www.gstatic.com/generate_204",
+        timeout_ms,
+    )
+    .await
+}
+
+pub async fn proxy_delay_with_url(
+    client: &reqwest::Client,
+    controller: &ControllerInfo,
+    node_name: &str,
+    url: &str,
+    timeout_ms: u32,
+) -> Result<u32> {
     let encoded =
         percent_encoding::utf8_percent_encode(node_name, percent_encoding::NON_ALPHANUMERIC);
-    let target = percent_encoding::utf8_percent_encode(
-        "https://www.gstatic.com/generate_204",
-        percent_encoding::NON_ALPHANUMERIC,
-    );
+    let target = percent_encoding::utf8_percent_encode(url, percent_encoding::NON_ALPHANUMERIC);
     let response = client
         .get(format!(
             "http://127.0.0.1:{}/proxies/{encoded}/delay?timeout={timeout_ms}&url={target}",
@@ -480,7 +494,8 @@ pub async fn stream_connections_interval(controller: ControllerInfo, sender: Sen
         controller.port
     );
     let mut socket = connect_ws(url, &controller.secret, "连接推送").await?;
-    while let Some(message) = tokio::time::timeout(Duration::from_secs(4), socket.next())
+    let read_timeout = Duration::from_millis((u64::from(interval_ms) * 2).max(5000) + 2000);
+    while let Some(message) = tokio::time::timeout(read_timeout, socket.next())
         .await
         .context("内核连接推送超时")?
     {

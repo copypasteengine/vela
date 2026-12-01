@@ -15,7 +15,7 @@
 
 .conn-hero-telemetry .button.active {
   border-color: var(--accent-primary);
-  background: var(--accent-primary-soft);
+  background: color-mix(in srgb, var(--accent-primary) 13%, var(--surface-solid));
   color: var(--accent-primary);
 }
 

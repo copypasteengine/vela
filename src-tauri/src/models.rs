@@ -1081,6 +1081,15 @@ pub struct TrafficRankingItem {
     pub active_count: u64,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadConnectionView {
+    pub process: Option<String>,
+    pub host: String,
+    pub exit_node: Option<String>,
+    pub country_code: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionsSnapshot {
@@ -1090,6 +1099,10 @@ pub struct ConnectionsSnapshot {
     pub upload_total: u64,
     pub download_total: u64,
     pub memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub active_count: usize,
+    #[serde(default)]
+    pub lead_connection: Option<LeadConnectionView>,
     pub connections: Vec<LiveConnectionView>,
     #[serde(default)]
     pub recent_closed: Vec<ClosedConnectionView>,

@@ -887,3 +887,34 @@ pub async fn change_sync_key(state: State<'_, AppState>, password: Option<String
 pub async fn unprotect_cloud_version(state: State<'_, AppState>, provider: crate::sync::Provider, revision: String) -> CommandResult<()> {
     state.inner.unprotect_cloud_version(provider, revision).await.map_err(err)
 }
+
+#[tauri::command]
+pub async fn probe_active_exit_delay(
+    state: State<'_, AppState>,
+) -> CommandResult<crate::node_probe::ActiveExitDelayResult> {
+    state.inner.probe_active_exit_delay().await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn probe_chain_latency(
+    state: State<'_, AppState>,
+    request: crate::node_probe::ChainProbeRequest,
+) -> CommandResult<crate::node_probe::ChainProbeResult> {
+    state.inner.probe_chain_latency(request).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn probe_chain_candidates(
+    state: State<'_, AppState>,
+    request: crate::node_probe::ChainCandidatesProbeRequest,
+) -> CommandResult<crate::node_probe::ChainCandidatesProbeResult> {
+    state.inner.probe_chain_candidates(request).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn probe_target_routes(
+    state: State<'_, AppState>,
+    request: crate::node_probe::TargetRouteProbeRequest,
+) -> CommandResult<crate::node_probe::TargetRouteProbeResult> {
+    state.inner.probe_target_routes(request).await.map_err(err)
+}

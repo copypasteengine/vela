@@ -79,6 +79,21 @@ export function formatBytes(value?: number | null): string {
   return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
 }
 
+export function formatTrafficBytes(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let size = Math.max(0, value);
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  if (unit === 0) return `${Math.round(size)} B`;
+  if (unit >= 3) return `${size >= 100 ? size.toFixed(1) : size.toFixed(2)} ${units[unit]}`;
+  if (unit === 2) return `${size >= 100 ? size.toFixed(1) : size.toFixed(2)} ${units[unit]}`;
+  return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
+}
+
 export function formatRelative(value?: string | null): string {
   if (!value) return "尚未检测";
   const date = new Date(value);

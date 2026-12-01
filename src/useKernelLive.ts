@@ -60,11 +60,20 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
   const [visibilityEpoch, setVisibilityEpoch] = useState(0);
   useEffect(() => {
     const nativeVisible = { current: true };
+    let resyncTimer: number | null = null;
     const sync = (bump = false) => {
       const next = nativeVisible.current && !document.hidden;
       setVisible(next);
       if (next && bump) {
         setVisibilityEpoch((epoch) => epoch + 1);
+        if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+        // Re-sync briefly after native window show completes so macOS visibility animation never downgrades demand.
+        resyncTimer = window.setTimeout(() => {
+          resyncTimer = null;
+          if (nativeVisible.current && !document.hidden) {
+            setVisibilityEpoch((epoch) => epoch + 1);
+          }
+        }, 120);
       }
     };
     const onVisibilityChange = () => sync(!document.hidden);
@@ -73,7 +82,11 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
       nativeVisible.current = event.payload;
       sync(Boolean(event.payload));
     });
-    return () => { document.removeEventListener("visibilitychange", onVisibilityChange); void stop.then(fn => fn()).catch(() => undefined); };
+    return () => {
+      if (resyncTimer !== null) window.clearTimeout(resyncTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      void stop.then(fn => fn()).catch(() => undefined);
+    };
   }, []);
   const demand = visible ? (page === "connections" ? 2 : page === "overview" ? 1 : 0) : 0;
   const [state, dispatch] = useReducer(reduce, empty);
@@ -207,6 +220,7 @@ export function useKernelLive(connected: boolean, sessionId?: string | null, pag
     value != null &&
     (resuming || now - Date.parse(value.updatedAt) < maxAgeMs);
   return {
+    visible,
     traffic,
     connections,
     history: traffic ? state.history : [],

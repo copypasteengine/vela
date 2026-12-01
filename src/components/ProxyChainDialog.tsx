@@ -14,12 +14,15 @@ import {
   ArrowLeftRight,
   Check,
   Compass,
+  Gauge,
   Link2,
   RotateCcw,
   Server,
   ShieldCheck,
   Sparkles,
+  Square,
   TriangleAlert,
+  Zap,
 } from "lucide-react";
 import { api } from "../api";
 import {
@@ -31,6 +34,8 @@ import { SPRING_ISLAND, SPRING_SNAPPY, SPRING_STAGE } from "../motion";
 import { chainDependents, traceProxyChain } from "../proxyChain";
 import type {
   ActionErrorHandler,
+  ChainCandidateLatency,
+  ChainProbeResult,
   NodeConfig,
   NodeView,
   Snapshot,
@@ -93,6 +98,15 @@ export default function ProxyChainDialog({
   const entrySearchRef = useRef<HTMLInputElement>(null);
   const exitSearchRef = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState<NodeView | null>(null);
+  const [pairProbe, setPairProbe] = useState<ChainProbeResult | null>(null);
+  const [probingPair, setProbingPair] = useState(false);
+  const [probingSlot, setProbingSlot] = useState<"entry" | "exit" | null>(null);
+  const [candidateProbes, setCandidateProbes] = useState<{
+    scope: string;
+    items: Record<string, ChainCandidateLatency>;
+  } | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const anyProbing = probingPair || probingSlot !== null;
 
   const nodes = snapshot.nodes;
   const exit = nodes.find((node) => node.id === exitId);
@@ -177,9 +191,15 @@ export default function ProxyChainDialog({
   useEffect(
     () => () => {
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      void api.cancelNodeProbe().catch(() => undefined);
     },
     [],
   );
+
+  useEffect(() => {
+    setPairProbe(null);
+    setProbeError(null);
+  }, [entryId, exitId]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -252,8 +272,8 @@ export default function ProxyChainDialog({
       upstreamCodes: upstreamCodesKey ? upstreamCodesKey.split(",") : [],
       entryLabel: displayEntry?.name ?? null,
       exitLabel: displayExit?.name ?? null,
-      entryLatencyMs: displayEntry?.latencyMs ?? null,
-      exitLatencyMs: displayExit?.latencyMs ?? null,
+      entryLatencyMs: pairProbe?.entryMs ?? displayEntry?.latencyMs ?? null,
+      exitLatencyMs: pairProbe?.chainMs ?? displayExit?.latencyMs ?? null,
       activeSlot: editing ? "entry" : activeSlot,
       verifying: Boolean(saved && snapshot.scan.running),
       verified: Boolean(saved && ready),
@@ -269,6 +289,8 @@ export default function ProxyChainDialog({
     displayExit?.geo?.countryCode,
     displayExit?.name,
     displayExit?.latencyMs,
+    pairProbe?.entryMs,
+    pairProbe?.chainMs,
     hoverEntryCode,
     hoverExitCode,
     upstreamCodesKey,
@@ -287,6 +309,63 @@ export default function ProxyChainDialog({
       setChainStage?.(null);
     };
   }, [setChainStage]);
+
+  const canProbePair =
+    !saved &&
+    !disabled &&
+    !anyProbing &&
+    Boolean(entry && exit && entry.available && exit.available && entry.id !== exit.id && !blocked.has(entry.name) && !entryChain.error);
+
+  const runPairProbe = async () => {
+    if (!canProbePair || !entry || !exit) return;
+    setProbingPair(true);
+    setProbeError(null);
+    try {
+      const res = await api.probeChainLatency({
+        entryId: entry.id,
+        exitId: exit.id,
+      });
+      setPairProbe(res);
+      if (res.error) setProbeError(res.error);
+    } catch (cause) {
+      setProbeError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setProbingPair(false);
+    }
+  };
+
+  const runCandidatesProbe = async (
+    slotToTest: "entry" | "exit",
+    candidateIds: string[],
+  ) => {
+    if (disabled || anyProbing || !candidateIds.length) return;
+    const fixedSlot = slotToTest === "entry" ? "exit" : "entry";
+    const fixedNodeId = fixedSlot === "exit" ? exitId : entryId;
+    if (!fixedNodeId) return;
+    const scope = `${fixedSlot}:${fixedNodeId}`;
+    setProbingSlot(slotToTest);
+    setProbeError(null);
+    try {
+      const res = await api.probeChainCandidates({
+        fixedSlot,
+        fixedNodeId,
+        candidateIds: candidateIds.slice(0, 12),
+      });
+      const map: Record<string, ChainCandidateLatency> = {};
+      for (const item of res.results) {
+        map[item.nodeId] = item;
+      }
+      setCandidateProbes({ scope, items: map });
+    } catch (cause) {
+      setProbeError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setProbingSlot(null);
+    }
+  };
+
+  const cancelProbe = () => {
+    void api.cancelNodeProbe().catch(() => undefined);
+  };
 
   const canSwap = !editing && !saved && Boolean(entryId || exitId) && !disabled;
   const handleSwap = () => {
@@ -595,15 +674,38 @@ export default function ProxyChainDialog({
                 设为默认出口
               </button>
             ) : (
-              <button
-                type="button"
-                className="button primary"
-                disabled={disabled || Boolean(validation)}
-                onClick={() => void save()}
-              >
-                {saving ? <Spinner size={14} /> : <Sparkles size={15} />}
-                保存并核验
-              </button>
+              <>
+                {anyProbing ? (
+                  <button
+                    type="button"
+                    className="button subtle"
+                    onClick={cancelProbe}
+                  >
+                    <Square size={12.5} aria-hidden="true" />
+                    停止测速
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="button subtle"
+                    disabled={!canProbePair}
+                    onClick={() => void runPairProbe()}
+                    title="通过隔离临时通道实测入口、入口→落地与全链路端到端延迟"
+                  >
+                    <Gauge size={14.5} aria-hidden="true" />
+                    实测链路
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="button primary"
+                  disabled={disabled || Boolean(validation)}
+                  onClick={() => void save()}
+                >
+                  {saving ? <Spinner size={14} /> : <Sparkles size={15} />}
+                  保存并核验
+                </button>
+              </>
             )}
           </div>
         </header>
@@ -695,6 +797,71 @@ export default function ProxyChainDialog({
               exit={{ opacity: 0, y: 12 }}
               transition={SPRING_STAGE}
             >
+              {(pairProbe || probingPair || probeError) && (
+                <div className="chain-probe-strip" role="status">
+                  {probingPair ? (
+                    <span className="chain-probe-loading">
+                      <Spinner size={13} />
+                      正在实测「入口 → 落地」及整条链路延迟…
+                    </span>
+                  ) : pairProbe ? (
+                    <>
+                      <span className="chain-probe-metric">
+                        <small>入口单跳</small>
+                        <strong
+                          className={
+                            pairProbe.entryMs != null
+                              ? latencyTone(pairProbe.entryMs)
+                              : "muted"
+                          }
+                        >
+                          {pairProbe.entryMs != null ? `${pairProbe.entryMs} ms` : "不可达"}
+                        </strong>
+                      </span>
+                      <i className="chain-probe-sep" aria-hidden="true">→</i>
+                      <span
+                        className="chain-probe-metric"
+                        title={
+                          pairProbe.hopTcpNote ||
+                          "通过入口代理发起至落地节点 TCP 端口的连接握手实测"
+                        }
+                      >
+                        <small>入口→落地</small>
+                        <strong
+                          className={
+                            pairProbe.hopTcpMs != null
+                              ? latencyTone(pairProbe.hopTcpMs)
+                              : "muted"
+                          }
+                        >
+                          {pairProbe.hopTcpMs != null
+                            ? `${pairProbe.hopTcpMs} ms`
+                            : pairProbe.hopTcpNote || "—"}
+                        </strong>
+                      </span>
+                      <i className="chain-probe-sep" aria-hidden="true">·</i>
+                      <span className="chain-probe-metric primary">
+                        <small>全链路实测</small>
+                        <strong
+                          className={
+                            pairProbe.chainMs != null
+                              ? latencyTone(pairProbe.chainMs)
+                              : "bad"
+                          }
+                        >
+                          {pairProbe.chainMs != null ? `${pairProbe.chainMs} ms` : "连接失败"}
+                        </strong>
+                      </span>
+                      {pairProbe.error && (
+                        <span className="chain-probe-err">{pairProbe.error}</span>
+                      )}
+                    </>
+                  ) : probeError ? (
+                    <span className="chain-probe-err">{probeError}</span>
+                  ) : null}
+                </div>
+              )}
+
               <fieldset className="chain-fields" disabled={disabled}>
                 <div className="chain-picker-grid">
                   <ChainNodePicker
@@ -707,6 +874,14 @@ export default function ProxyChainDialog({
                     value={entryId}
                     allowNone={editing}
                     searchRef={entrySearchRef}
+                    canProbeCandidates={Boolean(exit?.available) && !anyProbing}
+                    probingCandidates={probingSlot === "entry"}
+                    candidateProbes={
+                      candidateProbes?.scope === `exit:${exitId}`
+                        ? candidateProbes.items
+                        : undefined
+                    }
+                    onProbeCandidates={(ids) => void runCandidatesProbe("entry", ids)}
                     onFocusDeck={() => setActiveSlot("entry")}
                     onHoverCode={setHoverEntryCode}
                     onChange={(id) => {
@@ -778,6 +953,14 @@ export default function ProxyChainDialog({
                       nodes={nodes}
                       value={exitId}
                       searchRef={exitSearchRef}
+                      canProbeCandidates={Boolean(entry?.available) && !anyProbing}
+                      probingCandidates={probingSlot === "exit"}
+                      candidateProbes={
+                        candidateProbes?.scope === `entry:${entryId}`
+                          ? candidateProbes.items
+                          : undefined
+                      }
+                      onProbeCandidates={(ids) => void runCandidatesProbe("exit", ids)}
                       onFocusDeck={() => setActiveSlot("exit")}
                       onHoverCode={setHoverExitCode}
                       onChange={(id) => {
@@ -848,6 +1031,10 @@ function ChainNodePicker({
   value,
   allowNone,
   searchRef,
+  canProbeCandidates,
+  probingCandidates,
+  candidateProbes,
+  onProbeCandidates,
   unavailable,
   onFocusDeck,
   onHoverCode,
@@ -862,6 +1049,10 @@ function ChainNodePicker({
   value: string;
   allowNone?: boolean;
   searchRef?: RefObject<HTMLInputElement | null>;
+  canProbeCandidates?: boolean;
+  probingCandidates?: boolean;
+  candidateProbes?: Record<string, ChainCandidateLatency>;
+  onProbeCandidates?: (candidateIds: string[]) => void;
   unavailable: (node: NodeView) => string | null;
   onFocusDeck: () => void;
   onHoverCode: (code: string | null) => void;
@@ -921,6 +1112,14 @@ function ChainNodePicker({
       return 2;
     };
     return [...filtered].sort((a, b) => {
+      const pa = candidateProbes?.[a.id];
+      const pb = candidateProbes?.[b.id];
+      const aTestedOk = pa?.chainMs != null;
+      const bTestedOk = pb?.chainMs != null;
+      if (aTestedOk !== bTestedOk) return aTestedOk ? -1 : 1;
+      if (aTestedOk && bTestedOk && pa!.chainMs !== pb!.chainMs) {
+        return pa!.chainMs! - pb!.chainMs!;
+      }
       const ta = tierFor(a);
       const tb = tierFor(b);
       if (ta !== tb) return ta - tb;
@@ -931,7 +1130,12 @@ function ChainNodePicker({
       }
       return 0;
     });
-  }, [nodes, query, regionCode]);
+  }, [candidateProbes, nodes, query, regionCode]);
+
+  const probeableIds = useMemo(
+    () => matches.filter((node) => !unavailable(node)).slice(0, 12).map((n) => n.id),
+    [matches, unavailable],
+  );
 
   const selected = nodes.find((node) => node.id === value);
   const shown = matches.slice(0, 60);
@@ -951,16 +1155,42 @@ function ChainNodePicker({
           <h3 id={`${id}-title`}>{title}</h3>
           <p>{hint}</p>
         </div>
-        <span
-          className="chain-picker-total"
-          title={
-            matches.length > 60
-              ? `共 ${matches.length} 个匹配节点，当前显示前 60 个，可搜索或按地区缩小范围`
-              : `共 ${matches.length} 个节点`
-          }
-        >
-          {matches.length > 60 ? `60 / ${matches.length}` : matches.length}
-        </span>
+        <div className="chain-picker-head-right">
+          {onProbeCandidates && (canProbeCandidates || probingCandidates) && (
+            <button
+              type="button"
+              className="chain-picker-probe-btn"
+              disabled={!canProbeCandidates || probeableIds.length === 0}
+              onClick={() => onProbeCandidates(probeableIds)}
+              title={
+                tone === "entry"
+                  ? "对当前列表前 12 个候选入口并发实测直达已选落地的真实链路延迟"
+                  : "对当前列表前 12 个候选落地并发实测经已选入口的真实链路延迟"
+              }
+            >
+              {probingCandidates ? (
+                <Spinner size={11.5} />
+              ) : (
+                <Zap size={11.5} aria-hidden="true" />
+              )}
+              {probingCandidates
+                ? "测速中…"
+                : tone === "entry"
+                  ? "优选入口"
+                  : "优选落地"}
+            </button>
+          )}
+          <span
+            className="chain-picker-total"
+            title={
+              matches.length > 60
+                ? `共 ${matches.length} 个匹配节点，当前显示前 60 个，可搜索或按地区缩小范围`
+                : `共 ${matches.length} 个节点`
+            }
+          >
+            {matches.length > 60 ? `60 / ${matches.length}` : matches.length}
+          </span>
+        </div>
       </div>
 
       <div className="chain-picker-controls">
@@ -1081,11 +1311,30 @@ function ChainNodePicker({
                     aria-label="已有前置节点"
                   />
                 )}
-                {!reason && node.latencyMs != null && !node.probeError && (
+                {!reason && candidateProbes?.[node.id] ? (
+                  candidateProbes[node.id].chainMs != null ? (
+                    <em
+                      className={cx(
+                        "chain-opt-chain-ms",
+                        latencyTone(candidateProbes[node.id].chainMs!),
+                      )}
+                      title="经本次双跳链路实测延迟"
+                    >
+                      链 {candidateProbes[node.id].chainMs}ms
+                    </em>
+                  ) : (
+                    <em
+                      className="chain-opt-chain-ms bad"
+                      title={candidateProbes[node.id].error || "链路连接超时"}
+                    >
+                      链超时
+                    </em>
+                  )
+                ) : !reason && node.latencyMs != null && !node.probeError ? (
                   <em className={cx("chain-opt-ms", latencyTone(node.latencyMs))}>
                     {node.latencyMs}ms
                   </em>
-                )}
+                ) : null}
                 <span className={cx("chain-opt-check", isSelected && "checked")}>
                   <Check size={11} aria-hidden="true" />
                 </span>
