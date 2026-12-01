@@ -2,16 +2,185 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::app::{join_host_port, process_name};
 use crate::mihomo_api::{self, ConnectionsResponse, ControllerEvent, ControllerInfo};
 use crate::models::{
-    ConnectionsSnapshot, KernelLogEntry, KernelStatus, KernelTraffic, LiveConnectionView,
-    ManagedNode,
+    ClosedConnectionView, ConnectionsSnapshot, KernelLogEntry, KernelStatus, KernelTraffic,
+    LiveConnectionView, ManagedNode, TrafficRankingItem,
 };
 use crate::state::AppInner;
 use crate::sync_util::MutexExt;
 use chrono::{DateTime, Utc};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
+
+const MAX_CLOSED_CONNECTIONS: usize = 300;
+const MAX_RANKING_KEYS: usize = 1000;
+const TOP_RANKING_LIMIT: usize = 30;
+
+#[derive(Default, Clone)]
+struct TrafficAccum {
+    label: String,
+    upload: u64,
+    download: u64,
+    connection_count: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionConnectionTracker {
+    previous_active: HashMap<String, LiveConnectionView>,
+    recent_closed: VecDeque<ClosedConnectionView>,
+    closed_processes: HashMap<String, TrafficAccum>,
+    closed_hosts: HashMap<String, TrafficAccum>,
+}
+
+impl SessionConnectionTracker {
+    pub(crate) fn ingest(&mut self, current: &[LiveConnectionView], now: DateTime<Utc>) {
+        let current_ids: HashSet<&str> = current.iter().map(|c| c.id.as_str()).collect();
+        let mut disappeared: Vec<LiveConnectionView> = Vec::new();
+        self.previous_active.retain(|id, conn| {
+            if current_ids.contains(id.as_str()) {
+                true
+            } else {
+                disappeared.push(conn.clone());
+                false
+            }
+        });
+        // Sort newest-started last so the most recent disappeared item ends up at front.
+        disappeared.sort_by_key(|c| c.started_at);
+        for conn in disappeared {
+            if let Some((key, label)) = process_bucket(&conn) {
+                add_accum(&mut self.closed_processes, key, label, conn.upload, conn.download);
+            }
+            if let Some((key, label)) = host_bucket(&conn) {
+                add_accum(&mut self.closed_hosts, key, label, conn.upload, conn.download);
+            }
+            self.recent_closed.push_front(ClosedConnectionView {
+                connection: conn,
+                closed_at: now,
+            });
+            while self.recent_closed.len() > MAX_CLOSED_CONNECTIONS {
+                self.recent_closed.pop_back();
+            }
+        }
+        for conn in current {
+            self.previous_active.insert(conn.id.clone(), conn.clone());
+        }
+    }
+
+    pub(crate) fn build_insights(
+        &self,
+        active: &[LiveConnectionView],
+    ) -> (
+        Vec<ClosedConnectionView>,
+        Vec<TrafficRankingItem>,
+        Vec<TrafficRankingItem>,
+    ) {
+        let recent_closed = self.recent_closed.iter().cloned().collect();
+        let process_stats = merge_ranking(&self.closed_processes, active, process_bucket);
+        let host_stats = merge_ranking(&self.closed_hosts, active, host_bucket);
+        (recent_closed, process_stats, host_stats)
+    }
+}
+
+fn process_bucket(conn: &LiveConnectionView) -> Option<(String, String)> {
+    let label = conn
+        .process
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("未知进程");
+    Some((label.to_ascii_lowercase(), label.to_string()))
+}
+
+fn host_bucket(conn: &LiveConnectionView) -> Option<(String, String)> {
+    let label = if !conn.host.trim().is_empty() {
+        conn.host.trim()
+    } else if !conn.destination_ip.trim().is_empty() {
+        conn.destination_ip.trim()
+    } else {
+        return None;
+    };
+    Some((label.to_ascii_lowercase(), label.to_string()))
+}
+
+fn add_accum(
+    map: &mut HashMap<String, TrafficAccum>,
+    key: String,
+    label: String,
+    upload: u64,
+    download: u64,
+) {
+    if !map.contains_key(&key) && map.len() >= MAX_RANKING_KEYS {
+        if let Some(evict_key) = map
+            .iter()
+            .min_by_key(|(_, acc)| acc.upload.saturating_add(acc.download))
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&evict_key);
+        }
+    }
+    let entry = map.entry(key).or_insert_with(|| TrafficAccum {
+        label: label.clone(),
+        ..Default::default()
+    });
+    if entry.label.is_empty() {
+        entry.label = label;
+    }
+    entry.upload = entry.upload.saturating_add(upload);
+    entry.download = entry.download.saturating_add(download);
+    entry.connection_count = entry.connection_count.saturating_add(1);
+}
+
+fn merge_ranking(
+    closed: &HashMap<String, TrafficAccum>,
+    active: &[LiveConnectionView],
+    extractor: fn(&LiveConnectionView) -> Option<(String, String)>,
+) -> Vec<TrafficRankingItem> {
+    let mut combined: HashMap<String, TrafficRankingItem> = closed
+        .iter()
+        .map(|(key, acc)| {
+            (
+                key.clone(),
+                TrafficRankingItem {
+                    key: key.clone(),
+                    label: acc.label.clone(),
+                    upload: acc.upload,
+                    download: acc.download,
+                    total: acc.upload.saturating_add(acc.download),
+                    connection_count: acc.connection_count,
+                    active_count: 0,
+                },
+            )
+        })
+        .collect();
+    for conn in active {
+        if let Some((key, label)) = extractor(conn) {
+            let item = combined.entry(key.clone()).or_insert_with(|| TrafficRankingItem {
+                key,
+                label: label.clone(),
+                upload: 0,
+                download: 0,
+                total: 0,
+                connection_count: 0,
+                active_count: 0,
+            });
+            item.upload = item.upload.saturating_add(conn.upload);
+            item.download = item.download.saturating_add(conn.download);
+            item.total = item.upload.saturating_add(item.download);
+            item.connection_count = item.connection_count.saturating_add(1);
+            item.active_count = item.active_count.saturating_add(1);
+        }
+    }
+    let mut items: Vec<TrafficRankingItem> = combined.into_values().collect();
+    items.sort_by(|a, b| {
+        b.total
+            .cmp(&a.total)
+            .then_with(|| b.connection_count.cmp(&a.connection_count))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    items.truncate(TOP_RANKING_LIMIT);
+    items
+}
 
 pub fn enrich_connections(
     snapshot: ConnectionsResponse,
@@ -125,6 +294,9 @@ pub fn enrich_connections(
         download_total: snapshot.download_total,
         memory_bytes: None,
         connections,
+        recent_closed: Vec::new(),
+        process_stats: Vec::new(),
+        host_stats: Vec::new(),
     }
 }
 
@@ -171,6 +343,75 @@ mod tests {
         assert_eq!(rows[1].exit_kind, "direct");
         assert_eq!(rows[2].exit_kind, "reject");
         assert_eq!(rows[3].exit_kind, "unknown");
+    }
+
+    #[test]
+    fn connection_tracker_records_closed_ring_buffer_and_cumulative_rankings() {
+        let mut tracker = SessionConnectionTracker::default();
+        let t0 = Utc::now();
+        let make = |id: &str, host: &str, proc: &str, up: u64, down: u64| LiveConnectionView {
+            id: id.into(),
+            host: host.into(),
+            destination_ip: "1.1.1.1".into(),
+            destination_port: "443".into(),
+            network: "tcp".into(),
+            inbound: "mixed".into(),
+            source: "127.0.0.1:50000".into(),
+            process: Some(proc.into()),
+            process_path: None,
+            rule: "DomainSuffix".into(),
+            rule_payload: host.into(),
+            chains: vec!["Node A".into()],
+            exit_kind: "proxy".into(),
+            exit_node: Some("Node A".into()),
+            country_code: Some("JP".into()),
+            last_verified_ip: None,
+            last_verified_at: None,
+            started_at: Some(t0),
+            upload: up,
+            download: down,
+        };
+
+        let frame1 = vec![
+            make("c1", "api.openai.com", "Cursor", 100, 900),
+            make("c2", "youtube.com", "Chrome", 200, 4800),
+        ];
+        tracker.ingest(&frame1, t0);
+
+        // c1 closes, c2 stays active with higher download, c3 opens for Cursor
+        let frame2 = vec![
+            make("c2", "youtube.com", "Chrome", 300, 7700),
+            make("c3", "chatgpt.com", "Cursor", 50, 450),
+        ];
+        let t1 = t0 + chrono::Duration::seconds(2);
+        tracker.ingest(&frame2, t1);
+
+        let (closed, procs, hosts) = tracker.build_insights(&frame2);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].connection.id, "c1");
+        assert_eq!(closed[0].closed_at, t1);
+
+        // Chrome: 8000 total (active); Cursor: 1000 closed + 500 active = 1500 total across 2 conns
+        assert_eq!(procs[0].label, "Chrome");
+        assert_eq!(procs[0].total, 8000);
+        assert_eq!(procs[0].active_count, 1);
+        assert_eq!(procs[1].label, "Cursor");
+        assert_eq!(procs[1].total, 1500);
+        assert_eq!(procs[1].connection_count, 2);
+        assert_eq!(procs[1].active_count, 1);
+
+        assert_eq!(hosts[0].label, "youtube.com");
+        assert_eq!(hosts[1].label, "api.openai.com");
+        assert_eq!(hosts[1].total, 1000);
+
+        // Bounded ring buffer caps cleanly at MAX_CLOSED_CONNECTIONS (300)
+        for i in 0..350 {
+            let conn = vec![make(&format!("burst-{i}"), "burst.example", "curl", 10, 20)];
+            tracker.ingest(&conn, t1);
+            tracker.ingest(&[], t1);
+        }
+        let (closed_after, _, _) = tracker.build_insights(&[]);
+        assert_eq!(closed_after.len(), MAX_CLOSED_CONNECTIONS);
     }
 }
 
@@ -253,6 +494,7 @@ impl AppInner {
             };
             let consume = async {
                 let mut memory_sample: Option<(u64, Instant)> = None;
+                let mut tracker = SessionConnectionTracker::default();
                 while let Some(event) = receiver.recv().await {
                     match event {
                         ControllerEvent::Memory(sample) => {
@@ -304,6 +546,9 @@ impl AppInner {
                                             .filter(|(_, at)| at.elapsed() < Duration::from_millis(4500))
                                             .map(|(bytes, _)| bytes),
                                         connections: Vec::new(),
+                                        recent_closed: Vec::new(),
+                                        process_stats: Vec::new(),
+                                        host_stats: Vec::new(),
                                     };
                                     inner.kernel_status.lock_recover().connections = Some(snapshot.clone());
                                     inner.emit("kernel-connections", &snapshot);
@@ -311,7 +556,8 @@ impl AppInner {
                             }
                         }
                         ControllerEvent::Connections(mut raw) => {
-                            match inner.telemetry_demand.load(Ordering::SeqCst) {
+                            let demand = inner.telemetry_demand.load(Ordering::SeqCst);
+                            match demand {
                                 0 => continue,
                                 1 if !overview_needs_connections.load(Ordering::SeqCst) => continue,
                                 1 => raw.connections.clear(),
@@ -321,6 +567,14 @@ impl AppInner {
                                 let data = inner.data.read().await;
                                 enrich_connections(raw, &data.nodes, session_id)
                             };
+                            if demand >= 2 {
+                                tracker.ingest(&snapshot.connections, snapshot.updated_at);
+                                let (recent_closed, process_stats, host_stats) =
+                                    tracker.build_insights(&snapshot.connections);
+                                snapshot.recent_closed = recent_closed;
+                                snapshot.process_stats = process_stats;
+                                snapshot.host_stats = host_stats;
+                            }
                             snapshot.memory_bytes = memory_sample
                                 .filter(|(_, received_at)| {
                                     received_at.elapsed() < Duration::from_millis(4500)

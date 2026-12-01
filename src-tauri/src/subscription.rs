@@ -28,7 +28,7 @@ pub use fetch::{fetch_subscription_with_mode, read_subscription_bundle};
 pub use filter::{filter_proxies, validate_node_filter};
 #[cfg(test)]
 pub use share_links::parse_share_link;
-pub use share_links::parse_share_links;
+pub use share_links::{NodeShareExport, export_node_share_link, parse_share_links};
 
 const MAX_IMPORTED_RULES: usize = 20_000;
 

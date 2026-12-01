@@ -7,14 +7,17 @@ import { usePageState, usePageScroll } from "../usePageState";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
+  BarChart3,
   CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Globe2,
+  History,
   Pause,
   Play,
+  Plus,
   RadioTower,
   Search,
   Trash2,
@@ -24,16 +27,20 @@ import type {
   ActionErrorHandler,
   ClosePreview,
   CloseScope,
+  ClosedConnectionView,
   ConnectionExitKind,
   ConnectionsSnapshot,
   LiveConnectionView,
   RuleInput,
   Snapshot,
+  TrafficRankingItem,
 } from "../types";
 import { countryMark, countryName, cx, formatBytes, formatRelative } from "../utils";
 
 type ConnectionFilter = "all" | "proxy" | "direct";
 type ConnectionSort = "recent" | "traffic" | "host";
+type ConnectionViewTab = "active" | "closed" | "ranking";
+type RankingDimension = "process" | "host";
 
 const MAX_RENDERED = 200;
 
@@ -145,6 +152,8 @@ export default function ConnectionsPage({
       : null);
 
   const [query, setQuery] = usePageState("connections.query", "");
+  const [viewTab, setViewTab] = usePageState<ConnectionViewTab>("connections.viewTab", "active");
+  const [rankingBy, setRankingBy] = usePageState<RankingDimension>("connections.rankingBy", "process");
   const [filter, setFilter] = usePageState<ConnectionFilter>("connections.filter", "all");
   const [regionFilter, setRegionFilter] = usePageState<string>("connections.region", "all");
   const [sortBy, setSortBy] = usePageState<ConnectionSort>("connections.sortBy", "recent");
@@ -287,11 +296,40 @@ export default function ConnectionsPage({
     listScroll.ref.current?.scrollTo({ top: 0 });
   };
 
+  const recentClosed = useMemo<ClosedConnectionView[]>(
+    () => data?.recentClosed ?? [],
+    [data?.recentClosed],
+  );
+  const filteredClosed = useMemo(
+    () =>
+      recentClosed.filter((connection) => {
+        if (filter === "proxy" && connection.exitKind !== "proxy") return false;
+        if (filter === "direct" && connection.exitKind !== "direct") return false;
+        if (!normalizedQuery) return true;
+        return connectionSearchText(connection).includes(normalizedQuery);
+      }),
+    [filter, normalizedQuery, recentClosed],
+  );
+  const maxClosedTraffic = useMemo(
+    () => Math.max(1, ...filteredClosed.map((item) => item.upload + item.download)),
+    [filteredClosed],
+  );
+  const rankingItems = useMemo<TrafficRankingItem[]>(() => {
+    const base = rankingBy === "process" ? (data?.processStats ?? []) : (data?.hostStats ?? []);
+    if (!normalizedQuery) return base;
+    return base.filter((item) => item.label.toLowerCase().includes(normalizedQuery));
+  }, [data?.hostStats, data?.processStats, normalizedQuery, rankingBy]);
+  const maxRankingTotal = useMemo(
+    () => Math.max(1, ...rankingItems.map((item) => item.total)),
+    [rankingItems],
+  );
+
   useEffect(() => {
     if (
       expanded &&
       data &&
-      !data.connections.some((item) => item.id === expanded)
+      !data.connections.some((item) => item.id === expanded) &&
+      !(data.recentClosed ?? []).some((item) => `${item.id}:${item.closedAt}` === expanded)
     ) {
       setExpanded(null);
     }
@@ -424,7 +462,83 @@ export default function ConnectionsPage({
         </div>
       ) : (
         <>
-          {liveExitRegions.length > 0 && (
+          <div className="conn-view-tabs-row">
+            <GlidingGroup
+              activeKey={`${viewTab}:${connections.length}:${recentClosed.length}`}
+              className="segmented compact-mode conn-view-tabs"
+              role="tablist"
+              ariaLabel="连接视图"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewTab === "active"}
+                className={cx(viewTab === "active" && "active")}
+                onClick={() => setViewTab("active")}
+              >
+                <RadioTower size={12.5} aria-hidden="true" />
+                活跃连接
+                <em>{connections.length}</em>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewTab === "closed"}
+                className={cx(viewTab === "closed" && "active")}
+                onClick={() => {
+                  setViewTab("closed");
+                  setBatchMode(false);
+                  setSelected([]);
+                }}
+              >
+                <History size={12.5} aria-hidden="true" />
+                最近已结束
+                <em>{recentClosed.length}</em>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewTab === "ranking"}
+                className={cx(viewTab === "ranking" && "active")}
+                onClick={() => {
+                  setViewTab("ranking");
+                  setBatchMode(false);
+                  setSelected([]);
+                }}
+              >
+                <BarChart3 size={12.5} aria-hidden="true" />
+                流量排行
+              </button>
+            </GlidingGroup>
+
+            {viewTab === "ranking" && (
+              <GlidingGroup
+                activeKey={rankingBy}
+                className="segmented compact-mode"
+                role="group"
+                ariaLabel="流量排行维度"
+              >
+                <button
+                  type="button"
+                  className={cx(rankingBy === "process" && "active")}
+                  aria-pressed={rankingBy === "process"}
+                  onClick={() => setRankingBy("process")}
+                >
+                  按应用
+                </button>
+                <button
+                  type="button"
+                  className={cx(rankingBy === "host" && "active")}
+                  aria-pressed={rankingBy === "host"}
+                  onClick={() => setRankingBy("host")}
+                >
+                  按域名
+                </button>
+              </GlidingGroup>
+            )}
+          </div>
+
+          {viewTab === "active" && liveExitRegions.length > 0 && (
             <div className="conn-region-ribbon" role="group" aria-label="按出站地区筛选">
               <button
                 type="button"
@@ -466,43 +580,55 @@ export default function ConnectionsPage({
               className="connection-search-pill"
             />
 
-            <GlidingGroup
-              activeKey={`${filter}:${connections.length}:${proxyCount}:${directCount}`}
-              className="connection-filters"
-              ariaLabel="连接类型"
-            >
-              <FilterButton
-                active={filter === "all"}
-                label="全部"
-                count={connections.length}
-                onClick={() => setFilter("all")}
-              />
-              <FilterButton
-                active={filter === "proxy"}
-                label="代理"
-                count={proxyCount}
-                onClick={() => setFilter("proxy")}
-              />
-              <FilterButton
-                active={filter === "direct"}
-                label="直连"
-                count={directCount}
-                onClick={() => setFilter("direct")}
-              />
-            </GlidingGroup>
+            {viewTab !== "ranking" && (
+              <GlidingGroup
+                activeKey={`${filter}:${connections.length}:${proxyCount}:${directCount}`}
+                className="connection-filters"
+                ariaLabel="连接类型"
+              >
+                <FilterButton
+                  active={filter === "all"}
+                  label="全部"
+                  count={viewTab === "closed" ? recentClosed.length : connections.length}
+                  onClick={() => setFilter("all")}
+                />
+                <FilterButton
+                  active={filter === "proxy"}
+                  label="代理"
+                  count={
+                    viewTab === "closed"
+                      ? recentClosed.filter((i) => i.exitKind === "proxy").length
+                      : proxyCount
+                  }
+                  onClick={() => setFilter("proxy")}
+                />
+                <FilterButton
+                  active={filter === "direct"}
+                  label="直连"
+                  count={
+                    viewTab === "closed"
+                      ? recentClosed.filter((i) => i.exitKind === "direct").length
+                      : directCount
+                  }
+                  onClick={() => setFilter("direct")}
+                />
+              </GlidingGroup>
+            )}
 
-            <div className="connection-sort-control">
-              <Select
-                ariaLabel="连接排序"
-                value={sortBy}
-                onChange={(value) => setSortBy(value as ConnectionSort)}
-                options={[
-                  { value: "recent", label: "最新连接" },
-                  { value: "traffic", label: "流量降序" },
-                  { value: "host", label: "按目标主机" },
-                ]}
-              />
-            </div>
+            {viewTab === "active" && (
+              <div className="connection-sort-control">
+                <Select
+                  ariaLabel="连接排序"
+                  value={sortBy}
+                  onChange={(value) => setSortBy(value as ConnectionSort)}
+                  options={[
+                    { value: "recent", label: "最新连接" },
+                    { value: "traffic", label: "流量降序" },
+                    { value: "host", label: "按目标主机" },
+                  ]}
+                />
+              </div>
+            )}
           </div>
 
           {error && (
@@ -516,7 +642,7 @@ export default function ConnectionsPage({
             </div>
           )}
 
-          {rendered.length > 0 && (batchMode || selected.length > 0) && (
+          {viewTab === "active" && rendered.length > 0 && (batchMode || selected.length > 0) && (
             <div className="conn-batch-bar">
               <label>
                 <input
@@ -578,6 +704,126 @@ export default function ConnectionsPage({
                 <strong>正在等待内核连接推送</strong>
                 <span>不会向目标站点发送探测请求</span>
               </div>
+            ) : viewTab === "ranking" ? (
+              rankingItems.length === 0 ? (
+                <div className="conn-empty-card">
+                  <BarChart3 size={24} />
+                  <strong>{normalizedQuery ? "没有匹配的流量排行" : "暂无会话流量统计"}</strong>
+                  <p>当前会话内的活跃与已结束连接流量会自动累计于此，断开连接后自动清零。</p>
+                </div>
+              ) : (
+                <div className="conn-ranking-list">
+                  {rankingItems.map((item, idx) => {
+                    const pct = Math.max(4, Math.min(100, Math.round((item.total / maxRankingTotal) * 100)));
+                    const isDomain =
+                      rankingBy === "host" &&
+                      !item.label.includes(":") &&
+                      !/^\d+\.\d+\.\d+\.\d+$/.test(item.label);
+                    return (
+                      <article className="conn-ranking-row" key={`${rankingBy}-${item.key}`}>
+                        <div className="conn-ranking-top">
+                          <span className="conn-ranking-rank">#{String(idx + 1).padStart(2, "0")}</span>
+                          <div className="conn-ranking-copy">
+                            <strong title={item.label}>{item.label}</strong>
+                            <small>
+                              累计 {item.connectionCount} 条连接
+                              {item.activeCount > 0 ? ` · ${item.activeCount} 活跃` : ""}
+                            </small>
+                          </div>
+                          <div className="conn-ranking-bytes">
+                            <strong>{formatBytes(item.total)}</strong>
+                            <small>
+                              ↓ {formatBytes(item.download)} · ↑ {formatBytes(item.upload)}
+                            </small>
+                          </div>
+                          <div className="conn-ranking-actions">
+                            <button
+                              type="button"
+                              className="button subtle tiny"
+                              onClick={() => {
+                                setQuery(item.label);
+                                setViewTab(item.activeCount > 0 ? "active" : "closed");
+                              }}
+                            >
+                              <Search size={11.5} aria-hidden="true" />
+                              查看
+                            </button>
+                            {item.label !== "未知进程" && (
+                              <button
+                                type="button"
+                                className="button subtle tiny"
+                                disabled={routingBusy}
+                                onClick={() =>
+                                  createRule(
+                                    rankingBy === "process"
+                                      ? "processName"
+                                      : isDomain
+                                        ? "domainSuffix"
+                                        : item.label.includes(":")
+                                          ? "ipCidr6"
+                                          : "ipCidr",
+                                    rankingBy === "process" || isDomain
+                                      ? item.label
+                                      : `${item.label}/${item.label.includes(":") ? 128 : 32}`,
+                                  )
+                                }
+                              >
+                                <Plus size={11.5} aria-hidden="true" />
+                                建规则
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="conn-ranking-bar" aria-hidden="true">
+                          <i style={{ width: `${pct}%` }} />
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )
+            ) : viewTab === "closed" ? (
+              filteredClosed.length === 0 ? (
+                <div className="conn-empty-card">
+                  <History size={24} />
+                  <strong>
+                    {recentClosed.length ? "没有匹配的已结束连接" : "暂无最近已结束连接"}
+                  </strong>
+                  <p>
+                    打开连接页期间短连接结束后会自动留存（最多 300 条），方便回溯排查与快速建规则。
+                  </p>
+                </div>
+              ) : (
+                <div className="conn-card-grid">
+                  {filteredClosed.map((connection) => {
+                    const rowKey = `${connection.id}:${connection.closedAt}`;
+                    return (
+                      <ConnectionPassCard
+                        key={rowKey}
+                        connection={connection}
+                        closedAt={connection.closedAt}
+                        maxTraffic={maxClosedTraffic}
+                        showSelect={false}
+                        selected={false}
+                        selectDisabled
+                        actionsDisabled={routingBusy || batchBusy}
+                        onSelect={() => {}}
+                        onCreateRule={createRule}
+                        onCloseGroup={() => {}}
+                        onHoverRegion={onHoverRegion}
+                        snapshot={snapshot}
+                        expanded={expanded === rowKey}
+                        closing={false}
+                        onClose={() => {}}
+                        onToggle={() =>
+                          setExpanded((current) => (current === rowKey ? null : rowKey))
+                        }
+                        onToast={onToast}
+                      />
+                    );
+                  })}
+                </div>
+              )
             ) : rendered.length === 0 ? (
               <div className="conn-empty-card">
                 <Waypoints size={24} />
@@ -643,7 +889,7 @@ export default function ConnectionsPage({
             )}
           </div>
 
-          {filtered.length > MAX_RENDERED && (
+          {viewTab === "active" && filtered.length > MAX_RENDERED && (
             <nav className="hz-floating-pager" aria-label="连接分页">
               <div className="hz-floating-pager-stats">
                 <span>共 {filtered.length} 条会话</span>
@@ -737,6 +983,7 @@ function FilterButton({
 
 function ConnectionPassCard({
   connection,
+  closedAt,
   maxTraffic,
   snapshot,
   expanded,
@@ -754,6 +1001,7 @@ function ConnectionPassCard({
   onToast,
 }: {
   connection: LiveConnectionView;
+  closedAt?: string;
   maxTraffic: number;
   showSelect: boolean;
   selected: boolean;
@@ -880,11 +1128,15 @@ function ConnectionPassCard({
           {connection.rulePayload ? ` · ${connection.rulePayload}` : ""}
         </span>
 
-        {connection.startedAt && (
+        {closedAt ? (
+          <span className="conn-pass-age conn-pass-closed-tag">
+            已结束 · {formatRelative(closedAt)}
+          </span>
+        ) : connection.startedAt ? (
           <span className="conn-pass-age">
             {formatRelative(connection.startedAt)}
           </span>
-        )}
+        ) : null}
       </div>
 
       <div className="conn-pass-meter" aria-hidden="true">
@@ -980,22 +1232,24 @@ function ConnectionPassCard({
                   >
                     按进程创建规则
                   </button>
-                  <button
-                    type="button"
-                    className="button subtle tiny destructive"
-                    disabled={actionsDisabled}
-                    onClick={() =>
-                      onCloseGroup({
-                        kind: connection.processPath ? "processPath" : "processName",
-                        value: connection.processPath || connection.process!,
-                      })
-                    }
-                  >
-                    结束此进程连接
-                  </button>
+                  {!closedAt && (
+                    <button
+                      type="button"
+                      className="button subtle tiny destructive"
+                      disabled={actionsDisabled}
+                      onClick={() =>
+                        onCloseGroup({
+                          kind: connection.processPath ? "processPath" : "processName",
+                          value: connection.processPath || connection.process!,
+                        })
+                      }
+                    >
+                      结束此进程连接
+                    </button>
+                  )}
                 </>
               )}
-              {connection.exitNode && (
+              {!closedAt && connection.exitNode && (
                 <button
                   type="button"
                   className="button subtle tiny destructive"
@@ -1009,17 +1263,19 @@ function ConnectionPassCard({
               )}
             </div>
 
-            <div className="conn-inspector-close">
-              <span>应用可能自动重连</span>
-              <button
-                type="button"
-                className="button subtle tiny destructive"
-                disabled={closing}
-                onClick={onClose}
-              >
-                {closing ? "正在结束…" : "结束此连接"}
-              </button>
-            </div>
+            {!closedAt && (
+              <div className="conn-inspector-close">
+                <span>应用可能自动重连</span>
+                <button
+                  type="button"
+                  className="button subtle tiny destructive"
+                  disabled={closing}
+                  onClick={onClose}
+                >
+                  {closing ? "正在结束…" : "结束此连接"}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

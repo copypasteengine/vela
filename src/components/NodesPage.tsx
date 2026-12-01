@@ -10,10 +10,12 @@ import {
   Link2,
   Pencil,
   Pin,
+  QrCode,
   RefreshCw,
   Search,
   Server,
   X,
+  Zap,
 } from "lucide-react";
 import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
 import {
@@ -29,6 +31,8 @@ import {
 import NodeRegionFilter from "./NodeRegionFilter";
 import { GlidingGroup, SearchInput, Select, Spinner } from "./ui";
 import ProxyChainDialog, { type SaveProxyChain } from "./ProxyChainDialog";
+import NodeProbeDrawer from "./NodeProbeDrawer";
+import NodeShareDrawer from "./NodeShareDrawer";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
 
@@ -109,6 +113,8 @@ export default function NodesPage({
   }, [focusRegion, setFilter, setPages]);
   const [editor, setEditor] = useState<string | null>(null);
   const [chainDialog, setChainDialog] = useState<{ node?: NodeView } | null>(null);
+  const [probingNode, setProbingNode] = useState<NodeView | null>(null);
+  const [sharingNode, setSharingNode] = useState<NodeView | null>(null);
   const scanning = snapshot.scan.running;
   const testingDelays = busy === "delay-test";
   const { foregroundScan, routingBusy: controlsDisabled, backgroundScan } =
@@ -530,6 +536,8 @@ export default function NodesPage({
                   onHoverRegion={onHoverRegion}
                   onEdit={() => setEditor(node.id)}
                   onChain={() => setChainDialog({ node })}
+                  onProbe={() => setProbingNode(node)}
+                  onShare={() => setSharingNode(node)}
                   onSetRegionPin={onSetRegionPin}
                   onUseNodeExit={onUseNodeExit}
                   onVerifyNodes={onVerifyNodes}
@@ -566,6 +574,19 @@ export default function NodesPage({
           onVerify={onVerifyNodes}
         />
       )}
+      {probingNode && (
+        <NodeProbeDrawer
+          node={probingNode}
+          onClose={() => setProbingNode(null)}
+        />
+      )}
+      {sharingNode && (
+        <NodeShareDrawer
+          node={sharingNode}
+          onClose={() => setSharingNode(null)}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }
@@ -581,6 +602,8 @@ function NodeCard({
   onHoverRegion,
   onEdit,
   onChain,
+  onProbe,
+  onShare,
   onSetRegionPin,
   onUseNodeExit,
   onVerifyNodes,
@@ -596,6 +619,8 @@ function NodeCard({
   onHoverRegion?: (code: string | null) => void;
   onEdit: () => void;
   onChain: () => void;
+  onProbe: () => void;
+  onShare: () => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onUseNodeExit: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onVerifyNodes: (nodeIds: string[]) => void;
@@ -719,6 +744,25 @@ function NodeCard({
               <ArrowRightCircle size={14} aria-hidden="true" />
             </button>
           )}
+          <button
+            type="button"
+            className="node-icon-action"
+            disabled={disabled || !node.available}
+            onClick={onProbe}
+            title="按需测速与解锁检测"
+            aria-label={`测速与解锁 ${node.name}`}
+          >
+            <Zap size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="node-icon-action"
+            onClick={onShare}
+            title="分享节点与二维码"
+            aria-label={`分享节点 ${node.name}`}
+          >
+            <QrCode size={13} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}

@@ -156,6 +156,9 @@ impl AppInner {
             download_total: 0,
             memory_bytes: None,
             connections: Vec::new(),
+            recent_closed: Vec::new(),
+            process_stats: Vec::new(),
+            host_stats: Vec::new(),
         }))
     }
 

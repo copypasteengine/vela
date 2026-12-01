@@ -530,6 +530,44 @@ pub async fn test_node_delays(
 }
 
 #[tauri::command]
+pub async fn test_node_speed(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> CommandResult<crate::node_probe::NodeSpeedResult> {
+    state.inner.test_node_speed(node_id).await.map_err(err)
+}
+
+#[tauri::command]
+pub async fn test_node_unlock(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> CommandResult<crate::node_probe::NodeUnlockResult> {
+    state.inner.test_node_unlock(node_id).await.map_err(err)
+}
+
+#[tauri::command]
+pub fn cancel_node_probe(state: State<'_, AppState>) {
+    state.inner.cancel_node_probe();
+}
+
+#[tauri::command]
+pub async fn export_node_share_link(
+    state: State<'_, AppState>,
+    node_id: String,
+) -> CommandResult<crate::subscription::NodeShareExport> {
+    state
+        .inner
+        .export_node_share_link(node_id)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn get_lan_addresses() -> Vec<crate::core::LanAddress> {
+    crate::core::lan_addresses()
+}
+
+#[tauri::command]
 pub async fn cancel_scan(state: State<'_, AppState>) -> CommandResult<()> {
     state.inner.cancel_scan().await.map_err(err)
 }

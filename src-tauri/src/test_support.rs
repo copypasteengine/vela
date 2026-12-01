@@ -259,6 +259,8 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         delay_test_running: AtomicBool::new(false),
         exit_check_lock: Mutex::new(()),
         exit_check_revision: AtomicU64::new(0),
+        node_probe_lock: Mutex::new(()),
+        node_probe_cancel: AtomicBool::new(false),
         scan_resume_connection: AtomicBool::new(false),
         runtime_proxy_port: AtomicU16::new(0),
         runtime_exit_probe_port: AtomicU16::new(0),
@@ -390,9 +392,78 @@ async fn browser_backend() {
                         "exitKind":"direct", "exitNode":null, "countryCode":null, "lastVerifiedIp":null, "lastVerifiedAt":null,
                         "startedAt":now - chrono::Duration::seconds(i as i64), "upload":10, "download":20,
                     })).collect::<Vec<_>>();
+                    let recent_closed = if session.is_some() && connection_count > 0 {
+                        vec![
+                            serde_json::json!({
+                                "id": "closed-fixture-1",
+                                "host": "api.openai.com",
+                                "destinationIp": "104.18.7.192",
+                                "destinationPort": "443",
+                                "network": "tcp",
+                                "inbound": "HTTP",
+                                "source": "127.0.0.1:52010",
+                                "process": "Cursor",
+                                "processPath": "/Applications/Cursor.app/Contents/MacOS/Cursor",
+                                "rule": "DomainSuffix",
+                                "rulePayload": "openai.com",
+                                "chains": ["US-Node", "PROXY"],
+                                "exitKind": "proxy",
+                                "exitNode": "Node 000",
+                                "countryCode": "US",
+                                "lastVerifiedIp": "203.0.113.1",
+                                "lastVerifiedAt": now,
+                                "startedAt": now - chrono::Duration::seconds(95),
+                                "closedAt": now - chrono::Duration::seconds(12),
+                                "upload": 420_000,
+                                "download": 3_840_000,
+                            }),
+                            serde_json::json!({
+                                "id": "closed-fixture-2",
+                                "host": "github.com",
+                                "destinationIp": "140.82.121.4",
+                                "destinationPort": "443",
+                                "network": "tcp",
+                                "inbound": "HTTP",
+                                "source": "127.0.0.1:52014",
+                                "process": "git-remote-https",
+                                "processPath": "/usr/bin/git-remote-https",
+                                "rule": "DomainSuffix",
+                                "rulePayload": "github.com",
+                                "chains": ["DIRECT"],
+                                "exitKind": "direct",
+                                "exitNode": null,
+                                "countryCode": null,
+                                "lastVerifiedIp": null,
+                                "lastVerifiedAt": null,
+                                "startedAt": now - chrono::Duration::seconds(140),
+                                "closedAt": now - chrono::Duration::seconds(28),
+                                "upload": 180_000,
+                                "download": 1_240_000,
+                            }),
+                        ]
+                    } else {
+                        Vec::new()
+                    };
+                    let process_stats = if session.is_some() && connection_count > 0 {
+                        vec![
+                            serde_json::json!({"key":"Cursor","label":"Cursor","upload":420_000,"download":3_840_000,"total":4_260_000,"connectionCount":8,"activeCount":2}),
+                            serde_json::json!({"key":"git-remote-https","label":"git-remote-https","upload":180_000,"download":1_240_000,"total":1_420_000,"connectionCount":3,"activeCount":0}),
+                            serde_json::json!({"key":"Fixture","label":"Fixture","upload":4050,"download":8100,"total":12_150,"connectionCount":connection_count,"activeCount":connection_count}),
+                        ]
+                    } else {
+                        Vec::new()
+                    };
+                    let host_stats = if session.is_some() && connection_count > 0 {
+                        vec![
+                            serde_json::json!({"key":"api.openai.com","label":"api.openai.com","upload":420_000,"download":3_840_000,"total":4_260_000,"connectionCount":8,"activeCount":2}),
+                            serde_json::json!({"key":"github.com","label":"github.com","upload":180_000,"download":1_240_000,"total":1_420_000,"connectionCount":3,"activeCount":0}),
+                        ]
+                    } else {
+                        Vec::new()
+                    };
                     let traffic_status = app.kernel_status.lock().unwrap().clone();
                     serde_json::json!({"traffic":traffic_status.traffic, "history":traffic_status.history, "connections": {"sessionId":session, "connected":session.is_some(),
-                        "updatedAt":now, "connections":connections, "uploadTotal":0, "downloadTotal":0, "memoryBytes":null}})
+                        "updatedAt":now, "connections":connections, "recentClosed":recent_closed, "processStats":process_stats, "hostStats":host_stats, "uploadTotal":604_050, "downloadTotal":5_088_100, "memoryBytes":null}})
                 }
                 "set_tun_preferences" => match app.set_tun_preferences(serde_json::from_value(request["args"]["preferences"].clone()).unwrap()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
@@ -658,6 +729,98 @@ async fn browser_backend() {
                     serde_json::to_value(crate::models::ActionResult {
                         snapshot: app.snapshot().await,
                         message: Some(message),
+                    })
+                    .unwrap()
+                }
+                "export_node_share_link" => match app
+                    .export_node_share_link(request["args"]["nodeId"].as_str().unwrap().into())
+                    .await
+                {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "get_lan_addresses" => serde_json::to_value(crate::core::lan_addresses()).unwrap(),
+                "cancel_node_probe" => {
+                    app.cancel_node_probe();
+                    serde_json::Value::Null
+                }
+                "test_node_speed" => {
+                    let node_id = request["args"]["nodeId"].as_str().unwrap().to_string();
+                    let node_name = app
+                        .data
+                        .read()
+                        .await
+                        .node(&node_id)
+                        .map(|n| n.name.clone())
+                        .unwrap_or_else(|| "Fixture Node".into());
+                    serde_json::to_value(crate::node_probe::NodeSpeedResult {
+                        node_id,
+                        node_name,
+                        download_mbps: Some(84.5),
+                        bytes_read: 10_000_000,
+                        elapsed_ms: 947,
+                        tested_at: chrono::Utc::now(),
+                        source: "Cloudflare 10 MB".into(),
+                        cancelled: false,
+                        error: None,
+                    })
+                    .unwrap()
+                }
+                "test_node_unlock" => {
+                    let node_id = request["args"]["nodeId"].as_str().unwrap().to_string();
+                    let node_name = app
+                        .data
+                        .read()
+                        .await
+                        .node(&node_id)
+                        .map(|n| n.name.clone())
+                        .unwrap_or_else(|| "Fixture Node".into());
+                    serde_json::to_value(crate::node_probe::NodeUnlockResult {
+                        node_id,
+                        node_name,
+                        checked_at: chrono::Utc::now(),
+                        services: vec![
+                            crate::node_probe::ServiceUnlockItem {
+                                service: "chatgpt".into(),
+                                label: "ChatGPT".into(),
+                                status: crate::node_probe::ServiceUnlockStatus::Unlocked,
+                                region: Some("US".into()),
+                                detail: "可访问（区域 US）".into(),
+                                latency_ms: Some(110),
+                            },
+                            crate::node_probe::ServiceUnlockItem {
+                                service: "claude".into(),
+                                label: "Claude".into(),
+                                status: crate::node_probe::ServiceUnlockStatus::Unlocked,
+                                region: Some("US".into()),
+                                detail: "可访问（区域 US）".into(),
+                                latency_ms: Some(125),
+                            },
+                            crate::node_probe::ServiceUnlockItem {
+                                service: "gemini".into(),
+                                label: "Gemini".into(),
+                                status: crate::node_probe::ServiceUnlockStatus::Unlocked,
+                                region: None,
+                                detail: "可访问（HTTP 200）".into(),
+                                latency_ms: Some(98),
+                            },
+                            crate::node_probe::ServiceUnlockItem {
+                                service: "netflix".into(),
+                                label: "Netflix".into(),
+                                status: crate::node_probe::ServiceUnlockStatus::OriginalsOnly,
+                                region: Some("US".into()),
+                                detail: "仅解锁 Netflix 自制剧".into(),
+                                latency_ms: Some(140),
+                            },
+                            crate::node_probe::ServiceUnlockItem {
+                                service: "youtube".into(),
+                                label: "YouTube".into(),
+                                status: crate::node_probe::ServiceUnlockStatus::Unlocked,
+                                region: Some("US".into()),
+                                detail: "完整可用（区域 US）".into(),
+                                latency_ms: Some(82),
+                            },
+                        ],
                     })
                     .unwrap()
                 }

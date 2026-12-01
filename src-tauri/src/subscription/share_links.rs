@@ -1041,3 +1041,535 @@ fn split_host_port(value: &str) -> Result<(String, u16)> {
         port.parse::<u16>().context("节点端口无效")?,
     ))
 }
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeShareExport {
+    pub node_id: String,
+    pub node_name: String,
+    pub protocol: String,
+    pub share_link: Option<String>,
+    pub yaml: String,
+    pub is_chain: bool,
+    pub note: Option<String>,
+}
+
+pub fn export_node_share_link(node: &crate::models::ManagedNode) -> Result<NodeShareExport> {
+    let yaml = serde_yaml::to_string(&node.proxy).context("序列化节点 YAML 失败")?;
+    let is_chain = node
+        .proxy
+        .as_mapping()
+        .and_then(|map| map_str(map, "dialer-proxy"))
+        .is_some();
+    if is_chain {
+        return Ok(NodeShareExport {
+            node_id: node.id.clone(),
+            node_name: node.name.clone(),
+            protocol: node.protocol.clone(),
+            share_link: None,
+            yaml,
+            is_chain: true,
+            note: Some(
+                "此节点包含链式前置代理（dialer-proxy），单条分享链接无法携带前置跳配置，建议使用下方完整 YAML 导出。"
+                    .into(),
+            ),
+        });
+    }
+    let Some(map) = node.proxy.as_mapping() else {
+        return Ok(NodeShareExport {
+            node_id: node.id.clone(),
+            node_name: node.name.clone(),
+            protocol: node.protocol.clone(),
+            share_link: None,
+            yaml,
+            is_chain: false,
+            note: Some("节点配置不是标准对象，已提供 YAML 导出。".into()),
+        });
+    };
+    let protocol = node.protocol.to_ascii_lowercase();
+    let link = match protocol.as_str() {
+        "ss" => export_ss(map, &node.name, &node.server, node.port),
+        "vmess" => export_vmess(map, &node.name, &node.server, node.port),
+        "vless" => export_vless_or_trojan(map, "vless", &node.name, &node.server, node.port),
+        "trojan" => export_vless_or_trojan(map, "trojan", &node.name, &node.server, node.port),
+        "hysteria2" => export_hysteria2(map, &node.name, &node.server, node.port),
+        "tuic" => export_tuic(map, &node.name, &node.server, node.port),
+        "socks5" => export_socks_or_http(map, "socks5", &node.name, &node.server, node.port),
+        "http" => export_socks_or_http(map, "http", &node.name, &node.server, node.port),
+        "wireguard" => export_wireguard(map, &node.name, &node.server, node.port),
+        _ => None,
+    };
+    let note = if link.is_none() {
+        Some(format!(
+            "{} 协议暂不生成单条分享链接，可复制下方完整 Mihomo YAML 导入。",
+            node.protocol
+        ))
+    } else {
+        None
+    };
+    Ok(NodeShareExport {
+        node_id: node.id.clone(),
+        node_name: node.name.clone(),
+        protocol: node.protocol.clone(),
+        share_link: link,
+        yaml,
+        is_chain: false,
+        note,
+    })
+}
+
+fn map_str<'a>(map: &'a Mapping, key: &str) -> Option<&'a str> {
+    map.get(Value::String(key.into()))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn map_bool(map: &Mapping, key: &str) -> bool {
+    map.get(Value::String(key.into()))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+fn map_u64(map: &Mapping, key: &str) -> Option<u64> {
+    map.get(Value::String(key.into()))
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+}
+
+fn map_str_seq(map: &Mapping, key: &str) -> Vec<String> {
+    match map.get(Value::String(key.into())) {
+        Some(Value::Sequence(seq)) => seq
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Some(Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
+        _ => Vec::new(),
+    }
+}
+
+fn format_host_port(server: &str, port: u16) -> String {
+    if server.contains(':') && !server.starts_with('[') {
+        format!("[{server}]:{port}")
+    } else {
+        format!("{server}:{port}")
+    }
+}
+
+fn pct(value: &str) -> String {
+    percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+fn encode_query(params: &[(&str, String)]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in params {
+        if !v.is_empty() {
+            ser.append_pair(k, v);
+        }
+    }
+    ser.finish()
+}
+
+fn export_ss(map: &Mapping, name: &str, server: &str, port: u16) -> Option<String> {
+    use base64::Engine;
+    let cipher = map_str(map, "cipher")?;
+    let password = map_str(map, "password")?;
+    let userinfo = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(format!("{cipher}:{password}").as_bytes());
+    let mut query = Vec::new();
+    if let Some(plugin) = map_str(map, "plugin") {
+        let mut parts = vec![plugin.to_string()];
+        if let Some(Value::Mapping(opts)) = map.get(Value::String("plugin-opts".into())) {
+            if let Some(mode) = map_str(opts, "mode") {
+                if plugin.contains("obfs") {
+                    parts.push(format!("obfs={mode}"));
+                } else {
+                    parts.push(format!("mode={mode}"));
+                }
+            }
+            if map_bool(opts, "tls") {
+                parts.push("tls".into());
+            }
+            if let Some(host) = map_str(opts, "host") {
+                if plugin.contains("obfs") {
+                    parts.push(format!("obfs-host={host}"));
+                } else {
+                    parts.push(format!("host={host}"));
+                }
+            }
+            if let Some(path) = map_str(opts, "path") {
+                parts.push(format!("path={path}"));
+            }
+        }
+        query.push(("plugin", parts.join(";")));
+    }
+    let qs = encode_query(&query);
+    let qpart = if qs.is_empty() {
+        String::new()
+    } else {
+        format!("?{qs}")
+    };
+    Some(format!(
+        "ss://{userinfo}@{}{qpart}#{}",
+        format_host_port(server, port),
+        pct(name)
+    ))
+}
+
+fn export_vmess(map: &Mapping, name: &str, server: &str, port: u16) -> Option<String> {
+    use base64::Engine;
+    let uuid = map_str(map, "uuid")?;
+    let net = map_str(map, "network").unwrap_or("tcp");
+    let (host, path, header_type) = extract_transport_fields(map, net);
+    let tls = map_bool(map, "tls");
+    let sni = map_str(map, "servername")
+        .or_else(|| map_str(map, "sni"))
+        .unwrap_or_default();
+    let alpn = map_str_seq(map, "alpn").join(",");
+    let obj = serde_json::json!({
+        "v": "2",
+        "ps": name,
+        "add": server,
+        "port": port.to_string(),
+        "id": uuid,
+        "aid": map_u64(map, "alterId").unwrap_or(0).to_string(),
+        "scy": map_str(map, "cipher").unwrap_or("auto"),
+        "net": net,
+        "type": header_type,
+        "host": host,
+        "path": path,
+        "tls": if tls { "tls" } else { "" },
+        "sni": sni,
+        "alpn": alpn,
+        "fp": map_str(map, "client-fingerprint").unwrap_or_default(),
+    });
+    let encoded =
+        base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&obj).ok()?);
+    Some(format!("vmess://{encoded}"))
+}
+
+fn extract_transport_fields(map: &Mapping, net: &str) -> (String, String, String) {
+    match net.to_ascii_lowercase().as_str() {
+        "ws" => {
+            if let Some(Value::Mapping(opts)) = map.get(Value::String("ws-opts".into())) {
+                let path = map_str(opts, "path").unwrap_or("/").to_string();
+                let host = opts
+                    .get(Value::String("headers".into()))
+                    .and_then(Value::as_mapping)
+                    .and_then(|h| map_str(h, "Host").or_else(|| map_str(h, "host")))
+                    .unwrap_or_default()
+                    .to_string();
+                let kind = if map_bool(opts, "v2ray-http-upgrade") {
+                    "httpupgrade"
+                } else {
+                    "none"
+                };
+                return (host, path, kind.into());
+            }
+            (String::new(), "/".into(), "none".into())
+        }
+        "grpc" => {
+            let service = map
+                .get(Value::String("grpc-opts".into()))
+                .and_then(Value::as_mapping)
+                .and_then(|opts| map_str(opts, "grpc-service-name"))
+                .unwrap_or_default()
+                .to_string();
+            (String::new(), service, "none".into())
+        }
+        "h2" => {
+            if let Some(Value::Mapping(opts)) = map.get(Value::String("h2-opts".into())) {
+                let path = map_str(opts, "path").unwrap_or("/").to_string();
+                let host = map_str_seq(opts, "host").into_iter().next().unwrap_or_default();
+                return (host, path, "none".into());
+            }
+            (String::new(), "/".into(), "none".into())
+        }
+        "http" => {
+            if let Some(Value::Mapping(opts)) = map.get(Value::String("http-opts".into())) {
+                let path = map_str_seq(opts, "path")
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| "/".into());
+                let host = opts
+                    .get(Value::String("headers".into()))
+                    .and_then(Value::as_mapping)
+                    .and_then(|h| map_str_seq(h, "Host").into_iter().next())
+                    .unwrap_or_default();
+                return (host, path, "http".into());
+            }
+            (String::new(), "/".into(), "http".into())
+        }
+        "xhttp" => {
+            if let Some(Value::Mapping(opts)) = map.get(Value::String("xhttp-opts".into())) {
+                let path = map_str(opts, "path").unwrap_or("/").to_string();
+                let host = map_str(opts, "host").unwrap_or_default().to_string();
+                return (host, path, "none".into());
+            }
+            (String::new(), "/".into(), "none".into())
+        }
+        _ => (String::new(), String::new(), "none".into()),
+    }
+}
+
+fn export_vless_or_trojan(
+    map: &Mapping,
+    protocol: &str,
+    name: &str,
+    server: &str,
+    port: u16,
+) -> Option<String> {
+    let cred = if protocol == "vless" {
+        map_str(map, "uuid")?
+    } else {
+        map_str(map, "password")?
+    };
+    let mut params: Vec<(&str, String)> = Vec::new();
+    let net = map_str(map, "network").unwrap_or("tcp");
+    let (host, path, header_type) = extract_transport_fields(map, net);
+    let effective_net = if net == "ws" && header_type == "httpupgrade" {
+        "httpupgrade"
+    } else {
+        net
+    };
+    if protocol == "vless" {
+        params.push(("encryption", "none".into()));
+    }
+    params.push(("type", effective_net.to_string()));
+    if !host.is_empty() {
+        params.push(("host", host));
+    }
+    if !path.is_empty() {
+        if effective_net == "grpc" {
+            params.push(("serviceName", path));
+        } else {
+            params.push(("path", path));
+        }
+    }
+    if effective_net == "xhttp" {
+        if let Some(mode) = map
+            .get(Value::String("xhttp-opts".into()))
+            .and_then(Value::as_mapping)
+            .and_then(|o| map_str(o, "mode"))
+        {
+            params.push(("mode", mode.to_string()));
+        }
+    }
+    let reality = map
+        .get(Value::String("reality-opts".into()))
+        .and_then(Value::as_mapping);
+    let tls = map_bool(map, "tls") || protocol == "trojan";
+    if let Some(reality_map) = reality.filter(|m| !m.is_empty()) {
+        params.push(("security", "reality".into()));
+        if let Some(pbk) = map_str(reality_map, "public-key") {
+            params.push(("pbk", pbk.to_string()));
+        }
+        if let Some(sid) = map_str(reality_map, "short-id") {
+            params.push(("sid", sid.to_string()));
+        }
+    } else if tls {
+        params.push(("security", "tls".into()));
+    } else {
+        params.push(("security", "none".into()));
+    }
+    if let Some(sni) = map_str(map, "servername").or_else(|| map_str(map, "sni")) {
+        params.push(("sni", sni.to_string()));
+    }
+    if let Some(fp) = map_str(map, "client-fingerprint") {
+        params.push(("fp", fp.to_string()));
+    }
+    if let Some(flow) = map_str(map, "flow") {
+        params.push(("flow", flow.to_string()));
+    }
+    let alpn = map_str_seq(map, "alpn");
+    if !alpn.is_empty() {
+        params.push(("alpn", alpn.join(",")));
+    }
+    if map_bool(map, "skip-cert-verify") {
+        params.push(("allowInsecure", "1".into()));
+    }
+    if let Some(pe) = map_str(map, "packet-encoding") {
+        params.push(("packetEncoding", pe.to_string()));
+    }
+    let qs = encode_query(&params);
+    Some(format!(
+        "{protocol}://{}@{}?{qs}#{}",
+        pct(cred),
+        format_host_port(server, port),
+        pct(name)
+    ))
+}
+
+fn export_hysteria2(map: &Mapping, name: &str, server: &str, port: u16) -> Option<String> {
+    let password = map_str(map, "password")?;
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if let Some(sni) = map_str(map, "sni") {
+        params.push(("sni", sni.to_string()));
+    }
+    if map_bool(map, "skip-cert-verify") {
+        params.push(("insecure", "1".into()));
+    }
+    if let Some(obfs) = map_str(map, "obfs") {
+        params.push(("obfs", obfs.to_string()));
+        if let Some(obfs_pw) = map_str(map, "obfs-password") {
+            params.push(("obfs-password", obfs_pw.to_string()));
+        }
+    }
+    if let Some(ports) = map_str(map, "ports") {
+        params.push(("mport", ports.to_string()));
+    }
+    if let Some(up) = map_str(map, "up") {
+        params.push(("up", up.to_string()));
+    }
+    if let Some(down) = map_str(map, "down") {
+        params.push(("down", down.to_string()));
+    }
+    let alpn = map_str_seq(map, "alpn");
+    if !alpn.is_empty() {
+        params.push(("alpn", alpn.join(",")));
+    }
+    let qs = encode_query(&params);
+    let qpart = if qs.is_empty() {
+        String::new()
+    } else {
+        format!("?{qs}")
+    };
+    Some(format!(
+        "hysteria2://{}@{}{qpart}#{}",
+        pct(password),
+        format_host_port(server, port),
+        pct(name)
+    ))
+}
+
+fn export_tuic(map: &Mapping, name: &str, server: &str, port: u16) -> Option<String> {
+    let uuid = map_str(map, "uuid")?;
+    let password = map_str(map, "password")?;
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if let Some(sni) = map_str(map, "sni") {
+        params.push(("sni", sni.to_string()));
+    }
+    if let Some(cc) = map_str(map, "congestion-controller") {
+        params.push(("congestion_control", cc.to_string()));
+    }
+    if let Some(mode) = map_str(map, "udp-relay-mode") {
+        params.push(("udp_relay_mode", mode.to_string()));
+    }
+    if map_bool(map, "reduce-rtt") {
+        params.push(("reduce_rtt", "1".into()));
+    }
+    if map_bool(map, "skip-cert-verify") {
+        params.push(("allow_insecure", "1".into()));
+    }
+    let alpn = map_str_seq(map, "alpn");
+    if !alpn.is_empty() {
+        params.push(("alpn", alpn.join(",")));
+    }
+    let qs = encode_query(&params);
+    let qpart = if qs.is_empty() {
+        String::new()
+    } else {
+        format!("?{qs}")
+    };
+    Some(format!(
+        "tuic://{}:{}@{}{qpart}#{}",
+        pct(uuid),
+        pct(password),
+        format_host_port(server, port),
+        pct(name)
+    ))
+}
+
+fn export_socks_or_http(
+    map: &Mapping,
+    protocol: &str,
+    name: &str,
+    server: &str,
+    port: u16,
+) -> Option<String> {
+    let scheme = if protocol == "http" && map_bool(map, "tls") {
+        "https"
+    } else {
+        protocol
+    };
+    let user = map_str(map, "username");
+    let pass = map_str(map, "password");
+    let auth = match (user, pass) {
+        (Some(u), Some(p)) => format!("{}:{}@", pct(u), pct(p)),
+        (Some(u), None) => format!("{}@", pct(u)),
+        _ => String::new(),
+    };
+    let mut params: Vec<(&str, String)> = Vec::new();
+    if let Some(sni) = map_str(map, "sni") {
+        params.push(("sni", sni.to_string()));
+    }
+    if map_bool(map, "skip-cert-verify") {
+        params.push(("allowInsecure", "1".into()));
+    }
+    let qs = encode_query(&params);
+    let qpart = if qs.is_empty() {
+        String::new()
+    } else {
+        format!("?{qs}")
+    };
+    Some(format!(
+        "{scheme}://{auth}{}{qpart}#{}",
+        format_host_port(server, port),
+        pct(name)
+    ))
+}
+
+fn export_wireguard(map: &Mapping, name: &str, server: &str, port: u16) -> Option<String> {
+    let private_key = map_str(map, "private-key")?;
+    let public_key = map_str(map, "public-key")?;
+    let mut addrs = Vec::new();
+    if let Some(ip) = map_str(map, "ip") {
+        addrs.push(if ip.contains('/') {
+            ip.to_string()
+        } else {
+            format!("{ip}/32")
+        });
+    }
+    if let Some(ip6) = map_str(map, "ipv6") {
+        addrs.push(if ip6.contains('/') {
+            ip6.to_string()
+        } else {
+            format!("{ip6}/128")
+        });
+    }
+    if addrs.is_empty() {
+        return None;
+    }
+    let mut pairs = vec![
+        format!("publickey={}", pct(public_key)),
+        format!("address={}", pct(&addrs.join(","))),
+    ];
+    if let Some(psk) = map_str(map, "pre-shared-key") {
+        pairs.push(format!("presharedkey={}", pct(psk)));
+    }
+    if let Some(mtu) = map_u64(map, "mtu") {
+        pairs.push(format!("mtu={mtu}"));
+    }
+    if let Some(Value::Sequence(seq)) = map.get(Value::String("reserved".into())) {
+        let nums: Vec<String> = seq
+            .iter()
+            .filter_map(Value::as_u64)
+            .map(|n| n.to_string())
+            .collect();
+        if nums.len() == 3 {
+            pairs.push(format!("reserved={}", nums.join(",")));
+        }
+    }
+    Some(format!(
+        "wireguard://{}@{}?{}#{}",
+        pct(private_key),
+        format_host_port(server, port),
+        pairs.join("&"),
+        pct(name)
+    ))
+}

@@ -75,6 +75,8 @@ pub struct AppInner {
     pub delay_test_running: AtomicBool,
     pub exit_check_lock: Mutex<()>,
     pub exit_check_revision: AtomicU64,
+    pub node_probe_lock: Mutex<()>,
+    pub node_probe_cancel: AtomicBool,
     pub scan_resume_connection: AtomicBool,
     pub runtime_proxy_port: AtomicU16,
     pub runtime_exit_probe_port: AtomicU16,
@@ -218,6 +220,8 @@ impl AppState {
                 delay_test_running: AtomicBool::new(false),
                 exit_check_lock: Mutex::new(()),
                 exit_check_revision: AtomicU64::new(0),
+                node_probe_lock: Mutex::new(()),
+                node_probe_cancel: AtomicBool::new(false),
                 scan_resume_connection: AtomicBool::new(false),
                 runtime_proxy_port: AtomicU16::new(0),
                 runtime_exit_probe_port: AtomicU16::new(0),
@@ -292,6 +296,17 @@ impl AppInner {
 
     pub(crate) fn kernel_logs(&self) -> Vec<KernelLogEntry> {
         self.kernel_logs.lock_recover().iter().cloned().collect()
+    }
+
+    pub async fn export_node_share_link(
+        &self,
+        node_id: String,
+    ) -> Result<crate::subscription::NodeShareExport> {
+        let data = self.data.read().await;
+        let node = data
+            .node(&node_id)
+            .ok_or_else(|| anyhow::anyhow!("节点不存在"))?;
+        crate::subscription::export_node_share_link(node)
     }
 
     fn cached_rules_revision(

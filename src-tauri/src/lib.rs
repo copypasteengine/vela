@@ -30,6 +30,7 @@ mod network_events;
 #[cfg(test)]
 mod network_preferences_tests;
 mod node_files;
+mod node_probe;
 mod nodes;
 mod operations;
 mod process;
@@ -303,6 +304,11 @@ pub fn run() {
             commands::start_scan,
             commands::cancel_scan,
             commands::test_node_delays,
+            commands::test_node_speed,
+            commands::test_node_unlock,
+            commands::cancel_node_probe,
+            commands::export_node_share_link,
+            commands::get_lan_addresses,
             commands::set_log_demand,
             commands::get_kernel_logs,
             commands::connect,

@@ -917,11 +917,168 @@ pub fn allocate_local_port(excluded: u16) -> Result<u16> {
     free_port_excluding(excluded)
 }
 
-pub fn lan_ipv4() -> Option<String> {
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanAddress {
+    pub interface: String,
+    pub ip: String,
+    pub preferred: bool,
+}
+
+fn udp_default_ipv4() -> Option<String> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("1.1.1.1:80").ok()?;
     let address = socket.local_addr().ok()?.ip();
     (!address.is_loopback() && !address.is_unspecified()).then(|| address.to_string())
+}
+
+pub fn lan_ipv4() -> Option<String> {
+    if let Some(ip) = udp_default_ipv4() {
+        let is_fake = ip
+            .parse::<std::net::Ipv4Addr>()
+            .map(is_fake_ip_benchmark)
+            .unwrap_or(false);
+        if !is_fake {
+            return Some(ip);
+        }
+    }
+    lan_addresses().into_iter().next().map(|entry| entry.ip)
+}
+
+fn is_fake_ip_benchmark(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, _, _] = v4.octets();
+    // RFC 2544 (198.18.0.0/15) is reserved for benchmark tests and used by Clash/Mihomo TUN Fake-IP.
+    a == 198 && (b == 18 || b == 19)
+}
+
+fn is_virtual_lan_interface(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    const VIRTUAL_PREFIXES: &[&str] = &[
+        "lo",
+        "utun",
+        "tun",
+        "tap",
+        "wg",
+        "tailscale",
+        "feth",
+        "awdl",
+        "llw",
+        "anpi",
+        "ap",
+        "bridge",
+        "br-",
+        "docker",
+        "veth",
+        "virbr",
+        "vmnet",
+        "vboxnet",
+        "podman",
+        "cni",
+        "flannel",
+        "zt",
+        "ham",
+        "npf",
+        "wintun",
+        "vela",
+    ];
+    VIRTUAL_PREFIXES
+        .iter()
+        .any(|prefix| lower == *prefix || lower.starts_with(prefix))
+}
+
+fn lan_interface_priority(name: &str, v4: std::net::Ipv4Addr) -> u8 {
+    let lower = name.trim().to_ascii_lowercase();
+    let is_physical_name = lower.starts_with("en")
+        || lower.starts_with("eth")
+        || lower.starts_with("wlan")
+        || lower.starts_with("wl")
+        || lower.contains("wi-fi")
+        || lower.contains("wifi")
+        || lower.contains("ethernet");
+    let is_rfc1918 = v4.is_private();
+    match (is_physical_name, is_rfc1918) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (true, false) => 2,
+        (false, false) => 3,
+    }
+}
+
+pub fn lan_addresses() -> Vec<LanAddress> {
+    let preferred_ip = udp_default_ipv4();
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return preferred_ip
+            .into_iter()
+            .filter(|ip| {
+                ip.parse::<std::net::Ipv4Addr>()
+                    .map(|v4| !is_fake_ip_benchmark(v4))
+                    .unwrap_or(true)
+            })
+            .map(|ip| LanAddress {
+                interface: "default".into(),
+                ip,
+                preferred: true,
+            })
+            .collect();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates: Vec<(u8, String, String)> = Vec::new();
+    for iface in interfaces {
+        let std::net::IpAddr::V4(v4) = iface.ip() else {
+            continue;
+        };
+        if v4.is_loopback()
+            || v4.is_unspecified()
+            || v4.is_link_local()
+            || is_fake_ip_benchmark(v4)
+            || is_virtual_lan_interface(&iface.name)
+        {
+            continue;
+        }
+        let ip = v4.to_string();
+        if !seen.insert(ip.clone()) {
+            continue;
+        }
+        let priority = lan_interface_priority(&iface.name, v4);
+        candidates.push((priority, iface.name, ip));
+    }
+    let has_preferred_candidate = preferred_ip
+        .as_deref()
+        .is_some_and(|pref| candidates.iter().any(|(_, _, ip)| ip == pref));
+    candidates.sort_by(|a, b| {
+        let a_pref = has_preferred_candidate && preferred_ip.as_deref() == Some(a.2.as_str());
+        let b_pref = has_preferred_candidate && preferred_ip.as_deref() == Some(b.2.as_str());
+        b_pref
+            .cmp(&a_pref)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let mut out: Vec<LanAddress> = candidates
+        .into_iter()
+        .enumerate()
+        .map(|(index, (_, interface, ip))| LanAddress {
+            interface,
+            ip,
+            preferred: index == 0,
+        })
+        .collect();
+    if out.is_empty() {
+        if let Some(ip) = preferred_ip {
+            if ip
+                .parse::<std::net::Ipv4Addr>()
+                .map(|v4| !is_fake_ip_benchmark(v4))
+                .unwrap_or(true)
+            {
+                out.push(LanAddress {
+                    interface: "default".into(),
+                    ip,
+                    preferred: true,
+                });
+            }
+        }
+    }
+    out
 }
 
 pub fn check_lan_expansion(port: u16) -> Result<()> {
@@ -1167,5 +1324,37 @@ impl ProbeRoute {
             .filter(|&delay| delay > 0)
             .map(|value| value as u32)
             .ok_or_else(|| anyhow!("节点没有返回延迟数据"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn lan_filters_exclude_tun_and_fake_ip_and_rank_physical_lan_first() {
+        assert!(is_fake_ip_benchmark(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(is_fake_ip_benchmark(Ipv4Addr::new(198, 19, 255, 254)));
+        assert!(!is_fake_ip_benchmark(Ipv4Addr::new(192, 168, 5, 122)));
+
+        assert!(is_virtual_lan_interface("utun6"));
+        assert!(is_virtual_lan_interface("tun0"));
+        assert!(is_virtual_lan_interface("docker0"));
+        assert!(is_virtual_lan_interface("awdl0"));
+        assert!(!is_virtual_lan_interface("en0"));
+        assert!(!is_virtual_lan_interface("eth0"));
+        assert!(!is_virtual_lan_interface("Wi-Fi"));
+
+        assert!(
+            lan_interface_priority("en0", Ipv4Addr::new(192, 168, 5, 122))
+                < lan_interface_priority("custom0", Ipv4Addr::new(10, 0, 0, 2))
+        );
+        for entry in lan_addresses() {
+            assert!(!is_virtual_lan_interface(&entry.interface));
+            if let Ok(ip) = entry.ip.parse::<Ipv4Addr>() {
+                assert!(!is_fake_ip_benchmark(ip));
+            }
+        }
     }
 }

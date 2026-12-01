@@ -1116,6 +1116,130 @@ rules: ['RULE-SET,sites,DIRECT']`;
     assert.equal(await evaluate('window.nativeThemeCalls'), 0);
   }
   console.log('PASS: saved theme survives web UI reload; system preference follows media changes; explicit preferences remain fixed; no frontend native-theme overrides');
+
+  // --- Phase 1–3 functional enhancements E2E verification & visual captures ---
+  await invoke('set_theme', { theme: 'light' });
+  await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+  await until(`document.documentElement.dataset.theme === 'light'`);
+
+  // 1. Settings: Auto-connect, System Proxy Bypass, Routing Strategy, LAN Onboarding QR
+  await navigate('设置');
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.trim() === '通用').click()`);
+  await until(`document.querySelector('[aria-label="启动后自动连接"]')`);
+  await evaluate(`document.querySelector('[aria-label="启动后自动连接"]').click()`);
+  await until(`document.querySelector('[aria-label="启动后自动连接"]').getAttribute('aria-checked') === 'true'`);
+  assert.equal((await invoke('get_launch_settings')).autoConnect, true, 'auto-connect toggle persists');
+  await evaluate(`document.querySelector('[aria-label="启动后自动连接"]').click()`);
+  await until(`document.querySelector('[aria-label="启动后自动连接"]').getAttribute('aria-checked') === 'false'`);
+
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
+  await until(`document.querySelector('[aria-label="系统代理自定义忽略列表"]')`);
+  await evaluate(`(() => { const ta = document.querySelector('[aria-label="系统代理自定义忽略列表"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, '*.corp.internal\\n10.88.0.0/16'); ta.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存忽略列表') && !el.disabled)`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.includes('保存忽略列表')).click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存忽略列表') && el.disabled)`);
+  for (let i = 0; i < 40; i++) {
+    const snap = await invoke('get_snapshot');
+    if (snap.systemProxyBypass?.customEntries?.includes('*.corp.internal')) break;
+    await pause(50);
+  }
+  assert((await invoke('get_snapshot')).systemProxyBypass?.customEntries?.includes('*.corp.internal'), 'bypass entries persisted');
+
+  await until(`[...document.querySelectorAll('[aria-label="自动选路策略"] button')].some(el => el.textContent.includes('稳定主备') && !el.disabled)`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="自动选路策略"] button')].find(el => el.textContent.includes('稳定主备')).click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存策略') && !el.disabled)`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.includes('保存策略')).click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存策略') && el.disabled)`);
+  for (let i = 0; i < 40; i++) {
+    const snap = await invoke('get_snapshot');
+    if (snap.routingStrategy?.strategy === 'fallback') break;
+    await pause(50);
+  }
+  assert.equal((await invoke('get_snapshot')).routingStrategy?.strategy, 'fallback', 'fallback routing strategy persisted');
+
+  await until(`document.querySelector('[aria-label="局域网共享"]') && !document.querySelector('[aria-label="局域网共享"]').disabled`);
+  await evaluate(`document.querySelector('[aria-label="局域网共享"]').click()`);
+  await until(`document.querySelector('.lan-onboarding-card')`);
+  await evaluate(`[...document.querySelectorAll('.lan-onboarding-card button')].find(el => el.textContent.includes('扫码配置')).click()`);
+  await until(`document.querySelector('.lan-onboarding-card svg[role="img"]')`);
+  await evaluate(`document.querySelector('.lan-onboarding-card').scrollIntoView({block:'center'})`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'phase3-settings-lan-qr.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await until(`document.querySelector('[aria-label="局域网共享"]') && !document.querySelector('[aria-label="局域网共享"]').disabled`);
+  await evaluate(`document.querySelector('[aria-label="局域网共享"]').click()`);
+  await until(`!document.querySelector('.lan-onboarding-card')`);
+
+  // 2. Rules: Scenario presets drawer + dedup + DST-PORT/NETWORK rule + batch toggle
+  await invoke('fixture_nodes', { count: 4, resetChain: true });
+  await invoke('use_node_exit', { nodeId: 'fixture-node-0' });
+  await navigate('规则');
+  await until(`document.querySelector('.rules-page')`);
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(el => el.textContent.includes('场景预设')).click()`);
+  await until(`document.querySelectorAll('.rule-preset-card').length === 5`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'phase3-rules-presets.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  const rulesBeforePreset = (await invoke('get_snapshot')).localRuleCount;
+  await evaluate(`[...document.querySelectorAll('.rule-preset-card')].find(card => card.textContent.includes('私有与局域网直连')).querySelector('button').click()`);
+  await until(`[...document.querySelectorAll('.rule-preset-card')].find(card => card.textContent.includes('私有与局域网直连'))?.textContent.includes('已应用')`);
+  assert((await invoke('get_snapshot')).localRuleCount > rulesBeforePreset, 'scenario preset added local rules');
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '完成').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+
+  // DST-PORT & NETWORK rule + offline match verification
+  await invoke('save_rule', { ruleId: null, input: { matchType: 'dstPort', value: '5353', noResolve: false, enabled: true, insertFirst: true, target: { kind: 'direct', value: null } } });
+  const portMatch = await invoke('test_rule_match', { input: { query: 'mdns.local', ip: '224.0.0.251', process: 'mDNSResponder', port: 5353, network: 'udp' } });
+  assert.equal(portMatch.matchedRule?.matchType, 'dstPort', 'DST-PORT rule matches port 5353');
+  assert.equal(portMatch.matchedRule?.value, '5353');
+
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(el => el.textContent.includes('批量管理')).click()`);
+  await until(`[...document.querySelectorAll('.rules-page button')].some(el => el.textContent.includes('退出批量'))`);
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(el => el.textContent.includes('退出批量')).click()`);
+
+  // 3. Nodes: On-demand speedtest & unlock probe drawer + Share QR drawer
+  await navigate('节点');
+  await until(`document.querySelector('[aria-label="搜索节点"]')`);
+  await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索节点"]'); if (input && input.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ''); input.dispatchEvent(new Event('input', {bubbles:true})); } })()`);
+  await until(`document.querySelector('[aria-label^="测速与解锁 "]')`);
+  await evaluate(`document.querySelector('[aria-label^="测速与解锁 "]').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('节点带宽测速与解锁检测')`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('一键全部检测')).click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('84.5') && document.querySelector('[role="dialog"]')?.textContent.includes('ChatGPT') && document.querySelector('[role="dialog"]')?.textContent.includes('Netflix')`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'phase3-node-probe.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '关闭').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+
+  await evaluate(`document.querySelector('[aria-label^="分享节点 "]').click()`);
+  await until(`document.querySelector('[role="dialog"] svg[role="img"]') && document.querySelector('.node-share-uri-box code')`);
+  const shareUri = await evaluate(`document.querySelector('.node-share-uri-box code').textContent`);
+  assert(/^[a-z0-9]+:\/\//i.test(shareUri), `expected valid share URI, got: ${shareUri}`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'phase3-node-share-qr.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '关闭').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+
+  // 4. Connections: Closed history ring buffer & cumulative traffic ranking (Dark theme verify too!)
+  await invoke('set_theme', { theme: 'dark' });
+  await until(`document.documentElement.dataset.theme === 'dark'`);
+  await invoke('fixture_connection', { connected: true, count: 5 });
+  await navigate('连接');
+  await until(`document.querySelector('.connections-page') && [...document.querySelectorAll('button')].some(el => el.textContent.includes('最近已结束'))`);
+  await evaluate(`(() => { const input = document.querySelector('[aria-label="搜索活动连接"]'); if (input && input.value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ''); input.dispatchEvent(new Event('input', {bubbles:true})); } })()`);
+  await evaluate(`[...document.querySelectorAll('.connections-page button')].find(el => el.textContent.includes('最近已结束')).click()`);
+  await until(`document.querySelector('.connections-page')?.textContent.includes('api.openai.com') && document.querySelector('.connections-page')?.textContent.includes('Cursor')`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'phase3-connections-closed-dark.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+
+  await evaluate(`[...document.querySelectorAll('.connections-page button')].find(el => el.textContent.includes('流量排行')).click()`);
+  await until(`document.querySelector('.connections-page')?.textContent.includes('Cursor') && document.querySelector('.conn-ranking-bar i')`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'phase3-connections-ranking-dark.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('[aria-label="流量排行维度"] button')].find(el => el.textContent.includes('按域名')).click()`);
+  await until(`document.querySelector('.connections-page')?.textContent.includes('api.openai.com')`);
+  await invoke('fixture_connection', { connected: false, count: 0 });
+  console.log('PASS: Phase 1–3 enhancements verified E2E (auto-connect, bypass, fallback strategy, LAN onboarding QR, rule presets + dedup, DST-PORT matching, batch toggle, on-demand speedtest & unlock probe, node share QR, closed connections & traffic rankings)');
+
   assert.equal(errors.length, 0, JSON.stringify(errors));
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);

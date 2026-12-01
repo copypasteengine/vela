@@ -1063,6 +1063,26 @@ pub struct LiveConnectionView {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ClosedConnectionView {
+    #[serde(flatten)]
+    pub connection: LiveConnectionView,
+    pub closed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficRankingItem {
+    pub key: String,
+    pub label: String,
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub connection_count: u64,
+    pub active_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ConnectionsSnapshot {
     pub connected: bool,
     pub session_id: Option<DateTime<Utc>>,
@@ -1071,6 +1091,12 @@ pub struct ConnectionsSnapshot {
     pub download_total: u64,
     pub memory_bytes: Option<u64>,
     pub connections: Vec<LiveConnectionView>,
+    #[serde(default)]
+    pub recent_closed: Vec<ClosedConnectionView>,
+    #[serde(default)]
+    pub process_stats: Vec<TrafficRankingItem>,
+    #[serde(default)]
+    pub host_stats: Vec<TrafficRankingItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -855,3 +855,129 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.conn-view-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.conn-view-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.conn-view-tabs em {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.conn-pass-closed-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--line-subtle);
+}
+
+.conn-ranking-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.conn-ranking-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 15px;
+  border: 1px solid var(--hz-card-border);
+  border-radius: 14px;
+  background: var(--hz-card-bg);
+  box-shadow: var(--hz-card-shadow);
+}
+
+.conn-ranking-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.conn-ranking-rank {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted);
+  width: 28px;
+  flex-shrink: 0;
+}
+
+.conn-ranking-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.conn-ranking-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.conn-ranking-copy small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.conn-ranking-bytes {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.conn-ranking-bytes strong {
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--text);
+}
+
+.conn-ranking-bytes small {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.conn-ranking-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.conn-ranking-bar {
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-recessed);
+}
+
+.conn-ranking-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-primary);
+}

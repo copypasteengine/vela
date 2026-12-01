@@ -551,3 +551,55 @@ async fn fetch_subscription_with_mode_respects_direct_proxy_and_auto_fallback() 
     origin.stop().await;
     proxy.stop().await;
 }
+
+#[test]
+fn export_node_share_link_round_trips_all_supported_protocols_and_handles_chains() {
+    let cases = [
+        "ss://YWVzLTEyOC1nY206c2VjcmV0@1.2.3.4:8388#SS%20Tokyo",
+        "vless://bb584f40-c0fb-4f5f-ae37-785d8e180a6c@vless.example.com:443?encryption=none&type=ws&security=tls&sni=vless.example.com&host=cdn.example.com&path=%2Fws&fp=chrome#VLESS%20WS",
+        "trojan://pass123@trojan.example.com:443?security=tls&sni=trojan.example.com&type=grpc&serviceName=svc#Trojan%20gRPC",
+        "hysteria2://hy2pass@hy2.example.com:443?sni=hy2.example.com&obfs=salamander&obfs-password=obfspw#Hy2%20Fast",
+        "tuic://bb584f40-c0fb-4f5f-ae37-785d8e180a6c:tuicpass@tuic.example.com:443?sni=tuic.example.com&congestion_control=bbr#TUIC%20Node",
+        "socks5://user:pass@198.51.100.2:1080#Socks%20Relay",
+        "https://user:pass@proxy.example.com:8443#HTTPS%20Proxy",
+        "wireguard://cHJpdmF0ZS9rZXk+@engage.cloudflareclient.com:2408?publickey=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=&address=172.16.0.2/32,2606:4700:110::2/128&reserved=1,2,3&mtu=1280#WARP%20JP",
+    ];
+    for link in cases {
+        let parsed = parse_share_links(link).unwrap().remove(0);
+        let node = crate::nodes::build_manual_node(parsed.clone(), &[], None);
+        let exported = export_node_share_link(&node).unwrap();
+        assert!(!exported.is_chain);
+        let exported_uri = exported.share_link.expect("share link exported");
+        let reparsed = parse_share_links(&exported_uri)
+            .unwrap_or_else(|e| panic!("failed reparsing {exported_uri}: {e}"))
+            .remove(0);
+        assert_eq!(reparsed.protocol, parsed.protocol);
+        assert_eq!(reparsed.server, parsed.server);
+        assert_eq!(reparsed.port, parsed.port);
+        assert_eq!(reparsed.name, parsed.name);
+    }
+
+    // VMess round-trip
+    let vmess_yaml: serde_yaml::Value = serde_yaml::from_str(
+        "name: VMess HK\ntype: vmess\nserver: hk.example.com\nport: 443\nuuid: bb584f40-c0fb-4f5f-ae37-785d8e180a6c\nalterId: 0\ncipher: auto\ntls: true\nservername: hk.example.com\nnetwork: ws\nws-opts:\n  path: /vmess\n  headers:\n    Host: hk.example.com\n",
+    )
+    .unwrap();
+    let vmess_parsed = crate::manual::parsed_from_config(vmess_yaml).unwrap();
+    let vmess_node = crate::nodes::build_manual_node(vmess_parsed, &[], None);
+    let vmess_export = export_node_share_link(&vmess_node).unwrap();
+    let vmess_reparsed = parse_share_links(vmess_export.share_link.as_deref().unwrap())
+        .unwrap()
+        .remove(0);
+    assert_eq!(vmess_reparsed.protocol, "vmess");
+    assert_eq!(vmess_reparsed.name, "VMess HK");
+    assert_eq!(vmess_reparsed.proxy["ws-opts"]["path"].as_str(), Some("/vmess"));
+
+    // Chained node falls back to YAML with clear note
+    let mut chain_node = vmess_node;
+    chain_node.proxy["dialer-proxy"] = serde_yaml::Value::String("Landing Relay".into());
+    let chain_export = export_node_share_link(&chain_node).unwrap();
+    assert!(chain_export.is_chain);
+    assert!(chain_export.share_link.is_none());
+    assert!(chain_export.note.is_some());
+    assert!(chain_export.yaml.contains("VMess HK"));
+}

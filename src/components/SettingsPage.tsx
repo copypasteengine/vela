@@ -9,6 +9,7 @@ import DnsSettings from "./DnsSettings";
 import TunSettings from "./TunSettings";
 import SystemProxyBypassSettings from "./SystemProxyBypassSettings";
 import RoutingStrategySettings from "./RoutingStrategySettings";
+import LanOnboardingCard from "./LanOnboardingCard";
 import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
@@ -1017,10 +1018,17 @@ export default function SettingsPage({
                   </div>
                 </div>
                 {snapshot.allowLan && (
-                  <div className="lan-warning">
-                    <TriangleAlert size={14} />
-                    同一局域网内的设备无需密码即可使用此代理，仅在可信网络开启。
-                  </div>
+                  <>
+                    <div className="lan-warning">
+                      <TriangleAlert size={14} />
+                      同一局域网内的设备无需密码即可使用此代理，仅在可信网络开启。
+                    </div>
+                    <LanOnboardingCard
+                      port={connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}
+                      fallbackEndpoint={snapshot.lanEndpoint}
+                      onToast={onToast}
+                    />
+                  </>
                 )}
 
                 <div className="settings-item-row route-switch-setting">

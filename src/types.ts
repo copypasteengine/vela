@@ -157,6 +157,20 @@ export interface LiveConnectionView {
   download: number;
 }
 
+export interface ClosedConnectionView extends LiveConnectionView {
+  closedAt: string;
+}
+
+export interface TrafficRankingItem {
+  key: string;
+  label: string;
+  upload: number;
+  download: number;
+  total: number;
+  connectionCount: number;
+  activeCount: number;
+}
+
 export interface ConnectionsSnapshot {
   connected: boolean;
   sessionId: string | null;
@@ -165,6 +179,9 @@ export interface ConnectionsSnapshot {
   downloadTotal: number;
   memoryBytes: number | null;
   connections: LiveConnectionView[];
+  recentClosed?: ClosedConnectionView[];
+  processStats?: TrafficRankingItem[];
+  hostStats?: TrafficRankingItem[];
 }
 
 export interface KernelTraffic {
@@ -519,4 +536,55 @@ export interface KernelLogEntry {
   timestamp: string;
   level: string;
   payload: string;
+}
+
+export interface NodeSpeedResult {
+  nodeId: string;
+  nodeName: string;
+  downloadMbps?: number | null;
+  bytesRead: number;
+  elapsedMs: number;
+  testedAt: string;
+  source: string;
+  cancelled: boolean;
+  error?: string | null;
+}
+
+export type ServiceUnlockStatus =
+  | "unlocked"
+  | "originalsOnly"
+  | "blocked"
+  | "unknown"
+  | "error";
+
+export interface ServiceUnlockItem {
+  service: string;
+  label: string;
+  status: ServiceUnlockStatus;
+  region?: string | null;
+  detail: string;
+  latencyMs?: number | null;
+}
+
+export interface NodeUnlockResult {
+  nodeId: string;
+  nodeName: string;
+  checkedAt: string;
+  services: ServiceUnlockItem[];
+}
+
+export interface NodeShareExport {
+  nodeId: string;
+  nodeName: string;
+  protocol: string;
+  shareLink?: string | null;
+  yaml: string;
+  isChain: boolean;
+  note?: string | null;
+}
+
+export interface LanAddress {
+  interface: string;
+  ip: string;
+  preferred: boolean;
 }

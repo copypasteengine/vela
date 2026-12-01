@@ -11,12 +11,16 @@ import type {
   GeoStatus,
   KernelLogEntry,
   KernelStatus,
+  LanAddress,
   LaunchSettings,
   MaintenancePreferences,
   ManualNodeInput,
   NetworkDiagnostics,
   NodeConfig,
   NodeFilter,
+  NodeShareExport,
+  NodeSpeedResult,
+  NodeUnlockResult,
   OperationStatus,
   RegionView,
   RestorePreview,
@@ -207,6 +211,14 @@ export const api = {
     invoke<Snapshot>("start_scan", { nodeIds: nodeIds ?? null }),
   testNodeDelays: (nodeIds?: string[]) =>
     invoke<ActionResult>("test_node_delays", { nodeIds: nodeIds ?? null }),
+  testNodeSpeed: (nodeId: string) =>
+    invoke<NodeSpeedResult>("test_node_speed", { nodeId }),
+  testNodeUnlock: (nodeId: string) =>
+    invoke<NodeUnlockResult>("test_node_unlock", { nodeId }),
+  cancelNodeProbe: () => invoke<void>("cancel_node_probe"),
+  exportNodeShareLink: (nodeId: string) =>
+    invoke<NodeShareExport>("export_node_share_link", { nodeId }),
+  lanAddresses: () => invoke<LanAddress[]>("get_lan_addresses"),
   cancelScan: () => invoke<void>("cancel_scan"),
   connect: () => invoke<ActionResult>("connect"),
   disconnect: () => invoke<ActionResult>("disconnect"),
