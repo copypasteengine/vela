@@ -165,6 +165,7 @@ export default function DnsSettings({
   const lastSavedKeyRef = useRef(saved);
   const localEditSeqRef = useRef(0);
   const dispatchedSeqRef = useRef(0);
+  const inFlightCommitRef = useRef(false);
   const pendingCommitRef = useRef<{ draft: typeof draft; forceDefaults: boolean } | null>(null);
 
   const blocked = busy || working !== null;
@@ -224,8 +225,9 @@ export default function DnsSettings({
     setError(null);
   }, [saved, section]);
 
+  const draftKey = JSON.stringify(draft);
   useEffect(() => setResults(null), [
-    draft,
+    draftKey,
     testDomain,
     recordType,
     currentConfiguration,
@@ -360,64 +362,84 @@ export default function DnsSettings({
 
   const commitDraft = useCallback(
     async (candidateDraft: typeof draft, forceDefaults = false) => {
-      if (blocked) {
+      if (inFlightCommitRef.current || blocked) {
         pendingCommitRef.current = { draft: candidateDraft, forceDefaults };
         return false;
       }
       pendingCommitRef.current = null;
-      const next = forceDefaults
-        ? {
-            ...preferencesRef.current,
-            bootstrap: defaults.bootstrap,
-            upstreams: defaults.upstreams,
-          }
-        : parseForCommit(candidateDraft, true);
-      if (!next) return false;
-
-      const candidateKey = JSON.stringify(draftOf(scopedPreferences(next, section)));
-      if (candidateKey === lastSavedKeyRef.current) {
-        dispatchedSeqRef.current = localEditSeqRef.current;
-        ownCommitPendingRef.current = false;
-        return true;
-      }
-
-      const prevDispatched = dispatchedSeqRef.current;
-      const commitId = ++commitIdRef.current;
-      dispatchedSeqRef.current = localEditSeqRef.current;
-      ownCommitPendingRef.current = true;
+      inFlightCommitRef.current = true;
+      let currentDraft = candidateDraft;
+      let currentForceDefaults = forceDefaults;
+      let lastOk = false;
+      let requeuedForExternalBusy = false;
       setWorking("save");
-      let thrown = false;
       try {
-        const ok = await onAction(`dns-${section}`, async () => {
-          try {
-            return await api.setDnsPreferences(next);
-          } catch (cause) {
-            thrown = true;
-            setError(String(cause));
-            ownCommitPendingRef.current = false;
-            dispatchedSeqRef.current = prevDispatched;
-            throw cause;
-          }
-        });
-        if (ok) {
-          markSaved();
-          requestAnimationFrame(() => {
-            if (commitIdRef.current === commitId) {
-              ownCommitPendingRef.current = false;
-            }
-          });
-        } else {
-          ownCommitPendingRef.current = false;
-          dispatchedSeqRef.current = prevDispatched;
-          if (!thrown) {
-            // Sibling action held the single controller lock; retry when idle.
-            pendingCommitRef.current = { draft: draftRef.current, forceDefaults };
+        while (true) {
+          const next = currentForceDefaults
+            ? {
+                ...preferencesRef.current,
+                bootstrap: defaults.bootstrap,
+                upstreams: defaults.upstreams,
+              }
+            : parseForCommit(currentDraft, true);
+          if (!next) {
+            lastOk = false;
           } else {
-            requestAnimationFrame(() => errorRef.current?.focus());
+            const candidateKey = JSON.stringify(draftOf(scopedPreferences(next, section)));
+            if (candidateKey === lastSavedKeyRef.current) {
+              dispatchedSeqRef.current = localEditSeqRef.current;
+              ownCommitPendingRef.current = false;
+              lastOk = true;
+            } else {
+              const prevDispatched = dispatchedSeqRef.current;
+              const commitId = ++commitIdRef.current;
+              dispatchedSeqRef.current = localEditSeqRef.current;
+              ownCommitPendingRef.current = true;
+              let thrown = false;
+              const ok = await onAction(`dns-${section}`, async () => {
+                try {
+                  return await api.setDnsPreferences(next);
+                } catch (cause) {
+                  thrown = true;
+                  setError(String(cause));
+                  ownCommitPendingRef.current = false;
+                  dispatchedSeqRef.current = prevDispatched;
+                  throw cause;
+                }
+              });
+              if (ok) {
+                lastSavedKeyRef.current = candidateKey;
+                markSaved();
+                requestAnimationFrame(() => {
+                  if (commitIdRef.current === commitId) {
+                    ownCommitPendingRef.current = false;
+                  }
+                });
+              } else {
+                ownCommitPendingRef.current = false;
+                dispatchedSeqRef.current = prevDispatched;
+                if (!thrown) {
+                  // Sibling action held the single controller lock; retry when idle.
+                  pendingCommitRef.current = { draft: draftRef.current, forceDefaults: currentForceDefaults };
+                  requeuedForExternalBusy = true;
+                } else {
+                  requestAnimationFrame(() => errorRef.current?.focus());
+                }
+              }
+              lastOk = ok;
+            }
           }
+          if (requeuedForExternalBusy || !pendingCommitRef.current) {
+            break;
+          }
+          const pending = pendingCommitRef.current;
+          pendingCommitRef.current = null;
+          currentDraft = pending.forceDefaults ? pending.draft : draftRef.current;
+          currentForceDefaults = pending.forceDefaults;
         }
-        return ok;
+        return lastOk;
       } finally {
+        inFlightCommitRef.current = false;
         setWorking(null);
       }
     },
@@ -425,7 +447,7 @@ export default function DnsSettings({
   );
 
   useEffect(() => {
-    if (!blocked && pendingCommitRef.current) {
+    if (!blocked && !inFlightCommitRef.current && pendingCommitRef.current) {
       const pending = pendingCommitRef.current;
       pendingCommitRef.current = null;
       void commitDraft(pending.forceDefaults ? pending.draft : draftRef.current, pending.forceDefaults);
