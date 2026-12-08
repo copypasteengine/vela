@@ -30,7 +30,11 @@ import {
   type ChainSlot,
 } from "../context/SpatialStageContext";
 import { interactionState } from "../experience";
-import { SPRING_ISLAND, SPRING_SNAPPY, SPRING_STAGE } from "../motion";
+import {
+  VELA_EASE_DRAWER,
+  VELA_EASE_OUT,
+  VELA_SPRING_TACTILE,
+} from "../motion";
 import { chainDependents, traceProxyChain } from "../proxyChain";
 import type {
   ActionErrorHandler,
@@ -196,16 +200,16 @@ export default function ProxyChainDialog({
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
       probeSeqRef.current += 1;
       probeCancelledRef.current = true;
       void api.cancelNodeProbe().catch(() => undefined);
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
     probeSeqRef.current += 1;
@@ -503,9 +507,9 @@ export default function ProxyChainDialog({
       {/* Floating Upper Map HUD — passes pointer events straight through to the live World Map */}
       <motion.div
         className="chain-studio-hud"
-        initial={{ opacity: 0, y: -12 }}
-        animate={exiting ? { opacity: 0, y: -10 } : { opacity: 1, y: 0 }}
-        transition={SPRING_STAGE}
+        initial={{ opacity: 0, y: -14 }}
+        animate={exiting ? { opacity: 0, y: -12 } : { opacity: 1, y: 0 }}
+        transition={{ duration: exiting ? 0.16 : 0.24, ease: VELA_EASE_OUT }}
       >
         <div className="chain-hud-left">
           <button
@@ -559,9 +563,9 @@ export default function ProxyChainDialog({
             >
               {(editing || activeSlot === "entry") && (
                 <motion.i
-                  layoutId="aura-chain-slot-pill"
+                  layoutId="vela-chain-slot-pill"
                   className="chain-hud-slot-pill entry"
-                  transition={SPRING_SNAPPY}
+                  transition={VELA_SPRING_TACTILE}
                 />
               )}
               <span>01 入口</span>
@@ -577,9 +581,9 @@ export default function ProxyChainDialog({
               >
                 {activeSlot === "exit" && (
                   <motion.i
-                    layoutId="aura-chain-slot-pill"
+                    layoutId="vela-chain-slot-pill"
                     className="chain-hud-slot-pill exit"
-                    transition={SPRING_SNAPPY}
+                    transition={VELA_SPRING_TACTILE}
                   />
                 )}
                 <span>02 落地</span>
@@ -592,13 +596,13 @@ export default function ProxyChainDialog({
       {/* Lower Satin Glass Flight Console */}
       <motion.section
         className={cx("chain-studio-console", saved && "compact")}
-        initial={{ opacity: 0, y: 36, scale: 0.985 }}
+        initial={{ opacity: 0, y: 32 }}
         animate={
           exiting
-            ? { opacity: 0, y: 34, scale: 0.985 }
-            : { opacity: 1, y: 0, scale: 1 }
+            ? { opacity: 0, y: 28 }
+            : { opacity: 1, y: 0 }
         }
-        transition={SPRING_ISLAND}
+        transition={{ duration: exiting ? 0.2 : 0.32, ease: VELA_EASE_DRAWER }}
       >
         {/* Integrated Route Summary + Inline Name + Primary Actions */}
         <header className="chain-studio-bar">
@@ -784,10 +788,10 @@ export default function ProxyChainDialog({
               key="chain-result"
               className="chain-result"
               role="status"
-              initial={{ opacity: 0, y: 12 }}
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={SPRING_STAGE}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.2, ease: VELA_EASE_OUT }}
             >
               <div className="chain-result-card">
                 <div className="chain-result-heading">
@@ -864,10 +868,10 @@ export default function ProxyChainDialog({
             <motion.div
               key="chain-deck"
               className="chain-studio-deck-wrap"
-              initial={{ opacity: 0, y: 10 }}
+              initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 12 }}
-              transition={SPRING_STAGE}
+              exit={{ opacity: 0, y: 6 }}
+              transition={{ duration: 0.2, ease: VELA_EASE_OUT }}
             >
               {(pairProbe || probingPair || probeError) && (
                 <div className="chain-probe-strip" role="status">
@@ -1213,11 +1217,13 @@ function ChainNodePicker({
     [matches, unavailable],
   );
 
+  const MAX_SHOWN = 150;
   const selected = nodes.find((node) => node.id === value);
-  const shown = matches.slice(0, 60);
+  const shown = matches.slice(0, MAX_SHOWN);
   if (selected && !shown.some((node) => node.id === value)) {
     shown.unshift(selected);
   }
+  const hiddenCount = Math.max(0, matches.length - MAX_SHOWN);
 
   return (
     <section
@@ -1259,12 +1265,12 @@ function ChainNodePicker({
           <span
             className="chain-picker-total"
             title={
-              matches.length > 60
-                ? `共 ${matches.length} 个匹配节点，当前显示前 60 个，可搜索或按地区缩小范围`
+              hiddenCount > 0
+                ? `共 ${matches.length} 个匹配节点，当前显示前 ${MAX_SHOWN} 个，可搜索或按地区缩小范围`
                 : `共 ${matches.length} 个节点`
             }
           >
-            {matches.length > 60 ? `60 / ${matches.length}` : matches.length}
+            {hiddenCount > 0 ? `${MAX_SHOWN} / ${matches.length}` : matches.length}
           </span>
         </div>
       </div>
@@ -1418,6 +1424,11 @@ function ChainNodePicker({
             </label>
           );
         })}
+        {hiddenCount > 0 && (
+          <p className="chain-picker-empty">
+            仅展示前 {MAX_SHOWN} 条，可输入关键词或切换地区查看其余 {hiddenCount} 条。
+          </p>
+        )}
         {!matches.length && (
           <p className="chain-picker-empty">
             没有匹配的节点，试试其他名称或切换地区。

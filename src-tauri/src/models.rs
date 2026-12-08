@@ -680,6 +680,41 @@ pub struct RouteRule {
     pub subscription_id: Option<String>,
 }
 
+fn is_valid_domain_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn validate_domain_rule_value(match_type: MatchType, raw: &str) -> Result<(), String> {
+    let stripped = raw
+        .strip_prefix("*.")
+        .or_else(|| raw.strip_prefix("+."))
+        .unwrap_or(raw);
+    let clean = stripped.strip_suffix('.').unwrap_or(stripped);
+    if clean.is_empty() || clean.len() > 253 {
+        return Err("域名格式不正确".into());
+    }
+    let mut label_count = 0usize;
+    for label in clean.split('.') {
+        if !is_valid_domain_label(label) {
+            return Err("域名格式不正确".into());
+        }
+        label_count += 1;
+    }
+    if match_type == MatchType::Domain && label_count < 2 {
+        let lower = clean.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "localhost" | "ip6-localhost" | "ip6-loopback") {
+            return Err("域名格式不正确".into());
+        }
+    }
+    Ok(())
+}
+
 impl RouteRule {
     pub fn no_resolve(&self) -> bool {
         self.match_type.supports_resolution()
@@ -702,14 +737,7 @@ impl RouteRule {
         }
         match self.match_type {
             MatchType::Domain | MatchType::DomainSuffix => {
-                let value = value.trim_start_matches("*.");
-                if !value
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
-                    || !value.contains('.')
-                {
-                    return Err("域名格式不正确".into());
-                }
+                validate_domain_rule_value(self.match_type, value)?;
             }
             MatchType::DomainKeyword => {
                 if value.chars().any(|ch| ch.is_whitespace() || ch == ',') {

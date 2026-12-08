@@ -36,13 +36,16 @@ import {
   useOptionalSpatialStage,
 } from "../context/SpatialStageContext";
 import {
-  drillDownStageVariants,
-  popoverSurfaceVariants,
-  SPRING_ISLAND,
-  SPRING_SNAPPY,
-  WORKBENCH_DISMISS_OFFSET,
-  WORKBENCH_DISMISS_VELOCITY,
-  workbenchSheetVariants,
+  DRAWER_DISMISS_OFFSET_PX,
+  DRAWER_DISMISS_PROJECTED_PX,
+  projectDrawerMomentum,
+  VELA_EASE_DRAWER,
+  VELA_EASE_OUT,
+  VELA_SPRING_TACTILE,
+  velaDrawerVariants,
+  velaDrillDownVariants,
+  velaPopoverVariants,
+  velaToastVariants,
 } from "../motion";
 import { cx, latencyTone } from "../utils";
 
@@ -212,7 +215,7 @@ export function GlidingGroup({
           width: rect.width,
           opacity: rect.ready ? 1 : 0,
         }}
-        transition={animatePill ? SPRING_SNAPPY : { duration: 0 }}
+        transition={animatePill ? VELA_SPRING_TACTILE : { duration: 0 }}
       />
       {children}
     </div>
@@ -441,7 +444,7 @@ export function Select<T extends string>({
               role="listbox"
               aria-label={ariaLabel}
               custom={placeAbove}
-              variants={popoverSurfaceVariants}
+              variants={velaPopoverVariants}
               initial="initial"
               animate="animate"
               exit="exit"
@@ -455,7 +458,7 @@ export function Select<T extends string>({
                 bottom: placeAbove
                   ? window.innerHeight - rect.top + 6
                   : undefined,
-                transformOrigin: placeAbove ? "bottom center" : "top center",
+                transformOrigin: placeAbove ? "bottom left" : "top left",
               }}
             >
               {options.map((option, index) => (
@@ -580,7 +583,7 @@ export function AnchoredPopover({
           role="dialog"
           aria-label={title}
           custom={placeAbove}
-          variants={popoverSurfaceVariants}
+          variants={velaPopoverVariants}
           initial="initial"
           animate="animate"
           exit="exit"
@@ -687,17 +690,17 @@ export function Modal({
           setExiting(false);
         }
       }, 0);
-    }, 165);
+    }, 225);
   }, []);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
       if (recoverTimerRef.current) window.clearTimeout(recoverTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
     const focusable = () =>
@@ -757,10 +760,11 @@ export function Modal({
   }, [requestClose, previousFocus]);
 
   const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
+    const projectedX = projectDrawerMomentum(info.offset.x, info.velocity.x);
     if (
       canCloseRef.current &&
-      (info.offset.x > WORKBENCH_DISMISS_OFFSET ||
-        info.velocity.x > WORKBENCH_DISMISS_VELOCITY)
+      (info.offset.x > DRAWER_DISMISS_OFFSET_PX ||
+        projectedX > DRAWER_DISMISS_PROJECTED_PX)
     ) {
       requestClose();
     }
@@ -773,7 +777,10 @@ export function Modal({
         role="presentation"
         initial={{ opacity: 0 }}
         animate={{ opacity: exiting ? 0 : 1 }}
-        transition={{ duration: exiting ? 0.14 : 0.2 }}
+        transition={{
+          duration: exiting ? 0.2 : 0.24,
+          ease: VELA_EASE_DRAWER,
+        }}
         onMouseDown={requestClose}
       >
         <motion.aside
@@ -789,16 +796,16 @@ export function Modal({
           role="dialog"
           aria-modal="true"
           aria-label={title}
-          variants={workbenchSheetVariants}
+          variants={velaDrawerVariants}
           initial="initial"
           animate={exiting ? "exit" : "animate"}
           drag={canClose ? "x" : false}
           dragListener={false}
           dragControls={dragControls}
           dragConstraints={{ left: 0, right: 0 }}
-          dragElastic={{ left: 0.03, right: 0.45 }}
+          dragElastic={{ left: 0.02, right: 0.5 }}
           dragSnapToOrigin={!exiting}
-          dragTransition={{ bounceStiffness: 420, bounceDamping: 32 }}
+          dragTransition={{ bounceStiffness: 360, bounceDamping: 30 }}
           onDragEnd={handleDragEnd}
           onMouseDown={(event) => event.stopPropagation()}
         >
@@ -919,17 +926,17 @@ export function SpatialDrillDown({
           setExiting(false);
         }
       }, 0);
-    }, 155);
+    }, 175);
   }, []);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
       mountedRef.current = false;
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
       if (recoverTimerRef.current) window.clearTimeout(recoverTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
     const field = panelRef.current?.querySelector<HTMLElement>(
@@ -956,7 +963,10 @@ export function SpatialDrillDown({
         className={cx("spatial-drilldown-stage", exiting && "exiting")}
         initial={{ opacity: 0 }}
         animate={{ opacity: exiting ? 0 : 1 }}
-        transition={{ duration: exiting ? 0.14 : 0.18 }}
+        transition={{ duration: exiting ? 0.16 : 0.2, ease: VELA_EASE_OUT }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget && canClose) requestClose();
+        }}
       >
         <motion.section
           ref={panelRef}
@@ -965,7 +975,7 @@ export function SpatialDrillDown({
           aria-modal="true"
           aria-label={title}
           className={cx("spatial-drilldown-card", className)}
-          variants={drillDownStageVariants}
+          variants={velaDrillDownVariants}
           initial="initial"
           animate={exiting ? "exit" : "animate"}
         >
@@ -1179,10 +1189,10 @@ export function Toast({
     <motion.div
       className={cx("toast", tone)}
       role="status"
-      initial={{ opacity: 0, y: 12, scale: 0.94 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 8, scale: 0.95 }}
-      transition={SPRING_ISLAND}
+      variants={velaToastVariants}
+      initial="initial"
+      animate="animate"
+      exit="exit"
     >
       <span className="toast-icon">
         {tone === "error" ? <AlertCircle size={17} /> : <Check size={17} />}

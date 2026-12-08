@@ -23,7 +23,7 @@ import type {
   SyncProvider,
   SyncStatus,
 } from "../types";
-import { cx, dateTime, formatBytes, formatRelative } from "../utils";
+import { cx, dateTimeSeconds, formatBytes, formatRelative } from "../utils";
 import { ConfirmDialog, GlidingGroup, Modal, Select, SpatialDrillDown, Spinner, Switch } from "./ui";
 
 const EMPTY: SyncPreferences = {
@@ -808,7 +808,7 @@ export default function DataSettings({
           className="restore-preview"
           title="恢复配置预览"
           backLabel="返回数据与同步"
-          description={`${preview.source} · ${dateTime(preview.createdAt)}`}
+          description={`${preview.source} · ${dateTimeSeconds(preview.createdAt)}`}
           canClose={!busy && operation === null}
           onClose={closePreview}
           footer={
@@ -909,7 +909,7 @@ export default function DataSettings({
                       <strong
                         title={new Date(snapshot.createdAt).toLocaleString()}
                       >
-                        {dateTime(snapshot.createdAt)}
+                        {dateTimeSeconds(snapshot.createdAt)}
                       </strong>
                       <small>
                         <span>{formatRelative(snapshot.createdAt)}</span>

@@ -1145,3 +1145,173 @@ proxies:
     assert!(data.nodes.iter().any(|n| n.id == "old-s2"));
     assert!(data.subscriptions[1].last_error.is_some());
 }
+
+#[tokio::test]
+async fn refresh_replaces_stale_wrongly_mapped_subrules_and_bypasses_old_p2_cache() {
+    use crate::models::{MatchType, RouteRule, RuleTarget, TargetKind};
+    use sha2::{Digest, Sha256};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let yaml = r#"proxies:
+  - {name: '节点A', type: ss, server: node-a.example.com, port: 443, cipher: aes-128-gcm, password: secret}
+proxy-groups:
+  - name: 🚀 节点选择
+    type: select
+    proxies: [节点A, DIRECT]
+  - name: 🎯 全球直连
+    type: select
+    proxies: [DIRECT, 🚀 节点选择]
+  - name: 🛑 全球拦截
+    type: select
+    proxies: [REJECT, DIRECT]
+rules:
+  - DOMAIN-SUFFIX,localhost,🎯 全球直连
+  - IP-CIDR,127.0.0.0/8,🎯 全球直连,no-resolve
+  - DOMAIN-SUFFIX,flurry.com,🛑 全球拦截
+  - DOMAIN-SUFFIX,cn,🎯 全球直连
+  - DOMAIN-SUFFIX,baidu.com,🎯 全球直连
+  - DOMAIN-SUFFIX,telegram.org,🚀 节点选择
+  - GEOIP,CN,🎯 全球直连
+"#;
+
+    let saw_conditional = Arc::new(AtomicBool::new(false));
+    let saw_conditional_clone = saw_conditional.clone();
+    let server = HttpFixture::new(move |req| {
+        if req.contains("if-none-match:") || req.contains("If-None-Match:") {
+            saw_conditional_clone.store(true, Ordering::SeqCst);
+            return http_response("304 Not Modified", "", b"");
+        }
+        http_response("200 OK", "ETag: \"v1\"\r\n", yaml.as_bytes())
+    })
+    .await;
+
+    let dir = TestDir::new();
+    let mut src = source(server.url());
+    src.id = "sub-acl".into();
+    src.import_rules = true;
+    // Simulate a subscription persisted under the previous p2 parse epoch with
+    // identical upstream bytes and an active ETag.
+    src.refresh = RefreshMetadata {
+        etag: Some("\"v1\"".into()),
+        content_hash: Some(format!("p2:{:x}", Sha256::digest(yaml.as_bytes()))),
+        fetched_at: Some(Utc::now()),
+        ..Default::default()
+    };
+
+    let mut state = crate::test_support::config();
+    state.subscriptions.push(src.clone());
+    // Seed a local rule (must be untouched) + legacy wrongly mapped Default subrules.
+    state.rules = vec![
+        RouteRule {
+            id: "local-keep".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "my-local.example".into(),
+            target: RuleTarget {
+                kind: TargetKind::Direct,
+                value: None,
+            },
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        },
+        RouteRule {
+            id: "subrule-stale-127".into(),
+            match_type: MatchType::IpCidr,
+            value: "127.0.0.0/8".into(),
+            target: RuleTarget {
+                kind: TargetKind::Default,
+                value: None,
+            },
+            enabled: true,
+            no_resolve: Some(true),
+            subscription_id: Some("sub-acl".into()),
+        },
+        RouteRule {
+            id: "subrule-stale-baidu".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "baidu.com".into(),
+            target: RuleTarget {
+                kind: TargetKind::Default,
+                value: None,
+            },
+            enabled: true,
+            no_resolve: None,
+            subscription_id: Some("sub-acl".into()),
+        },
+        RouteRule {
+            id: "subrule-stale-flurry".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "flurry.com".into(),
+            target: RuleTarget {
+                kind: TargetKind::Default,
+                value: None,
+            },
+            enabled: true,
+            no_resolve: None,
+            subscription_id: Some("sub-acl".into()),
+        },
+        RouteRule {
+            id: "subrule-stale-geoip".into(),
+            match_type: MatchType::GeoIp,
+            value: "CN".into(),
+            target: RuleTarget {
+                kind: TargetKind::Default,
+                value: None,
+            },
+            enabled: true,
+            no_resolve: None,
+            subscription_id: Some("sub-acl".into()),
+        },
+    ];
+    let app = crate::test_support::app(dir.path(), state);
+
+    let preview = app.preview_subscription(src.id.clone()).await.unwrap();
+    assert!(!saw_conditional.load(Ordering::SeqCst), "p2 cache must not send If-None-Match under p3");
+    assert_eq!(preview.rules_after, 7);
+    app.apply_subscription_preview(preview.token).await.unwrap();
+
+    let data = app.data.read().await;
+    assert!(data.rules.iter().any(|r| r.id == "local-keep"));
+    for stale_id in [
+        "subrule-stale-127",
+        "subrule-stale-baidu",
+        "subrule-stale-flurry",
+        "subrule-stale-geoip",
+    ] {
+        assert!(
+            !data.rules.iter().any(|r| r.id == stale_id),
+            "stale rule {stale_id} must be removed on refresh"
+        );
+    }
+    let sub_rules: Vec<(&str, TargetKind)> = data
+        .rules
+        .iter()
+        .filter(|r| r.subscription_id.as_deref() == Some("sub-acl"))
+        .map(|r| (r.value.as_str(), r.target.kind))
+        .collect();
+    assert_eq!(
+        sub_rules,
+        vec![
+            ("localhost", TargetKind::Direct),
+            ("127.0.0.0/8", TargetKind::Direct),
+            ("flurry.com", TargetKind::Reject),
+            ("cn", TargetKind::Direct),
+            ("baidu.com", TargetKind::Direct),
+            ("telegram.org", TargetKind::Default),
+            ("CN", TargetKind::Direct),
+        ]
+    );
+    let updated_src = data.subscriptions.iter().find(|s| s.id == "sub-acl").unwrap();
+    assert!(updated_src
+        .refresh
+        .content_hash
+        .as_deref()
+        .is_some_and(|h| h.starts_with("p3:")));
+    assert!(updated_src
+        .rule_import_note
+        .as_deref()
+        .is_some_and(|n| n.contains("直连 5 条") && n.contains("拦截 1 条") && n.contains("默认出口 1 条")));
+}

@@ -98,6 +98,7 @@ pub struct SubscriptionPreview {
 }
 pub struct PendingSubscription {
     pub view: SubscriptionPreview,
+    pub commit_note: Option<String>,
     pub baseline: Vec<u8>,
     pub next: StoredState,
     pub sources: Vec<SubscriptionSource>,
@@ -111,7 +112,11 @@ impl PendingSubscription {
         Self::new_batch(view, baseline, next, vec![source])
     }
     pub(crate) fn new_batch(view: SubscriptionPreview, baseline: Vec<u8>, next: StoredState, sources: Vec<SubscriptionSource>) -> Self {
-        Self { view, baseline, next, sources, created: std::time::Instant::now(), expiry_task: None }
+        Self { view, commit_note: None, baseline, next, sources, created: std::time::Instant::now(), expiry_task: None }
+    }
+    pub(crate) fn with_commit_note(mut self, note: String) -> Self {
+        self.commit_note = Some(note);
+        self
     }
 }
 

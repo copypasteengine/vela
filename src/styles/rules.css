@@ -9,9 +9,9 @@
 }
 
 .rule-tester-toggle.active {
-  border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--line));
-  background: color-mix(in srgb, var(--accent-primary) 13%, var(--surface-solid));
-  color: var(--accent-primary);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .rule-tester-collapse {
@@ -48,11 +48,11 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 8px 6px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, var(--hz-card-border));
-  border-radius: 16px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
+  padding: 5px 8px 5px 12px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: none;
   min-width: 0;
 }
 
@@ -96,11 +96,11 @@
 }
 
 .rule-fallback-inline .segmented.compact-mode {
-  min-height: 34px;
-  padding: 3px;
-  border-color: var(--hz-card-border);
-  background: var(--hz-card-bg);
-  box-shadow: var(--shadow-card);
+  min-height: 32px;
+  padding: 2px;
+  border-color: var(--hairline);
+  background: var(--bg-subtle);
+  box-shadow: none;
 }
 
 .rule-fallback-inline .segmented.compact-mode button {
@@ -117,11 +117,11 @@
 
 .rule-tester-extras input {
   min-width: 0;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--hz-card-bg);
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg-subtle);
   color: var(--text);
   font-size: 12px;
 }
@@ -143,11 +143,11 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 10px 14px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 14px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--shadow-card);
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  box-shadow: none;
 }
 
 .rule-tester-summary {
@@ -166,6 +166,14 @@
 .rule-tester-outcome strong {
   color: var(--text);
   font-size: 13px;
+}
+
+.rule-tester-outcome strong.reject {
+  color: var(--danger);
+}
+
+.rule-tester-outcome strong.proxy {
+  color: var(--acid);
 }
 
 .rule-tester-outcome small {
@@ -213,6 +221,15 @@
   font-size: 11.5px;
 }
 
+.rule-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .rule-tester-notes {
   display: flex;
   flex-direction: column;
@@ -224,6 +241,11 @@
 .rule-tester-dismiss {
   width: 24px;
   height: 24px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.rule-tester-hit + .rule-tester-dismiss {
   margin-left: 4px;
 }
 
@@ -238,15 +260,15 @@
 }
 
 .rule-source-glide.segmented.compact-mode {
-  min-height: 36px;
-  padding: 3px;
-  border-color: var(--hz-card-border);
-  background: var(--hz-card-bg);
-  box-shadow: var(--shadow-card);
+  min-height: 32px;
+  padding: 2px;
+  border-color: var(--hairline);
+  background: var(--bg-subtle);
+  box-shadow: none;
 }
 
 .rule-source-glide.segmented.compact-mode button {
-  padding: 4px 10px;
+  padding: 3px 10px;
   font-size: 12px;
   line-height: 20px;
 }
@@ -258,11 +280,11 @@
 }
 
 .rule-filter-control .ui-select-trigger {
-  height: 36px;
-  min-height: 36px;
-  border-color: var(--hz-card-border);
-  background: var(--hz-card-bg);
-  box-shadow: var(--shadow-card);
+  height: 32px;
+  min-height: 32px;
+  border-color: var(--hairline);
+  background: var(--bg-subtle);
+  box-shadow: none;
 }
 
 .rule-filter-reset {
@@ -287,23 +309,23 @@
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
-  padding: 8px 14px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--orange) 34%, var(--line));
-  background: color-mix(in srgb, var(--orange) 13%, var(--surface-solid));
-  box-shadow: var(--shadow-card);
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--orange) 28%, transparent);
+  background: var(--amber-soft);
+  box-shadow: none;
   color: var(--orange);
   font-size: 12px;
   flex: 0 0 auto;
 }
 
 .rules-floating-notice.error {
-  border-color: rgba(242, 132, 130, 0.34);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
   background: var(--red-soft);
   color: var(--red);
 }
 
-/* Open 2-Column Spatial Rule Cards Deck */
+/* Cardless Hairline Rules Ledger */
 .rules-deck-scroll {
   display: flex;
   flex-direction: column;
@@ -311,7 +333,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 2px 2px 24px;
+  padding: 0 2px 84px;
 }
 
 .rules-deck-scroll.muted {
@@ -320,9 +342,10 @@
 
 .rules-card-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
   min-width: 0;
+  border-top: 1px solid var(--hairline-subtle);
 }
 
 body.is-dragging-rule,
@@ -335,32 +358,29 @@ body.is-dragging-rule * {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
-  padding: 12px 15px 10px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 16px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
+  padding: 11px 10px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   transition:
-    border-color var(--motion-fast) ease,
     background-color var(--motion-fast) ease,
-    transform var(--motion-fast) var(--ease-spring),
-    box-shadow var(--motion-fast) ease,
     opacity var(--motion-fast) ease;
 }
 
 .rule-pass:hover {
-  border-color: color-mix(in srgb, var(--accent-primary) 28%, var(--hz-card-border));
-  transform: translate3d(0, -1px, 0);
+  background: var(--bg-hover);
 }
 
 .rules-card-grid.is-dragging .rule-pass:hover {
-  transform: none;
+  background: transparent;
 }
 
 .rule-pass.off {
-  opacity: 0.60;
+  opacity: 0.56;
 }
 
 .rule-pass.draggable {
@@ -373,41 +393,35 @@ body.is-dragging-rule * {
 }
 
 .rule-pass.dragging {
-  opacity: 0.34;
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--accent-primary) 55%, var(--hz-card-border));
-  background: var(--accent-primary-soft);
-  box-shadow: none;
-  transform: scale(0.988);
+  opacity: 0.32;
+  background: var(--accent-soft);
 }
 
 .rule-pass.drag-over-before,
 .rule-pass.drag-over-after {
-  border-color: var(--accent-primary);
-  background: color-mix(in srgb, var(--accent-primary-soft) 55%, var(--hz-card-bg));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 38%, transparent), var(--hz-card-shadow);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 
 .rule-pass.drag-over-before::before,
 .rule-pass.drag-over-after::after {
   content: "";
   position: absolute;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
+  left: 0;
+  right: 0;
+  height: 2px;
   border-radius: 999px;
-  background: var(--accent-primary);
-  box-shadow: 0 0 10px rgba(var(--blue-rgb), 0.52);
+  background: var(--accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 56%, transparent);
   pointer-events: none;
   z-index: 4;
 }
 
 .rule-pass.drag-over-before::before {
-  left: -7px;
+  top: -1px;
 }
 
 .rule-pass.drag-over-after::after {
-  right: -7px;
+  bottom: -1px;
 }
 
 .rule-drag-ghost {
@@ -417,23 +431,21 @@ body.is-dragging-rule * {
   z-index: 220;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 15px 10px;
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 62%, var(--hz-card-border));
-  border-radius: 16px;
-  background: var(--surface-solid);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--accent-primary) 26%, transparent),
-    0 20px 44px rgba(15, 28, 56, 0.24);
+  gap: 6px;
+  padding: 11px 14px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: 12px;
+  background: var(--chrome-bg);
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  box-shadow: var(--chrome-shadow);
   pointer-events: none;
   will-change: transform;
 }
 
 :root:not([data-theme="light"]) .rule-drag-ghost {
-  background: rgba(16, 25, 44, 0.96);
-  box-shadow:
-    0 0 0 1px rgba(110, 168, 255, 0.36),
-    0 24px 52px rgba(0, 0, 0, 0.56);
+  background: var(--chrome-bg);
+  box-shadow: var(--chrome-shadow);
 }
 
 .rule-drag-ghost-rank {
@@ -622,9 +634,9 @@ body.is-dragging-rule * {
 }
 
 .rule-target-pill.direct {
-  border-color: rgba(var(--blue-rgb), 0.28);
-  background: rgba(var(--blue-rgb), 0.09);
-  color: var(--blue);
+  border-color: var(--hairline-strong);
+  background: var(--bg-soft);
+  color: var(--text-soft);
 }
 
 .rule-target-pill.proxy {
@@ -645,9 +657,9 @@ body.is-dragging-rule * {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin-top: auto;
-  padding-top: 7px;
-  border-top: 1px solid var(--line-subtle);
+  margin-top: 2px;
+  padding-top: 0;
+  border-top: 0;
   min-width: 0;
 }
 
@@ -668,9 +680,9 @@ body.is-dragging-rule * {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
-  opacity: 0.56;
+  opacity: 0.44;
   transition: opacity 150ms ease;
 }
 
@@ -684,6 +696,15 @@ body.is-dragging-rule * {
   width: 26px;
   min-width: 26px;
   height: 26px;
+  border-color: transparent !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.rule-actions button:hover:not(:disabled) {
+  border-color: var(--hairline) !important;
+  background: var(--bg-active) !important;
+  color: var(--text);
 }
 
 .rule-empty-card {
@@ -695,10 +716,10 @@ body.is-dragging-rule * {
   min-height: 220px;
   padding: 34px;
   gap: 8px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 18px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   color: var(--faint);
   text-align: center;
 }
@@ -768,12 +789,14 @@ body.is-dragging-rule * {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 14px;
-  margin-bottom: 10px;
-  padding: 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, var(--hz-card-border));
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--accent-primary) 7%, var(--hz-card-bg));
-  box-shadow: var(--hz-card-shadow);
+  margin-bottom: 8px;
+  padding: 9px 10px;
+  border: 0;
+  border-top: 1px solid var(--accent-line);
+  border-bottom: 1px solid var(--accent-line);
+  border-radius: 0;
+  background: var(--accent-soft);
+  box-shadow: none;
 }
 
 .rules-batch-left,
@@ -809,8 +832,7 @@ body.is-dragging-rule * {
 }
 
 .rule-pass.batch-selected {
-  border-color: var(--accent-primary);
-  background: color-mix(in srgb, var(--accent-primary) 7%, var(--hz-card-bg));
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
 }
 
 .rule-batch-check {
@@ -846,17 +868,19 @@ body.is-dragging-rule * {
 .rule-preset-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
+  border-top: 1px solid var(--hairline-subtle);
 }
 
 .rule-preset-card {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--bg-raised);
+  padding: 14px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: transparent;
 }
 
 .rule-preset-head {

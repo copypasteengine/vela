@@ -5,7 +5,7 @@ use super::{
 use crate::models::{MatchType, RuleTarget, TargetKind};
 use anyhow::{Context, Result, bail};
 use serde_yaml::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 pub fn parse_subscription(input: &str) -> Result<Vec<ParsedProxy>> {
@@ -53,6 +53,8 @@ fn parse_subscription_bundle_inner(input: &str) -> Result<ParsedSubscription> {
             resources: Default::default(),
             proxies: parse_subscription_share_links(trimmed)?,
             rules: Vec::new(),
+            mapped_direct_rules: 0,
+            mapped_reject_rules: 0,
             mapped_default_rules: 0,
             skipped_unsupported: 0,
             skipped_catch_all: 0,
@@ -75,6 +77,8 @@ fn parse_subscription_bundle_inner(input: &str) -> Result<ParsedSubscription> {
                 resources: Default::default(),
                 proxies: parse_subscription_share_links(&decoded)?,
                 rules: Vec::new(),
+                mapped_direct_rules: 0,
+                mapped_reject_rules: 0,
                 mapped_default_rules: 0,
                 skipped_unsupported: 0,
                 skipped_catch_all: 0,
@@ -180,9 +184,11 @@ pub(crate) fn validate_clash_mapping(mapping: &serde_yaml::Mapping) -> Result<()
 
 fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
     let value: Value = serde_yaml::from_str(text).context("YAML 解析失败")?;
+    let mut groups = ImportedGroups::new();
     let (items, rules): (Vec<Value>, Vec<String>) = match value {
         Value::Mapping(mapping) => {
             validate_clash_mapping(&mapping)?;
+            groups = imported_groups(&mapping);
             let key = Value::String("proxies".into());
             let proxies = match mapping.get(&key) {
                 Some(Value::Sequence(sequence)) => sequence.clone(),
@@ -212,6 +218,8 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
         resources: Default::default(),
         proxies: nodes,
         rules: Vec::new(),
+        mapped_direct_rules: 0,
+        mapped_reject_rules: 0,
         mapped_default_rules: 0,
         skipped_unsupported: 0,
         skipped_catch_all: 0,
@@ -238,8 +246,11 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
             add_diagnostic(&mut parsed, "超过 20000 条导入上限");
             continue;
         }
-        match parse_subscription_rule(&raw) {
-            ParsedRuleOutcome::Rule(rule) => {
+        match parse_subscription_rule(&raw, &groups) {
+            ParsedRuleOutcome::Rule {
+                rule,
+                mapped_from_group,
+            } => {
                 let candidate = crate::models::RouteRule {
                     id: "validate".into(),
                     enabled: true,
@@ -264,8 +275,13 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
                     rule.target.kind
                 );
                 if seen.insert(key) {
-                    if rule.target.kind == TargetKind::Default {
-                        parsed.mapped_default_rules += 1;
+                    if mapped_from_group {
+                        match rule.target.kind {
+                            TargetKind::Direct => parsed.mapped_direct_rules += 1,
+                            TargetKind::Reject => parsed.mapped_reject_rules += 1,
+                            TargetKind::Default => parsed.mapped_default_rules += 1,
+                            TargetKind::Region | TargetKind::Node => {}
+                        }
                     }
                     parsed.rules.push(rule);
                 } else {
@@ -287,12 +303,15 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
 }
 
 enum ParsedRuleOutcome {
-    Rule(ParsedSubscriptionRule),
+    Rule {
+        rule: ParsedSubscriptionRule,
+        mapped_from_group: bool,
+    },
     CatchAll,
     Unsupported(&'static str),
 }
 
-fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
+fn parse_subscription_rule(raw: &str, groups: &ImportedGroups) -> ParsedRuleOutcome {
     let rule = raw.trim();
     if rule.is_empty() || rule.starts_with('#') {
         return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
@@ -363,15 +382,19 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
     };
     let mut value = raw_value.to_string();
     if matches!(match_type, MatchType::Domain | MatchType::DomainSuffix) {
-        value = value
-            .trim_start_matches("+.")
-            .trim_start_matches("*.")
-            .to_string();
+        let stripped = value
+            .strip_prefix("+.")
+            .or_else(|| value.strip_prefix("*."))
+            .or_else(|| value.strip_prefix('.'))
+            .unwrap_or(&value);
+        let stripped = stripped.strip_suffix('.').unwrap_or(stripped);
+        value = stripped.to_string();
     }
     if value.is_empty() {
         return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
     }
-    let target = map_imported_target(raw_target);
+    let mapped_from_group = !is_builtin_target(raw_target);
+    let target = map_imported_target_with_groups(raw_target, groups);
     let mut rule = ParsedSubscriptionRule {
         match_type,
         value,
@@ -390,7 +413,156 @@ fn parse_subscription_rule(raw: &str) -> ParsedRuleOutcome {
             return ParsedRuleOutcome::Unsupported("规则格式或参数无效");
         }
     }
-    ParsedRuleOutcome::Rule(rule)
+    ParsedRuleOutcome::Rule {
+        rule,
+        mapped_from_group,
+    }
+}
+
+/// Policy group declared by the subscription.
+struct ImportedGroup {
+    kind: String,
+    members: Vec<String>,
+    has_providers: bool,
+}
+
+type ImportedGroups = HashMap<String, ImportedGroup>;
+
+fn imported_groups(mapping: &serde_yaml::Mapping) -> ImportedGroups {
+    let mut groups = ImportedGroups::new();
+    let Some(Value::Sequence(items)) = mapping.get(Value::String("proxy-groups".into())) else {
+        return groups;
+    };
+    for item in items {
+        let Some(name) = item.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let kind = item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("select")
+            .trim()
+            .to_ascii_lowercase();
+        let members = item
+            .get("proxies")
+            .and_then(Value::as_sequence)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(|member| member.trim().to_string())
+                    .filter(|member| !member.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has_providers = match item.get("use") {
+            Some(Value::Sequence(list)) => list
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|provider| !provider.trim().is_empty()),
+            Some(Value::String(provider)) => !provider.trim().is_empty(),
+            _ => false,
+        };
+        groups.insert(
+            name.trim().to_string(),
+            ImportedGroup {
+                kind,
+                members,
+                has_providers,
+            },
+        );
+    }
+    groups
+}
+
+fn is_builtin_target(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_uppercase().as_str(),
+        "DIRECT" | "REJECT" | "REJECT-DROP"
+    )
+}
+
+/// Conservative exact-name semantic fallback used ONLY when the subscription
+/// YAML omits `proxy-groups` entirely. Ambiguous custom names (e.g. "广告放行",
+/// "直连优先", "REJECT-备选") intentionally remain on Default.
+fn fallback_group_name_kind(raw: &str) -> TargetKind {
+    let normalized = raw
+        .trim()
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .trim();
+    if normalized.is_empty() {
+        return TargetKind::Default;
+    }
+    match normalized.to_ascii_lowercase().as_str() {
+        "全球直连" | "国内直连" | "本地直连" | "直连" | "局域网" | "direct" | "lan" | "domestic" => {
+            TargetKind::Direct
+        }
+        "全球拦截"
+        | "广告拦截"
+        | "应用净化"
+        | "隐私防护"
+        | "广告过滤"
+        | "拦截"
+        | "reject"
+        | "adblock"
+        | "adguard" => TargetKind::Reject,
+        _ => TargetKind::Default,
+    }
+}
+
+/// Rules in real subscriptions usually target policy groups such as
+/// "🎯 全球直连" (select: DIRECT, 节点选择) rather than DIRECT itself. Resolve a
+/// group to the route it uses by default so direct and block rules are not
+/// silently turned into proxy rules. Unknown or mixed groups stay on the
+/// default exit, matching the previous behaviour.
+fn map_imported_target_with_groups(raw: &str, groups: &ImportedGroups) -> RuleTarget {
+    let kind = resolve_group_kind(raw.trim(), groups, &mut HashSet::new());
+    RuleTarget { kind, value: None }
+}
+
+fn resolve_group_kind(
+    name: &str,
+    groups: &ImportedGroups,
+    visiting: &mut HashSet<String>,
+) -> TargetKind {
+    let direct = map_imported_target(name).kind;
+    if direct != TargetKind::Default {
+        return direct;
+    }
+    let Some(group) = groups.get(name) else {
+        return if groups.is_empty() {
+            fallback_group_name_kind(name)
+        } else {
+            TargetKind::Default
+        };
+    };
+    if group.members.is_empty() || !visiting.insert(name.to_string()) {
+        return TargetKind::Default;
+    }
+    let resolved = match group.kind.as_str() {
+        // A select group starts on its first explicit member.
+        "select" => resolve_group_kind(&group.members[0], groups, visiting),
+        // Automatic groups only have a fixed meaning when every member agrees
+        // and no external proxy-providers are mixed into the pool.
+        "url-test" | "fallback" | "load-balance" => {
+            if group.has_providers {
+                TargetKind::Default
+            } else {
+                let kinds = group
+                    .members
+                    .iter()
+                    .map(|member| resolve_group_kind(member, groups, visiting))
+                    .collect::<Vec<_>>();
+                if kinds.iter().all(|kind| *kind == kinds[0]) {
+                    kinds[0]
+                } else {
+                    TargetKind::Default
+                }
+            }
+        }
+        _ => TargetKind::Default,
+    };
+    visiting.remove(name);
+    resolved
 }
 
 pub(super) fn map_imported_target(raw: &str) -> RuleTarget {

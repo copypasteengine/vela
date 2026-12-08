@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown, Globe2, X } from "lucide-react";
-import { popoverSurfaceVariants } from "../motion";
+import { velaPopoverVariants } from "../motion";
 import type { RegionView } from "../types";
 import { countryMark, countryName, cx, latencyTone } from "../utils";
 import { SearchInput } from "./ui";
@@ -232,7 +232,7 @@ export default function NodeRegionFilter({
               role="dialog"
               aria-label="选择节点地区"
               custom={false}
-              variants={popoverSurfaceVariants}
+              variants={velaPopoverVariants}
               initial="initial"
               animate="animate"
               exit="exit"

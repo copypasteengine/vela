@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown, Eraser, SlidersHorizontal, Terminal } from "lucide-react";
-import { popoverSurfaceVariants } from "../motion";
+import { velaPopoverVariants } from "../motion";
 import {
   buildClearTerminalCommand,
   buildQuickTerminalCommand,
@@ -230,7 +230,7 @@ export default function TerminalCopyControl({
               role="menu"
               aria-label="终端代理命令格式"
               custom={placeAbove}
-              variants={popoverSurfaceVariants}
+              variants={velaPopoverVariants}
               initial="initial"
               animate="animate"
               exit="exit"

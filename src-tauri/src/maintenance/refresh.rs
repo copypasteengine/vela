@@ -14,6 +14,13 @@ use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
+/// Bumped whenever subscription rule parsing changes meaning. Older hashes no
+/// longer match, so an unchanged upstream file (or HTTP 304) is parsed again.
+/// p2: policy groups such as "🎯 全球直连" resolve to their default route.
+/// p3: single-label DOMAIN-SUFFIX values, provider-aware groups, and fallback
+///     group semantics + granular ruleImportNote counts.
+const RULE_PARSE_EPOCH: &str = "p3:";
+
 impl AppInner {
     pub async fn set_subscription_auto_update(
         self: &Arc<Self>,
@@ -149,9 +156,30 @@ impl AppInner {
         // Strict baseline includes verification and subscription metadata so no
         // newer background work is overwritten by this immutable candidate.
         ensure!(serde_json::to_vec(&*self.data.read().await)? == preview.baseline, "配置在预览后已变化，请重新刷新订阅");
-        let next = preview.next.clone();
+        let mut next = preview.next.clone();
         let sources = preview.sources.clone();
-        let note = preview.view.note.clone();
+        let note = preview
+            .commit_note
+            .clone()
+            .unwrap_or_else(|| preview.view.note.clone());
+        let committed_at = Utc::now();
+        let existing_ids: HashSet<String> = self
+            .data
+            .read()
+            .await
+            .subscriptions
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let target_ids: HashSet<&str> = sources.iter().map(|s| s.id.as_str()).collect();
+        for item in &mut next.subscriptions {
+            if target_ids.contains(item.id.as_str()) {
+                item.updated_at = Some(committed_at);
+                if !existing_ids.contains(&item.id) {
+                    item.created_at = committed_at;
+                }
+            }
+        }
         self.transact_routing_data_locked(|data| { *data = next; Ok(()) }).await?;
         *pending = None; drop(pending); drop(_config);
         self.finish_subscriptions_refresh(&sources, note).await
@@ -463,7 +491,11 @@ impl AppInner {
         } else {
             let can_revalidate = conditional
                 && !source.refresh.has_resources
-                && source.refresh.content_hash.is_some()
+                && source
+                    .refresh
+                    .content_hash
+                    .as_deref()
+                    .is_some_and(|hash| hash.starts_with(RULE_PARSE_EPOCH))
                 && source
                     .refresh
                     .fetched_at
@@ -488,7 +520,10 @@ impl AppInner {
         let hash = if fetched.not_modified {
             source.refresh.content_hash.clone()
         } else {
-            Some(format!("{:x}", Sha256::digest(fetched.content.as_bytes())))
+            Some(format!(
+                "{RULE_PARSE_EPOCH}{:x}",
+                Sha256::digest(fetched.content.as_bytes())
+            ))
         };
         let has_resources = if fetched.not_modified {
             source.refresh.has_resources

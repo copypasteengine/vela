@@ -15,12 +15,13 @@ import {
   Minus,
   Monitor,
   Moon,
+  Search,
   Square,
   Sun,
   X,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import CommandBar, { type Page } from "./components/CommandBar";
+import CommandBar, { type DockTray, type Page } from "./components/CommandBar";
 import Overview from "./components/Overview";
 import NodesPage from "./components/NodesPage";
 import ConnectionsPage from "./components/ConnectionsPage";
@@ -30,7 +31,13 @@ import SettingsPage from "./components/SettingsPage";
 import BrandMark from "./components/BrandMark";
 import HorizonMapCanvas from "./components/HorizonMapCanvas";
 import RoutingPolicySwitch from "./components/RoutingPolicySwitch";
+import SpotlightPalette from "./components/SpotlightPalette";
 import TerminalCopyControl from "./components/TerminalCopyControl";
+import {
+  loadTelemetryVizMode,
+  saveTelemetryVizMode,
+  type TelemetryVizMode,
+} from "./components/TelemetryChamber";
 import { Spinner, Toast } from "./components/ui";
 import { KernelLiveProvider } from "./context/KernelLiveContext";
 import {
@@ -45,11 +52,15 @@ import {
   routingNoticeDestination,
 } from "./experience";
 import {
-  pageDirection,
-  pageStageVariants,
-  SPRING_GENTLE,
-  SPRING_SNAPPY,
+  velaPageVariants,
+  VELA_SPRING_STAGE,
+  VELA_SPRING_TACTILE,
+  type VelaPageTransitionContext,
 } from "./motion";
+import {
+  buildQuickTerminalCommand,
+  loadPreferredTerminalShell,
+} from "./terminalProxy";
 import type { ConnectionMode, RoutingPolicy, ThemePreference } from "./types";
 import { cx } from "./utils";
 
@@ -89,6 +100,10 @@ function AppContent() {
   const controller = useAppController();
   const stage = useSpatialStage();
   const { snapshot, page, setPage } = controller;
+
+  const [dockTray, setDockTrayState] = useState<DockTray>("none");
+  const [vizMode, setVizMode] = useState<TelemetryVizMode>(loadTelemetryVizMode);
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [hoveredRegion, setHoveredRegion] = useState<string | null>(null);
   const [hoveredSubRegions, setHoveredSubRegions] = useState<string[] | null>(
     null,
@@ -113,15 +128,38 @@ function AppContent() {
   const pageScrollRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const prevPageRef = useRef<Page>(page);
-  const directionRef = useRef(0);
+  const transitionCtxRef = useRef<VelaPageTransitionContext>({
+    toOverview: page === "overview",
+    fromOverview: false,
+  });
   const scrollPositions = useRef<Partial<Record<Page, number>>>({});
 
-  // Compute directional velocity synchronously before render so AnimatePresence receives exact custom direction.
+  const setDockTray = useCallback(
+    (next: DockTray) => {
+      setDockTrayState(next);
+      controller.setRegionsOpen(next === "region");
+    },
+    [controller.setRegionsOpen],
+  );
+
+  // Close Dock trays cleanly on page switch
+  useEffect(() => {
+    setDockTrayState("none");
+  }, [page]);
+
+  const handleVizModeChange = useCallback((next: TelemetryVizMode) => {
+    setVizMode(next);
+    saveTelemetryVizMode(next);
+  }, []);
+
   if (prevPageRef.current !== page) {
-    directionRef.current = pageDirection(prevPageRef.current, page);
+    transitionCtxRef.current = {
+      toOverview: page === "overview",
+      fromOverview: prevPageRef.current === "overview",
+    };
     prevPageRef.current = page;
   }
-  const direction = directionRef.current;
+  const pageTransitionCtx = transitionCtxRef.current;
 
   useLayoutEffect(() => {
     pageScrollRef.current?.scrollTo({
@@ -136,12 +174,13 @@ function AppContent() {
     return () => cancelAnimationFrame(frame);
   }, [page]);
 
+  // Global keyboard shortcuts: ⌘1..⌘6 pages, ⌘K Spotlight Palette, ⌘J Region Rail
   useEffect(() => {
     const pagesByKey: Record<string, Page> = {
       "1": "overview",
-      "2": "nodes",
-      "3": "rules",
-      "4": "connections",
+      "2": "connections",
+      "3": "nodes",
+      "4": "rules",
       "5": "subscriptions",
       "6": "settings",
     };
@@ -154,30 +193,39 @@ function AppContent() {
       ) {
         return;
       }
+      const key = event.key.toLowerCase();
+      if (key === "k") {
+        event.preventDefault();
+        setDockTray("none");
+        setSpotlightOpen((prev) => !prev);
+        return;
+      }
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const target = event.target as HTMLElement | null;
-      const inRegionPanel = Boolean(target?.closest("#global-region-panel"));
       if (
-        target?.closest("input, textarea, select, [contenteditable='true']") &&
-        !(inRegionPanel && event.key.toLowerCase() === "k")
+        target?.closest("input, textarea, select, [contenteditable='true']")
       ) {
         return;
       }
       const targetPage = pagesByKey[event.key];
       if (targetPage) {
         event.preventDefault();
-        controller.setRegionsOpen(false);
+        setDockTray("none");
         setPage(targetPage);
         return;
       }
-      if (event.key.toLowerCase() === "k") {
+      if (key === "j") {
         event.preventDefault();
-        controller.setRegionsOpen((open) => !open);
+        setDockTrayState((cur) => {
+          const next = cur === "region" ? "none" : "region";
+          controller.setRegionsOpen(next === "region");
+          return next;
+        });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [controller.setRegionsOpen, setPage]);
+  }, [controller.setRegionsOpen, setDockTray, setPage]);
 
   const ready = Boolean(snapshot);
   const isMac = snapshot ? snapshot.platform.startsWith("macos") : true;
@@ -243,7 +291,7 @@ function AppContent() {
   useEffect(() => {
     setHoveredRegion(null);
     setHoveredSubRegions(null);
-  }, [controller.regionsOpen, page]);
+  }, [dockTray, page]);
 
   const navigateSubscriptions = useCallback(
     () => setPage("subscriptions"),
@@ -274,9 +322,13 @@ function AppContent() {
 
   useEffect(() => {
     setOverviewExitLatencyMs(null);
-  }, [snapshot?.selectedRegion, snapshot?.defaultExitMode, snapshot?.directOnly]);
+  }, [
+    snapshot?.selectedRegion,
+    snapshot?.defaultExitMode,
+    snapshot?.directOnly,
+  ]);
 
-  // Register TUN permission prompt into Living Dynamic Island (zero modal popup)
+  // Register TUN permission prompt into Living Dynamic Island
   const { permissionPrompt, setPermissionPrompt, connect } = controller;
   const tunPrompt = useMemo(
     () =>
@@ -379,7 +431,9 @@ function AppContent() {
   const mapActiveLatencyMs =
     page === "overview" && connected && !snapshot.directOnly
       ? (overviewExitLatencyMs ??
-        (mapRegionItem?.pinnedNodeId ? null : (mapRegionItem?.bestLatencyMs ?? null)))
+        (mapRegionItem?.pinnedNodeId
+          ? null
+          : (mapRegionItem?.bestLatencyMs ?? null)))
       : (mapRegionItem?.bestLatencyMs ?? null);
   const { routingBusy: mapSelectBusy } = interactionState(
     snapshot,
@@ -411,17 +465,15 @@ function AppContent() {
     ? ("chain" as const)
     : page === "overview"
       ? ("overview" as const)
-      : page === "nodes"
-        ? ("nodes" as const)
-        : page === "connections" && !connected
-          ? ("standby" as const)
-          : ("panorama" as const);
+      : ("ambient" as const);
   const mapHighlightCodes =
     page === "subscriptions"
       ? (hoveredSubRegions ?? subscriptionRegionCodes)
       : page === "connections" && connected
         ? liveExitCodes
-        : undefined;
+        : page === "nodes" && nodesFocusCode
+          ? [nodesFocusCode]
+          : undefined;
   const mapExtraArcCodes =
     page === "connections" && connected ? liveExitCodes : undefined;
   const mapHoveredCode =
@@ -433,280 +485,309 @@ function AppContent() {
       : null;
 
   const isRecessed = stage.recessedDepth > 0;
+  const effectiveDockTray = stage.islandPrompt ? "prompt" : dockTray;
+  const shortcutMod = isMac ? "⌘" : "Ctrl+";
+
+  const copyDefaultTerminal = () => {
+    const sh = loadPreferredTerminalShell(snapshot.platform);
+    const cmd = buildQuickTerminalCommand(sh, {
+      endpoint: terminalEndpoint,
+      port: proxyPort,
+    });
+    void navigator.clipboard
+      .writeText(cmd)
+      .then(() => controller.showToast(`已复制终端代理命令（${terminalEndpoint}）`))
+      .catch(() => controller.showToast("复制失败", "error"));
+  };
 
   return (
-    <div
-      className="app-shell"
-      data-page={page}
-      data-platform={isMac ? "macos" : "desktop"}
-      data-maximized={windowMaximized ? "true" : "false"}
-      data-atlas-open={
-        page === "overview" && controller.regionsOpen ? "true" : "false"
-      }
-      data-chain-active={chainActive ? "true" : "false"}
-      data-recessed={isRecessed ? "true" : "false"}
-      data-conn-state={
-        starting ? "starting" : connected ? "connected" : "disconnected"
-      }
+    <KernelLiveProvider
+      connected={snapshot.connection.connected}
+      sessionId={snapshot.connection.startedAt}
+      page={page}
     >
-      <div className="hz2-world-stage">
-        <HorizonMapCanvas
-          mode={mapMode}
-          regions={snapshot.regions}
-          activeCode={mapActiveCode}
-          originCode={mapOriginCode}
-          activeLatencyMs={mapActiveLatencyMs}
-          highlightCodes={mapHighlightCodes}
-          extraArcCodes={mapExtraArcCodes}
-          showActiveCallout={page === "overview" || page === "nodes"}
-          connected={connected}
-          directOnly={mapDirectOnly}
-          hoveredCode={mapHoveredCode}
-          atlasOpen={page === "overview" && controller.regionsOpen}
-          hasNotice={Boolean(
-            overviewShowsNotice &&
-              (connectionError || controller.startupError || warning),
-          )}
-          chainStage={stage.chainStage}
-          onHoverRegion={
-            page === "overview" || page === "nodes"
-              ? setHoveredRegion
-              : undefined
-          }
-          onSelectRegion={(code) => {
-            if (page === "overview") {
-              if (!mapSelectBusy) void controller.selectRegion(code);
-            } else if (page === "nodes") {
-              setNodesFocusRegion(code);
-            }
-          }}
-        />
-        <div className="hz2-stage-veil" aria-hidden="true" />
-        <div className="hz0-atlas-veil" aria-hidden="true" />
-      </div>
-
-      <header
-        className="app-topbar"
-        onMouseDown={beginWindowDrag}
-        onDoubleClick={isMac ? undefined : toggleWindowMaximize}
+      <div
+        className="app-shell"
+        data-page={page}
+        data-platform={isMac ? "macos" : "desktop"}
+        data-maximized={windowMaximized ? "true" : "false"}
+        data-atlas-open={effectiveDockTray === "region" ? "true" : "false"}
+        data-dock-tray={effectiveDockTray}
+        data-chain-active={chainActive ? "true" : "false"}
+        data-recessed={isRecessed ? "true" : "false"}
+        data-connected={connected ? "true" : "false"}
+        data-conn-state={
+          starting ? "starting" : connected ? "connected" : "disconnected"
+        }
       >
-        <div className="topbar-left">
-          <div className="app-title">
-            <BrandMark className="title-brand" />
-            <span>VELA</span>
-          </div>
-          {!snapshot.coreAvailable && (
-            <span className="topbar-dot">
-              <i /> 内核缺失
-            </span>
-          )}
-          {snapshot.connection.helperInstalled &&
-            snapshot.connection.helperOutdated && (
-              <span className="topbar-dot">
-                <i /> TUN 可升级
-              </span>
+        <div className="hz2-world-stage">
+          <HorizonMapCanvas
+            mode={mapMode}
+            regions={snapshot.regions}
+            activeCode={mapActiveCode}
+            originCode={mapOriginCode}
+            activeLatencyMs={mapActiveLatencyMs}
+            highlightCodes={mapHighlightCodes}
+            extraArcCodes={mapExtraArcCodes}
+            showActiveCallout={page === "overview"}
+            connected={connected}
+            directOnly={mapDirectOnly}
+            hoveredCode={mapHoveredCode}
+            atlasOpen={effectiveDockTray === "region"}
+            hasNotice={Boolean(
+              overviewShowsNotice &&
+                (connectionError || controller.startupError || warning),
             )}
-          {snapshot.connectionMode === "tun" &&
-            !snapshot.connection.helperInstalled && (
-              <span className="topbar-dot">
-                <i /> TUN 待授权
-              </span>
-            )}
-          {snapshot.connection.connected &&
-            snapshot.allowLan &&
-            snapshot.lanEndpoint && (
-              <span className="topbar-dot ready" title={snapshot.lanEndpoint}>
-                <i /> 局域网共享
-              </span>
-            )}
+            chainStage={stage.chainStage}
+            onHoverRegion={page === "overview" ? setHoveredRegion : undefined}
+            onSelectRegion={(code) => {
+              if (page === "overview") {
+                if (!mapSelectBusy) void controller.selectRegion(code);
+              } else if (page === "nodes") {
+                setNodesFocusRegion(code);
+              }
+            }}
+          />
+          <div className="hz2-stage-veil" aria-hidden="true" />
         </div>
 
-        <div className="topbar-meta" data-no-drag>
-          <RoutingPolicySwitch
-            variant="topbar"
-            value={policy}
-            disabled={mapSelectBusy}
-            onChange={controller.setRoutingPolicy}
-          />
-          <TopbarModeSwitch
-            value={snapshot.connectionMode}
-            disabled={mapSelectBusy}
-            onChange={controller.setConnectionMode}
-          />
-          <div className="hz4-topbar-tools">
-            <button
-              type="button"
-              className={cx("hz4-topbar-icon-btn", testingDelays && "active")}
-              aria-label="快速测速"
-              title="快速测试全部可用节点延迟"
-              disabled={mapSelectBusy || scanning || !hasAvailableNodes}
-              onClick={() => void controller.testNodeDelays()}
-            >
-              {testingDelays ? (
-                <Spinner size={12.5} />
-              ) : (
-                <Gauge size={13} aria-hidden="true" />
+        <header
+          className="app-topbar"
+          onMouseDown={beginWindowDrag}
+          onDoubleClick={isMac ? undefined : toggleWindowMaximize}
+        >
+          <div className="topbar-left">
+            <div className="app-title">
+              <BrandMark className="title-brand" />
+              <span>VELA</span>
+            </div>
+            {!snapshot.coreAvailable && (
+              <span className="topbar-dot">
+                <i /> 内核缺失
+              </span>
+            )}
+            {snapshot.connection.helperInstalled &&
+              snapshot.connection.helperOutdated && (
+                <span className="topbar-dot">
+                  <i /> TUN 可升级
+                </span>
               )}
-            </button>
-            <button
-              type="button"
-              className="hz4-topbar-icon-btn"
-              aria-label="切换外观主题"
-              title={themeTooltip}
-              disabled={controller.busy === "theme"}
-              onClick={() => void controller.setTheme(nextTheme)}
-            >
-              <ThemeIcon size={13} aria-hidden="true" />
-            </button>
-            <span className="hz4-topbar-tool-sep" aria-hidden="true" />
-            <TerminalCopyControl
-              platform={snapshot.platform}
-              endpoint={terminalEndpoint}
-              port={proxyPort}
-              allowLan={snapshot.allowLan}
-              disabled={starting}
-              onOpenSettings={() => {
-                controller.setRegionsOpen(false);
-                setSettingsSectionReq((prev) => ({
-                  section: "proxy",
-                  seq: (prev?.seq ?? 0) + 1,
-                }));
-                setPage("settings");
-              }}
-              onToast={controller.showToast}
-            />
+            {snapshot.connectionMode === "tun" &&
+              !snapshot.connection.helperInstalled && (
+                <span className="topbar-dot">
+                  <i /> TUN 待授权
+                </span>
+              )}
+            {snapshot.connection.connected &&
+              snapshot.allowLan &&
+              snapshot.lanEndpoint && (
+                <span className="topbar-dot ready" title={snapshot.lanEndpoint}>
+                  <i /> 局域网共享
+                </span>
+              )}
           </div>
-          {!isMac && (
-            <div
-              className="hz5-window-controls"
-              role="group"
-              aria-label="窗口控制"
-            >
+
+          {/* Portal anchor for Overview's bare typographic Route Whisper */}
+          <div id="vela-topbar-center" className="topbar-center" />
+
+          <div className="topbar-meta" data-no-drag>
+            <RoutingPolicySwitch
+              variant="topbar"
+              value={policy}
+              disabled={mapSelectBusy}
+              onChange={controller.setRoutingPolicy}
+            />
+            <TopbarModeSwitch
+              value={snapshot.connectionMode}
+              disabled={mapSelectBusy}
+              onChange={controller.setConnectionMode}
+            />
+            <span className="hz4-topbar-tool-sep" aria-hidden="true" />
+            <div className="hz4-topbar-tools">
               <button
                 type="button"
-                className="hz5-win-btn"
-                aria-label="最小化窗口"
-                title="最小化"
-                onClick={() =>
-                  void getCurrentWindow()
-                    .minimize()
-                    .catch(() => {})
-                }
+                className={cx("hz4-topbar-icon-btn", testingDelays && "active")}
+                aria-label="快速测速"
+                title="快速测试全部可用节点延迟"
+                disabled={mapSelectBusy || scanning || !hasAvailableNodes}
+                onClick={() => void controller.testNodeDelays()}
               >
-                <Minus size={12.5} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="hz5-win-btn"
-                aria-label={windowMaximized ? "还原窗口" : "最大化窗口"}
-                title={windowMaximized ? "还原" : "最大化"}
-                onClick={() =>
-                  void getCurrentWindow()
-                    .toggleMaximize()
-                    .catch(() => {})
-                }
-              >
-                {windowMaximized ? (
-                  <Copy size={11} aria-hidden="true" />
+                {testingDelays ? (
+                  <Spinner size={12.5} />
                 ) : (
-                  <Square size={11} aria-hidden="true" />
+                  <Gauge size={13.5} aria-hidden="true" />
                 )}
               </button>
-              <button
-                type="button"
-                className="hz5-win-btn close"
-                aria-label="关闭窗口"
-                title="关闭窗口（隐藏到托盘）"
-                onClick={() =>
-                  void getCurrentWindow()
-                    .close()
-                    .catch(() => {})
-                }
-              >
-                <X size={13} aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
-
-      <motion.main
-        ref={mainRef}
-        className="app-main"
-        data-page={page}
-        id="main-content"
-        tabIndex={-1}
-        aria-label="页面内容"
-        animate={
-          chainActive
-            ? { scale: 0.968, y: 26, x: 0, opacity: 0 }
-            : isRecessed
-              ? { scale: 0.974, y: 0, x: -12, opacity: 0.52 }
-              : { scale: 1, y: 0, x: 0, opacity: 1 }
-        }
-        transition={SPRING_GENTLE}
-        style={{
-          pointerEvents: chainActive ? "none" : undefined,
-        }}
-      >
-        {!overviewShowsNotice &&
-          (connectionError || controller.startupError) && (
-            <div className="app-banner error">
-              <AlertTriangle size={16} />
-              <span
-                title={connectionError || controller.startupError || undefined}
-              >
-                {connectionError || controller.startupError}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (connectionError)
-                    controller.setDismissedError(connectionError);
-                  else controller.setStartupError(null);
+              <TerminalCopyControl
+                platform={snapshot.platform}
+                endpoint={terminalEndpoint}
+                port={proxyPort}
+                allowLan={snapshot.allowLan}
+                disabled={starting}
+                onOpenSettings={() => {
+                  setDockTray("none");
+                  setSettingsSectionReq((prev) => ({
+                    section: "proxy",
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                  setPage("settings");
                 }}
-                aria-label="关闭错误提示"
+                onToast={controller.showToast}
+              />
+              <span className="hz4-topbar-tool-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="hz4-topbar-icon-btn"
+                aria-label="打开命令面板"
+                title={`打开命令面板与规则诊断 (${shortcutMod}K)`}
+                onClick={() => {
+                  setDockTray("none");
+                  setSpotlightOpen(true);
+                }}
               >
-                <X size={14} />
+                <Search size={13} aria-hidden="true" />
+                <kbd>{shortcutMod}K</kbd>
+              </button>
+              <button
+                type="button"
+                className="hz4-topbar-icon-btn"
+                aria-label="切换外观主题"
+                title={themeTooltip}
+                disabled={controller.busy === "theme"}
+                onClick={() => void controller.setTheme(nextTheme)}
+              >
+                <ThemeIcon size={13.5} aria-hidden="true" />
               </button>
             </div>
-          )}
-        {!overviewShowsNotice && warning && (
-          <div className="app-banner warning">
-            <AlertTriangle size={16} />
-            <span title={warning}>{warning}</span>
-            {snapshot.connection.routingWarning &&
-              page !== routingNoticeDestination(snapshot) && (
+
+            {!isMac && (
+              <div
+                className="hz5-window-controls"
+                role="group"
+                aria-label="窗口控制"
+              >
                 <button
                   type="button"
-                  onClick={() => setPage(routingNoticeDestination(snapshot))}
+                  className="hz5-win-btn"
+                  aria-label="最小化窗口"
+                  title="最小化"
+                  onClick={() =>
+                    void getCurrentWindow()
+                      .minimize()
+                      .catch(() => {})
+                  }
                 >
-                  查看
-                  {routingNoticeDestination(snapshot) === "rules"
-                    ? "规则"
-                    : "线路"}
+                  <Minus size={12.5} aria-hidden="true" />
                 </button>
-              )}
+                <button
+                  type="button"
+                  className="hz5-win-btn"
+                  aria-label={windowMaximized ? "还原窗口" : "最大化窗口"}
+                  title={windowMaximized ? "还原" : "最大化"}
+                  onClick={() =>
+                    void getCurrentWindow()
+                      .toggleMaximize()
+                      .catch(() => {})
+                  }
+                >
+                  {windowMaximized ? (
+                    <Copy size={11} aria-hidden="true" />
+                  ) : (
+                    <Square size={11} aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="hz5-win-btn close"
+                  aria-label="关闭窗口"
+                  title="关闭窗口（隐藏到托盘）"
+                  onClick={() =>
+                    void getCurrentWindow()
+                      .close()
+                      .catch(() => {})
+                  }
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+            )}
           </div>
-        )}
+        </header>
 
-        <div className="aura-page-stage">
-          <KernelLiveProvider
-            connected={snapshot.connection.connected}
-            sessionId={snapshot.connection.startedAt}
-            page={page}
-          >
+        <motion.main
+          ref={mainRef}
+          className="app-main"
+          data-page={page}
+          id="main-content"
+          tabIndex={-1}
+          aria-label="页面内容"
+          animate={
+            chainActive
+              ? { scale: 0.985, opacity: 0 }
+              : isRecessed
+                ? { scale: 0.993, opacity: 1 }
+                : { scale: 1, opacity: 1 }
+          }
+          transition={VELA_SPRING_STAGE}
+          style={{
+            pointerEvents: chainActive ? "none" : undefined,
+          }}
+        >
+          {!overviewShowsNotice &&
+            (connectionError || controller.startupError) && (
+              <div className="app-banner error">
+                <AlertTriangle size={15} />
+                <span
+                  title={
+                    connectionError || controller.startupError || undefined
+                  }
+                >
+                  {connectionError || controller.startupError}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (connectionError)
+                      controller.setDismissedError(connectionError);
+                    else controller.setStartupError(null);
+                  }}
+                  aria-label="关闭错误提示"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+          {!overviewShowsNotice && warning && (
+            <div className="app-banner warning">
+              <AlertTriangle size={15} />
+              <span title={warning}>{warning}</span>
+              {snapshot.connection.routingWarning &&
+                page !== routingNoticeDestination(snapshot) && (
+                  <button
+                    type="button"
+                    onClick={() => setPage(routingNoticeDestination(snapshot))}
+                  >
+                    查看
+                    {routingNoticeDestination(snapshot) === "rules"
+                      ? "规则"
+                      : "线路"}
+                  </button>
+                )}
+            </div>
+          )}
+
+          <div className="aura-page-stage">
             <AnimatePresence
               mode="popLayout"
-              custom={direction}
+              custom={pageTransitionCtx}
               initial={false}
             >
               <motion.div
                 key={page}
                 ref={pageScrollRef}
                 className="page-scroll aura-page-slot"
-                custom={direction}
-                variants={pageStageVariants}
+                custom={pageTransitionCtx}
+                variants={velaPageVariants}
                 initial="enter"
                 animate="center"
                 exit="exit"
@@ -718,7 +799,11 @@ function AppContent() {
                   <Overview
                     snapshot={snapshot}
                     busy={controller.busy}
-                    regionsOpen={controller.regionsOpen}
+                    dockTray={dockTray}
+                    onToggleTelemetry={() =>
+                      setDockTray(dockTray === "telemetry" ? "none" : "telemetry")
+                    }
+                    vizMode={vizMode}
                     hoveredRegion={hoveredRegion}
                     onHoverRegion={setHoveredRegion}
                     onSelectRegion={controller.selectRegion}
@@ -844,54 +929,72 @@ function AppContent() {
                 )}
               </motion.div>
             </AnimatePresence>
-          </KernelLiveProvider>
-        </div>
-      </motion.main>
+          </div>
+        </motion.main>
 
-      <CommandBar
-        snapshot={snapshot}
-        page={page}
-        busyAction={controller.busy}
-        onNavigate={setPage}
-        onConnect={controller.requestConnect}
-        onDisconnect={controller.disconnect}
-        regionsOpen={controller.regionsOpen}
-        onRegionsOpenChange={controller.setRegionsOpen}
-        onSelectRegion={controller.selectRegion}
-        onSelectAuto={controller.selectAutoExit}
-        onTestDelays={controller.testNodeDelays}
-        hoveredRegion={hoveredRegion}
-        onHoverRegion={setHoveredRegion}
-      />
+        <div className="dock-scrim" aria-hidden="true" />
 
-      {controller.toast && (
-        <Toast
-          key={controller.toast.id}
-          message={controller.toast.message}
-          tone={controller.toast.tone}
-          onClose={() => controller.setToast(null)}
+        <CommandBar
+          snapshot={snapshot}
+          page={page}
+          busyAction={controller.busy}
+          onNavigate={setPage}
+          onConnect={controller.requestConnect}
+          onDisconnect={controller.disconnect}
+          dockTray={dockTray}
+          onDockTrayChange={setDockTray}
+          vizMode={vizMode}
+          onVizModeChange={handleVizModeChange}
+          onSelectRegion={controller.selectRegion}
+          onSelectAuto={controller.selectAutoExit}
+          onTestDelays={controller.testNodeDelays}
+          hoveredRegion={hoveredRegion}
+          onHoverRegion={setHoveredRegion}
         />
-      )}
 
-      {isLinux && !windowMaximized && (
-        <>
-          {LINUX_RESIZE_EDGES.map(({ edge, className }) => (
-            <div
-              key={edge}
-              className={cx("hz5-resize-edge", className)}
-              aria-hidden="true"
-              onMouseDown={(event) => {
-                if (event.button !== 0) return;
-                event.preventDefault();
-                void getCurrentWindow()
-                  .startResizeDragging(edge)
-                  .catch(() => {});
-              }}
-            />
-          ))}
-        </>
-      )}
-    </div>
+        <SpotlightPalette
+          open={spotlightOpen}
+          onClose={() => setSpotlightOpen(false)}
+          snapshot={snapshot}
+          onNavigate={setPage}
+          onSelectRegion={(code) => void controller.selectRegion(code)}
+          onSelectAuto={() => void controller.selectAutoExit()}
+          onConnect={controller.requestConnect}
+          onDisconnect={() => void controller.disconnect()}
+          onTestDelays={() => void controller.testNodeDelays()}
+          onCopyTerminal={copyDefaultTerminal}
+          onCycleTheme={(next) => void controller.setTheme(next)}
+        />
+
+        {controller.toast && (
+          <Toast
+            key={controller.toast.id}
+            message={controller.toast.message}
+            tone={controller.toast.tone}
+            onClose={() => controller.setToast(null)}
+          />
+        )}
+
+        {isLinux && !windowMaximized && (
+          <>
+            {LINUX_RESIZE_EDGES.map(({ edge, className }) => (
+              <div
+                key={edge}
+                className={cx("hz5-resize-edge", className)}
+                aria-hidden="true"
+                onMouseDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.preventDefault();
+                  void getCurrentWindow()
+                    .startResizeDragging(edge)
+                    .catch(() => {});
+                }}
+              />
+            ))}
+          </>
+        )}
+      </div>
+    </KernelLiveProvider>
   );
 }
 
@@ -914,7 +1017,7 @@ function TopbarModeSwitch({
         [
           {
             id: "systemProxy",
-            label: "系统代理",
+            label: "代理",
             title: "为支持系统代理的应用接管 HTTP/SOCKS 流量",
           },
           {
@@ -937,10 +1040,10 @@ function TopbarModeSwitch({
           >
             {active && (
               <motion.i
-                layoutId="aura-topbar-mode-pill"
+                layoutId="vela-topbar-mode-pill"
                 className="hz4-topbar-pill"
                 aria-hidden="true"
-                transition={SPRING_SNAPPY}
+                transition={VELA_SPRING_TACTILE}
               />
             )}
             <span>{item.label}</span>

@@ -4,13 +4,9 @@ import {
   useEffect,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
-import {
-  AnimatePresence,
-  motion,
-  useDragControls,
-  type PanInfo,
-} from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Activity,
   AlertCircle,
@@ -27,11 +23,20 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { useKernelLiveContext } from "../context/KernelLiveContext";
 import { useOptionalSpatialStage } from "../context/SpatialStageContext";
 import { interactionState } from "../experience";
-import { SPRING_GENTLE, SPRING_ISLAND, SPRING_SNAPPY } from "../motion";
+import {
+  VELA_EASE_OUT,
+  VELA_SPRING_DECK,
+  VELA_SPRING_STAGE,
+  VELA_SPRING_TACTILE,
+  velaToastVariants,
+} from "../motion";
 import type { ActionErrorHandler, Snapshot } from "../types";
-import { countryMark, countryName, cx, selectedRegion } from "../utils";
+import { countryName, cx, selectedRegion } from "../utils";
+import RegionPanel from "./RegionPanel";
+import TelemetryChamber, { type TelemetryVizMode } from "./TelemetryChamber";
 import { Spinner } from "./ui";
 
 export type Page =
@@ -42,33 +47,16 @@ export type Page =
   | "subscriptions"
   | "settings";
 
+export type DockTray = "none" | "region" | "telemetry";
+
 const NAV_ITEMS: Array<{ id: Page; label: string; icon: LucideIcon }> = [
   { id: "overview", label: "概览", icon: Compass },
+  { id: "connections", label: "连接", icon: Activity },
   { id: "nodes", label: "节点", icon: Globe2 },
   { id: "rules", label: "规则", icon: GitBranch },
-  { id: "connections", label: "连接", icon: Activity },
   { id: "subscriptions", label: "订阅", icon: Layers },
   { id: "settings", label: "设置", icon: SlidersHorizontal },
 ];
-
-type RegionPanelModule = typeof import("./RegionPanel");
-let loadedRegionPanel: RegionPanelModule | null = null;
-let regionPanelRequest: Promise<RegionPanelModule> | null = null;
-const loadRegionPanel = () => {
-  regionPanelRequest ??= import("./RegionPanel")
-    .then((module) => {
-      loadedRegionPanel = module;
-      return module;
-    })
-    .catch((error: unknown) => {
-      regionPanelRequest = null;
-      throw error;
-    });
-  return regionPanelRequest;
-};
-const preloadRegionPanel = () => {
-  void loadRegionPanel().catch(() => {});
-};
 
 const PINNED_STORAGE_KEY = "vela.pinnedQuickRegions";
 
@@ -94,8 +82,10 @@ const CommandBar = memo(function CommandBar({
   onNavigate,
   onConnect,
   onDisconnect,
-  regionsOpen,
-  onRegionsOpenChange,
+  dockTray,
+  onDockTrayChange,
+  vizMode,
+  onVizModeChange,
   onSelectRegion,
   onSelectAuto,
   onTestDelays,
@@ -108,8 +98,10 @@ const CommandBar = memo(function CommandBar({
   onNavigate: (page: Page) => void;
   onConnect: () => void;
   onDisconnect: () => void;
-  regionsOpen: boolean;
-  onRegionsOpenChange: (open: boolean) => void;
+  dockTray: DockTray;
+  onDockTrayChange: (tray: DockTray) => void;
+  vizMode: TelemetryVizMode;
+  onVizModeChange: (mode: TelemetryVizMode) => void;
   onSelectRegion: (
     code: string,
     onError?: ActionErrorHandler,
@@ -120,42 +112,44 @@ const CommandBar = memo(function CommandBar({
   onHoverRegion?: (code: string | null) => void;
 }) {
   const stage = useOptionalSpatialStage();
+  const live = useKernelLiveContext();
+  const reducedMotion = useReducedMotion();
   const islandPrompt = stage?.islandPrompt ?? null;
   const islandToast = stage?.islandToast ?? null;
   const chainActive = Boolean(stage?.chainStage?.active);
   const workbenchActive = (stage?.workbenchDepth ?? 0) > 0;
 
   const dockRef = useRef<HTMLElement>(null);
+  const islandRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
-  const atlasDragControls = useDragControls();
 
-  const [panelModule, setPanelModule] = useState(loadedRegionPanel);
-  const [panelError, setPanelError] = useState<string | null>(null);
   const [pinnedCodes, setPinnedCodes] = useState<string[]>(loadPinnedCodes);
 
-  const RegionPanel = panelModule?.default;
-  const expanded = regionsOpen && !islandPrompt && Boolean(RegionPanel);
-  const loadingPanel = regionsOpen && !islandPrompt && !RegionPanel;
+  const effectiveTray: "none" | "region" | "telemetry" | "prompt" = islandPrompt
+    ? "prompt"
+    : dockTray;
+  const regionExpanded = effectiveTray === "region";
+  const telemetryExpanded = effectiveTray === "telemetry";
 
-  const close = useCallback(
-    (restoreFocus = true) => {
-      onRegionsOpenChange(false);
+  const closeTray = useCallback(
+    (restoreFocus = false) => {
+      onDockTrayChange("none");
       onHoverRegion?.(null);
       if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
     },
-    [onHoverRegion, onRegionsOpenChange],
+    [onDockTrayChange, onHoverRegion],
   );
 
-  // Auto-collapse Region Atlas whenever a Living Dynamic Island prompt opens.
+  // Auto-collapse region/telemetry tray when a Living Island prompt opens
   useEffect(() => {
-    if (islandPrompt && regionsOpen) {
-      onRegionsOpenChange(false);
+    if (islandPrompt && dockTray !== "none") {
+      onDockTrayChange("none");
       onHoverRegion?.(null);
     }
-  }, [islandPrompt, regionsOpen, onRegionsOpenChange, onHoverRegion]);
+  }, [islandPrompt, dockTray, onDockTrayChange, onHoverRegion]);
 
-  // Focus prompt only when a new prompt ID opens (avoid stealing focus on poll updates).
+  // Focus first action button when a new Island prompt arrives
   const islandPromptId = islandPrompt?.id ?? null;
   useEffect(() => {
     if (!islandPromptId) return;
@@ -165,12 +159,10 @@ const CommandBar = memo(function CommandBar({
       );
       (btn ?? promptRef.current)?.focus({ preventScroll: true });
     });
-    return () => {
-      window.cancelAnimationFrame(raf);
-    };
+    return () => window.cancelAnimationFrame(raf);
   }, [islandPromptId]);
 
-  // Keyboard Escape handling when Living Dynamic Island is in Prompt Mode.
+  // Escape dismissal for Island Prompt
   useEffect(() => {
     if (!islandPrompt) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -181,80 +173,30 @@ const CommandBar = memo(function CommandBar({
       islandPrompt.onClose();
     };
     window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [islandPrompt]);
 
+  // Outside click / Escape dismissal for Region Rail & Telemetry Chamber
   useEffect(() => {
-    if (panelModule) return;
-    let cancelled = false;
-    const warmLoad = () => {
-      void loadRegionPanel()
-        .then((module) => {
-          if (!cancelled) setPanelModule(module);
-        })
-        .catch(() => {});
-    };
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof idleWindow.requestIdleCallback === "function") {
-      const idleId = idleWindow.requestIdleCallback(warmLoad, { timeout: 600 });
-      return () => {
-        cancelled = true;
-        idleWindow.cancelIdleCallback?.(idleId);
-      };
-    }
-    const timer = window.setTimeout(warmLoad, 240);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [panelModule]);
-
-  useEffect(() => {
-    if (!regionsOpen || panelModule) return;
-    let cancelled = false;
-    void loadRegionPanel()
-      .then((module) => {
-        if (!cancelled) setPanelModule(module);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setPanelError("地区选择未能载入，点击重试");
-        close();
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [regionsOpen, panelModule, close]);
-
-  useEffect(() => {
-    if (!expanded) return;
+    if (effectiveTray !== "region" && effectiveTray !== "telemetry") return;
     const outside = (event: PointerEvent) => {
-      if (!dockRef.current?.contains(event.target as Node)) close(false);
+      const target = event.target as HTMLElement | null;
+      if (dockRef.current?.contains(target)) return;
+      if (target?.closest(".map-corner-telemetry")) return;
+      closeTray(false);
     };
-    const focusOutside = (event: FocusEvent) => {
-      if (!dockRef.current?.contains(event.target as Node)) close(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        if (event.defaultPrevented) return;
-        event.preventDefault();
-        close();
-      }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      closeTray(effectiveTray === "region");
     };
     document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("focusin", focusOutside);
-    document.addEventListener("keydown", escape);
+    document.addEventListener("keydown", onEscape);
     return () => {
       document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("focusin", focusOutside);
-      document.removeEventListener("keydown", escape);
+      document.removeEventListener("keydown", onEscape);
     };
-  }, [expanded, close]);
+  }, [effectiveTray, closeTray]);
 
   const togglePin = useCallback((code: string) => {
     const upper = code.toUpperCase();
@@ -272,13 +214,16 @@ const CommandBar = memo(function CommandBar({
     });
   }, []);
 
-  const handleAtlasDragEnd = (
-    _event: MouseEvent | TouchEvent | PointerEvent,
-    info: PanInfo,
-  ) => {
-    if (info.offset.y > 72 || info.velocity.y > 360) {
-      close(false);
-    }
+  const handleIslandPointerMove = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const el = islandRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width) return;
+    const pct = Math.max(
+      0,
+      Math.min(100, ((event.clientX - rect.left) / rect.width) * 100),
+    );
+    el.style.setProperty("--mx", `${pct.toFixed(1)}%`);
   };
 
   const autoExit = snapshot.defaultExitMode === "auto";
@@ -311,79 +256,143 @@ const CommandBar = memo(function CommandBar({
           : "尚未选择地区";
 
   const connectSub = disconnecting
-    ? "恢复系统设置"
+    ? "恢复设置"
     : connecting
-      ? `正在启动${modeLabel}`
+      ? `启动${modeLabel}`
       : !connected && blockingScan
-        ? "正在测速"
+        ? "测速中"
         : !connected && scanning
           ? "可先连接"
           : null;
 
   const shortcutMod = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
-  const dockHidden = (chainActive || workbenchActive) && !islandPrompt && !islandToast;
+  const dockHidden = (chainActive || workbenchActive) && !islandPrompt;
+
+  const memoryBytes =
+    live.connections?.memoryBytes && live.connections.memoryBytes > 0
+      ? live.connections.memoryBytes
+      : null;
+
+  const toastNode = (
+    <AnimatePresence mode="popLayout">
+      {islandToast && (
+        <motion.div
+          key={islandToast.id}
+          className={cx("toast aura-island-toast", islandToast.tone)}
+          role="status"
+          variants={velaToastVariants}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+        >
+          <span className="toast-icon">
+            {islandToast.tone === "error" ? (
+              <AlertCircle size={14} />
+            ) : (
+              <Check size={14} />
+            )}
+          </span>
+          <span>{islandToast.message}</span>
+          <button
+            type="button"
+            className="toast-close"
+            onClick={islandToast.onClose}
+            aria-label="关闭提示"
+          >
+            <X size={13} />
+          </button>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
 
   return (
     <>
-      <AnimatePresence>
-        {expanded && (
-          <motion.div
-            key="atlas-scrim"
-            className={cx(
-              "command-scrim visible",
-              page === "overview" && "on-overview",
-            )}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            onClick={() => close(false)}
-            aria-hidden="true"
-          />
+      {/* Detached Toast Slot when Dock is hidden behind a Right Drawer or Chain Studio */}
+      {dockHidden && (
+        <div className="aura-detached-toast-slot">{toastNode}</div>
+      )}
+
+      <div
+        className={cx(
+          "command-scrim",
+          (regionExpanded || Boolean(islandPrompt)) && "visible",
+          page === "overview" && "on-overview",
         )}
-      </AnimatePresence>
+        onClick={() => {
+          if (islandPrompt && islandPrompt.canClose !== false) {
+            islandPrompt.onClose();
+          } else {
+            closeTray(false);
+          }
+        }}
+        aria-hidden="true"
+      />
 
       <motion.footer
         ref={dockRef}
         className={cx(
           "command-bar command-dock",
-          expanded && "expanded",
+          regionExpanded && "expanded",
+          telemetryExpanded && "telemetry-open",
           islandPrompt && "prompt-active",
           page === "overview" && "on-overview",
         )}
         animate={{
-          y: dockHidden ? 92 : 0,
+          y: dockHidden ? 72 : 0,
           opacity: dockHidden ? 0 : 1,
         }}
-        transition={SPRING_GENTLE}
+        transition={VELA_SPRING_STAGE}
         style={{ pointerEvents: dockHidden ? "none" : undefined }}
       >
-        <AnimatePresence>
-          {expanded && RegionPanel && (
+        {/* Integrated Luminous Toast Crown floating cleanly above Dock */}
+        {!dockHidden && (
+          <div
+            className={cx(
+              "aura-island-toast-slot",
+              effectiveTray !== "none" && "is-top-detached",
+            )}
+          >
+            {toastNode}
+          </div>
+        )}
+
+        {/* GPU-Composited Floating Deck anchored cleanly above Rock-Steady Dock */}
+        <AnimatePresence mode="wait">
+          {effectiveTray !== "none" && (
             <motion.div
-              key="atlas-surface"
-              className="command-surface aura-atlas-surface"
-              initial={{ opacity: 0, y: 26, scale: 0.985 }}
+              key={effectiveTray}
+              className={cx(
+                "dock-floating-deck",
+                effectiveTray === "prompt" &&
+                  islandPrompt &&
+                  `tone-${islandPrompt.tone}`,
+              )}
+              initial={
+                reducedMotion
+                  ? { opacity: 0 }
+                  : { opacity: 0, y: 16, scale: 0.965 }
+              }
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 20, scale: 0.988 }}
-              transition={SPRING_GENTLE}
-              drag="y"
-              dragListener={false}
-              dragControls={atlasDragControls}
-              dragConstraints={{ top: 0, bottom: 0 }}
-              dragElastic={{ top: 0.04, bottom: 0.4 }}
-              dragSnapToOrigin
-              onDragEnd={handleAtlasDragEnd}
+              exit={
+                reducedMotion
+                  ? { opacity: 0, transition: { duration: 0.14 } }
+                  : {
+                      opacity: 0,
+                      y: 12,
+                      scale: 0.97,
+                      transition: {
+                        duration: 0.2,
+                        ease: VELA_EASE_OUT,
+                      },
+                    }
+              }
+              transition={
+                reducedMotion ? { duration: 0.14 } : VELA_SPRING_DECK
+              }
+              style={{ transformOrigin: "bottom center" }}
             >
-              <div
-                className="atlas-drag-pill"
-                aria-hidden="true"
-                title="向下拖拽收起地区总览"
-                onPointerDown={(event) => atlasDragControls.start(event)}
-              >
-                <span />
-              </div>
-              <div className="command-expansion">
+              {regionExpanded && (
                 <RegionPanel
                   regions={snapshot.regions}
                   selected={autoExit ? null : snapshot.selectedRegion}
@@ -394,76 +403,38 @@ const CommandBar = memo(function CommandBar({
                   onTestDelays={onTestDelays}
                   busyScan={busyAction === "delay-test"}
                   onSelectAuto={onSelectAuto}
-                  active={expanded}
+                  active={regionExpanded}
                   busy={Boolean(busyAction) || blockingScan || starting}
                   directOnly={directOnly}
                   onSelect={onSelectRegion}
                   onHoverRegion={onHoverRegion}
-                  onClosed={close}
+                  onClosed={() => closeTray(true)}
                 />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              )}
 
-        {/* Integrated Luminous Toast Crown attached seamlessly above the Living Dynamic Island */}
-        <div className="aura-island-toast-slot">
-          <AnimatePresence mode="popLayout">
-            {islandToast && (
-              <motion.div
-                key={islandToast.id}
-                className={cx("toast aura-island-toast", islandToast.tone)}
-                role="status"
-                initial={{ opacity: 0, y: 10, scale: 0.92 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 8, scale: 0.94 }}
-                transition={SPRING_ISLAND}
-              >
-                <span className="toast-icon">
-                  {islandToast.tone === "error" ? (
-                    <AlertCircle size={15} />
-                  ) : (
-                    <Check size={15} />
-                  )}
-                </span>
-                <span>{islandToast.message}</span>
-                <button
-                  type="button"
-                  className="toast-close"
-                  onClick={islandToast.onClose}
-                  aria-label="关闭提示"
-                >
-                  <X size={13} />
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
+              {telemetryExpanded && (
+                <TelemetryChamber
+                  open={telemetryExpanded}
+                  renderOverviewCurve={page === "overview"}
+                  vizMode={vizMode}
+                  onVizModeChange={onVizModeChange}
+                  connected={connected}
+                  fresh={live.trafficFresh}
+                  history={live.history}
+                  liveTraffic={live.traffic}
+                  memoryBytes={memoryBytes}
+                  onClose={() => closeTray(false)}
+                />
+              )}
 
-        <div className="command-row hz2-master-row">
-          <motion.div
-            layout
-            transition={SPRING_ISLAND}
-            className={cx(
-              "hz4-dock-island",
-              islandPrompt && "prompt-mode",
-              islandPrompt && `tone-${islandPrompt.tone}`,
-            )}
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              {islandPrompt ? (
-                <motion.div
-                  key={`prompt-${islandPrompt.id}`}
+              {islandPrompt && (
+                <div
                   ref={promptRef}
                   tabIndex={-1}
                   role="dialog"
                   aria-modal="true"
                   aria-label={islandPrompt.title}
-                  className="aura-island-prompt"
-                  initial={{ opacity: 0, y: 6, scale: 0.97 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 4, scale: 0.97 }}
-                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  className="dock-chamber is-prompt aura-island-prompt"
                 >
                   <div className="aura-island-prompt-main">
                     <span
@@ -474,9 +445,9 @@ const CommandBar = memo(function CommandBar({
                       aria-hidden="true"
                     >
                       {islandPrompt.tone === "info" ? (
-                        <ShieldCheck size={16} />
+                        <ShieldCheck size={15} />
                       ) : (
-                        <AlertCircle size={16} />
+                        <AlertCircle size={15} />
                       )}
                     </span>
                     <div className="aura-island-prompt-copy">
@@ -490,10 +461,7 @@ const CommandBar = memo(function CommandBar({
                         </small>
                       )}
                       {islandPrompt.error && (
-                        <div
-                          className="aura-island-prompt-error"
-                          role="alert"
-                        >
+                        <div className="aura-island-prompt-error" role="alert">
                           {islandPrompt.error}
                         </div>
                       )}
@@ -517,187 +485,183 @@ const CommandBar = memo(function CommandBar({
                         disabled={action.disabled}
                         onClick={() => void action.onClick()}
                       >
-                        {action.busy && <Spinner size={13} />}
+                        {action.busy && <Spinner size={12} />}
                         {action.label}
                       </button>
                     ))}
                   </div>
-                </motion.div>
-              ) : (
-                <motion.div
-                  key="dock-nav-row"
-                  className="aura-island-nav-row"
-                  initial={{ opacity: 0, scale: 0.98 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.98 }}
-                  transition={{ duration: 0.14 }}
-                >
-                  <nav className="hz4-dock-nav" aria-label="主导航">
-                    {NAV_ITEMS.map((item, index) => {
-                      const Icon = item.icon;
-                      const active = page === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          className={cx(
-                            "hz4-dock-nav-btn",
-                            active && "active",
-                          )}
-                          aria-current={active ? "page" : undefined}
-                          title={`${item.label} (${shortcutMod}${index + 1})`}
-                          onClick={() => {
-                            if (expanded) close(false);
-                            onNavigate(item.id);
-                          }}
-                        >
-                          {active && (
-                            <motion.i
-                              layoutId="aura-dock-nav-pill"
-                              className="hz4-dock-nav-pill"
-                              aria-hidden="true"
-                              transition={SPRING_SNAPPY}
-                            />
-                          )}
-                          <Icon size={13.5} aria-hidden="true" />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </nav>
-
-                  <span className="hz4-dock-sep" aria-hidden="true" />
-
-                  <button
-                    type="button"
-                    className={cx(
-                      "hz4-dock-region-btn command-route",
-                      expanded && "active",
-                    )}
-                    ref={triggerRef}
-                    onClick={() => {
-                      setPanelError(null);
-                      if (regionsOpen) close();
-                      else onRegionsOpenChange(true);
-                    }}
-                    onPointerEnter={preloadRegionPanel}
-                    onFocus={preloadRegionPanel}
-                    aria-expanded={expanded}
-                    aria-busy={loadingPanel}
-                    aria-controls="global-region-panel"
-                    title={`${expanded ? "收起出口地区" : "切换出口地区"} (${shortcutMod}K)`}
-                  >
-                    <span className="sr-only">{routeTitle}</span>
-                    {panelError ? (
-                      <span className="hz2-dock-exit-name">重试</span>
-                    ) : loadingPanel ? (
-                      <>
-                        <LoaderCircle
-                          size={12.5}
-                          className="spin"
-                          aria-hidden="true"
-                        />
-                        <span className="hz2-dock-exit-name">载入中…</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="hz2-exit-badge" aria-hidden="true">
-                          {autoExit || !code ? (
-                            <Globe2 size={12} />
-                          ) : (
-                            countryMark(code)
-                          )}
-                        </span>
-                        <span className="hz2-dock-exit-name">
-                          {autoExit
-                            ? "自动"
-                            : code
-                              ? countryName(code)
-                              : "选择地区"}
-                        </span>
-                        {!autoExit && region?.bestLatencyMs != null && (
-                          <span className="hz2-dock-exit-ms">
-                            {region.bestLatencyMs}ms
-                          </span>
-                        )}
-                        {autoExit && snapshot.regions.length > 0 && (
-                          <span className="hz2-dock-exit-count">
-                            {snapshot.regions.length} 国
-                          </span>
-                        )}
-                        <ChevronUp
-                          size={12.5}
-                          className="command-region-chevron"
-                          aria-hidden="true"
-                        />
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    className={cx(
-                      "connect-control hz0-connect-btn hz4-dock-connect",
-                      Boolean(connectSub) && "has-sub",
-                      connected && "connected",
-                      controlBusy && "starting",
-                      disconnecting && "disconnecting",
-                    )}
-                    disabled={
-                      disconnecting ||
-                      (connecting
-                        ? false
-                        : connected
-                          ? !canDisconnect
-                          : Boolean(busyAction) ||
-                            blockingScan ||
-                            !snapshot.coreAvailable)
-                    }
-                    onClick={connected || connecting ? onDisconnect : onConnect}
-                    title={
-                      connecting && !disconnecting
-                        ? "取消连接并清理已启动的内核"
-                        : connected
-                          ? "断开连接并恢复系统设置"
-                          : !snapshot.coreAvailable
-                            ? "找不到内置 Mihomo 内核"
-                            : blockingScan
-                              ? "请等待节点检测完成"
-                              : connecting
-                                ? `正在启动${modeLabel}`
-                                : disconnecting
-                                  ? "正在断开并恢复系统设置"
-                                  : busyAction
-                                    ? "正在处理其它操作"
-                                    : scanning
-                                      ? "暂停后台核验并连接，未完成节点稍后继续"
-                                      : `以${modeLabel}方式接管网络`
-                    }
-                  >
-                    <span className="connect-icon">
-                      {controlBusy ? (
-                        <LoaderCircle size={15} className="spin" />
-                      ) : (
-                        <Power size={15} strokeWidth={2.2} />
-                      )}
-                    </span>
-                    <span className="hz0-connect-labels">
-                      <strong>
-                        {disconnecting
-                          ? "正在断开"
-                          : connecting
-                            ? "取消连接"
-                            : connected
-                              ? "断开代理"
-                              : "一键连接"}
-                      </strong>
-                      {connectSub && <small>{connectSub}</small>}
-                    </span>
-                  </button>
-                </motion.div>
+                </div>
               )}
-            </AnimatePresence>
-          </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Keep Overview background telemetry SVG hydrated while Telemetry Deck is collapsed */}
+        {page === "overview" && !telemetryExpanded && (
+          <div className="sr-only-telemetry-keeper" aria-hidden="true">
+            <TelemetryChamber
+              open={false}
+              renderOverviewCurve
+              vizMode={vizMode}
+              onVizModeChange={onVizModeChange}
+              connected={connected}
+              fresh={live.trafficFresh}
+              history={live.history}
+              liveTraffic={live.traffic}
+              memoryBytes={memoryBytes}
+              onClose={() => closeTray(false)}
+            />
+          </div>
+        )}
+
+        {/* Rock-Steady Single Dock Bar (Zero layout shift or width jump on deck open/close!) */}
+        <div
+          ref={islandRef}
+          className={cx(
+            "hz4-dock-island",
+            islandPrompt && `tone-${islandPrompt.tone}`,
+          )}
+          data-tray={effectiveTray}
+          onMouseMove={handleIslandPointerMove}
+        >
+          <div className="dock-bar-row">
+            <nav className="hz4-dock-nav" aria-label="主导航">
+              {NAV_ITEMS.map((item, index) => {
+                const Icon = item.icon;
+                const active = page === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={cx("hz4-dock-nav-btn", active && "active")}
+                    aria-current={active ? "page" : undefined}
+                    title={`${item.label} (${shortcutMod}${index + 1})`}
+                    onClick={() => {
+                      if (dockTray !== "none") closeTray(false);
+                      onNavigate(item.id);
+                    }}
+                  >
+                    {active && (
+                      <motion.i
+                        layoutId="vela-dock-nav-pill"
+                        className="hz4-dock-nav-pill"
+                        aria-hidden="true"
+                        transition={VELA_SPRING_TACTILE}
+                      />
+                    )}
+                    <Icon size={13.5} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <span className="hz4-dock-sep" aria-hidden="true" />
+
+            <button
+              type="button"
+              className={cx(
+                "hz4-dock-region-btn command-route",
+                regionExpanded && "active",
+              )}
+              ref={triggerRef}
+              onClick={() => {
+                if (regionExpanded) closeTray(false);
+                else onDockTrayChange("region");
+              }}
+              aria-expanded={regionExpanded}
+              aria-controls="global-region-panel"
+              title={`${regionExpanded ? "收起出口地区" : "切换出口地区"} (${shortcutMod}J)`}
+            >
+              <span className="sr-only">{routeTitle}</span>
+              <i className="dock-region-dot" aria-hidden="true" />
+              <span className="hz2-dock-exit-name">
+                {directOnly
+                  ? "本地直连"
+                  : autoExit
+                    ? "自动"
+                    : code
+                      ? countryName(code)
+                      : "选择地区"}
+              </span>
+              {!directOnly && !autoExit && region?.bestLatencyMs != null && (
+                <span className="hz2-dock-exit-ms">
+                  {region.bestLatencyMs} ms
+                </span>
+              )}
+              {!directOnly && autoExit && snapshot.regions.length > 0 && (
+                <span className="hz2-dock-exit-count">
+                  {snapshot.regions.length} 国
+                </span>
+              )}
+              <ChevronUp
+                size={13}
+                className="command-region-chevron"
+                aria-hidden="true"
+              />
+            </button>
+
+            <button
+              type="button"
+              className={cx(
+                "connect-control hz0-connect-btn hz4-dock-connect",
+                Boolean(connectSub) && "has-sub",
+                connected && "connected",
+                controlBusy && "starting",
+                disconnecting && "disconnecting",
+              )}
+              disabled={
+                disconnecting ||
+                (connecting
+                  ? false
+                  : connected
+                    ? !canDisconnect
+                    : Boolean(busyAction) ||
+                      blockingScan ||
+                      !snapshot.coreAvailable)
+              }
+              onClick={connected || connecting ? onDisconnect : onConnect}
+              title={
+                connecting && !disconnecting
+                  ? "取消连接并清理已启动的内核"
+                  : connected
+                    ? "断开连接并恢复系统设置"
+                    : !snapshot.coreAvailable
+                      ? "找不到内置 Mihomo 内核"
+                      : blockingScan
+                        ? "请等待节点检测完成"
+                        : connecting
+                          ? `正在启动${modeLabel}`
+                          : disconnecting
+                            ? "正在断开并恢复系统设置"
+                            : busyAction
+                              ? "正在处理其它操作"
+                              : scanning
+                                ? "暂停后台核验并连接，未完成节点稍后继续"
+                                : `以${modeLabel}方式接管网络`
+              }
+            >
+              <span className="connect-icon">
+                {controlBusy ? (
+                  <LoaderCircle size={14} className="spin" />
+                ) : (
+                  <Power size={14} strokeWidth={2.2} />
+                )}
+              </span>
+              <span className="hz0-connect-labels">
+                <strong>
+                  {disconnecting
+                    ? "正在断开"
+                    : connecting
+                      ? "取消连接"
+                      : connected
+                        ? "断开"
+                        : "一键连接"}
+                </strong>
+                {connectSub && <small>{connectSub}</small>}
+              </span>
+            </button>
+          </div>
         </div>
       </motion.footer>
     </>

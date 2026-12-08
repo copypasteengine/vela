@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { Download, Pause, Play, RefreshCw, ScrollText, Search, Trash2 } from "lucide-react";
+import { ArrowUpDown, Download, Pause, Play, RefreshCw, ScrollText, Search, Trash2 } from "lucide-react";
 import { api } from "../api";
 import type { KernelLogEntry } from "../types";
 import { cx } from "../utils";
@@ -236,14 +236,15 @@ export default function DiagnosticsLogs({
                     ]}
                   />
                 </div>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={chronological}
-                    onChange={(e) => setChronological(e.target.checked)}
-                  />
+                <button
+                  type="button"
+                  className={cx("log-sort-toggle", chronological && "active")}
+                  aria-pressed={chronological}
+                  onClick={() => setChronological((value) => !value)}
+                >
+                  <ArrowUpDown size={13} aria-hidden="true" />
                   按时间排序
-                </label>
+                </button>
               </div>
               <p className="settings-explanation">
                 显示 {visible.length} / {events.length} 条；级别根据日志标记推断，无时间记录排在末尾。

@@ -61,27 +61,57 @@ export default function NodeShareDrawer({
       onClose={onClose}
       footer={
         <>
-          {data?.shareLink && (
+          <ModalDismissButton onFallback={onClose}>关闭</ModalDismissButton>
+          {data?.shareLink ? (
+            tab === "yaml" ? (
+              <>
+                <button
+                  type="button"
+                  className="button subtle"
+                  onClick={() => void copyText("link", data.shareLink!)}
+                >
+                  {copied === "link" ? <Check size={14} /> : <Copy size={14} />}
+                  {copied === "link" ? "已复制链接" : "复制分享链接"}
+                </button>
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() => void copyText("yaml", data.yaml)}
+                >
+                  {copied === "yaml" ? <Check size={14} /> : <FileCode2 size={14} />}
+                  {copied === "yaml" ? "已复制 YAML" : "复制单节点 YAML"}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="button subtle"
+                  onClick={() => void copyText("yaml", data.yaml)}
+                >
+                  {copied === "yaml" ? <Check size={14} /> : <FileCode2 size={14} />}
+                  {copied === "yaml" ? "已复制 YAML" : "复制单节点 YAML"}
+                </button>
+                <button
+                  type="button"
+                  className="button primary"
+                  onClick={() => void copyText("link", data.shareLink!)}
+                >
+                  {copied === "link" ? <Check size={14} /> : <Copy size={14} />}
+                  {copied === "link" ? "已复制链接" : "复制分享链接"}
+                </button>
+              </>
+            )
+          ) : data ? (
             <button
               type="button"
               className="button primary"
-              onClick={() => void copyText("link", data.shareLink!)}
-            >
-              {copied === "link" ? <Check size={14} /> : <Copy size={14} />}
-              {copied === "link" ? "已复制链接" : "复制分享链接"}
-            </button>
-          )}
-          {data && (
-            <button
-              type="button"
-              className={cx("button", data.shareLink ? "subtle" : "primary")}
               onClick={() => void copyText("yaml", data.yaml)}
             >
               {copied === "yaml" ? <Check size={14} /> : <FileCode2 size={14} />}
               {copied === "yaml" ? "已复制 YAML" : "复制单节点 YAML"}
             </button>
-          )}
-          <ModalDismissButton onFallback={onClose}>关闭</ModalDismissButton>
+          ) : null}
         </>
       }
     >

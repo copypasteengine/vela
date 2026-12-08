@@ -31,29 +31,42 @@ interface HubHit {
   ms: number | null;
   x: number;
   y: number;
-}
-
-interface PillBox {
-  text: string;
-  x: number;
-  y: number;
-  w: number;
-  sub?: boolean;
-  accent?: "entry" | "exit" | "default";
+  r: number;
 }
 
 const DEFAULT_ORIGIN: readonly [number, number] = [31.23, 121.47];
-const DEFAULT_FALLBACK_HUBS = ["JP", "HK", "SG", "US", "DE", "GB", "AU"];
-const WORLD_VX = 18;
-const WORLD_VY = 0;
-const WORLD_VW = 924;
-const WORLD_VH = 376;
+const DEFAULT_FALLBACK_HUBS = ["JP", "HK", "SG", "TW", "US", "DE"];
+// Full 360° Eura-Pacific world bounds (Iceland x=415 through Brazil x=1347 & Greenland x=1407; Arctic y=4 through Cape Horn y=375)
+const PANORAMA = { cx: 904, cy: 194, spanW: 1020, spanH: 372 };
+
+const HUB_LAYOUT: Record<
+  string,
+  {
+    dx: number;
+    dy: number;
+    align: CanvasTextAlign;
+    badgeLeft: boolean;
+    badgeAbove: boolean;
+  }
+> = {
+  DE: { dx: 11, dy: -6, align: "left", badgeLeft: false, badgeAbove: true },
+  GB: { dx: -11, dy: -6, align: "right", badgeLeft: true, badgeAbove: true },
+  NL: { dx: 11, dy: -10, align: "left", badgeLeft: false, badgeAbove: true },
+  SG: { dx: 11, dy: 5, align: "left", badgeLeft: false, badgeAbove: false },
+  HK: { dx: -11, dy: 5, align: "right", badgeLeft: true, badgeAbove: false },
+  TW: { dx: 11, dy: 8, align: "left", badgeLeft: false, badgeAbove: false },
+  KR: { dx: 10, dy: -10, align: "left", badgeLeft: false, badgeAbove: true },
+  JP: { dx: 11, dy: -8, align: "left", badgeLeft: false, badgeAbove: true },
+  AU: { dx: 11, dy: 6, align: "left", badgeLeft: false, badgeAbove: false },
+  US: { dx: -11, dy: -7, align: "right", badgeLeft: true, badgeAbove: true },
+  CA: { dx: -11, dy: -9, align: "right", badgeLeft: true, badgeAbove: true },
+};
 
 let worldPath2D: Path2D | null = null;
 const regionPathCache: Record<string, Path2D | null> = {};
 
 function getWorldPath(): Path2D | null {
-  if (!worldPath2D && WORLD_LAND_PATH) {
+  if (!worldPath2D && typeof Path2D !== "undefined" && WORLD_LAND_PATH) {
     worldPath2D = new Path2D(WORLD_LAND_PATH);
   }
   return worldPath2D;
@@ -63,59 +76,97 @@ function getRegionPath(code: string): Path2D | null {
   const upper = code.toUpperCase();
   if (!(upper in regionPathCache)) {
     const d = REGION_LAND_PATHS[upper];
-    regionPathCache[upper] = d ? new Path2D(d) : null;
+    regionPathCache[upper] =
+      d && typeof Path2D !== "undefined" ? new Path2D(d) : null;
   }
   return regionPathCache[upper];
 }
 
-function projectGeo(lat: number, lon: number): [number, number] {
-  return [((lon + 180) / 360) * 960, ((85 - lat) / 360) * 960];
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
 }
 
-function evalQuadBezier(
-  p0: readonly [number, number],
-  p1: readonly [number, number],
-  p2: readonly [number, number],
+/** Eura-Pacific projection: shifts Americas (lon < -30) onto right copy (+960) so trans-Pacific routes fly cleanly across the Pacific! */
+function projectEuraPacific(lat: number, lon: number): [number, number] {
+  let x = ((lon + 180) / 360) * 960;
+  if (lon < -30) x += 960;
+  const y = ((85 - lat) / 360) * 960;
+  return [x, y];
+}
+
+function quadPoint(
+  x0: number,
+  y0: number,
+  cx: number,
+  cy: number,
+  x1: number,
+  y1: number,
   t: number,
 ): [number, number] {
-  const u = 1 - t;
+  const mt = 1 - t;
   return [
-    u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
-    u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+    mt * mt * x0 + 2 * mt * t * cx + t * t * x1,
+    mt * mt * y0 + 2 * mt * t * cy + t * t * y1,
   ];
 }
 
-function arcControlPoint(
-  p0: readonly [number, number],
-  p2: readonly [number, number],
-  liftRatio = 0.24,
-  minLift = 22,
-  maxLift = 92,
-): [number, number] {
-  const dist = Math.hypot(p2[0] - p0[0], p2[1] - p0[1]);
-  const lift = Math.min(maxLift, Math.max(minLift, dist * liftRatio));
-  return [(p0[0] + p2[0]) / 2, (p0[1] + p2[1]) / 2 - lift];
+function quadTangent(
+  x0: number,
+  y0: number,
+  cx: number,
+  cy: number,
+  x1: number,
+  y1: number,
+  t: number,
+): number {
+  return Math.atan2(
+    2 * (1 - t) * (cy - y0) + 2 * t * (y1 - cy),
+    2 * (1 - t) * (cx - x0) + 2 * t * (x1 - cx),
+  );
 }
 
-function drawPartialQuadBezier(
+/** De Casteljau split for smooth cubic-out partial Bezier draw-in */
+function drawPartialQuad(
   ctx: CanvasRenderingContext2D,
-  p0: readonly [number, number],
-  p1: readonly [number, number],
-  p2: readonly [number, number],
-  progress: number,
-) {
-  const steps = 36;
-  const clamped = Math.min(1, Math.max(0.02, progress));
-  const maxI = Math.max(1, Math.round(steps * clamped));
+  x0: number,
+  y0: number,
+  cx: number,
+  cy: number,
+  x1: number,
+  y1: number,
+  u: number,
+): [number, number] {
+  const t = clamp(u, 0.001, 1);
+  const q0x = x0 + (cx - x0) * t;
+  const q0y = y0 + (cy - y0) * t;
+  const q1x = cx + (x1 - cx) * t;
+  const q1y = cy + (y1 - cy) * t;
+  const ex = q0x + (q1x - q0x) * t;
+  const ey = q0y + (q1y - q0y) * t;
   ctx.beginPath();
-  ctx.moveTo(p0[0], p0[1]);
-  for (let i = 1; i <= maxI; i++) {
-    const pt = evalQuadBezier(p0, p1, p2, (i / steps) * clamped);
-    ctx.lineTo(pt[0], pt[1]);
-  }
+  ctx.moveTo(x0, y0);
+  ctx.quadraticCurveTo(q0x, q0y, ex, ey);
+  ctx.stroke();
+  return [ex, ey];
 }
 
-function roundedPillPath(
+function computeArcControl(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  code?: string | null,
+): [number, number] {
+  const mx = (x0 + x1) / 2;
+  const my = (y0 + y1) / 2;
+  const dist = Math.hypot(x1 - x0, y1 - y0);
+  if (code === "SG" || code === "HK") {
+    return [mx + clamp(dist * 0.24, 16, 42), my - clamp(dist * 0.05, 4, 16)];
+  }
+  return [mx, my - clamp(dist * 0.26, 22, 92)];
+}
+
+function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -123,124 +174,328 @@ function roundedPillPath(
   h: number,
   r: number,
 ) {
-  const radius = Math.min(r, w / 2, h / 2);
+  const rr = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + w - radius, y);
-  ctx.arcTo(x + w, y, x + w, y + radius, radius);
-  ctx.lineTo(x + w, y + h - radius);
-  ctx.arcTo(x + w, y + h, x + w - radius, y + h, radius);
-  ctx.lineTo(x + radius, y + h);
-  ctx.arcTo(x, y + h, x, y + h - radius, radius);
-  ctx.lineTo(x, y + radius);
-  ctx.arcTo(x, y, x + radius, y, radius);
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
   ctx.closePath();
 }
 
-function drawCalloutPill(
+function drawMapCallout(
   ctx: CanvasRenderingContext2D,
   text: string,
-  x: number,
-  y: number,
-  isLight: boolean,
-  sub = false,
-  accent: "entry" | "exit" | "default" = "default",
+  anchorX: number,
+  anchorY: number,
+  W: number,
+  H: number,
+  opts: {
+    isDark: boolean;
+    accent?: boolean;
+    origin?: boolean;
+    preview?: boolean;
+    dim?: boolean;
+    preferLeft?: boolean;
+    preferAbove?: boolean;
+    offsetX?: number;
+    offsetY?: number;
+    alpha?: number;
+  },
 ) {
+  const {
+    isDark,
+    accent = false,
+    origin = false,
+    preview = false,
+    dim = false,
+    preferLeft = false,
+    preferAbove = false,
+    offsetX = 12,
+    offsetY = 10,
+    alpha = 1,
+  } = opts;
+
   ctx.save();
-  ctx.font = sub
-    ? '560 10px "PingFang SC", "SF Mono", sans-serif'
-    : '600 10.5px "SF Mono", Menlo, monospace';
-  const padX = 10;
-  const w = ctx.measureText(text).width + padX * 2;
-  const h = 23;
-  const rx = Math.round(x - w / 2);
-  const ry = Math.round(y - h / 2);
-  ctx.shadowColor = isLight ? "rgba(18, 32, 62, 0.14)" : "rgba(0, 0, 0, 0.5)";
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.font =
+    accent || preview
+      ? '580 11.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif'
+      : '520 11px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
+  const textW = ctx.measureText(text).width;
+  const padX = 9;
+  const bw = Math.ceil(textW + padX * 2);
+  const bh = accent || preview ? 23 : 21;
+
+  let bx = preferLeft ? anchorX - bw - offsetX : anchorX + offsetX;
+  let by = preferAbove ? anchorY - bh - offsetY : anchorY - bh / 2;
+  bx = clamp(bx, 18, Math.max(18, W - bw - 18));
+  by = clamp(by, 56, Math.max(56, H - 88 - bh));
+
+  ctx.shadowColor = isDark
+    ? "rgba(0, 0, 0, 0.52)"
+    : "rgba(20, 24, 32, 0.14)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 3;
-  roundedPillPath(ctx, rx, ry, w, h, 999);
-  ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.97)" : "rgba(13, 21, 37, 0.94)";
-  ctx.fill();
-  ctx.shadowColor = "transparent";
-  ctx.strokeStyle =
-    accent === "entry"
-      ? isLight
-        ? "rgba(37, 99, 235, 0.42)"
-        : "rgba(110, 168, 255, 0.52)"
-      : accent === "exit"
-        ? isLight
-          ? "rgba(15, 140, 118, 0.46)"
-          : "rgba(94, 224, 196, 0.56)"
-        : isLight
-          ? "rgba(22, 42, 80, 0.14)"
-          : "rgba(218, 234, 255, 0.22)";
-  ctx.lineWidth = accent === "default" ? 1 : 1.25;
-  ctx.stroke();
-  ctx.fillStyle =
-    accent === "entry"
-      ? isLight
-        ? "#1d4ed8"
-        : "#93c5fd"
-      : accent === "exit"
-        ? isLight
-          ? "#0b7a66"
-          : "#6ee7cf"
-        : isLight
-          ? "#141d2e"
-          : "#eef4ff";
+  drawRoundedRect(ctx, bx, by, bw, bh, 999);
+  if (isDark) {
+    ctx.fillStyle = preview
+      ? "rgba(16, 25, 36, 0.94)"
+      : accent
+        ? dim
+          ? "rgba(18, 22, 30, 0.88)"
+          : "rgba(15, 20, 29, 0.92)"
+        : "rgba(13, 18, 26, 0.88)";
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = preview
+      ? "rgba(92, 217, 166, 0.65)"
+      : accent
+        ? dim
+          ? "rgba(139, 149, 168, 0.34)"
+          : "rgba(229, 200, 155, 0.56)"
+        : origin
+          ? "rgba(92, 217, 166, 0.44)"
+          : "rgba(214, 228, 248, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = preview
+      ? "#d9faec"
+      : accent
+        ? dim
+          ? "#b4bccb"
+          : "#f6e8ce"
+        : origin
+          ? "#c6f5e3"
+          : "#d8e2f0";
+  } else {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.fill();
+    ctx.shadowColor = "transparent";
+    ctx.strokeStyle = preview
+      ? "rgba(15, 109, 79, 0.52)"
+      : accent
+        ? dim
+          ? "rgba(85, 94, 112, 0.32)"
+          : "rgba(122, 82, 20, 0.46)"
+        : origin
+          ? "rgba(15, 109, 79, 0.40)"
+          : "rgba(26, 36, 54, 0.18)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = preview
+      ? "#0b543c"
+      : accent
+        ? dim
+          ? "#4e5666"
+          : "#613f0d"
+        : origin
+          ? "#0e5c42"
+          : "#1c2432";
+  }
+
   ctx.textBaseline = "middle";
-  ctx.textAlign = "center";
-  ctx.fillText(text, x, y + 0.5);
+  ctx.textAlign = "left";
+  ctx.fillText(text, bx + padX, by + bh / 2 + 0.5);
   ctx.restore();
 }
 
-/**
- * Separates nearby callout pills (e.g. CN / HK / TW / SG) so labels never collide.
- */
-function resolvePillCollisions(
-  pills: PillBox[],
-  minX: number,
-  maxX: number,
-  minY: number,
-  maxY: number,
+function drawRouteLeg(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  cx: number,
+  cy: number,
+  x1: number,
+  y1: number,
+  opts: {
+    isDark: boolean;
+    active: boolean;
+    reduced: boolean;
+    phase: number;
+    isRelay?: boolean;
+    isPreview?: boolean;
+    progress?: number;
+    alpha?: number;
+  },
 ) {
-  for (let pass = 0; pass < 4; pass++) {
-    for (let i = 0; i < pills.length; i++) {
-      for (let j = i + 1; j < pills.length; j++) {
-        const a = pills[i];
-        const b = pills[j];
-        const minDx = (a.w + b.w) / 2 + 10;
-        const minDy = 27;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        if (Math.abs(dx) < minDx && Math.abs(dy) < minDy) {
-          const pushY = (minDy - Math.abs(dy)) / 2 + 2;
-          if (dy >= 0) {
-            a.y -= pushY;
-            b.y += pushY;
-          } else {
-            a.y += pushY;
-            b.y -= pushY;
-          }
-          if (Math.abs(dx) < 28) {
-            const pushX = 16;
-            if (dx >= 0) {
-              a.x -= pushX;
-              b.x += pushX;
-            } else {
-              a.x += pushX;
-              b.x -= pushX;
-            }
-          }
-        }
-      }
+  const {
+    isDark,
+    active,
+    reduced,
+    phase,
+    isRelay = false,
+    isPreview = false,
+    progress = 1,
+    alpha = 1,
+  } = opts;
+
+  ctx.save();
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+
+  if (isPreview) {
+    ctx.setLineDash([5, 5]);
+    ctx.lineDashOffset = reduced ? 0 : -(phase * 46);
+    ctx.strokeStyle = isDark
+      ? "rgba(92, 217, 166, 0.80)"
+      : "rgba(15, 109, 79, 0.72)";
+    ctx.lineWidth = 1.9;
+    ctx.lineCap = "round";
+    drawPartialQuad(ctx, x0, y0, cx, cy, x1, y1, progress);
+
+    if (progress > 0.56) {
+      const [mx, my] = quadPoint(x0, y0, cx, cy, x1, y1, 0.54);
+      const ang = quadTangent(x0, y0, cx, cy, x1, y1, 0.54);
+      ctx.setLineDash([]);
+      ctx.translate(mx, my);
+      ctx.rotate(ang);
+      ctx.fillStyle = isDark ? "#5cd9a6" : "#0f6d4f";
+      ctx.beginPath();
+      ctx.moveTo(4.5, 0);
+      ctx.lineTo(-3.4, -3);
+      ctx.lineTo(-1.7, 0);
+      ctx.lineTo(-3.4, 3);
+      ctx.closePath();
+      ctx.fill();
     }
-    for (const p of pills) {
-      const half = p.w / 2 + 8;
-      p.x = Math.max(minX + half, Math.min(maxX - half, p.x));
-      p.y = Math.max(minY, Math.min(maxY, p.y));
+    ctx.restore();
+    return;
+  }
+
+  if (!active) {
+    ctx.setLineDash([4, 5]);
+    ctx.strokeStyle = isDark
+      ? "rgba(139, 149, 168, 0.42)"
+      : "rgba(85, 94, 112, 0.38)";
+    ctx.lineWidth = 1.4;
+    drawPartialQuad(ctx, x0, y0, cx, cy, x1, y1, progress);
+    ctx.restore();
+    return;
+  }
+
+  const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+  if (isDark) {
+    grad.addColorStop(0, isRelay ? "#e5c89b" : "#5cd9a6");
+    grad.addColorStop(0.55, "#b3dcc2");
+    grad.addColorStop(1, isRelay ? "#5cd9a6" : "#e5c89b");
+  } else {
+    grad.addColorStop(0, isRelay ? "#8c5c16" : "#0f6d4f");
+    grad.addColorStop(0.55, "#3a7250");
+    grad.addColorStop(1, isRelay ? "#0f6d4f" : "#7a5214");
+  }
+
+  // Soft luminance corridor ribbon
+  ctx.strokeStyle = grad;
+  ctx.lineWidth = 7.5;
+  ctx.globalAlpha = (isDark ? 0.18 : 0.12) * alpha;
+  ctx.lineCap = "round";
+  drawPartialQuad(ctx, x0, y0, cx, cy, x1, y1, progress);
+
+  // Core beam
+  ctx.globalAlpha = 0.96 * alpha;
+  ctx.lineWidth = 2.05;
+  const [tipX, tipY] = drawPartialQuad(ctx, x0, y0, cx, cy, x1, y1, progress);
+
+  // Bright launch comet during draw-in
+  if (progress < 0.995 && !reduced) {
+    const tipGlow = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, 13);
+    tipGlow.addColorStop(
+      0,
+      isDark ? "rgba(255, 250, 236, 0.95)" : "rgba(122, 82, 20, 0.78)",
+    );
+    tipGlow.addColorStop(1, "rgba(255, 250, 236, 0)");
+    ctx.fillStyle = tipGlow;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 13, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Subtle traveling photonic bead on settled live arcs
+  if (progress >= 0.995 && !reduced) {
+    const [px, py] = quadPoint(x0, y0, cx, cy, x1, y1, phase);
+    const beadAlpha = Math.sin(phase * Math.PI) * 0.85 * alpha;
+    if (beadAlpha > 0.04) {
+      ctx.save();
+      ctx.globalAlpha = beadAlpha;
+      const beadHalo = ctx.createRadialGradient(px, py, 0, px, py, 8);
+      beadHalo.addColorStop(
+        0,
+        isDark ? "rgba(255, 248, 232, 0.92)" : "rgba(15, 109, 79, 0.72)",
+      );
+      beadHalo.addColorStop(
+        0.45,
+        isDark ? "rgba(92, 217, 166, 0.36)" : "rgba(122, 82, 20, 0.24)",
+      );
+      beadHalo.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = beadHalo;
+      ctx.beginPath();
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isDark ? "#fff8eb" : "#0f6d4f";
+      ctx.beginPath();
+      ctx.arc(px, py, 2.0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
   }
+
+  // Midpoint flight arrowhead
+  if (progress >= 0.54) {
+    const [midX, midY] = quadPoint(x0, y0, cx, cy, x1, y1, 0.52);
+    const midAng = quadTangent(x0, y0, cx, cy, x1, y1, 0.52);
+    ctx.save();
+    ctx.translate(midX, midY);
+    ctx.rotate(midAng);
+    ctx.fillStyle = isDark ? "#f7e8cc" : "#6a4510";
+    ctx.beginPath();
+    ctx.moveTo(5, 0);
+    ctx.lineTo(-3.8, -3.4);
+    ctx.lineTo(-1.9, 0);
+    ctx.lineTo(-3.8, 3.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Flowing telemetry comet bead
+  if (!reduced && progress >= 0.98) {
+    const t = phase % 1;
+    const tailT = Math.max(0, t - 0.11);
+    const [px, py] = quadPoint(x0, y0, cx, cy, x1, y1, t);
+    const [tx, ty] = quadPoint(x0, y0, cx, cy, x1, y1, tailT);
+
+    const tailGrad = ctx.createLinearGradient(tx, ty, px, py);
+    tailGrad.addColorStop(0, "rgba(255, 248, 232, 0)");
+    tailGrad.addColorStop(
+      1,
+      isDark ? "rgba(255, 248, 232, 0.92)" : "rgba(122, 82, 20, 0.82)",
+    );
+    ctx.strokeStyle = tailGrad;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(px, py);
+    ctx.stroke();
+
+    const glow = ctx.createRadialGradient(px, py, 0, px, py, 9.5);
+    glow.addColorStop(
+      0,
+      isDark ? "rgba(255, 248, 232, 0.9)" : "rgba(122, 82, 20, 0.6)",
+    );
+    glow.addColorStop(1, "rgba(255, 248, 232, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(px, py, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = isDark ? "#fffaf0" : "#6a4510";
+    ctx.beginPath();
+    ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
 }
 
 export default function HorizonMapCanvas({
@@ -261,1311 +516,1235 @@ export default function HorizonMapCanvas({
   onHoverRegion,
   onSelectRegion,
 }: HorizonMapCanvasProps) {
-  const isChain = mode === "chain" && Boolean(chainStage?.active);
-  const isPanorama =
-    !isChain && (mode === "panorama" || mode === "nodes" || mode === "standby");
-  const interactiveMap = isChain || mode === "overview" || isPanorama;
-
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hubsRef = useRef<HubHit[]>([]);
-  const pulseRef = useRef(0.62);
-  const arcProgressRef = useRef(1);
-  const arrivalRippleRef = useRef(0);
-  const hoverAlphaRef = useRef(0);
-  const lastHoverCodeRef = useRef<string | null>(null);
-  const prevTargetRef = useRef<string | null | undefined>(activeCode);
-  const prevChainSigRef = useRef<string>("");
+  const [pointerHover, setPointerHover] = useState<string | null>(null);
 
-  // Continuous 2D damped camera rig across all pages + Chain Flight Studio
-  const camZoomRef = useRef(1);
-  const camFocusXRef = useRef(WORLD_VX + WORLD_VW / 2);
-  const camFocusYRef = useRef(WORLD_VY + WORLD_VH / 2);
-  const camViewYRef = useRef(0.43);
-  const [chainMapHover, setChainMapHover] = useState<string | null>(null);
+  const propsRef = useRef({
+    mode,
+    regions,
+    activeCode,
+    originCode,
+    activeLatencyMs,
+    highlightCodes,
+    extraArcCodes,
+    showActiveCallout,
+    connected,
+    directOnly,
+    hoveredCode,
+    atlasOpen,
+    hasNotice,
+    chainStage,
+    pointerHover,
+  });
+  propsRef.current = {
+    mode,
+    regions,
+    activeCode,
+    originCode,
+    activeLatencyMs,
+    highlightCodes,
+    extraArcCodes,
+    showActiveCallout,
+    connected,
+    directOnly,
+    hoveredCode,
+    atlasOpen,
+    hasNotice,
+    chainStage,
+    pointerHover,
+  };
 
-  const [theme, setTheme] = useState<"light" | "dark">(() =>
-    typeof document !== "undefined" &&
-    document.documentElement.dataset.theme === "light"
-      ? "light"
-      : "dark",
-  );
-  const [sizeTick, setSizeTick] = useState(0);
+  // Kinetic flight launch & arrival shockwave ripple state
+  const arcLaunchStartRef = useRef<number>(0);
+  const arcProgressRef = useRef<number>(1);
+  const arrivalRippleStartRef = useRef<number>(0);
+  const arrivalRippleDoneRef = useRef<boolean>(true);
+  const hoverAlphaRef = useRef<number>(0);
+  const lastPreviewCodeRef = useRef<string | null>(null);
+  const prevFlightKeyRef = useRef<string>("");
+
+  const activeKey = [
+    activeCode?.toUpperCase() || "",
+    connected ? "1" : "0",
+    directOnly ? "d" : "p",
+    chainStage?.active ? `c:${chainStage.entryCode || ""}:${chainStage.exitCode || ""}` : "",
+  ].join("|");
 
   useEffect(() => {
-    if (!isChain) setChainMapHover(null);
-  }, [isChain]);
-
-  useEffect(() => {
-    const syncTheme = () => {
-      const next =
-        document.documentElement.dataset.theme === "light" ? "light" : "dark";
-      setTheme((prev) => (prev === next ? prev : next));
-    };
-    syncTheme();
-    const observer = new MutationObserver(syncTheme);
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setSizeTick((t) => t + 1));
-    observer.observe(canvas);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (prevTargetRef.current !== activeCode) {
-      prevTargetRef.current = activeCode;
-      const reduced =
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      arcProgressRef.current = reduced ? 1 : 0.04;
-      arrivalRippleRef.current = reduced ? 0 : 1;
+    if (!prevFlightKeyRef.current) {
+      prevFlightKeyRef.current = activeKey;
+      return;
     }
-  }, [activeCode]);
-
-  const chainSig = isChain
-    ? `${chainStage?.entryCode ?? ""}>${chainStage?.exitCode ?? ""}:${chainStage?.verified ? "v" : ""}`
-    : "";
-
-  useEffect(() => {
-    if (isChain && chainSig !== prevChainSigRef.current) {
-      prevChainSigRef.current = chainSig;
-      const reduced =
-        typeof window !== "undefined" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (!reduced) {
-        arcProgressRef.current = 0.06;
-        arrivalRippleRef.current = 1;
-      }
+    if (prevFlightKeyRef.current === activeKey) return;
+    prevFlightKeyRef.current = activeKey;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      arcProgressRef.current = 1;
+      arrivalRippleDoneRef.current = true;
+      return;
     }
-  }, [isChain, chainSig]);
+    arcLaunchStartRef.current = performance.now();
+    arcProgressRef.current = 0.04;
+    arrivalRippleStartRef.current = 0;
+    arrivalRippleDoneRef.current = false;
+  }, [activeKey]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
 
-    const regionByCode = new Map<string, RegionView>();
-    regions.forEach((r) => regionByCode.set(r.code.toUpperCase(), r));
+    let rafId = 0;
+    let mapT = 0;
+    let lastTs = performance.now();
 
-    const targetCode =
-      activeCode && REGION_COORDINATES[activeCode.toUpperCase()]
-        ? activeCode.toUpperCase()
-        : null;
-    const hovCode =
-      !isChain &&
-      hoveredCode &&
-      hoveredCode.toUpperCase() !== targetCode &&
-      REGION_COORDINATES[hoveredCode.toUpperCase()]
-        ? hoveredCode.toUpperCase()
-        : null;
-    if (hovCode) {
-      lastHoverCodeRef.current = hovCode;
-      if (reduced) hoverAlphaRef.current = 1;
-    } else if (reduced) {
-      hoverAlphaRef.current = 0;
-      lastHoverCodeRef.current = null;
-    }
+    const drawFrame = (now: number) => {
+      const dt = Math.min(0.06, Math.max(0.004, (now - lastTs) / 1000));
+      lastTs = now;
 
-    const normalizedOrigin = originCode?.toUpperCase() || null;
-    const resolvedOriginCoord =
-      normalizedOrigin && REGION_COORDINATES[normalizedOrigin]
-        ? REGION_COORDINATES[normalizedOrigin]
-        : null;
-    const originCoord = resolvedOriginCoord ?? DEFAULT_ORIGIN;
-    const canDrawTargetArc =
-      !directOnly &&
-      Boolean(targetCode) &&
-      (connected
-        ? normalizedOrigin !== targetCode
-        : Boolean(resolvedOriginCoord && normalizedOrigin !== targetCode));
+      const {
+        mode: curMode,
+        regions: curRegions,
+        activeCode: curActive,
+        originCode: curOrigin,
+        activeLatencyMs: curLatency,
+        highlightCodes: curHighlights,
+        extraArcCodes: curExtraArcs,
+        showActiveCallout: curShowCallout,
+        connected: curConnected,
+        directOnly: curDirectOnly,
+        hoveredCode: curHovered,
+        chainStage: curChain,
+        pointerHover: curPointerHover,
+      } = propsRef.current;
 
-    const highlightSet = new Set<string>(
-      (highlightCodes ?? [])
-        .map((c) => c.toUpperCase())
-        .filter((c) => REGION_COORDINATES[c]),
-    );
-    const extraArcList = Array.from(
-      new Set(
-        (extraArcCodes ?? [])
-          .map((c) => c.toUpperCase())
-          .filter(
-            (c) =>
-              c !== targetCode &&
-              c !== normalizedOrigin &&
-              REGION_COORDINATES[c],
-          ),
-      ),
-    ).slice(0, 6);
+      const W = canvas.clientWidth || window.innerWidth || 1280;
+      const H = canvas.clientHeight || window.innerHeight || 800;
+      if (!W || !H) return;
 
-    const chainEntry =
-      chainStage?.entryCode && REGION_COORDINATES[chainStage.entryCode.toUpperCase()]
-        ? chainStage.entryCode.toUpperCase()
-        : null;
-    const chainExit =
-      chainStage?.exitCode && REGION_COORDINATES[chainStage.exitCode.toUpperCase()]
-        ? chainStage.exitCode.toUpperCase()
-        : null;
-    const chainHoverEntry =
-      chainStage?.hoverEntryCode &&
-      REGION_COORDINATES[chainStage.hoverEntryCode.toUpperCase()]
-        ? chainStage.hoverEntryCode.toUpperCase()
-        : isChain && chainStage?.activeSlot !== "exit" && chainMapHover
-          ? chainMapHover
-          : null;
-    const chainHoverExit =
-      chainStage?.hoverExitCode &&
-      REGION_COORDINATES[chainStage.hoverExitCode.toUpperCase()]
-        ? chainStage.hoverExitCode.toUpperCase()
-        : isChain && chainStage?.activeSlot === "exit" && chainMapHover
-          ? chainMapHover
-          : null;
-    const chainUpstreams = (chainStage?.upstreamCodes ?? [])
-      .map((c) => c.toUpperCase())
-      .filter((c) => Boolean(REGION_COORDINATES[c]));
-
-    const computeCameraTarget = (w: number, h: number) => {
-      const worldCenterX = WORLD_VX + WORLD_VW / 2;
-      const worldCenterY = WORLD_VY + WORLD_VH / 2;
-      if (isChain) {
-        const isResultView = Boolean(
-          chainStage?.verifying || chainStage?.verified || chainStage?.failed,
-        );
-        const mapZoneBottom = isResultView
-          ? Math.min(h * 0.64, h - 220)
-          : Math.max(220, Math.min(360, h * 0.38));
-        const mapZoneTop = 48;
-        const zoneHeight = Math.max(150, mapZoneBottom - mapZoneTop);
-        const viewY = (mapZoneTop + zoneHeight * 0.54) / h;
-
-        const pts: Array<[number, number]> = [
-          projectGeo(originCoord[0], originCoord[1]),
-        ];
-        for (const c of chainUpstreams) {
-          const coord = REGION_COORDINATES[c];
-          if (coord) pts.push(projectGeo(coord[0], coord[1]));
-        }
-        if (chainEntry) {
-          const c = REGION_COORDINATES[chainEntry];
-          if (c) pts.push(projectGeo(c[0], c[1]));
-        }
-        if (chainExit) {
-          const c = REGION_COORDINATES[chainExit];
-          if (c) pts.push(projectGeo(c[0], c[1]));
-        }
-        if (pts.length <= 1) {
-          // Wide inviting Asia-Pacific / Global corridor while choosing first hop
-          return {
-            zoom: 1.08,
-            focusX: worldCenterX + 42,
-            focusY: worldCenterY - 8,
-            viewY,
-          };
-        }
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minY = Infinity;
-        let maxY = -Infinity;
-        for (const [gx, gy] of pts) {
-          if (gx < minX) minX = gx;
-          if (gx > maxX) maxX = gx;
-          if (gy < minY) minY = gy;
-          if (gy > maxY) maxY = gy;
-        }
-        const spanX = Math.max(190, maxX - minX + 140);
-        const spanY = Math.max(105, maxY - minY + 90);
-        const baseScale = Math.min(w / WORLD_VW, (h * 0.72) / WORLD_VH);
-        const fitScale = Math.min(
-          (w * 0.82) / spanX,
-          (zoneHeight * 0.82) / spanY,
-        );
-        const zoom = Math.max(1.04, Math.min(1.88, fitScale / Math.max(0.01, baseScale)));
-        return {
-          zoom,
-          focusX: (minX + maxX) / 2,
-          focusY: (minY + maxY) / 2 - 6,
-          viewY,
-        };
-      }
-
-      if (mode === "overview") {
-        return {
-          zoom: atlasOpen ? 0.96 : 1.0,
-          focusX: worldCenterX,
-          focusY: worldCenterY,
-          viewY: atlasOpen ? 0.28 : 0.45,
-        };
-      }
-
-      if (mode === "nodes" && targetCode && REGION_COORDINATES[targetCode]) {
-        const g = projectGeo(
-          REGION_COORDINATES[targetCode][0],
-          REGION_COORDINATES[targetCode][1],
-        );
-        return {
-          zoom: 0.66,
-          focusX: worldCenterX + (g[0] - worldCenterX) * 0.24,
-          focusY: worldCenterY + (g[1] - worldCenterY) * 0.14,
-          viewY: 0.135,
-        };
-      }
-
-      return {
-        zoom: 0.66,
-        focusX: worldCenterX,
-        focusY: worldCenterY,
-        viewY: 0.20,
-      };
-    };
-
-    const drawFrame = () => {
-      const dpr = Math.min(2, window.devicePixelRatio || 2);
-      const w = canvas.clientWidth || 1200;
-      const h = canvas.clientHeight || 720;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
       if (
-        canvas.width !== Math.round(w * dpr) ||
-        canvas.height !== Math.round(h * dpr)
+        canvas.width !== Math.round(W * dpr) ||
+        canvas.height !== Math.round(H * dpr)
       ) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-      }
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      const camTarget = computeCameraTarget(w, h);
-      if (reduced) {
-        camZoomRef.current = camTarget.zoom;
-        camFocusXRef.current = camTarget.focusX;
-        camFocusYRef.current = camTarget.focusY;
-        camViewYRef.current = camTarget.viewY;
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
       }
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
+      ctx.clearRect(0, 0, W, H);
 
-      const isLight = theme === "light";
-      const baseScale = Math.min(w / WORLD_VW, (h * 0.74) / WORLD_VH);
-      const scale = baseScale * camZoomRef.current;
-      const centerScreenX = w * 0.5;
-      const centerScreenY = h * camViewYRef.current;
-      const toScreen = (gx: number, gy: number): [number, number] => [
-        centerScreenX + (gx - camFocusXRef.current) * scale,
-        centerScreenY + (gy - camFocusYRef.current) * scale,
-      ];
+      const reduced =
+        typeof window !== "undefined" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const isDark = document.documentElement.dataset.theme !== "light";
+      const isChain = curMode === "chain" && Boolean(curChain?.active);
+      const isAmbient =
+        !isChain &&
+        (curMode === "ambient" || curMode === "nodes" || curMode === "standby");
+      const isProxyLive = curConnected && !curDirectOnly;
 
-      // Sea ceramic wash
-      const sea = ctx.createRadialGradient(
-        w * 0.58,
-        h * (isChain ? 0.24 : 0.30),
-        40,
-        w * 0.5,
-        h * 0.42,
-        Math.max(w, h) * 0.85,
-      );
-      if (isLight) {
-        sea.addColorStop(0, isChain ? "#edf4fe" : "#f2f6fc");
-        sea.addColorStop(1, isChain ? "#d6e2f3" : "#dce5f2");
-      } else {
-        sea.addColorStop(0, isChain ? "#172744" : "#142036");
-        sea.addColorStop(1, "#070b14");
+      // Advance kinetic flight draw-in (520ms cubic-out)
+      if (!reduced && arcLaunchStartRef.current > 0 && arcProgressRef.current < 1) {
+        const p = clamp((now - arcLaunchStartRef.current) / 520, 0, 1);
+        arcProgressRef.current = 1 - Math.pow(1 - p, 3);
+        if (
+          arcProgressRef.current >= 0.94 &&
+          !arrivalRippleStartRef.current &&
+          !arrivalRippleDoneRef.current
+        ) {
+          arrivalRippleStartRef.current = now;
+        }
+        if (p >= 1) arcProgressRef.current = 1;
       }
-      ctx.fillStyle = sea;
-      ctx.fillRect(0, 0, w, h);
 
-      // Subtle cartographic graticule
-      ctx.save();
-      ctx.strokeStyle = isLight
-        ? isChain
-          ? "rgba(32, 62, 114, 0.065)"
-          : "rgba(32, 62, 114, 0.045)"
-        : isChain
-          ? "rgba(165, 200, 250, 0.065)"
-          : "rgba(165, 200, 250, 0.045)";
-      ctx.lineWidth = 0.75;
-      for (let lon = -150; lon <= 180; lon += 30) {
-        const gx = ((lon + 180) / 360) * 960;
-        const [sx] = toScreen(gx, WORLD_VY);
-        if (sx > 2 && sx < w - 2) {
-          ctx.beginPath();
-          ctx.moveTo(sx, 0);
-          ctx.lineTo(sx, h);
-          ctx.stroke();
+      // Advance arrival ripple (680ms)
+      let rippleP = -1;
+      if (
+        !reduced &&
+        arrivalRippleStartRef.current > 0 &&
+        !arrivalRippleDoneRef.current
+      ) {
+        rippleP = (now - arrivalRippleStartRef.current) / 680;
+        if (rippleP >= 1) {
+          arrivalRippleDoneRef.current = true;
+          arrivalRippleStartRef.current = 0;
+          rippleP = -1;
         }
       }
-      for (let lat = -30; lat <= 60; lat += 30) {
-        const gy = ((85 - lat) / 360) * 960;
-        const [, sy] = toScreen(WORLD_VX, gy);
-        if (sy > 2 && sy < h - 2) {
-          ctx.beginPath();
-          ctx.moveTo(0, sy);
-          ctx.lineTo(w, sy);
-          ctx.stroke();
+
+      const regionByCode = new Map<string, RegionView>();
+      for (const r of curRegions) {
+        regionByCode.set(r.code.toUpperCase(), r);
+      }
+
+      const activeUpper = curActive?.toUpperCase() || null;
+      const effectiveActive =
+        activeUpper && REGION_COORDINATES[activeUpper]
+          ? activeUpper
+          : curRegions[0]?.code.toUpperCase() &&
+              REGION_COORDINATES[curRegions[0].code.toUpperCase()]
+            ? curRegions[0].code.toUpperCase()
+            : "JP";
+
+      // Smooth hoverAlpha lerp for ghost preview arc
+      const rawPreview = (curHovered || curPointerHover)?.toUpperCase() || null;
+      const hasPreviewTarget = Boolean(
+        !isChain &&
+          !isAmbient &&
+          rawPreview &&
+          rawPreview !== effectiveActive &&
+          REGION_COORDINATES[rawPreview],
+      );
+      if (hasPreviewTarget && rawPreview) {
+        lastPreviewCodeRef.current = rawPreview;
+        hoverAlphaRef.current = reduced
+          ? 1
+          : hoverAlphaRef.current + (1 - hoverAlphaRef.current) * 0.24;
+        if (hoverAlphaRef.current > 0.99) hoverAlphaRef.current = 1;
+      } else {
+        hoverAlphaRef.current = reduced ? 0 : hoverAlphaRef.current * 0.78;
+        if (hoverAlphaRef.current < 0.02) {
+          hoverAlphaRef.current = 0;
+          lastPreviewCodeRef.current = null;
+        }
+      }
+      const previewCode = lastPreviewCodeRef.current;
+
+      // Static rock-steady Full 360° Eura-Pacific Panorama projection (ZERO hover camera jitter, ZERO cropped continents!)
+      const focalX = W * 0.5;
+      const topSafe = isAmbient ? 24 : 58;
+      const bottomSafe = isChain ? Math.min(352, H * 0.46) : isAmbient ? 24 : 86;
+      const availW = Math.max(320, W - 24);
+      const availH = Math.max(180, H - topSafe - bottomSafe);
+      const focalY = topSafe + availH * (isChain ? 0.5 : 0.49);
+      const scale = Math.min(availW / PANORAMA.spanW, availH / PANORAMA.spanH);
+      const toScreen = (wx: number, wy: number): [number, number] => [
+        focalX + (wx - PANORAMA.cx) * scale,
+        focalY + (wy - PANORAMA.cy) * scale,
+      ];
+      const codeToScreen = (code: string): [number, number] | null => {
+        const coords = REGION_COORDINATES[code.toUpperCase()];
+        if (!coords) return null;
+        const [wx, wy] = projectEuraPacific(coords[0], coords[1]);
+        return toScreen(wx, wy);
+      };
+
+      // 1. Atmospheric Basin Wash
+      ctx.save();
+      const oceanGrad = ctx.createRadialGradient(
+        W * 0.5,
+        H * 0.44,
+        40,
+        W * 0.5,
+        H * 0.46,
+        Math.max(W, H) * 0.68,
+      );
+      if (isDark) {
+        oceanGrad.addColorStop(
+          0,
+          isProxyLive || isChain
+            ? "rgba(26, 40, 64, 0.54)"
+            : "rgba(20, 27, 40, 0.34)",
+        );
+        oceanGrad.addColorStop(0.62, "rgba(13, 18, 28, 0.18)");
+        oceanGrad.addColorStop(1, "rgba(10, 12, 16, 0)");
+      } else {
+        oceanGrad.addColorStop(
+          0,
+          isProxyLive || isChain
+            ? "rgba(182, 204, 228, 0.34)"
+            : "rgba(204, 212, 222, 0.20)",
+        );
+        oceanGrad.addColorStop(0.62, "rgba(224, 232, 240, 0.14)");
+        oceanGrad.addColorStop(1, "rgba(246, 245, 241, 0)");
+      }
+      ctx.fillStyle = oceanGrad;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+
+      // 2. Quiet 30° Graticule
+      ctx.save();
+      ctx.strokeStyle = isDark
+        ? "rgba(188, 210, 242, 0.068)"
+        : "rgba(32, 48, 72, 0.065)";
+      ctx.lineWidth = 0.8;
+      ctx.font = '500 9.5px "SF Mono", Menlo, monospace';
+      ctx.fillStyle = isDark
+        ? "rgba(162, 180, 208, 0.34)"
+        : "rgba(56, 70, 92, 0.38)";
+
+      for (let lon = -30; lon <= 330; lon += 30) {
+        const wx = ((lon + 180) / 360) * 960;
+        const [sx] = toScreen(wx, PANORAMA.cy);
+        if (sx < 26 || sx > W - 26) continue;
+        ctx.beginPath();
+        ctx.moveTo(sx, 50);
+        ctx.lineTo(sx, H - 72);
+        ctx.stroke();
+        if (!isAmbient && !(isChain && (sx < 520 || sx > W - 280))) {
+          const normLon = (((lon + 180) % 360) + 360) % 360 - 180;
+          const label =
+            normLon === 0
+              ? "0°"
+              : normLon === 180 || normLon === -180
+                ? "180°"
+                : normLon > 0
+                  ? `${normLon}°E`
+                  : `${Math.abs(normLon)}°W`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          ctx.fillText(label, sx, 54);
+        }
+      }
+
+      for (let lat = -60; lat <= 60; lat += 30) {
+        const wy = ((85 - lat) / 360) * 960;
+        const [, sy] = toScreen(PANORAMA.cx, wy);
+        if (sy < 68 || sy > H - 86) continue;
+        ctx.beginPath();
+        ctx.moveTo(0, sy);
+        ctx.lineTo(W, sy);
+        ctx.stroke();
+        if (!isAmbient) {
+          const label =
+            lat === 0 ? "EQ" : lat > 0 ? `${lat}°N` : `${Math.abs(lat)}°S`;
+          ctx.textAlign = "right";
+          ctx.textBaseline = "bottom";
+          ctx.fillText(label, W - 14, sy - 4);
         }
       }
       ctx.restore();
 
-      const acc = isLight ? "#2563eb" : "#6ea8ff";
-      const liv = isLight ? "#0f8c76" : "#5ee0c4";
-      const tint = connected && !directOnly ? liv : acc;
-
-      const worldP = getWorldPath();
-      if (worldP) {
+      // 3. Vector Landmasses + Crisp Coastlines (single exact 360° period, zero duplicate Greenland)
+      const landPath = getWorldPath();
+      const highlightSet = new Set<string>(
+        (curHighlights || []).map((c) => c.toUpperCase()),
+      );
+      if (landPath) {
         ctx.save();
-        ctx.translate(
-          centerScreenX - camFocusXRef.current * scale,
-          centerScreenY - camFocusYRef.current * scale,
-        );
+        ctx.translate(focalX - PANORAMA.cx * scale, focalY - PANORAMA.cy * scale);
         ctx.scale(scale, scale);
 
-        ctx.save();
-        ctx.shadowColor = isLight
-          ? "rgba(28, 52, 98, 0.15)"
-          : "rgba(0, 0, 0, 0.55)";
-        ctx.shadowBlur = 10 / scale;
-        ctx.shadowOffsetY = 2.6 / scale;
-        ctx.fillStyle = isLight ? "#ffffff" : "#1b2840";
-        ctx.fill(worldP);
-        ctx.restore();
-
-        ctx.strokeStyle = isLight
-          ? "rgba(42, 74, 128, 0.14)"
-          : "rgba(165, 206, 255, 0.22)";
-        ctx.lineWidth = 0.85 / scale;
-        ctx.stroke(worldP);
-
-        if (isChain) {
-          // Highlight entry & exit country polygons on the interactive map
-          const drawCountryFill = (
-            code: string | null,
-            fill: string,
-            stroke: string,
-            lw = 1.3,
-          ) => {
-            if (!code) return;
-            const p = getRegionPath(code);
-            if (!p) return;
-            ctx.fillStyle = fill;
-            ctx.fill(p);
-            ctx.strokeStyle = stroke;
-            ctx.lineWidth = lw / scale;
-            ctx.stroke(p);
-          };
-
-          if (chainMapHover && chainMapHover !== chainEntry && chainMapHover !== chainExit) {
-            drawCountryFill(
-              chainMapHover,
-              isLight ? "rgba(37, 99, 235, 0.14)" : "rgba(110, 168, 255, 0.18)",
-              acc,
-              1.1,
-            );
-          }
-          if (chainHoverEntry && chainHoverEntry !== chainEntry) {
-            drawCountryFill(
-              chainHoverEntry,
-              isLight ? "rgba(37, 99, 235, 0.14)" : "rgba(110, 168, 255, 0.18)",
-              acc,
-              1.1,
-            );
-          }
-          if (chainHoverExit && chainHoverExit !== chainExit) {
-            drawCountryFill(
-              chainHoverExit,
-              isLight ? "rgba(15, 140, 118, 0.15)" : "rgba(94, 224, 196, 0.18)",
-              liv,
-              1.1,
-            );
-          }
-          drawCountryFill(
-            chainEntry,
-            isLight ? "rgba(37, 99, 235, 0.22)" : "rgba(110, 168, 255, 0.28)",
-            acc,
-            1.45,
-          );
-          drawCountryFill(
-            chainExit,
-            isLight ? "rgba(15, 140, 118, 0.24)" : "rgba(94, 224, 196, 0.30)",
-            liv,
-            1.45,
-          );
-        } else {
-          for (const hCode of highlightSet) {
-            if (hCode === targetCode || hCode === hovCode) continue;
-            const hlP = getRegionPath(hCode);
-            if (hlP) {
-              ctx.fillStyle =
-                connected && !directOnly
-                  ? isLight
-                    ? "rgba(15, 140, 118, 0.13)"
-                    : "rgba(94, 224, 196, 0.14)"
-                  : isLight
-                    ? "rgba(37, 99, 235, 0.09)"
-                    : "rgba(110, 168, 255, 0.12)";
-              ctx.fill(hlP);
-              ctx.strokeStyle =
-                connected && !directOnly
-                  ? isLight
-                    ? "rgba(15, 140, 118, 0.42)"
-                    : "rgba(94, 224, 196, 0.45)"
-                  : isLight
-                    ? "rgba(37, 99, 235, 0.36)"
-                    : "rgba(110, 168, 255, 0.40)";
-              ctx.lineWidth = 0.85 / scale;
-              ctx.stroke(hlP);
-            }
-          }
-
-          if (hovCode && mode !== "standby") {
-            const hP = getRegionPath(hovCode);
-            if (hP) {
-              ctx.fillStyle = isLight
-                ? "rgba(37, 99, 235, 0.18)"
-                : "rgba(110, 168, 255, 0.22)";
-              ctx.fill(hP);
-              ctx.strokeStyle = acc;
-              ctx.lineWidth = 1.15 / scale;
-              ctx.stroke(hP);
-            }
-          }
-
-          if (targetCode) {
-            const regP = getRegionPath(targetCode);
-            if (regP) {
-              ctx.fillStyle =
-                connected && !directOnly
-                  ? isLight
-                    ? "rgba(15, 140, 118, 0.22)"
-                    : "rgba(94, 224, 196, 0.24)"
-                  : mode === "standby"
-                    ? isLight
-                      ? "rgba(37, 99, 235, 0.10)"
-                      : "rgba(110, 168, 255, 0.12)"
-                    : isLight
-                      ? "rgba(37, 99, 235, 0.18)"
-                      : "rgba(110, 168, 255, 0.20)";
-              ctx.fill(regP);
-              ctx.strokeStyle = mode === "standby" ? acc : tint;
-              ctx.lineWidth = (mode === "standby" ? 0.95 : 1.35) / scale;
-              ctx.stroke(regP);
-            }
-          }
-        }
-        ctx.restore();
-      }
-
-      const shaG = projectGeo(originCoord[0], originCoord[1]);
-      const shaS = toScreen(shaG[0], shaG[1]);
-
-      const hubKeys = Array.from(
-        new Set([
-          ...(regions.length
-            ? regions.map((r) => r.code.toUpperCase())
-            : DEFAULT_FALLBACK_HUBS),
-          ...highlightSet,
-          ...(targetCode ? [targetCode] : []),
-          ...(hovCode ? [hovCode] : []),
-          ...(chainEntry ? [chainEntry] : []),
-          ...(chainExit ? [chainExit] : []),
-          ...(chainHoverEntry ? [chainHoverEntry] : []),
-          ...(chainHoverExit ? [chainHoverExit] : []),
-        ]),
-      ).filter((c) => REGION_COORDINATES[c]);
-
-      const renderedHubs: HubHit[] = [];
-      for (const cCode of hubKeys) {
-        const coord = REGION_COORDINATES[cCode];
-        if (!coord || coord[0] < -60 || coord[0] > 85) continue;
-        const g = projectGeo(coord[0], coord[1]);
-        const [sx, sy] = toScreen(g[0], g[1]);
-        const reg = regionByCode.get(cCode);
-        const ms = reg?.bestLatencyMs ?? null;
-        if (reg || isChain) {
-          renderedHubs.push({
-            code: cCode,
-            label: countryName(cCode),
-            ms,
-            x: sx,
-            y: sy,
-          });
-        }
-
-        if (isChain) {
-          if (cCode === chainEntry || cCode === chainExit) continue;
-          const isChainHov =
-            cCode === chainMapHover ||
-            cCode === chainHoverEntry ||
-            cCode === chainHoverExit;
-          if (isChainHov) {
-            const hovTone =
-              cCode === chainHoverExit ||
-              (cCode === chainMapHover && chainStage?.activeSlot === "exit")
-                ? liv
-                : acc;
-            ctx.beginPath();
-            ctx.arc(sx, sy, 11.5, 0, Math.PI * 2);
-            ctx.fillStyle =
-              hovTone === liv
-                ? isLight
-                  ? "rgba(15, 140, 118, 0.18)"
-                  : "rgba(94, 224, 196, 0.22)"
-                : isLight
-                  ? "rgba(37, 99, 235, 0.18)"
-                  : "rgba(110, 168, 255, 0.22)";
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(sx, sy, 5, 0, Math.PI * 2);
-            ctx.fillStyle = hovTone;
-            ctx.fill();
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-          } else if (reg) {
-            // Inviting clickable region node on the chain map
-            ctx.beginPath();
-            ctx.arc(sx, sy, 6.2, 0, Math.PI * 2);
-            ctx.fillStyle = isLight
-              ? "rgba(37, 99, 235, 0.10)"
-              : "rgba(140, 185, 255, 0.14)";
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(sx, sy, 3.1, 0, Math.PI * 2);
-            ctx.fillStyle = isLight
-              ? "rgba(37, 99, 235, 0.62)"
-              : "rgba(148, 194, 255, 0.72)";
-            ctx.fill();
-          }
-          continue;
-        }
-
-        if (cCode === targetCode && mode !== "standby") continue;
-        const isHov = hovCode === cCode && mode !== "standby";
-        const isHighlighted = highlightSet.has(cCode);
-        if (isHov) {
-          ctx.beginPath();
-          ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
-          ctx.fillStyle = isLight
-            ? "rgba(37, 99, 235, 0.16)"
-            : "rgba(110, 168, 255, 0.20)";
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
-          ctx.fillStyle = acc;
-          ctx.fill();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-        } else if (isHighlighted) {
-          ctx.beginPath();
-          ctx.arc(sx, sy, 7, 0, Math.PI * 2);
-          ctx.fillStyle =
-            connected && !directOnly
-              ? isLight
-                ? "rgba(15, 140, 118, 0.16)"
-                : "rgba(94, 224, 196, 0.18)"
-              : isLight
-                ? "rgba(37, 99, 235, 0.13)"
-                : "rgba(110, 168, 255, 0.16)";
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(sx, sy, 3.4, 0, Math.PI * 2);
-          ctx.fillStyle = connected && !directOnly ? liv : acc;
-          ctx.fill();
-        } else {
-          ctx.beginPath();
-          ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
-          ctx.fillStyle = isLight
-            ? "rgba(37, 99, 235, 0.34)"
-            : "rgba(140, 185, 255, 0.40)";
-          ctx.fill();
-        }
-      }
-      hubsRef.current = renderedHubs;
-
-      // ─── CHAIN FLIGHT STUDIO RENDERING ───
-      if (isChain) {
-        const isResultView = Boolean(
-          chainStage?.verifying || chainStage?.verified || chainStage?.failed,
-        );
-        const safeBottom = isResultView
-          ? Math.min(h * 0.64, h - 220)
-          : Math.max(220, Math.min(360, h * 0.38));
-        const easedArc = 1 - Math.pow(1 - arcProgressRef.current, 3);
-        const pointOf = (code: string): [number, number] | null => {
-          const c = REGION_COORDINATES[code];
-          if (!c) return null;
-          const g = projectGeo(c[0], c[1]);
-          return toScreen(g[0], g[1]);
-        };
-
-        const entryPt = chainEntry ? pointOf(chainEntry) : null;
-        const exitPt = chainExit ? pointOf(chainExit) : null;
-
-        // Draw preview dashed arcs when hovering a candidate entry or exit
-        if (chainHoverEntry && chainHoverEntry !== chainEntry) {
-          const hp = pointOf(chainHoverEntry);
-          if (hp) {
-            const ctrl = arcControlPoint(shaS, hp, 0.25, 22, 84);
-            ctx.save();
-            drawPartialQuadBezier(ctx, shaS, ctrl, hp, 1);
-            ctx.strokeStyle = acc;
-            ctx.lineWidth = 1.65;
-            ctx.setLineDash([5, 5]);
-            ctx.globalAlpha = 0.72;
-            ctx.stroke();
-            if (exitPt) {
-              const ctrl2 = arcControlPoint(hp, exitPt, 0.25, 22, 84);
-              drawPartialQuadBezier(ctx, hp, ctrl2, exitPt, 1);
-              ctx.strokeStyle = liv;
-              ctx.globalAlpha = 0.56;
-              ctx.stroke();
-            }
-            ctx.restore();
-          }
-        }
-        if (chainHoverExit && chainHoverExit !== chainExit) {
-          const hp = pointOf(chainHoverExit);
-          if (hp) {
-            const from = entryPt ?? shaS;
-            const ctrl = arcControlPoint(from, hp, 0.25, 22, 84);
-            ctx.save();
-            drawPartialQuadBezier(ctx, from, ctrl, hp, 1);
-            ctx.strokeStyle = liv;
-            ctx.lineWidth = 1.65;
-            ctx.setLineDash([5, 5]);
-            ctx.globalAlpha = 0.72;
-            ctx.stroke();
-            ctx.restore();
-          }
-        }
-
-        // Draw committed upstream + Leg 1 (Origin -> Entry)
-        const leg1Points: Array<[number, number]> = [shaS];
-        for (const u of chainUpstreams) {
-          const up = pointOf(u);
-          if (up) leg1Points.push(up);
-        }
-        if (entryPt) leg1Points.push(entryPt);
-
-        if (leg1Points.length >= 2) {
-          for (let i = 0; i < leg1Points.length - 1; i++) {
-            const a = leg1Points[i];
-            const b = leg1Points[i + 1];
-            const ctrl = arcControlPoint(a, b, 0.26, 24, 90);
-            ctx.save();
-            drawPartialQuadBezier(ctx, a, ctrl, b, easedArc);
-            ctx.strokeStyle = acc;
-            ctx.lineWidth = 2.4;
-            ctx.shadowColor = acc;
-            ctx.shadowBlur = 11;
-            ctx.stroke();
-            ctx.restore();
-
-            if (arcProgressRef.current >= 0.96) {
-              const speed = chainStage?.verifying ? 2.4 : 1.0;
-              const phase = (pulseRef.current * speed) % 1;
-              const bead = evalQuadBezier(a, ctrl, b, phase);
-              ctx.save();
-              ctx.beginPath();
-              ctx.arc(bead[0], bead[1], 6.5, 0, Math.PI * 2);
-              ctx.fillStyle = isLight
-                ? "rgba(37, 99, 235, 0.24)"
-                : "rgba(110, 168, 255, 0.30)";
-              ctx.fill();
-              ctx.beginPath();
-              ctx.arc(bead[0], bead[1], 2.7, 0, Math.PI * 2);
-              ctx.fillStyle = "#ffffff";
-              ctx.fill();
-              ctx.restore();
-            }
-          }
-        }
-
-        // Draw committed Leg 2 (Entry -> Exit) or dashed direct hint (Origin -> Exit) if Entry not yet picked
-        if (exitPt) {
-          const from = entryPt ?? shaS;
-          const ctrl = arcControlPoint(from, exitPt, 0.26, 26, 94);
-          ctx.save();
-          drawPartialQuadBezier(ctx, from, ctrl, exitPt, easedArc);
-          if (entryPt) {
-            const g = ctx.createLinearGradient(from[0], from[1], exitPt[0], exitPt[1]);
-            g.addColorStop(0, acc);
-            g.addColorStop(1, liv);
-            ctx.strokeStyle = g;
-            ctx.lineWidth = 2.6;
-            ctx.shadowColor = liv;
-            ctx.shadowBlur = 12;
-          } else {
-            ctx.strokeStyle = liv;
-            ctx.lineWidth = 1.6;
-            ctx.setLineDash([5, 5]);
-            ctx.globalAlpha = 0.65;
-          }
-          ctx.stroke();
-          ctx.restore();
-
-          if (entryPt && arcProgressRef.current >= 0.96) {
-            const speed = chainStage?.verifying ? 2.4 : 1.0;
-            const phase = (pulseRef.current * speed + 0.5) % 1;
-            const bead = evalQuadBezier(from, ctrl, exitPt, phase);
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(bead[0], bead[1], 6.8, 0, Math.PI * 2);
-            ctx.fillStyle = isLight
-              ? "rgba(15, 140, 118, 0.24)"
-              : "rgba(94, 224, 196, 0.30)";
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(bead[0], bead[1], 2.8, 0, Math.PI * 2);
-            ctx.fillStyle = "#ffffff";
-            ctx.fill();
-            ctx.restore();
-          }
-        }
-
-        // Origin marker
+        // Clip cleanly to one unsplit 360° globe: jog around Greenland's northeast tip (y<47, x=450..1410)
+        // while keeping Iceland/Europe/Africa whole on left (x>=400) and Brazil/South America whole on right (x<=1360)
         ctx.beginPath();
-        ctx.arc(shaS[0], shaS[1], 4.5, 0, Math.PI * 2);
-        ctx.fillStyle = isLight ? "#1e293b" : "#e2e8f0";
-        ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
+        ctx.moveTo(450, -10);
+        ctx.lineTo(1412, -10);
+        ctx.lineTo(1412, 47);
+        ctx.lineTo(1360, 47);
+        ctx.lineTo(1360, 420);
+        ctx.lineTo(400, 420);
+        ctx.lineTo(400, 47);
+        ctx.lineTo(450, 47);
+        ctx.closePath();
+        ctx.clip();
 
-        // Entry hub beacon
-        if (entryPt) {
-          const ringPulse = 1 + Math.sin(pulseRef.current * Math.PI * 2) * 0.14;
-          ctx.beginPath();
-          ctx.arc(entryPt[0], entryPt[1], 14 * ringPulse, 0, Math.PI * 2);
-          ctx.fillStyle = isLight
-            ? "rgba(37, 99, 235, 0.15)"
-            : "rgba(110, 168, 255, 0.20)";
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(entryPt[0], entryPt[1], 5.4, 0, Math.PI * 2);
-          ctx.fillStyle = acc;
-          ctx.fill();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.8;
-          ctx.stroke();
-        }
-
-        // Exit hub beacon + verification ripple
-        if (exitPt) {
-          const ringPulse = 1 + Math.sin(pulseRef.current * Math.PI * 2 + 1.1) * 0.15;
-          ctx.beginPath();
-          ctx.arc(exitPt[0], exitPt[1], 17 * ringPulse, 0, Math.PI * 2);
-          ctx.fillStyle = isLight
-            ? "rgba(15, 140, 118, 0.16)"
-            : "rgba(94, 224, 196, 0.22)";
-          ctx.fill();
-          if (arrivalRippleRef.current > 0.01 || chainStage?.verifying) {
-            const rp = chainStage?.verifying
-              ? pulseRef.current
-              : 1 - arrivalRippleRef.current;
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(exitPt[0], exitPt[1], 8 + rp * 26, 0, Math.PI * 2);
-            ctx.strokeStyle = liv;
-            ctx.lineWidth = 1.6;
-            ctx.globalAlpha = (1 - rp) * 0.55;
-            ctx.stroke();
-            ctx.restore();
+        // Sculpted zenithal landmass gradient for dimensional relief
+        const landGrad = ctx.createLinearGradient(0, 40, 0, 320);
+        if (isDark) {
+          if (isProxyLive || isChain) {
+            landGrad.addColorStop(0, "#212b3d");
+            landGrad.addColorStop(0.55, "#192130");
+            landGrad.addColorStop(1, "#131924");
+          } else {
+            landGrad.addColorStop(0, "#1a2130");
+            landGrad.addColorStop(1, "#121721");
           }
-          ctx.beginPath();
-          ctx.arc(exitPt[0], exitPt[1], 5.8, 0, Math.PI * 2);
-          ctx.fillStyle = liv;
-          ctx.fill();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.8;
-          ctx.stroke();
+        } else if (isProxyLive || isChain) {
+          landGrad.addColorStop(0, "#e6ebf1");
+          landGrad.addColorStop(0.55, "#dde3ec");
+          landGrad.addColorStop(1, "#d5dce6");
+        } else {
+          landGrad.addColorStop(0, "#e8ebef");
+          landGrad.addColorStop(1, "#dfe3e9");
         }
+        const coastStroke = isDark
+          ? isProxyLive || isChain
+            ? "rgba(218, 232, 255, 0.38)"
+            : "rgba(182, 198, 224, 0.24)"
+          : isProxyLive || isChain
+            ? "rgba(36, 52, 76, 0.30)"
+            : "rgba(62, 74, 92, 0.22)";
 
-        // Anti-overlap callout pills
-        ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
-        const pills: PillBox[] = [];
-        if (entryPt && chainEntry) {
-          const ms = chainStage?.entryLatencyMs;
-          const label = `HOP 1 · ${chainEntry}${ms != null ? ` ${ms}ms` : ""}`;
-          pills.push({
-            text: label,
-            x: entryPt[0],
-            y: entryPt[1] - 25,
-            w: ctx.measureText(label).width + 20,
-            accent: "entry",
-          });
+        // Pass 1: Stroke outer coastline across both copies FIRST (width 1.9/scale)
+        // so Pass 2's opaque fill completely erases the internal 180° antimeridian seam!
+        const strokeCopy = (offsetX: number) => {
+          ctx.save();
+          if (offsetX) ctx.translate(offsetX, 0);
+          ctx.strokeStyle = coastStroke;
+          ctx.lineWidth = 1.9 / scale;
+          ctx.lineJoin = "round";
+          ctx.stroke(landPath);
+          ctx.restore();
+        };
+        strokeCopy(0);
+        strokeCopy(960);
+
+        // Pass 2: Opaque landmass fill + luminous active/preview country territory highlights
+        const tintCodes = new Set<string>();
+        if (!isChain && !curDirectOnly && effectiveActive) {
+          tintCodes.add(effectiveActive);
         }
-        if (exitPt && chainExit) {
-          const ms = chainStage?.exitLatencyMs;
-          const label = `HOP 2 · ${chainExit}${ms != null ? ` ${ms}ms` : ""}`;
-          pills.push({
-            text: label,
-            x: exitPt[0],
-            y: exitPt[1] - 26,
-            w: ctx.measureText(label).width + 20,
-            accent: "exit",
-          });
+        if (previewCode && hoverAlphaRef.current > 0.1) {
+          tintCodes.add(previewCode);
         }
-        if (
-          chainMapHover &&
-          chainMapHover !== chainEntry &&
-          chainMapHover !== chainExit
-        ) {
-          const hp = pointOf(chainMapHover);
+        highlightSet.forEach((c) => tintCodes.add(c));
+        if (isChain && curChain?.entryCode) tintCodes.add(curChain.entryCode.toUpperCase());
+        if (isChain && curChain?.exitCode) tintCodes.add(curChain.exitCode.toUpperCase());
+
+        const fillCopy = (offsetX: number) => {
+          ctx.save();
+          if (offsetX) ctx.translate(offsetX, 0);
+          ctx.fillStyle = landGrad;
+          ctx.fill(landPath);
+
+          tintCodes.forEach((c) => {
+            const rp = getRegionPath(c);
+            if (!rp) return;
+            const isEmerald = isChain
+              ? c === curChain?.exitCode?.toUpperCase()
+              : c === previewCode && c !== effectiveActive;
+            ctx.fillStyle = isEmerald
+              ? isDark
+                ? "rgba(92, 217, 166, 0.24)"
+                : "rgba(15, 109, 79, 0.18)"
+              : isDark
+                ? "rgba(229, 200, 155, 0.24)"
+                : "rgba(154, 108, 30, 0.16)";
+            ctx.fill(rp);
+            ctx.strokeStyle = isEmerald
+              ? isDark
+                ? "rgba(92, 217, 166, 0.52)"
+                : "rgba(15, 109, 79, 0.44)"
+              : isDark
+                ? "rgba(229, 200, 155, 0.50)"
+                : "rgba(122, 82, 20, 0.38)";
+            ctx.lineWidth = 1.15 / scale;
+            ctx.lineJoin = "round";
+            ctx.stroke(rp);
+          });
+          ctx.restore();
+        };
+        fillCopy(0);
+        fillCopy(960);
+        ctx.restore();
+      }
+
+      // 4. Origin Coordinates (Shanghai default or directExit origin)
+      const originCoords =
+        curOrigin && REGION_COORDINATES[curOrigin.toUpperCase()]
+          ? REGION_COORDINATES[curOrigin.toUpperCase()]
+          : DEFAULT_ORIGIN;
+      const [owx, owy] = projectEuraPacific(originCoords[0], originCoords[1]);
+      const [ox, oy] = toScreen(owx, owy);
+      const pulsePhase = (mapT * 0.28) % 1;
+
+      // Determine visible hub codes
+      const hubCodes =
+        curRegions.length > 0
+          ? curRegions
+              .map((r) => r.code.toUpperCase())
+              .filter((c) => Boolean(REGION_COORDINATES[c]))
+              .slice(0, 18)
+          : DEFAULT_FALLBACK_HUBS;
+
+      // 5A. Ambient Highlight Arcs (from Connections / Subscriptions / Nodes!)
+      if (isAmbient && (curExtraArcs?.length || curHighlights?.length)) {
+        const arcCodes = Array.from(
+          new Set([
+            ...(curExtraArcs || []).map((c) => c.toUpperCase()),
+            ...(curHighlights || []).map((c) => c.toUpperCase()),
+          ]),
+        );
+        arcCodes.forEach((c) => {
+          const pt = codeToScreen(c);
+          if (!pt) return;
+          const [hx, hy] = pt;
+          const [hcx, hcy] = computeArcControl(ox, oy, hx, hy, c);
+          drawRouteLeg(ctx, ox, oy, hcx, hcy, hx, hy, {
+            isDark,
+            active: true,
+            reduced,
+            phase: pulsePhase,
+            isPreview: true,
+            alpha: 0.9,
+          });
+          ctx.save();
+          const hg = ctx.createRadialGradient(hx, hy, 1, hx, hy, 28);
+          hg.addColorStop(
+            0,
+            isDark ? "rgba(92, 217, 166, 0.50)" : "rgba(15, 109, 79, 0.30)",
+          );
+          hg.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = hg;
+          ctx.beginPath();
+          ctx.arc(hx, hy, 28, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+      }
+
+      // 5B. Chain Flight Studio Mode (Interactive 2-Hop Choreography)
+      if (isChain && curChain) {
+        const entryCode = curChain.entryCode?.toUpperCase() || null;
+        const exitCode = curChain.exitCode?.toUpperCase() || null;
+        const hoverEntry = curChain.hoverEntryCode?.toUpperCase() || null;
+        const hoverExit = curChain.hoverExitCode?.toUpperCase() || null;
+        const entryPt = entryCode ? codeToScreen(entryCode) : null;
+        const exitPt = exitCode ? codeToScreen(exitCode) : null;
+
+        // Dashed preview legs when hovering entry/exit candidates
+        if (hoverEntry && hoverEntry !== entryCode) {
+          const hp = codeToScreen(hoverEntry);
           if (hp) {
-            const slotLabel =
-              chainStage?.activeSlot === "exit" ? "选为落地" : "选为入口";
-            const label = `${countryName(chainMapHover)} ${chainMapHover} · ${slotLabel}`;
-            pills.push({
-              text: label,
-              x: hp[0],
-              y: hp[1] - 24,
-              w: ctx.measureText(label).width + 22,
-              sub: true,
-              accent: chainStage?.activeSlot === "exit" ? "exit" : "entry",
+            const [c1x, c1y] = computeArcControl(ox, oy, hp[0], hp[1], hoverEntry);
+            drawRouteLeg(ctx, ox, oy, c1x, c1y, hp[0], hp[1], {
+              isDark,
+              active: true,
+              reduced,
+              phase: pulsePhase,
+              isPreview: true,
+              alpha: 0.78,
             });
           }
         }
-        if (pills.length > 0) {
-          resolvePillCollisions(pills, 16, w - 16, 102, safeBottom - 16);
-          for (const p of pills) {
-            drawCalloutPill(ctx, p.text, p.x, p.y, isLight, p.sub, p.accent);
+        if (hoverExit && hoverExit !== exitCode) {
+          const hp = codeToScreen(hoverExit);
+          const from = entryPt ?? [ox, oy];
+          if (hp) {
+            const [c2x, c2y] = computeArcControl(from[0], from[1], hp[0], hp[1], hoverExit);
+            drawRouteLeg(ctx, from[0], from[1], c2x, c2y, hp[0], hp[1], {
+              isDark,
+              active: true,
+              reduced,
+              phase: pulsePhase,
+              isPreview: true,
+              alpha: 0.78,
+            });
           }
         }
+
+        // Committed Hop 1 & Hop 2
+        const p1 = clamp(arcProgressRef.current * 1.6, 0.01, 1);
+        const p2 = clamp((arcProgressRef.current - 0.35) * 1.55, 0.01, 1);
+        if (entryPt) {
+          const [c1x, c1y] = computeArcControl(ox, oy, entryPt[0], entryPt[1], entryCode);
+          drawRouteLeg(ctx, ox, oy, c1x, c1y, entryPt[0], entryPt[1], {
+            isDark,
+            active: true,
+            reduced,
+            phase: pulsePhase,
+            progress: p1,
+          });
+        }
+        if (exitPt) {
+          const from = entryPt ?? [ox, oy];
+          const [c2x, c2y] = computeArcControl(from[0], from[1], exitPt[0], exitPt[1], exitCode);
+          if (!entryPt || arcProgressRef.current > 0.35) {
+            drawRouteLeg(ctx, from[0], from[1], c2x, c2y, exitPt[0], exitPt[1], {
+              isDark,
+              active: Boolean(entryPt),
+              reduced,
+              phase: (pulsePhase + 0.5) % 1,
+              isRelay: Boolean(entryPt),
+              progress: entryPt ? p2 : p1,
+            });
+          }
+        }
+
+        // Interactive clickable studio beacons + collision-free country labels
+        const nextHubs: HubHit[] = [];
+        type ChainLabelBox = { x1: number; y1: number; x2: number; y2: number };
+        const chainOccupied: ChainLabelBox[] = [
+          { x1: ox - 58, y1: oy - 38, x2: ox + 58, y2: oy + 16 },
+        ];
+        if (entryPt) {
+          chainOccupied.push({
+            x1: entryPt[0] - 92,
+            y1: entryPt[1] - 18,
+            x2: entryPt[0] + 92,
+            y2: entryPt[1] + 46,
+          });
+        }
+        if (exitPt) {
+          chainOccupied.push({
+            x1: exitPt[0] - 92,
+            y1: exitPt[1] - 46,
+            x2: exitPt[0] + 92,
+            y2: exitPt[1] + 24,
+          });
+        }
+        const chainCandidates: Array<{
+          code: string;
+          sx: number;
+          sy: number;
+          ms: number;
+          nodeCount: number;
+        }> = [];
+
+        hubCodes.forEach((c) => {
+          const pt = codeToScreen(c);
+          if (!pt) return;
+          const [sx, sy] = pt;
+          const reg = regionByCode.get(c);
+          nextHubs.push({
+            code: c,
+            label: countryName(c),
+            ms: reg?.bestLatencyMs ?? null,
+            x: sx,
+            y: sy,
+            r: 24,
+          });
+          chainOccupied.push({ x1: sx - 6, y1: sy - 6, x2: sx + 6, y2: sy + 6 });
+          const isEntry = c === entryCode;
+          const isExit = c === exitCode;
+
+          ctx.save();
+          if (isEntry || isExit) {
+            // Semantic alignment with Chain Studio console:
+            // 01 入口 = Champagne Gold, 02 落地 = Emerald
+            const col = isExit
+              ? isDark
+                ? "#5cd9a6"
+                : "#0f6d4f"
+              : isDark
+                ? "#e5c89b"
+                : "#7a5214";
+            const halo = ctx.createRadialGradient(sx, sy, 1, sx, sy, 28);
+            halo.addColorStop(
+              0,
+              isExit
+                ? "rgba(92, 217, 166, 0.42)"
+                : "rgba(229, 200, 155, 0.45)",
+            );
+            halo.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.fillStyle = halo;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 28, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 9 + (reduced ? 0 : Math.sin(mapT * 2.4) * 2), 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = col;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 4, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.strokeStyle = isDark
+              ? "rgba(212, 226, 248, 0.44)"
+              : "rgba(40, 56, 80, 0.36)";
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 5.4, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = isDark ? "#dfe7f6" : "#273347";
+            ctx.beginPath();
+            ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+
+            chainCandidates.push({
+              code: c,
+              sx,
+              sy,
+              ms: reg?.bestLatencyMs ?? 99999,
+              nodeCount: reg?.nodeCount ?? 0,
+            });
+          }
+          ctx.restore();
+        });
+
+        if (chainCandidates.length > 0) {
+          chainCandidates.sort(
+            (a, b) => a.ms - b.ms || b.nodeCount - a.nodeCount,
+          );
+          ctx.save();
+          ctx.font =
+            '500 10.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
+          ctx.textBaseline = "middle";
+          const labelFill = isDark
+            ? "rgba(214, 224, 240, 0.80)"
+            : "rgba(32, 42, 60, 0.80)";
+          const labelHalo = isDark
+            ? "rgba(10, 12, 16, 0.78)"
+            : "rgba(246, 245, 241, 0.88)";
+
+          for (const item of chainCandidates) {
+            const text = countryName(item.code);
+            const tw = ctx.measureText(text).width;
+            const th = 13;
+            const pref = HUB_LAYOUT[item.code];
+            const slots: Array<{ dx: number; dy: number; align: CanvasTextAlign }> = [];
+            if (pref) slots.push(pref);
+            slots.push(
+              { dx: 11, dy: 0, align: "left" },
+              { dx: -11, dy: 0, align: "right" },
+              { dx: 0, dy: -16, align: "center" },
+              { dx: 0, dy: 16, align: "center" },
+            );
+
+            for (const slot of slots) {
+              const tx = item.sx + slot.dx;
+              const ty = item.sy + slot.dy;
+              const x1 =
+                slot.align === "left"
+                  ? tx
+                  : slot.align === "right"
+                    ? tx - tw
+                    : tx - tw / 2;
+              const box: ChainLabelBox = {
+                x1: x1 - 2,
+                y1: ty - th / 2 - 2,
+                x2: x1 + tw + 2,
+                y2: ty + th / 2 + 2,
+              };
+              if (
+                box.x1 < 16 ||
+                box.x2 > W - 16 ||
+                box.y1 < 58 ||
+                box.y2 > H - 200
+              ) {
+                continue;
+              }
+              const hit = chainOccupied.some(
+                (r) =>
+                  box.x1 < r.x2 &&
+                  box.x2 > r.x1 &&
+                  box.y1 < r.y2 &&
+                  box.y2 > r.y1,
+              );
+              if (hit) continue;
+              ctx.textAlign = slot.align;
+              ctx.lineWidth = 2.6;
+              ctx.lineJoin = "round";
+              ctx.strokeStyle = labelHalo;
+              ctx.strokeText(text, tx, ty);
+              ctx.fillStyle = labelFill;
+              ctx.fillText(text, tx, ty);
+              chainOccupied.push(box);
+              break;
+            }
+          }
+          ctx.restore();
+        }
+        hubsRef.current = nextHubs;
+
+        // Origin & Hop Callouts
+        ctx.save();
+        ctx.fillStyle = isDark ? "#5cd9a6" : "#0f6d4f";
+        ctx.beginPath();
+        ctx.arc(ox, oy, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        drawMapCallout(ctx, "00 本机", ox, oy, W, H, {
+          isDark,
+          origin: true,
+          preferLeft: true,
+          preferAbove: true,
+        });
+        if (entryPt && entryCode) {
+          drawMapCallout(
+            ctx,
+            `01 入口 · ${countryName(entryCode)}${curChain.entryLatencyMs != null ? ` · ${curChain.entryLatencyMs} ms` : ""}`,
+            entryPt[0],
+            entryPt[1],
+            W,
+            H,
+            {
+              isDark,
+              accent: true,
+              preferLeft: entryPt[0] > W * 0.5,
+              preferAbove: false,
+              offsetY: 14,
+            },
+          );
+        }
+        if (exitPt && exitCode) {
+          drawMapCallout(
+            ctx,
+            `02 落地 · ${countryName(exitCode)}${curChain.exitLatencyMs != null ? ` · ${curChain.exitLatencyMs} ms` : ""}`,
+            exitPt[0],
+            exitPt[1],
+            W,
+            H,
+            {
+              isDark,
+              preview: true,
+              preferLeft: exitPt[0] > W * 0.55,
+              preferAbove: true,
+              offsetY: 14,
+            },
+          );
+        }
+
+        if (!reduced) mapT += dt * 1.4;
         return;
       }
 
-      // ─── STANDARD PAGES RENDERING ───
-      if (extraArcList.length > 0 && connected && !directOnly && isPanorama) {
-        for (const eCode of extraArcList) {
-          const eCoord = REGION_COORDINATES[eCode];
-          if (!eCoord) continue;
-          const eG = projectGeo(eCoord[0], eCoord[1]);
-          const ePos = toScreen(eG[0], eG[1]);
-          const eCtrl = arcControlPoint(shaS, ePos, 0.22, 18, 72);
-          ctx.save();
-          drawPartialQuadBezier(ctx, shaS, eCtrl, ePos, 1);
-          ctx.strokeStyle = liv;
-          ctx.lineWidth = 1.25;
-          ctx.globalAlpha = 0.38;
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(ePos[0], ePos[1], 9, 0, Math.PI * 2);
-          ctx.strokeStyle = liv;
-          ctx.lineWidth = 1.1;
-          ctx.globalAlpha = 0.42;
-          ctx.stroke();
-          ctx.restore();
-        }
+      // 5C. Standard Overview / Ambient Route Arc
+      const destPt = codeToScreen(effectiveActive);
+      if (destPt && !curDirectOnly) {
+        const [dx, dy] = destPt;
+        const [cx, cy] = computeArcControl(ox, oy, dx, dy, effectiveActive);
+        drawRouteLeg(ctx, ox, oy, cx, cy, dx, dy, {
+          isDark,
+          active: isProxyLive,
+          reduced,
+          phase: pulsePhase,
+          progress: arcProgressRef.current,
+        });
       }
 
-      const minPillY = isPanorama
-        ? 58
-        : atlasOpen
-          ? 108
-          : hasNotice
-            ? 122
-            : 64;
-      const maxPillY = isPanorama
-        ? Math.max(minPillY + 12, Math.min(104, h * 0.14))
-        : atlasOpen
-          ? Math.max(minPillY + 16, Math.min(310, h * 0.42))
-          : Math.max(minPillY + 16, h - 196);
-      const pillMinX = isPanorama ? Math.min(w * 0.26, 220) : 16;
-      const pillMaxX = isPanorama ? Math.max(pillMinX + 120, w - Math.min(w * 0.34, 340)) : w - 16;
-      const clampPillY = (rawY: number) => Math.max(minPillY, Math.min(maxPillY, rawY));
-      const stdPills: Array<PillBox & { alpha: number }> = [];
-
-      const activeHoverCode =
-        hovCode ||
-        (hoverAlphaRef.current > 0.02 ? lastHoverCodeRef.current : null);
-      if (
-        activeHoverCode &&
-        REGION_COORDINATES[activeHoverCode] &&
-        mode !== "ambient" &&
-        mode !== "standby"
-      ) {
-        const hAlpha = hovCode
-          ? Math.max(0.08, hoverAlphaRef.current)
-          : hoverAlphaRef.current;
-        const hCoord = REGION_COORDINATES[activeHoverCode];
-        const hG = projectGeo(hCoord[0], hCoord[1]);
-        const hPos = toScreen(hG[0], hG[1]);
-        const canDrawThisHoverArc = connected
-          ? normalizedOrigin !== activeHoverCode
-          : Boolean(resolvedOriginCoord && normalizedOrigin !== activeHoverCode);
-        if (canDrawThisHoverArc && hAlpha > 0.01) {
-          const hCtrl = arcControlPoint(shaS, hPos, 0.24, 20, 82);
-          ctx.save();
-          drawPartialQuadBezier(ctx, shaS, hCtrl, hPos, 1);
-          ctx.strokeStyle = acc;
-          ctx.lineWidth = 1.4;
-          ctx.setLineDash([4, 4]);
-          ctx.globalAlpha = 0.72 * hAlpha;
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        if (hAlpha > 0.04) {
-          const hMs = regionByCode.get(activeHoverCode)?.bestLatencyMs;
-          const hLabel =
-            hMs != null
-              ? `${countryName(activeHoverCode)} ${activeHoverCode} · ${hMs}ms`
-              : `${countryName(activeHoverCode)} ${activeHoverCode}`;
-          ctx.font = '560 10px "PingFang SC", "SF Mono", sans-serif';
-          const hw = ctx.measureText(hLabel).width + 20;
-          const hy = clampPillY(
-            hPos[1] - 24 < minPillY ? hPos[1] + 22 : hPos[1] - 24,
-          );
-          stdPills.push({
-            text: hLabel,
-            x: hPos[0],
-            y: hy,
-            w: hw,
-            sub: true,
-            accent: "default",
-            alpha: hAlpha,
+      // 6. Smoothly Faded Hover Ghost Preview Arc
+      let previewPos: [number, number] | null = null;
+      if (!isAmbient && hoverAlphaRef.current > 0.02 && previewCode) {
+        const pt = codeToScreen(previewCode);
+        if (pt) {
+          previewPos = pt;
+          const [px, py] = pt;
+          const [pcx, pcy] = computeArcControl(ox, oy, px, py, previewCode);
+          drawRouteLeg(ctx, ox, oy, pcx, pcy, px, py, {
+            isDark,
+            active: true,
+            reduced,
+            phase: pulsePhase,
+            isPreview: true,
+            alpha: hoverAlphaRef.current,
           });
         }
       }
 
-      if (
-        targetCode &&
-        mode !== "standby" &&
-        (mode !== "ambient" || connected)
-      ) {
-        const destCoord = REGION_COORDINATES[targetCode];
-        const destG = projectGeo(destCoord[0], destCoord[1]);
-        const destS = toScreen(destG[0], destG[1]);
-        const easedArc = 1 - Math.pow(1 - arcProgressRef.current, 3);
+      // 7. Interactive Global City Beacons + Collision-Free Multi-Region Labels
+      const nextHubs: HubHit[] = [];
+      type LabelBox = { x1: number; y1: number; x2: number; y2: number };
+      const occupiedRects: LabelBox[] = [];
+      const padBox = (b: LabelBox, m = 4): LabelBox => ({
+        x1: b.x1 - m,
+        y1: b.y1 - m,
+        x2: b.x2 + m,
+        y2: b.y2 + m,
+      });
+      const overlapsAny = (candidate: LabelBox): boolean =>
+        occupiedRects.some(
+          (r) =>
+            candidate.x1 < r.x2 &&
+            candidate.x2 > r.x1 &&
+            candidate.y1 < r.y2 &&
+            candidate.y2 > r.y1,
+        );
 
-        if (canDrawTargetArc) {
-          const ctrl = arcControlPoint(shaS, destS, 0.24, 24, 88);
+      // Reserve origin, active destination, and hovered callout zones first
+      occupiedRects.push({ x1: ox - 56, y1: oy - 38, x2: ox + 56, y2: oy + 16 });
+      if (destPt && !curDirectOnly) {
+        occupiedRects.push({
+          x1: destPt[0] - 84,
+          y1: destPt[1] - 40,
+          x2: destPt[0] + 84,
+          y2: destPt[1] + 20,
+        });
+      }
+      if (previewPos) {
+        occupiedRects.push({
+          x1: previewPos[0] - 80,
+          y1: previewPos[1] - 38,
+          x2: previewPos[0] + 80,
+          y2: previewPos[1] + 20,
+        });
+      }
 
-          ctx.save();
-          drawPartialQuadBezier(ctx, shaS, ctrl, destS, easedArc);
-          const arcGrad = ctx.createLinearGradient(
-            shaS[0],
-            shaS[1],
-            destS[0],
-            destS[1],
+      const labelCandidates: Array<{
+        code: string;
+        sx: number;
+        sy: number;
+        ms: number;
+        nodeCount: number;
+      }> = [];
+
+      hubCodes.forEach((c) => {
+        const pt = codeToScreen(c);
+        if (!pt) return;
+        const [sx, sy] = pt;
+        const reg = regionByCode.get(c);
+        const isActive = !curDirectOnly && c === effectiveActive;
+        const isHovered = Boolean(
+          !isAmbient &&
+            hoverAlphaRef.current > 0.1 &&
+            previewCode &&
+            c === previewCode,
+        );
+        if (!isAmbient) {
+          nextHubs.push({
+            code: c,
+            label: countryName(c),
+            ms: reg?.bestLatencyMs ?? null,
+            x: sx,
+            y: sy,
+            r: 22,
+          });
+        }
+        // Keep hub dots protected from text overlap
+        occupiedRects.push({ x1: sx - 6, y1: sy - 6, x2: sx + 6, y2: sy + 6 });
+        if (isActive) return;
+
+        ctx.save();
+        if (isHovered) {
+          const ha = hoverAlphaRef.current;
+          const halo = ctx.createRadialGradient(sx, sy, 1, sx, sy, 22);
+          halo.addColorStop(
+            0,
+            isDark
+              ? `rgba(92, 217, 166, ${0.42 * ha})`
+              : `rgba(15, 109, 79, ${0.24 * ha})`,
           );
-          arcGrad.addColorStop(0, acc);
-          arcGrad.addColorStop(1, tint);
-          ctx.strokeStyle = arcGrad;
-          if (mode === "ambient") {
-            ctx.lineWidth = 1.4;
-            ctx.globalAlpha = 0.34;
-          } else if (connected) {
-            ctx.lineWidth = 2.3;
-            ctx.shadowColor = tint;
-            ctx.shadowBlur = 10;
-          } else {
-            ctx.setLineDash([4, 5]);
-            ctx.lineWidth = 1.45;
-            ctx.globalAlpha = 0.58;
-          }
+          halo.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 22, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = isDark
+            ? `rgba(92, 217, 166, ${0.88 * ha})`
+            : `rgba(15, 109, 79, ${0.80 * ha})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.restore();
+        } else {
+          ctx.strokeStyle = isDark
+            ? "rgba(212, 226, 248, 0.36)"
+            : "rgba(40, 56, 80, 0.30)";
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.arc(sx, sy, 5.2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
-          if (
-            mode !== "ambient" &&
-            connected &&
-            arcProgressRef.current >= 0.99
-          ) {
-            const bead = evalQuadBezier(shaS, ctrl, destS, pulseRef.current);
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(bead[0], bead[1], 5.5, 0, Math.PI * 2);
-            ctx.fillStyle = isLight
-              ? "rgba(15, 140, 118, 0.22)"
-              : "rgba(94, 224, 196, 0.26)";
-            ctx.fill();
-            ctx.beginPath();
-            ctx.arc(bead[0], bead[1], 2.5, 0, Math.PI * 2);
-            ctx.fillStyle = "#ffffff";
-            ctx.fill();
-            ctx.restore();
+        ctx.fillStyle = isHovered
+          ? isDark
+            ? "#5cd9a6"
+            : "#0f6d4f"
+          : isDark
+            ? "#dfe7f6"
+            : "#273347";
+        ctx.beginPath();
+        ctx.arc(sx, sy, isHovered ? 3.5 : 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        if (!isAmbient && !isHovered) {
+          labelCandidates.push({
+            code: c,
+            sx,
+            sy,
+            ms: reg?.bestLatencyMs ?? 99999,
+            nodeCount: reg?.nodeCount ?? 0,
+          });
+        }
+      });
+
+      // Place non-overlapping country labels by priority (fastest / richest hubs first)
+      if (!isAmbient && labelCandidates.length > 0) {
+        labelCandidates.sort(
+          (a, b) => a.ms - b.ms || b.nodeCount - a.nodeCount,
+        );
+        ctx.save();
+        ctx.font =
+          '500 10.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
+        ctx.textBaseline = "middle";
+        const labelFill = isDark
+          ? "rgba(214, 224, 240, 0.78)"
+          : "rgba(32, 42, 60, 0.78)";
+        const labelHalo = isDark
+          ? "rgba(10, 12, 16, 0.76)"
+          : "rgba(246, 245, 241, 0.86)";
+
+        for (const item of labelCandidates) {
+          const text = countryName(item.code);
+          const tw = ctx.measureText(text).width;
+          const th = 13;
+          const pref = HUB_LAYOUT[item.code];
+          const slots: Array<{ dx: number; dy: number; align: CanvasTextAlign }> = [];
+          if (pref) slots.push(pref);
+          slots.push(
+            { dx: 11, dy: 0, align: "left" },
+            { dx: -11, dy: 0, align: "right" },
+            { dx: 0, dy: -16, align: "center" },
+            { dx: 0, dy: 16, align: "center" },
+          );
+
+          for (const slot of slots) {
+            const tx = item.sx + slot.dx;
+            const ty = item.sy + slot.dy;
+            const x1 =
+              slot.align === "left"
+                ? tx
+                : slot.align === "right"
+                  ? tx - tw
+                  : tx - tw / 2;
+            const box: LabelBox = {
+              x1,
+              y1: ty - th / 2,
+              x2: x1 + tw,
+              y2: ty + th / 2,
+            };
+            if (
+              box.x1 < 14 ||
+              box.x2 > W - 14 ||
+              box.y1 < 56 ||
+              box.y2 > H - 84
+            ) {
+              continue;
+            }
+            if (overlapsAny(padBox(box, 2))) continue;
+            ctx.textAlign = slot.align;
+            ctx.lineWidth = 2.6;
+            ctx.lineJoin = "round";
+            ctx.strokeStyle = labelHalo;
+            ctx.strokeText(text, tx, ty);
+            ctx.fillStyle = labelFill;
+            ctx.fillText(text, tx, ty);
+            occupiedRects.push(padBox(box, 2));
+            break;
           }
+        }
+        ctx.restore();
+      }
+      hubsRef.current = nextHubs;
 
-          if (mode !== "ambient") {
+      // 8. Origin Beacon
+      ctx.save();
+      const origHalo = ctx.createRadialGradient(ox, oy, 1, ox, oy, 18);
+      origHalo.addColorStop(
+        0,
+        isDark ? "rgba(92, 217, 166, 0.38)" : "rgba(15, 109, 79, 0.24)",
+      );
+      origHalo.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = origHalo;
+      ctx.beginPath();
+      ctx.arc(ox, oy, 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = isDark
+        ? "rgba(92, 217, 166, 0.72)"
+        : "rgba(15, 109, 79, 0.68)";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(ox, oy, 7.2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = isDark ? "#5cd9a6" : "#0f6d4f";
+      ctx.beginPath();
+      ctx.arc(ox, oy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 9. Active Destination Beacon + Kinetic Arrival Shockwave Ripple
+      if (destPt && !curDirectOnly) {
+        const [dx, dy] = destPt;
+        ctx.save();
+        if (isProxyLive) {
+          const halo = ctx.createRadialGradient(dx, dy, 1, dx, dy, 30);
+          halo.addColorStop(
+            0,
+            isDark
+              ? "rgba(229, 200, 155, 0.48)"
+              : "rgba(122, 82, 20, 0.28)",
+          );
+          halo.addColorStop(1, "rgba(0,0,0,0)");
+          ctx.fillStyle = halo;
+          ctx.beginPath();
+          ctx.arc(dx, dy, 30, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Arrival shockwave ring
+          if (rippleP >= 0 && rippleP <= 1) {
+            const easeR = 1 - Math.pow(1 - rippleP, 2.4);
+            ctx.strokeStyle = isDark
+              ? `rgba(229, 200, 155, ${(1 - rippleP) * 0.85})`
+              : `rgba(122, 82, 20, ${(1 - rippleP) * 0.75})`;
+            ctx.lineWidth = 1.8;
             ctx.beginPath();
-            ctx.arc(shaS[0], shaS[1], 3.8, 0, Math.PI * 2);
-            ctx.fillStyle = acc;
-            ctx.fill();
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = 1.4;
+            ctx.arc(dx, dy, 8 + easeR * 28, 0, Math.PI * 2);
             ctx.stroke();
           }
-        }
 
-        if (
-          mode !== "ambient" &&
-          arrivalRippleRef.current > 0.01 &&
-          easedArc > 0.72
-        ) {
-          const p = 1 - arrivalRippleRef.current;
-          const easedRipple = 1 - Math.pow(1 - p, 2);
-          ctx.save();
+          const ringR = 8.5 + (reduced ? 0 : Math.sin(mapT * 2.2) * 1.8);
+          ctx.strokeStyle = isDark
+            ? "rgba(229, 200, 155, 0.82)"
+            : "rgba(122, 82, 20, 0.72)";
+          ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.arc(destS[0], destS[1], 7 + easedRipple * 24, 0, Math.PI * 2);
-          ctx.strokeStyle = tint;
-          ctx.lineWidth = 1.5 * (1 - easedRipple * 0.55);
-          ctx.globalAlpha = (1 - easedRipple) * 0.42;
+          ctx.arc(dx, dy, ringR, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.restore();
-        }
 
-        if (connected && mode !== "ambient") {
-          const pulseScale = 1 + Math.sin(pulseRef.current * Math.PI * 2) * 0.12;
+          ctx.fillStyle = isDark ? "#f7e8cc" : "#7a5214";
           ctx.beginPath();
-          ctx.arc(destS[0], destS[1], 19 * pulseScale, 0, Math.PI * 2);
-          ctx.fillStyle = directOnly
-            ? isLight
-              ? "rgba(37, 99, 235, 0.13)"
-              : "rgba(110, 168, 255, 0.16)"
-            : isLight
-              ? "rgba(15, 140, 118, 0.13)"
-              : "rgba(94, 224, 196, 0.16)";
+          ctx.arc(dx, dy, 4.0, 0, Math.PI * 2);
           ctx.fill();
+        } else {
+          ctx.strokeStyle = isDark
+            ? "rgba(162, 174, 194, 0.55)"
+            : "rgba(85, 94, 112, 0.50)";
+          ctx.lineWidth = 1.3;
           ctx.beginPath();
-          ctx.arc(destS[0], destS[1], 10.5, 0, Math.PI * 2);
-          ctx.strokeStyle = tint;
-          ctx.lineWidth = 1.25;
+          ctx.arc(dx, dy, 8, 0, Math.PI * 2);
           ctx.stroke();
-        }
-
-        if (mode !== "ambient") {
+          ctx.fillStyle = isDark ? "#b4bccb" : "#555e70";
           ctx.beginPath();
-          ctx.arc(destS[0], destS[1], 5, 0, Math.PI * 2);
-          ctx.fillStyle = tint;
+          ctx.arc(dx, dy, 3.4, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-
-          if (showActiveCallout) {
-            const effectiveMs =
-              activeLatencyMs ??
-              regionByCode.get(targetCode)?.bestLatencyMs ??
-              null;
-            const activeLabel = directOnly
-              ? `${targetCode} · 直连`
-              : connected
-                ? effectiveMs != null
-                  ? `${targetCode} · ${effectiveMs}ms`
-                  : `${targetCode} · LIVE`
-                : effectiveMs != null
-                  ? `${targetCode} · ${effectiveMs}ms`
-                  : `${targetCode} · READY`;
-            ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
-            const bw = ctx.measureText(activeLabel).width + 20;
-            const bx = destS[0] + (destS[0] > w * 0.84 ? -48 : 0);
-            const by = clampPillY(
-              destS[1] - 26 < minPillY ? destS[1] + 22 : destS[1] - 26,
-            );
-            stdPills.push({
-              text: activeLabel,
-              x: bx,
-              y: by,
-              w: bw,
-              sub: false,
-              accent: "default",
-              alpha: 1,
-            });
-          }
         }
-      }
+        ctx.restore();
 
-      if (stdPills.length > 0) {
-        resolvePillCollisions(stdPills, pillMinX, pillMaxX, minPillY, maxPillY);
-        for (const p of stdPills) {
-          ctx.save();
-          ctx.globalAlpha = p.alpha;
-          drawCalloutPill(ctx, p.text, p.x, p.y, isLight, p.sub, p.accent);
-          ctx.restore();
+        // 10. Crisp Callout Pills (Overview vivid mode only)
+        if (!isAmbient && curShowCallout) {
+          drawMapCallout(ctx, "本机", ox, oy, W, H, {
+            isDark,
+            origin: true,
+            preferLeft: true,
+            preferAbove: true,
+          });
+          const activeReg = regionByCode.get(effectiveActive);
+          const ms = curLatency ?? activeReg?.bestLatencyMs ?? null;
+          const lay = HUB_LAYOUT[effectiveActive] || {
+            badgeLeft: dx > W * 0.58,
+            badgeAbove: true,
+          };
+          const destLabel = `${countryName(effectiveActive)}${ms != null ? ` · ${ms} ms` : ""}`;
+          drawMapCallout(ctx, destLabel, dx, dy, W, H, {
+            isDark,
+            accent: true,
+            dim: !isProxyLive,
+            preferLeft: lay.badgeLeft,
+            preferAbove: lay.badgeAbove,
+          });
         }
-      }
-    };
-
-    drawFrame();
-
-    const hoverTarget = hovCode ? 1 : 0;
-    const isCameraSettled = () => {
-      const w = canvas.clientWidth || 1200;
-      const h = canvas.clientHeight || 720;
-      const t = computeCameraTarget(w, h);
-      return (
-        Math.abs(camZoomRef.current - t.zoom) < 0.002 &&
-        Math.abs(camFocusXRef.current - t.focusX) < 0.35 &&
-        Math.abs(camFocusYRef.current - t.focusY) < 0.35 &&
-        Math.abs(camViewYRef.current - t.viewY) < 0.0015
-      );
-    };
-    const hoverNeedsStep = Math.abs(hoverAlphaRef.current - hoverTarget) > 0.01;
-    const shouldAnimate =
-      !reduced &&
-      !document.hidden &&
-      (isChain ||
-        !isCameraSettled() ||
-        (mode !== "standby" &&
-          (connected ||
-            arcProgressRef.current < 1 ||
-            arrivalRippleRef.current > 0.01 ||
-            hoverNeedsStep)));
-    if (!shouldAnimate) return;
-
-    let rafId = 0;
-    let lastTs = performance.now();
-    const step = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTs) / 1000);
-      lastTs = now;
-      let dirty = false;
-
-      // Exponential physics damping for 2D camera rig
-      const w = canvas.clientWidth || 1200;
-      const h = canvas.clientHeight || 720;
-      const target = computeCameraTarget(w, h);
-      const damp = 1 - Math.exp(-dt * 8.2);
-      if (!isCameraSettled()) {
-        camZoomRef.current += (target.zoom - camZoomRef.current) * damp;
-        camFocusXRef.current += (target.focusX - camFocusXRef.current) * damp;
-        camFocusYRef.current += (target.focusY - camFocusYRef.current) * damp;
-        camViewYRef.current += (target.viewY - camViewYRef.current) * damp;
-        if (isCameraSettled()) {
-          camZoomRef.current = target.zoom;
-          camFocusXRef.current = target.focusX;
-          camFocusYRef.current = target.focusY;
-          camViewYRef.current = target.viewY;
-        }
-        dirty = true;
+      } else if (!isAmbient && curShowCallout && curDirectOnly) {
+        drawMapCallout(ctx, "本机 · 直连", ox, oy, W, H, {
+          isDark,
+          origin: true,
+          preferLeft: true,
+          preferAbove: true,
+        });
       }
 
-      if (arcProgressRef.current < 1) {
-        arcProgressRef.current = Math.min(1, arcProgressRef.current + dt * 2.4);
-        dirty = true;
-      }
-      if (arrivalRippleRef.current > 0 && arcProgressRef.current >= 0.45) {
-        arrivalRippleRef.current = Math.max(
-          0,
-          arrivalRippleRef.current - dt * 1.8,
+      // Hover Preview Callout Pill
+      if (!isAmbient && previewPos && previewCode && hoverAlphaRef.current > 0.12) {
+        const pReg = regionByCode.get(previewCode);
+        const pMs = pReg?.bestLatencyMs ?? null;
+        const pLay = HUB_LAYOUT[previewCode] || {
+          badgeLeft: previewPos[0] > W * 0.58,
+          badgeAbove: true,
+        };
+        drawMapCallout(
+          ctx,
+          `${countryName(previewCode)}${pMs != null ? ` · ${pMs} ms` : ""}`,
+          previewPos[0],
+          previewPos[1],
+          W,
+          H,
+          {
+            isDark,
+            preview: true,
+            preferLeft: pLay.badgeLeft,
+            preferAbove: pLay.badgeAbove,
+            offsetY: 15,
+            alpha: hoverAlphaRef.current,
+          },
         );
-        dirty = true;
       }
-      if (Math.abs(hoverAlphaRef.current - hoverTarget) > 0.01) {
-        const rate = hoverTarget > hoverAlphaRef.current ? 7.5 : 8.5;
-        hoverAlphaRef.current +=
-          (hoverTarget - hoverAlphaRef.current) * Math.min(1, dt * rate);
-        if (Math.abs(hoverAlphaRef.current - hoverTarget) <= 0.01) {
-          hoverAlphaRef.current = hoverTarget;
-          if (hoverTarget === 0) lastHoverCodeRef.current = null;
-        }
-        dirty = true;
-      }
-      if ((connected && !directOnly) || (isChain && (chainEntry || chainExit))) {
-        pulseRef.current = (pulseRef.current + dt * 0.30) % 1;
-        dirty = true;
-      }
-      if (dirty) drawFrame();
 
-      const stillActive =
-        !isCameraSettled() ||
-        (connected && !directOnly) ||
-        (isChain && Boolean(chainEntry || chainExit || chainStage?.verifying)) ||
-        arcProgressRef.current < 1 ||
-        arrivalRippleRef.current > 0.01 ||
-        Math.abs(hoverAlphaRef.current - hoverTarget) > 0.01;
-      if (!document.hidden && stillActive) {
-        rafId = window.requestAnimationFrame(step);
+      if (!reduced) mapT += dt * 1.4;
+    };
+
+    const tick = (now: number) => {
+      if (!document.hidden) {
+        drawFrame(now);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        lastTs = performance.now();
+        drawFrame(lastTs);
       }
     };
-    rafId = window.requestAnimationFrame(step);
+
+    document.addEventListener("visibilitychange", onVisibility);
+    rafId = window.requestAnimationFrame(tick);
+
     return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
+      window.cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [
-    activeCode,
-    activeLatencyMs,
-    atlasOpen,
-    chainMapHover,
-    chainStage,
-    connected,
-    directOnly,
-    extraArcCodes,
-    hasNotice,
-    highlightCodes,
-    hoveredCode,
-    isChain,
-    isPanorama,
-    mode,
-    originCode,
-    regions,
-    showActiveCallout,
-    sizeTick,
-    theme,
-  ]);
+  }, []);
 
   const hitTest = (clientX: number, clientY: number): HubHit | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const px = clientX - rect.left;
-    const py = clientY - rect.top;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
     let best: HubHit | null = null;
-    let bestDist = isChain ? 18 : 14;
+    let bestDist = Infinity;
     for (const hub of hubsRef.current) {
-      const d = Math.hypot(hub.x - px, hub.y - py);
-      if (d < bestDist) {
-        bestDist = d;
+      const d = Math.hypot(x - hub.x, y - hub.y);
+      if (d <= hub.r && d < bestDist) {
         best = hub;
+        bestDist = d;
       }
     }
     return best;
   };
 
+  const interactive =
+    mode === "overview" ||
+    mode === "panorama" ||
+    (mode === "chain" && Boolean(chainStage?.active));
+
   return (
     <canvas
       ref={canvasRef}
-      className={cx("hz0-canvas", isChain && "chain-interactive")}
-      aria-hidden="true"
-      onPointerMove={(event) => {
-        if (atlasOpen || !interactiveMap) {
-          event.currentTarget.style.cursor = "";
-          return;
-        }
-        const hit = hitTest(event.clientX, event.clientY);
-        if (isChain) {
-          event.currentTarget.style.cursor = hit ? "pointer" : "";
-          setChainMapHover(hit?.code ?? null);
-          return;
-        }
-        if (!onHoverRegion) {
-          event.currentTarget.style.cursor = "";
-          return;
-        }
-        event.currentTarget.style.cursor = hit ? "pointer" : "";
-        onHoverRegion(hit?.code ?? null);
+      className={cx("hz0-canvas")}
+      style={{
+        cursor: interactive && pointerHover ? "pointer" : "default",
+        pointerEvents: interactive ? "auto" : "none",
       }}
-      onPointerLeave={(event) => {
-        event.currentTarget.style.cursor = "";
-        if (isChain) setChainMapHover(null);
-        else if (interactiveMap) onHoverRegion?.(null);
+      aria-label="全球代理航线地图"
+      onPointerMove={(event) => {
+        if (!interactive) return;
+        const hit = hitTest(event.clientX, event.clientY);
+        const nextCode = hit?.code ?? null;
+        if (nextCode !== pointerHover) {
+          setPointerHover(nextCode);
+          onHoverRegion?.(nextCode);
+        }
+      }}
+      onPointerLeave={() => {
+        if (pointerHover !== null) {
+          setPointerHover(null);
+          onHoverRegion?.(null);
+        }
       }}
       onClick={(event) => {
-        if (atlasOpen || !interactiveMap) return;
+        if (!interactive) return;
         const hit = hitTest(event.clientX, event.clientY);
         if (!hit) return;
-        if (isChain) {
-          chainStage?.onSelectMapRegion?.(hit.code);
-          return;
+        if (mode === "chain" && chainStage?.active) {
+          chainStage.onSelectMapRegion?.(hit.code);
+        } else {
+          onSelectRegion?.(hit.code);
         }
-        onSelectRegion?.(hit.code);
       }}
     />
   );

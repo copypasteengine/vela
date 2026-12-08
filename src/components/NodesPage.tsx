@@ -2,7 +2,7 @@ import { interactionState, maintenanceMessage } from "../experience";
 import { usePageState } from "../usePageState";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { FLIP_LAYOUT_LIMIT, SPRING_SNAPPY } from "../motion";
+import { FLIP_LAYOUT_LIMIT, VELA_SPRING_TACTILE } from "../motion";
 import {
   ArrowRightCircle,
   Copy,
@@ -533,16 +533,65 @@ export default function NodesPage({
             </em>
           </button>
         ) : displayedNodes.length === 0 ? (
-          <div className="node-book-empty">
-            <Search size={24} />
-            <strong>没有匹配的节点</strong>
-            <span>换个关键词、地区或状态试试。</span>
-            <div className="node-empty-actions">
-              {query && <button className="button subtle" onClick={() => { setQuery(""); setPages({}); }}>清空关键词</button>}
-              {filter !== "all" && <button className="button subtle" onClick={() => chooseFilter("all")}>查看全部地区</button>}
-              {statusFilter !== "all" && <button className="button subtle" onClick={() => { setStatusFilter("all"); setPages({}); }}>查看全部状态</button>}
+          statusFilter === "chain" && !query.trim() && filter === "all" ? (
+            <div className="node-book-empty">
+              <Link2 size={24} />
+              <strong>暂无链式代理线路</strong>
+              <span>将高速中转入口与目标地区落地节点串联为双跳链路，兼顾稳定延迟与纯净出口。</span>
+              <div className="node-empty-actions">
+                {availableNodeCount >= 2 && (
+                  <button
+                    className="button primary"
+                    type="button"
+                    disabled={controlsDisabled}
+                    onClick={() => setChainDialog({})}
+                  >
+                    <Link2 size={14} aria-hidden="true" />
+                    创建链式代理
+                  </button>
+                )}
+                <button
+                  className="button subtle"
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    setPages({});
+                  }}
+                >
+                  查看全部节点
+                </button>
+              </div>
             </div>
-          </div>
+          ) : statusFilter === "pinned" && !query.trim() && filter === "all" ? (
+            <div className="node-book-empty">
+              <Pin size={24} />
+              <strong>暂无已固定节点</strong>
+              <span>在节点卡片右侧点击图钉图标，即可将该地区出口固定为指定线路。</span>
+              <div className="node-empty-actions">
+                <button
+                  className="button subtle"
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    setPages({});
+                  }}
+                >
+                  查看全部节点
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="node-book-empty">
+              <Search size={24} />
+              <strong>没有匹配的节点</strong>
+              <span>换个关键词、地区或状态试试。</span>
+              <div className="node-empty-actions">
+                {query && <button className="button subtle" onClick={() => { setQuery(""); setPages({}); }}>清空关键词</button>}
+                {filter !== "all" && <button className="button subtle" onClick={() => chooseFilter("all")}>查看全部地区</button>}
+                {statusFilter !== "all" && <button className="button subtle" onClick={() => { setStatusFilter("all"); setPages({}); }}>查看全部状态</button>}
+              </div>
+            </div>
+          )
         ) : (
           <>
             <div className="nodes-card-grid">
@@ -674,7 +723,7 @@ function NodeCard({
   return (
     <motion.article
       layout={enableFlip ? "position" : false}
-      transition={SPRING_SNAPPY}
+      transition={VELA_SPRING_TACTILE}
       className={cx(
         "node-pass",
         node.regionPinned && "region-pinned",

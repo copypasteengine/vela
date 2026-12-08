@@ -48,6 +48,75 @@ fn custom_group_names_cannot_turn_into_direct_or_reject_rules() {
 }
 
 #[test]
+fn subscription_rules_resolve_policy_groups_to_their_default_route() {
+    let bundle = parse_subscription_bundle(
+        r#"proxies: []
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies: ["♻️ 自动选择", DIRECT]
+  - name: "♻️ 自动选择"
+    type: url-test
+    proxies: []
+  - name: "🎯 全球直连"
+    type: select
+    proxies: [DIRECT, "🚀 节点选择"]
+  - name: "Ⓜ️ 微软服务"
+    type: select
+    proxies: ["🎯 全球直连", "🚀 节点选择"]
+  - name: "🛑 广告拦截"
+    type: select
+    proxies: [REJECT, DIRECT]
+  - name: "直连池"
+    type: fallback
+    proxies: [DIRECT, "🎯 全球直连"]
+  - name: "混合池"
+    type: url-test
+    proxies: [DIRECT, "🚀 节点选择"]
+  - name: "环A"
+    type: select
+    proxies: ["环B"]
+  - name: "环B"
+    type: select
+    proxies: ["环A"]
+rules:
+  - IP-CIDR,127.0.0.0/8,🎯 全球直连,no-resolve
+  - DOMAIN-SUFFIX,qq.com,🎯 全球直连
+  - DOMAIN-SUFFIX,msftconnecttest.com,Ⓜ️ 微软服务
+  - DOMAIN-SUFFIX,ads.example,🛑 广告拦截
+  - DOMAIN-SUFFIX,pool.example,直连池
+  - DOMAIN-SUFFIX,mixed.example,混合池
+  - DOMAIN-SUFFIX,google.com,🚀 节点选择
+  - DOMAIN-SUFFIX,loop.example,环A
+  - DOMAIN-SUFFIX,unknown.example,不存在的组
+  - GEOIP,CN,🎯 全球直连
+  - MATCH,🚀 节点选择
+"#,
+    )
+    .unwrap();
+    let kinds = bundle
+        .rules
+        .iter()
+        .map(|rule| (rule.value.as_str(), rule.target.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec![
+            ("127.0.0.0/8", TargetKind::Direct),
+            ("qq.com", TargetKind::Direct),
+            ("msftconnecttest.com", TargetKind::Direct),
+            ("ads.example", TargetKind::Reject),
+            ("pool.example", TargetKind::Direct),
+            ("mixed.example", TargetKind::Default),
+            ("google.com", TargetKind::Default),
+            ("loop.example", TargetKind::Default),
+            ("unknown.example", TargetKind::Default),
+            ("CN", TargetKind::Direct),
+        ]
+    );
+}
+
+#[test]
 fn remote_subscriptions_cannot_reference_local_files() {
     let error = parse_subscription_bundle(
         "proxies:\n  - name: evil\n    type: http\n    server: 127.0.0.1\n    port: 8080\n    certificate: /etc/passwd\n",
@@ -94,8 +163,368 @@ fn default_group_mappings_do_not_crowd_out_skipped_rule_diagnostics() {
     let rendered = crate::app::subscription_rule_note(&parsed, parsed.rules.len(), 0).unwrap();
     let rendered_lines = rendered.lines().collect::<Vec<_>>();
     assert!(rendered_lines[0].contains("导入 250 条"));
-    assert!(rendered_lines[1].contains("共 250 条订阅策略组规则已映射到 Vela 默认出口"));
+    assert!(
+        rendered_lines[1].contains("订阅策略组映射：默认出口 250 条"),
+        "{}",
+        rendered_lines[1]
+    );
     assert_eq!(rendered_lines.len(), 5);
+}
+
+#[test]
+fn acl4ssr_minimal_repro_parses_groups_single_label_suffixes_and_renders_local_core_yaml() {
+    let yaml = r#"proxies:
+  - name: 节点A
+    type: ss
+    server: node-a.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+proxy-groups:
+  - name: 🚀 节点选择
+    type: select
+    proxies:
+      - ♻️ 自动选择
+      - 节点A
+      - DIRECT
+  - name: 🎯 全球直连
+    type: select
+    proxies:
+      - DIRECT
+      - 🚀 节点选择
+  - name: 🛑 全球拦截
+    type: select
+    proxies:
+      - REJECT
+      - DIRECT
+  - name: 🐟 漏网之鱼
+    type: select
+    proxies:
+      - 🚀 节点选择
+      - 🎯 全球直连
+
+rules:
+  - DOMAIN-SUFFIX,localhost,🎯 全球直连
+  - DOMAIN-SUFFIX,local,🎯 全球直连
+  - IP-CIDR,127.0.0.0/8,🎯 全球直连,no-resolve
+  - IP-CIDR,192.168.0.0/16,🎯 全球直连,no-resolve
+  - DOMAIN-SUFFIX,go-mpulse,🛑 全球拦截
+  - DOMAIN-SUFFIX,flurry.com,🛑 全球拦截
+  - DOMAIN-SUFFIX,hk,🚀 节点选择
+  - DOMAIN-SUFFIX,telegram.org,🚀 节点选择
+  - DOMAIN-SUFFIX,cn,🎯 全球直连
+  - DOMAIN-SUFFIX,xn--fiqs8s,🎯 全球直连
+  - DOMAIN-SUFFIX,baidu.com,🎯 全球直连
+  - GEOIP,CN,🎯 全球直连
+  - MATCH,🐟 漏网之鱼
+"#;
+
+    let parsed = parse_subscription_bundle(yaml).unwrap();
+    assert_eq!(parsed.skipped_unsupported, 0, "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.skipped_catch_all, 1);
+    assert_eq!(parsed.duplicate_rules, 0);
+    assert_eq!(parsed.mapped_direct_rules, 8);
+    assert_eq!(parsed.mapped_reject_rules, 2);
+    assert_eq!(parsed.mapped_default_rules, 2);
+
+    let summary: Vec<(MatchType, &str, TargetKind, bool)> = parsed
+        .rules
+        .iter()
+        .map(|r| (r.match_type, r.value.as_str(), r.target.kind, r.no_resolve))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (MatchType::DomainSuffix, "localhost", TargetKind::Direct, false),
+            (MatchType::DomainSuffix, "local", TargetKind::Direct, false),
+            (MatchType::IpCidr, "127.0.0.0/8", TargetKind::Direct, true),
+            (MatchType::IpCidr, "192.168.0.0/16", TargetKind::Direct, true),
+            (MatchType::DomainSuffix, "go-mpulse", TargetKind::Reject, false),
+            (MatchType::DomainSuffix, "flurry.com", TargetKind::Reject, false),
+            (MatchType::DomainSuffix, "hk", TargetKind::Default, false),
+            (MatchType::DomainSuffix, "telegram.org", TargetKind::Default, false),
+            (MatchType::DomainSuffix, "cn", TargetKind::Direct, false),
+            (MatchType::DomainSuffix, "xn--fiqs8s", TargetKind::Direct, false),
+            (MatchType::DomainSuffix, "baidu.com", TargetKind::Direct, false),
+            (MatchType::GeoIp, "CN", TargetKind::Direct, false),
+        ]
+    );
+
+    let note = crate::app::subscription_rule_note(&parsed, parsed.rules.len(), 0).unwrap();
+    assert!(
+        note.contains("订阅策略组映射：直连 8 条、拦截 2 条、默认出口 2 条"),
+        "{note}"
+    );
+
+    // Verify full local-core.yaml rendering and offline rule matching.
+    let mut state = crate::test_support::config();
+    state.geoip.enabled = true;
+    let source_id = "sub-acl4ssr";
+    state.subscriptions.push(SubscriptionSource {
+        enabled: true,
+        auto_update: true,
+        fetch_mode: Default::default(),
+        id: source_id.into(),
+        name: "ACL4SSR".into(),
+        url: Some("https://sub.example/acl4ssr.yaml".into()),
+        content: None,
+        created_at: Utc::now(),
+        updated_at: Some(Utc::now()),
+        node_count: 1,
+        last_error: None,
+        import_rules: true,
+        rule_count: parsed.rules.len(),
+        rule_import_note: Some(note),
+        usage: None,
+        refresh: Default::default(),
+        node_filter: Default::default(),
+    });
+    let mut nodes =
+        crate::nodes::build_subscription_nodes(source_id, &[], &[], parsed.proxies.clone())
+            .unwrap();
+    nodes[0].geo = Some(crate::models::GeoInfo {
+        ip: "203.0.113.8".into(),
+        country_code: "US".into(),
+        country: "United States".into(),
+        city: Some("Los Angeles".into()),
+        region: None,
+        asn: None,
+        organization: None,
+        source: "test".into(),
+        checked_at: Utc::now(),
+    });
+    state.nodes = nodes;
+    state.selected_region = Some("US".into());
+    let (built_rules, invalid) =
+        crate::app::build_imported_rules(source_id, &parsed.rules, &std::collections::HashMap::new());
+    assert_eq!(invalid, 0);
+    state.rules = built_rules;
+    state.normalize();
+
+    let runtime = crate::config::build_runtime_config(
+        &state,
+        17890,
+        false,
+        std::path::Path::new("."),
+    )
+    .unwrap();
+    let doc: Value = serde_yaml::from_str(&runtime.yaml).unwrap();
+    let rendered_rules: Vec<&str> = doc["rules"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for expected in [
+        "DOMAIN-SUFFIX,localhost,DIRECT",
+        "DOMAIN-SUFFIX,local,DIRECT",
+        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+        "DOMAIN-SUFFIX,go-mpulse,REJECT",
+        "DOMAIN-SUFFIX,flurry.com,REJECT",
+        "DOMAIN-SUFFIX,hk,PIN-CURRENT",
+        "DOMAIN-SUFFIX,telegram.org,PIN-CURRENT",
+        "DOMAIN-SUFFIX,cn,DIRECT",
+        "DOMAIN-SUFFIX,xn--fiqs8s,DIRECT",
+        "DOMAIN-SUFFIX,baidu.com,DIRECT",
+        "GEOIP,CN,DIRECT",
+    ] {
+        assert!(
+            rendered_rules.contains(&expected),
+            "missing `{expected}` in rendered rules: {rendered_rules:?}"
+        );
+    }
+
+    // Verify offline rule_matcher also matches single-label DOMAIN-SUFFIX cleanly.
+    let dir = crate::test_support::TestDir::new();
+    for (query, expected_kind, expected_rule) in [
+        ("www.gov.cn", TargetKind::Direct, "cn"),
+        ("localhost", TargetKind::Direct, "localhost"),
+        ("beacon.go-mpulse", TargetKind::Reject, "go-mpulse"),
+        ("news.hk", TargetKind::Default, "hk"),
+    ] {
+        let res = crate::rule_matcher::evaluate(
+            &state,
+            dir.path(),
+            crate::rule_matcher::RuleTestInput {
+                query: query.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res.effective_target.kind, expected_kind, "{query}");
+        assert_eq!(
+            res.matched_rule.as_ref().map(|m| m.value.as_str()),
+            Some(expected_rule),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn policy_groups_handle_nested_cycles_providers_and_missing_group_fallback() {
+    // 1. Nested groups, 3-node cycles, provider-backed automatic pools, and
+    //    proxy-groups overriding misleading names.
+    let with_groups = parse_subscription_bundle(
+        r#"proxies: []
+proxy-groups:
+  - name: "🎯 全球直连"
+    type: select
+    proxies: ["真实代理节点", DIRECT]
+  - name: "层级1"
+    type: select
+    proxies: ["层级2", "真实代理节点"]
+  - name: "层级2"
+    type: select
+    proxies: ["层级3"]
+  - name: "层级3"
+    type: select
+    proxies: [DIRECT]
+  - name: "拦截1"
+    type: select
+    proxies: ["拦截2"]
+  - name: "拦截2"
+    type: select
+    proxies: [REJECT-DROP]
+  - name: "带Provider的自动组"
+    type: url-test
+    proxies: [DIRECT]
+    use: [airport-provider]
+  - name: "环1"
+    type: select
+    proxies: ["环2"]
+  - name: "环2"
+    type: select
+    proxies: ["环3"]
+  - name: "环3"
+    type: select
+    proxies: ["环1"]
+rules:
+  - DOMAIN-SUFFIX,override-name.example,🎯 全球直连
+  - DOMAIN-SUFFIX,deep-direct.example,层级1
+  - DOMAIN-SUFFIX,deep-reject.example,拦截1
+  - DOMAIN-SUFFIX,provider-pool.example,带Provider的自动组
+  - DOMAIN-SUFFIX,cycle.example,环1
+"#,
+    )
+    .unwrap();
+    let results: Vec<(&str, TargetKind)> = with_groups
+        .rules
+        .iter()
+        .map(|r| (r.value.as_str(), r.target.kind))
+        .collect();
+    assert_eq!(
+        results,
+        vec![
+            ("override-name.example", TargetKind::Default),
+            ("deep-direct.example", TargetKind::Direct),
+            ("deep-reject.example", TargetKind::Reject),
+            ("provider-pool.example", TargetKind::Default),
+            ("cycle.example", TargetKind::Default),
+        ]
+    );
+
+    // 2. When proxy-groups is omitted completely, unambiguous standard group
+    //    names fall back safely while ambiguous custom names stay Default.
+    let without_groups = parse_subscription_bundle(
+        r#"proxies: []
+rules:
+  - DOMAIN-SUFFIX,baidu.com,🎯 全球直连
+  - DOMAIN-SUFFIX,local,🎯 局域网
+  - DOMAIN-SUFFIX,ad1.example,🛑 全球拦截
+  - DOMAIN-SUFFIX,ad2.example,🍃 应用净化
+  - DOMAIN-SUFFIX,ambiguous1.example,广告放行
+  - DOMAIN-SUFFIX,ambiguous2.example,直连优先
+  - DOMAIN-SUFFIX,proxy.example,🚀 节点选择
+"#,
+    )
+    .unwrap();
+    let fallback: Vec<(&str, TargetKind)> = without_groups
+        .rules
+        .iter()
+        .map(|r| (r.value.as_str(), r.target.kind))
+        .collect();
+    assert_eq!(
+        fallback,
+        vec![
+            ("baidu.com", TargetKind::Direct),
+            ("local", TargetKind::Direct),
+            ("ad1.example", TargetKind::Reject),
+            ("ad2.example", TargetKind::Reject),
+            ("ambiguous1.example", TargetKind::Default),
+            ("ambiguous2.example", TargetKind::Default),
+            ("proxy.example", TargetKind::Default),
+        ]
+    );
+}
+
+#[test]
+fn domain_suffix_validation_accepts_single_label_tlds_and_rejects_malformed() {
+    let valid_suffixes = [
+        "cn",
+        "xn--fiqs8s",
+        "xn--55qx5d",
+        "xn--io0a7i",
+        "hk",
+        "eu",
+        "jp",
+        "kr",
+        "sg",
+        "tw",
+        "uk",
+        "localhost",
+        "local",
+        "lan",
+        "internal",
+        "ip6-localhost",
+        "ip6-loopback",
+        "go-mpulse",
+        ".cn",
+        "+.cn",
+        "*.hk",
+        "baidu.com.",
+    ];
+    let mut yaml = String::from("proxies: []\nrules:\n");
+    for suffix in valid_suffixes {
+        yaml.push_str(&format!("  - DOMAIN-SUFFIX,{suffix},DIRECT\n"));
+    }
+    let parsed = parse_subscription_bundle(&yaml).unwrap();
+    assert_eq!(parsed.skipped_unsupported, 0, "{:?}", parsed.diagnostics);
+    // `.cn`, `+.cn`, `*.hk` normalize and deduplicate cleanly against `cn` and `hk`.
+    assert_eq!(parsed.rules.len(), 19);
+    assert_eq!(parsed.duplicate_rules, 3);
+
+    let long_label = "a".repeat(64);
+    let invalid_suffixes = [
+        "",
+        ".",
+        "..",
+        "..cn",
+        "a..b",
+        "-bad",
+        "bad-",
+        "a.-b",
+        "a.b-",
+        "bad domain",
+        "foo/bar",
+        "a.com:443",
+        long_label.as_str(),
+    ];
+    for bad in invalid_suffixes {
+        let candidate = crate::models::RouteRule {
+            id: "check".into(),
+            match_type: MatchType::DomainSuffix,
+            value: bad.into(),
+            target: crate::models::RuleTarget {
+                kind: TargetKind::Direct,
+                value: None,
+            },
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        };
+        assert!(candidate.validate().is_err(), "should reject `{bad}`");
+    }
 }
 
 fn serve_once(response: Vec<u8>) -> String {

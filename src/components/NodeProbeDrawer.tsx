@@ -46,6 +46,7 @@ export default function NodeProbeDrawer({
   const running = speedBusy || unlockBusy;
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       cancelledRef.current = true;
@@ -160,6 +161,7 @@ export default function NodeProbeDrawer({
       }}
       footer={
         <>
+          <ModalDismissButton onFallback={onClose}>关闭</ModalDismissButton>
           {running ? (
             <button
               type="button"
@@ -181,7 +183,6 @@ export default function NodeProbeDrawer({
               一键全部检测
             </button>
           )}
-          <ModalDismissButton onFallback={onClose}>关闭</ModalDismissButton>
         </>
       }
     >

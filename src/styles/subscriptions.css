@@ -8,10 +8,10 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--hz-sheet-border);
-  border-radius: 20px;
-  background: var(--hz-sheet-bg);
-  box-shadow: var(--hz-sheet-shadow);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .source-main {
@@ -41,7 +41,11 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--acid);
+  background: linear-gradient(
+    90deg,
+    var(--ok) 0%,
+    color-mix(in srgb, var(--accent) 44%, var(--ok)) 100%
+  );
 }
 
 .source-traffic.warning .source-traffic-track > span { background: var(--orange); }
@@ -83,6 +87,18 @@
   padding: 0;
   margin: 0;
   min-width: 0;
+  gap: 9px;
+}
+
+.subscription-input textarea {
+  min-height: 108px;
+}
+
+.subscription-input .format-note {
+  padding: 8px 11px;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 .source-list,
@@ -291,9 +307,24 @@
 
 .source-actions {
   display: flex;
-  gap: 8px;
-  opacity: 1;
+  gap: 4px;
+  opacity: 0.72;
   transition: opacity 140ms ease;
+}
+
+.source-pass-card:hover .source-actions,
+.source-pass-card:focus-within .source-actions {
+  opacity: 1;
+}
+
+.source-actions .icon-button {
+  border-color: transparent;
+  background: transparent;
+}
+
+.source-actions .icon-button:hover:not(:disabled) {
+  border-color: var(--hairline);
+  background: var(--bg-active);
 }
 
 .source-traffic {
@@ -301,12 +332,12 @@
   width: 100%;
   max-width: none;
   flex-direction: column;
-  margin-block: 10px;
-  padding: 11px 13px;
+  margin-block: 6px;
+  padding: 4px 0;
   gap: 6px;
-  border: 1px solid var(--line-subtle);
-  border-radius: 12px;
-  background: var(--hz-control-bg);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .source-traffic-head strong {
@@ -316,10 +347,10 @@
 }
 
 .source-traffic-track {
-  height: 5px;
+  height: 4px;
   overflow: hidden;
   border-radius: 99px;
-  background: var(--bg-soft);
+  background: rgba(var(--text-rgb), 0.1);
 }
 
 .manual-row {
@@ -608,8 +639,9 @@
 .sources-stage .source-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
   border: 0;
+  border-top: 1px solid var(--hairline-subtle);
   border-radius: 0;
   background: transparent;
   box-shadow: none;
@@ -617,21 +649,21 @@
 }
 
 .sources-stage .source-row {
-  padding: 18px 20px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 18px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
-  transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+  padding: 16px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color var(--motion-fast) ease;
 }
 
 .sources-stage .source-row:last-child {
-  border-bottom: 1px solid var(--hz-card-border);
+  border-bottom: 1px solid var(--hairline-subtle);
 }
 
 .sources-stage .source-row:hover {
-  border-color: color-mix(in srgb, var(--accent-primary) 26%, var(--hz-card-border));
-  background: var(--hz-card-bg);
+  background: var(--bg-hover);
 }
 
 .manual-empty-wrap {
@@ -644,20 +676,21 @@
   justify-content: space-between;
   gap: 16px;
   width: 100%;
-  min-height: 76px;
-  padding: 14px 20px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 16px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
+  min-height: 68px;
+  padding: 14px 10px;
+  border: 0;
+  border-top: 1px solid var(--hairline-subtle);
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   color: var(--text);
   cursor: pointer;
-  transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease, transform var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+  transition: background-color var(--motion-fast) ease;
 }
 
 .manual-empty-bar:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent-primary) 34%, var(--hz-card-border));
-  transform: translateY(-1px);
+  background: var(--bg-hover);
 }
 
 .manual-empty-bar:disabled {
@@ -726,9 +759,10 @@
 
 .sources-stage .manual-list.manual-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
   border: 0;
+  border-top: 1px solid var(--hairline-subtle);
   border-radius: 0;
   background: transparent;
   box-shadow: none;
@@ -736,34 +770,35 @@
 }
 
 .sources-stage .manual-list.manual-grid .manual-row {
-  padding: 14px 16px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 16px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
+  padding: 13px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .sources-stage .manual-list.manual-grid .manual-row:last-child {
-  border-bottom: 1px solid var(--hz-card-border);
+  border-bottom: 1px solid var(--hairline-subtle);
 }
 
 .sources-stage .ledger-empty {
-  border: 1px solid var(--hz-card-border);
-  border-radius: 18px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
-/* Horizon 6.0 Unified Architectural Studio for SubscriptionsPage */
+/* Vela Pure v2 Cardless Studio for SubscriptionsPage */
 .subs-toolbar {
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .subs-tab-glide.segmented.compact-mode {
-  border-color: var(--hz-card-border);
-  background: var(--hz-card-bg);
-  box-shadow: var(--shadow-card);
+  border-color: var(--hairline);
+  background: var(--bg-subtle);
+  box-shadow: none;
 }
 
 .subs-search-pill {
@@ -775,12 +810,12 @@
   align-items: center;
   gap: 10px;
   margin-left: auto;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--hz-card-border);
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--hairline);
   border-radius: 999px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--shadow-card);
+  background: var(--bg-subtle);
+  box-shadow: none;
   color: var(--muted);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
@@ -791,7 +826,7 @@
   font-style: normal;
   font-family: var(--mono);
   font-weight: 600;
-  color: var(--acid);
+  color: var(--emerald);
 }
 
 .subs-empty-stage {
@@ -800,12 +835,12 @@
   align-items: center;
   justify-content: center;
   gap: 10px;
-  min-height: 280px;
+  min-height: 260px;
   padding: 36px 24px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 20px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   text-align: center;
 }
 
@@ -850,20 +885,18 @@
 .source-pass-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 20px 14px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 18px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
-  transition:
-    border-color 180ms var(--ease-fluid),
-    background-color 180ms var(--ease-fluid),
-    box-shadow 180ms var(--ease-fluid);
+  gap: 10px;
+  padding: 18px 8px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color 160ms var(--ease-out);
 }
 
 .source-pass-card:hover {
-  border-color: color-mix(in srgb, var(--accent-primary) 26%, var(--hz-card-border));
+  background: var(--bg-hover);
 }
 
 .source-pass-card.source-paused {
@@ -1075,17 +1108,18 @@
 .manual-pass {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px 12px;
-  border: 1px solid var(--hz-card-border);
-  border-radius: 16px;
-  background: var(--hz-card-bg);
-  box-shadow: var(--hz-card-shadow);
-  transition: border-color 180ms var(--ease-fluid);
+  gap: 7px;
+  padding: 13px 8px 11px;
+  border: 0;
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color 150ms var(--ease-out);
 }
 
 .manual-pass:hover {
-  border-color: color-mix(in srgb, var(--accent-primary) 26%, var(--hz-card-border));
+  background: var(--bg-hover);
 }
 
 .manual-pass-head {
@@ -1123,7 +1157,7 @@
   flex: 1;
   min-height: 0;
   gap: 16px;
-  padding: 2px 2px 24px 0;
+  padding: 2px 2px 84px 0;
 }
 
 @media (max-width: 960px) {

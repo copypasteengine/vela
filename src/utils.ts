@@ -134,6 +134,20 @@ export function dateTime(value?: string | null): string {
   }).format(date);
 }
 
+export function dateTimeSeconds(value?: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).format(date);
+}
+
 export const matchTypeLabels: Record<MatchType, string> = {
   domain: "完整域名",
   domainSuffix: "域名后缀",

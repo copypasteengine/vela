@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { motion } from "motion/react";
-import { FLIP_LAYOUT_LIMIT, SPRING_SNAPPY } from "../motion";
+import { FLIP_LAYOUT_LIMIT, VELA_SPRING_TACTILE } from "../motion";
 import {
   ArrowDown,
   ArrowRight,
@@ -248,11 +248,13 @@ export default function RulesPage({
   );
   const selectedLocalSet = useMemo(() => new Set(selectedRuleIds), [selectedRuleIds]);
 
+  const localRuleTotal = rulePage?.localTotal ?? snapshot.localRuleCount;
+
   useEffect(() => {
-    if (sourceFilter === "subscription" && batchMode) {
+    if ((sourceFilter === "subscription" || localRuleTotal === 0) && batchMode) {
       setBatchMode(false);
     }
-  }, [sourceFilter, batchMode]);
+  }, [sourceFilter, localRuleTotal, batchMode]);
 
   useEffect(() => {
     if (!batchMode) {
@@ -695,7 +697,7 @@ export default function RulesPage({
           <div className="hz-hero-actions">
             {onBatchUpdateRules &&
               sourceFilter !== "subscription" &&
-              (rulePage?.localTotal ?? snapshot.localRuleCount) > 0 && (
+              (batchMode || localRuleTotal > 0) && (
               <button
                 className={cx("button subtle", batchMode && "active")}
                 type="button"
@@ -861,6 +863,19 @@ export default function RulesPage({
                     setTestQuery(event.target.value);
                     setTestError(null);
                   }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      if (testQuery) {
+                        setTestQuery("");
+                        setTestResult(null);
+                        setTestError(null);
+                      } else {
+                        setTesterOpen(false);
+                      }
+                    }
+                  }}
                   placeholder="输入域名、URL、IP 或进程即时测命中，如 api.github.com"
                   aria-label="测试目标"
                 />
@@ -959,7 +974,15 @@ export default function RulesPage({
               <div className="rule-tester-result" role="status">
                 <div className="rule-tester-summary">
                   <span className="rule-tester-outcome">
-                    <strong>{targetLabel(testResult.effectiveTarget, snapshot)}</strong>
+                    <strong
+                      className={cx(
+                        testResult.effectiveTarget.kind === "reject"
+                          ? "reject"
+                          : testResult.effectiveTarget.kind !== "direct" && "proxy",
+                      )}
+                    >
+                      {targetLabel(testResult.effectiveTarget, snapshot)}
+                    </strong>
                     <small>{testResult.effectiveReason}</small>
                   </span>
                   {testResult.geoipCountry && (
@@ -1162,18 +1185,57 @@ export default function RulesPage({
             </button>
           </div>
         ) : rulePage && rulePage.filteredTotal === 0 ? (
-          <div className="rule-empty-card">
-            <Search size={23} />
-            <strong>没有匹配的规则</strong>
-            <p>调整搜索内容或来源、状态、类型筛选。</p>
-            <button
-              className="button subtle"
-              type="button"
-              onClick={resetFilters}
-            >
-              <X size={14} /> 清除筛选
-            </button>
-          </div>
+          sourceFilter === "local" &&
+          !query.trim() &&
+          enabledFilter === "all" &&
+          matchTypeFilter === "all" &&
+          (rulePage.localTotal ?? snapshot.localRuleCount) === 0 ? (
+            <div className="rule-empty-card">
+              <ListFilter size={23} />
+              <strong>暂无本地自定义规则</strong>
+              <p>本地规则始终优先于订阅规则；可手动添加，或一键导入常用场景预设。</p>
+              <div className="rule-empty-actions">
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={controlsDisabled}
+                  onClick={() => setEditing({ mode: "new" })}
+                >
+                  <Plus size={14} /> 添加规则
+                </button>
+                {onApplyRulePreset && (
+                  <button
+                    className="button subtle"
+                    type="button"
+                    disabled={controlsDisabled}
+                    onClick={() => setPresetsOpen(true)}
+                  >
+                    <Sparkles size={14} /> 场景预设
+                  </button>
+                )}
+                <button
+                  className="button ghost"
+                  type="button"
+                  onClick={resetFilters}
+                >
+                  查看全部规则
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rule-empty-card">
+              <Search size={23} />
+              <strong>没有匹配的规则</strong>
+              <p>调整搜索内容或来源、状态、类型筛选。</p>
+              <button
+                className="button subtle"
+                type="button"
+                onClick={resetFilters}
+              >
+                <X size={14} /> 清除筛选
+              </button>
+            </div>
+          )
         ) : !rulePage ? (
           <div className="rule-empty-card">
             <Spinner />
@@ -1242,7 +1304,11 @@ export default function RulesPage({
               {activeFilterCount > 0
                 ? `筛选 ${rulePage.filteredTotal} / ${rulePage.total} 条`
                 : `共 ${snapshot.ruleCount} 条规则`}
-              {rulePage.enabledTotal !== rulePage.total ? ` · 启用 ${rulePage.enabledTotal}` : ""}
+              {directOnly || globalProxy
+                ? ` · 已暂停（${directOnly ? "直连模式" : "全局模式"}）`
+                : rulePage.enabledTotal !== rulePage.total
+                  ? ` · 启用 ${rulePage.enabledTotal}`
+                  : ""}
               {canDragRules ? " · 拖拽卡片或按钮可调整全部规则优先级" : ""}
             </span>
             {loadingRules && <small>更新中</small>}
@@ -1497,7 +1563,7 @@ function RulePassCard({
   return (
     <motion.article
       layout={enableFlip ? "position" : false}
-      transition={SPRING_SNAPPY}
+      transition={VELA_SPRING_TACTILE}
       className={cx(
         "rule-pass",
         (disabled || !rule.effective) && "inactive",
@@ -1726,10 +1792,30 @@ export function RuleModal({
   const [insertFirst, setInsertFirst] = useState(initial?.insertFirst ?? false);
   const [disableOriginal, setDisableOriginal] = useState(Boolean(sourceRule?.subscriptionId && sourceRule.enabled));
   const regions = useMemo(() => snapshot.regions, [snapshot.regions]);
-  const verifiedNodes = useMemo(
-    () => snapshot.nodes.filter((node) => node.geo && (node.available || node.id === existing?.target.value)),
-    [snapshot.nodes, existing?.target.value],
-  );
+  const verifiedNodes = useMemo(() => {
+    const INFO_PSEUDO_NODE_RE =
+      /^(?:剩余)?流量[:：\s]|^到期[:：\s]|^重置[:：\s]|^获取[:：\s]|^套餐[:：\s]|^(?:官网|最新网址|更新订阅|通知|群组)/i;
+    const tierOf = (node: Snapshot["nodes"][number]) => {
+      if (!node.available) return 3;
+      if (INFO_PSEUDO_NODE_RE.test(node.name.trim())) return 2;
+      if (!node.probeError) return 0;
+      return 1;
+    };
+    return snapshot.nodes
+      .filter(
+        (node) =>
+          node.geo && (node.available || node.id === existing?.target.value),
+      )
+      .sort((a, b) => {
+        const ta = tierOf(a);
+        const tb = tierOf(b);
+        if (ta !== tb) return ta - tb;
+        const da = a.latencyMs ?? Number.POSITIVE_INFINITY;
+        const db = b.latencyMs ?? Number.POSITIVE_INFINITY;
+        if (da !== db) return da - db;
+        return a.name.localeCompare(b.name, "zh-CN");
+      });
+  }, [snapshot.nodes, existing?.target.value]);
   const [matchType, setMatchType] = useState<MatchType>(
     seed?.matchType ?? "domainSuffix",
   );
@@ -1915,14 +2001,14 @@ export function RuleModal({
         ? "基于规则快速新建"
         : "添加分流规则";
   const modalDescription = existing
-    ? "为指定网站或应用选择连接方式。通常填写网站域名，再选择地区或直连即可。"
+    ? "为指定网站或应用指定出口；填写域名后再选地区或直连。"
     : isOverridingSubscription
       ? "订阅规则为只读。保持条件不变将创建优先本地规则覆盖它；修改匹配内容则会基于此模板派生新规则。"
       : isSubscriptionSource
         ? "匹配条件已变更，将作为独立本地规则创建，原订阅规则保持不受影响。"
         : isLocalSource
           ? "已预填规则条件，可微调后精准插入到目标规则之前或首位。"
-          : "为指定网站或应用选择连接方式。通常填写网站域名，再选择地区或直连即可。";
+          : "为指定网站或应用指定出口；填写域名后再选地区或直连。";
   const submitLabel = existing
     ? "保存规则"
     : isOverridingSubscription
@@ -2099,7 +2185,7 @@ export function RuleModal({
                 value={effectiveProbeUrl}
                 disabled={busy || targetProbing}
                 aria-label="目标测速地址"
-                placeholder="https://openai.com（填写域名后自动预填，可自定义）"
+                placeholder="https://openai.com（留空将按域名自动预填）"
                 onChange={(event) => {
                   setProbeUrlOverride(event.target.value);
                   setTargetProbeError(null);

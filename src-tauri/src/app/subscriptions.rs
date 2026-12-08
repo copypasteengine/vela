@@ -231,6 +231,11 @@ impl AppInner {
                 ),
                 sources: Vec::new(),
             };
+            let commit_note = format!(
+                "已导入 {} 个节点{filtered_hint}、{} 条规则",
+                nodes.len(),
+                imported_rules.len()
+            );
             let next = routing::prepare_routing_change(&current, false, |data| {
                 crate::rule_resources::merge(data, parsed.resources);
                 data.subscriptions.push(source.clone());
@@ -239,9 +244,10 @@ impl AppInner {
                 Ok(())
             })?;
             view.capacity = Some(self.check_capacity(&next).await?);
-            self.store_subscription_preview(crate::maintenance::PendingSubscription::new(
-                view, baseline, next, source,
-            ))
+            self.store_subscription_preview(
+                crate::maintenance::PendingSubscription::new(view, baseline, next, source)
+                    .with_commit_note(commit_note),
+            )
             .await;
             return Ok(None);
         }
@@ -627,15 +633,13 @@ impl AppInner {
             Ok(())
         })
         .await?;
-        let scan_note = match self.start_scan(Some(node_ids)).await {
-            Ok(()) => String::new(),
-            Err(error) => format!("；暂未开始核验：{error}"),
+        let message = match self.start_scan(Some(node_ids)).await {
+            Ok(()) => format!("已添加 {added} 个节点，正在检测真实出口"),
+            Err(error) => format!("已添加 {added} 个节点；暂未开始核验：{error}"),
         };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
-            message: Some(format!(
-                "已添加 {added} 个节点，正在检测真实出口{scan_note}"
-            )),
+            message: Some(message),
         })
     }
 
@@ -676,27 +680,38 @@ pub(crate) fn merge_refreshed_subscription_rules(
         .map(|rule| (rule.id.clone(), rule))
         .collect();
     let mut merged = Vec::with_capacity(existing.len() + remaining.len());
-    let mut last_sub_index: Option<usize> = None;
+    // Where this subscription's block started, used when nothing is retained.
+    let mut block_start: Option<usize> = None;
 
     for rule in existing {
         if rule.subscription_id.as_deref() != Some(subscription_id) {
             merged.push(rule.clone());
-        } else if let Some(updated) = remaining.remove(&rule.id) {
+            continue;
+        }
+        block_start.get_or_insert(merged.len());
+        if let Some(updated) = remaining.remove(&rule.id) {
             merged.push(updated);
-            last_sub_index = Some(merged.len() - 1);
         }
     }
 
-    let added: Vec<RouteRule> = refreshed_order
-        .into_iter()
-        .filter_map(|id| remaining.remove(&id))
-        .collect();
-    if !added.is_empty() {
-        if let Some(pos) = last_sub_index {
-            let insert_at = pos + 1;
-            merged.splice(insert_at..insert_at, added);
-        } else {
-            merged.extend(added);
+    // Retained rules keep their (possibly user-adjusted) positions. Each new
+    // rule is placed right after its nearest upstream predecessor so the
+    // subscription's own first-match order is preserved.
+    let mut anchor: Option<usize> = None;
+    for id in refreshed_order {
+        if let Some(rule) = remaining.remove(&id) {
+            let insert_at = anchor.unwrap_or_else(|| {
+                merged
+                    .iter()
+                    .position(|item| item.subscription_id.as_deref() == Some(subscription_id))
+                    .or(block_start)
+                    .unwrap_or(merged.len())
+                    .min(merged.len())
+            });
+            merged.insert(insert_at, rule);
+            anchor = Some(insert_at + 1);
+        } else if let Some(pos) = merged.iter().position(|item| item.id == id) {
+            anchor = Some(pos + 1);
         }
     }
     merged
@@ -800,10 +815,20 @@ pub(crate) fn subscription_rule_note(
         format!("导入 {imported} 条；{}", notes.join("；"))
     };
     let mut lines = vec![summary];
+    let mut mapped_parts = Vec::new();
+    if parsed.mapped_direct_rules > 0 {
+        mapped_parts.push(format!("直连 {} 条", parsed.mapped_direct_rules));
+    }
+    if parsed.mapped_reject_rules > 0 {
+        mapped_parts.push(format!("拦截 {} 条", parsed.mapped_reject_rules));
+    }
     if parsed.mapped_default_rules > 0 {
+        mapped_parts.push(format!("默认出口 {} 条", parsed.mapped_default_rules));
+    }
+    if !mapped_parts.is_empty() {
         lines.push(format!(
-            "共 {} 条订阅策略组规则已映射到 Vela 默认出口，原分组与测速策略不会导入",
-            parsed.mapped_default_rules
+            "订阅策略组映射：{}（原分组与测速策略不会导入）",
+            mapped_parts.join("、")
         ));
     }
     lines.extend(parsed.diagnostics.iter().cloned());
@@ -817,3 +842,51 @@ pub(crate) fn subscription_rule_note(
     Some(lines.join("\n"))
 }
 
+
+#[cfg(test)]
+mod merge_order_tests {
+    use super::merge_refreshed_subscription_rules;
+    use crate::models::{MatchType, RouteRule, RuleTarget, TargetKind};
+
+    fn rule(id: &str, source: Option<&str>) -> RouteRule {
+        RouteRule {
+            id: id.into(),
+            match_type: MatchType::Domain,
+            value: format!("{id}.example"),
+            target: RuleTarget { kind: TargetKind::Direct, value: None },
+            enabled: true,
+            no_resolve: None,
+            subscription_id: source.map(String::from),
+        }
+    }
+
+    fn ids(rules: &[RouteRule]) -> Vec<&str> {
+        rules.iter().map(|rule| rule.id.as_str()).collect()
+    }
+
+    #[test]
+    fn new_rules_follow_their_upstream_predecessor_instead_of_the_block_end() {
+        let existing = vec![
+            rule("l1", None),
+            rule("a", Some("s")),
+            rule("b", Some("s")),
+            rule("c", Some("s")),
+            rule("l2", None),
+        ];
+        // Upstream retargeted x/y (new ids) between a and b, and z before a.
+        let refreshed = ["z", "a", "x", "y", "b", "c"]
+            .into_iter()
+            .map(|id| rule(id, Some("s")))
+            .collect();
+        let merged = merge_refreshed_subscription_rules(&existing, "s", refreshed);
+        assert_eq!(ids(&merged), vec!["l1", "z", "a", "x", "y", "b", "c", "l2"]);
+    }
+
+    #[test]
+    fn fully_replaced_block_stays_where_the_subscription_was() {
+        let existing = vec![rule("l1", None), rule("a", Some("s")), rule("l2", None)];
+        let refreshed = ["x", "y"].into_iter().map(|id| rule(id, Some("s"))).collect();
+        let merged = merge_refreshed_subscription_rules(&existing, "s", refreshed);
+        assert_eq!(ids(&merged), vec!["l1", "x", "y", "l2"]);
+    }
+}

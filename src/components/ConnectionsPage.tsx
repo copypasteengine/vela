@@ -37,7 +37,7 @@ import type {
 } from "../types";
 import { countryMark, countryName, cx, formatBytes, formatRelative } from "../utils";
 
-type ConnectionFilter = "all" | "proxy" | "direct";
+type ConnectionFilter = "all" | "proxy" | "direct" | "reject";
 type ConnectionSort = "recent" | "traffic" | "host";
 type ConnectionViewTab = "active" | "closed" | "ranking";
 type RankingDimension = "process" | "host";
@@ -233,6 +233,7 @@ export default function ConnectionsPage({
 
   const proxyCount = connections.filter((item) => item.exitKind === "proxy").length;
   const directCount = connections.filter((item) => item.exitKind === "direct").length;
+  const rejectCount = connections.filter((item) => item.exitKind === "reject").length;
 
   const liveExitRegions = useMemo(() => {
     const counts = new Map<string, number>();
@@ -280,6 +281,7 @@ export default function ConnectionsPage({
       connections.filter((connection) => {
         if (filter === "proxy" && connection.exitKind !== "proxy") return false;
         if (filter === "direct" && connection.exitKind !== "direct") return false;
+        if (filter === "reject" && connection.exitKind !== "reject") return false;
         if (
           regionFilter !== "all" &&
           (connection.exitKind !== "proxy" ||
@@ -314,6 +316,7 @@ export default function ConnectionsPage({
       recentClosed.filter((connection) => {
         if (filter === "proxy" && connection.exitKind !== "proxy") return false;
         if (filter === "direct" && connection.exitKind !== "direct") return false;
+        if (filter === "reject" && connection.exitKind !== "reject") return false;
         if (!normalizedQuery) return true;
         return connectionSearchText(connection).includes(normalizedQuery);
       }),
@@ -325,6 +328,10 @@ export default function ConnectionsPage({
   );
   const closedDirectCount = useMemo(
     () => recentClosed.filter((item) => item.exitKind === "direct").length,
+    [recentClosed],
+  );
+  const closedRejectCount = useMemo(
+    () => recentClosed.filter((item) => item.exitKind === "reject").length,
     [recentClosed],
   );
   const rankingItems = useMemo<TrafficRankingItem[]>(() => {
@@ -405,6 +412,7 @@ export default function ConnectionsPage({
               <button
                 type="button"
                 className="button subtle"
+                aria-label={paused ? "恢复推送" : "暂停画面"}
                 disabled={!paused && !live.connections}
                 onClick={togglePaused}
               >
@@ -600,8 +608,8 @@ export default function ConnectionsPage({
               <GlidingGroup
                 activeKey={
                   viewTab === "closed"
-                    ? `closed:${filter}:${recentClosed.length}:${closedProxyCount}:${closedDirectCount}`
-                    : `active:${filter}:${connections.length}:${proxyCount}:${directCount}`
+                    ? `closed:${filter}:${recentClosed.length}:${closedProxyCount}:${closedDirectCount}:${closedRejectCount}`
+                    : `active:${filter}:${connections.length}:${proxyCount}:${directCount}:${rejectCount}`
                 }
                 className="connection-filters"
                 ariaLabel="连接类型"
@@ -624,6 +632,15 @@ export default function ConnectionsPage({
                   count={viewTab === "closed" ? closedDirectCount : directCount}
                   onClick={() => setFilter("direct")}
                 />
+                {((viewTab === "closed" ? closedRejectCount : rejectCount) > 0 ||
+                  filter === "reject") && (
+                  <FilterButton
+                    active={filter === "reject"}
+                    label="拦截"
+                    count={viewTab === "closed" ? closedRejectCount : rejectCount}
+                    onClick={() => setFilter("reject")}
+                  />
+                )}
               </GlidingGroup>
             )}
 

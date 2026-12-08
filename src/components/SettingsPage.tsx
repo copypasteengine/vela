@@ -15,7 +15,11 @@ import MaintenanceSettings from "./MaintenanceSettings";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { popoverSurfaceVariants } from "../motion";
+import {
+  VELA_SPRING_TACTILE,
+  velaPopoverVariants,
+  velaSectionVariants,
+} from "../motion";
 import {
   Activity,
   ChevronRight,
@@ -45,7 +49,7 @@ import { api } from "../api";
 import type { ActionResult, LaunchSettings, Snapshot, ThemePreference } from "../types";
 import { cx, formatRelative } from "../utils";
 import { SavedIndicator, useTransientSaved } from "./SettingsFields";
-import { ConfirmDialog, GlidingGroup, SearchInput, Spinner, Switch } from "./ui";
+import { ConfirmDialog, SearchInput, Spinner, Switch } from "./ui";
 
 type SettingsSection =
   | "general"
@@ -642,131 +646,98 @@ export default function SettingsPage({
 
   return (
     <div ref={pageRef} className="page settings-page" data-highlight={highlightedId || undefined}>
-      <div className="hz-panorama-head settings-panorama-head">
-        <div className="hz-hero-bar settings-studio-top">
-          <div className="hz-hero-left">
-            <div className="hz-hero-kicker">
-              <i className={cx("hz-kicker-dot", core.available && "live")} aria-hidden="true" />
-              <span>
-                {core.available ? (coreVerShort ? `Mihomo ${coreVerShort}` : "Mihomo 就绪") : "内核缺失"} · {snapshot.allowLan ? "局域网共享" : "仅本机"}
-              </span>
-            </div>
-
-            <div className="hz-hero-headline">
-              <h1>设置</h1>
-            </div>
-          </div>
-
-          <div className="settings-search-box" ref={searchWrapRef}>
-            <SearchInput
-              value={searchQuery}
-              onChange={(val) => {
-                setSearchQuery(val);
-                setSearchOpen(Boolean(val.trim()));
-              }}
-              onClear={() => {
-                setSearchQuery("");
-                setSearchOpen(false);
-              }}
-              onFocus={() => {
-                if (searchQuery.trim()) setSearchOpen(true);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && !searchQuery) {
-                  setSearchOpen(false);
-                  return;
-                }
-                if (event.key === "Enter" && searchResults.length > 0) {
-                  event.preventDefault();
-                  jumpToSetting(searchResults[0]);
-                }
-              }}
-              placeholder="搜索设置、端口、快捷键、TUN 或同步…"
-              ariaLabel="搜索设置"
-              clearLabel="清除设置搜索"
-              className="settings-spotlight-search"
-            />
-
-            <AnimatePresence>
-              {searchOpen && searchQuery.trim() && (
-                <motion.div
-                  key="settings-spotlight-pop"
-                  className="settings-search-popover aura-popover"
-                  role="region"
-                  aria-label="设置搜索结果"
-                  custom={false}
-                  variants={popoverSurfaceVariants}
-                  initial="initial"
-                  animate="animate"
-                  exit="exit"
-                  style={{ transformOrigin: "top right" }}
-                >
-                  {searchResults.length === 0 ? (
-                    <div className="settings-nav-empty">
-                      <span>未找到「{searchQuery.trim()}」</span>
-                      <button
-                        type="button"
-                        className="text-button"
-                        onClick={() => {
-                          setSearchQuery("");
-                          setSearchOpen(false);
-                        }}
-                      >
-                        清除
-                      </button>
-                    </div>
-                  ) : (
-                    <ul>
-                      {searchResults.map((item) => (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            className="settings-nav-hit"
-                            onClick={() => jumpToSetting(item)}
-                          >
-                            <div>
-                              <strong>{item.title}</strong>
-                              <small>{item.category}</small>
-                            </div>
-                            <ChevronRight size={13} aria-hidden="true" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+      <div className="settings-head-bar">
+        <div className="settings-head-left">
+          <h1>系统设置</h1>
+          <span className="settings-head-sub">
+            <i className={cx("hz-kicker-dot", core.available && "live")} aria-hidden="true" />
+            <span>
+              {core.available ? (coreVerShort ? `Mihomo ${coreVerShort}` : "Mihomo 就绪") : "内核缺失"} · {snapshot.allowLan ? "局域网共享" : "仅本机"} · 修改即时写入并同步内核
+            </span>
+          </span>
         </div>
-      </div>
 
-      <div className="settings-ribbon-wrap">
-        <GlidingGroup
-          activeKey={activeSection}
-          className="settings-category-ribbon"
-          role="tablist"
-          ariaLabel="设置分类"
-        >
-          {ALL_NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeSection === item.id;
-            return (
-              <button
-                type="button"
-                role="tab"
-                key={item.id}
-                aria-selected={active}
-                aria-pressed={active}
-                className={cx("settings-cat-tab", active && "active")}
-                onClick={() => switchSection(item.id)}
+        <div className="settings-search-box" ref={searchWrapRef}>
+          <SearchInput
+            value={searchQuery}
+            onChange={(val) => {
+              setSearchQuery(val);
+              setSearchOpen(Boolean(val.trim()));
+            }}
+            onClear={() => {
+              setSearchQuery("");
+              setSearchOpen(false);
+            }}
+            onFocus={() => {
+              if (searchQuery.trim()) setSearchOpen(true);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !searchQuery) {
+                setSearchOpen(false);
+                return;
+              }
+              if (event.key === "Enter" && searchResults.length > 0) {
+                event.preventDefault();
+                jumpToSetting(searchResults[0]);
+              }
+            }}
+            placeholder="搜索设置（TUN、WebDAV、快捷键）…"
+            ariaLabel="搜索设置"
+            clearLabel="清除设置搜索"
+            className="settings-spotlight-search"
+          />
+
+          <AnimatePresence>
+            {searchOpen && searchQuery.trim() && (
+              <motion.div
+                key="settings-spotlight-pop"
+                className="settings-search-popover aura-popover"
+                role="region"
+                aria-label="设置搜索结果"
+                custom={false}
+                variants={velaPopoverVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                style={{ transformOrigin: "top right" }}
               >
-                <Icon size={13.5} aria-hidden="true" />
-                <span>{item.name}</span>
-              </button>
-            );
-          })}
-        </GlidingGroup>
+                {searchResults.length === 0 ? (
+                  <div className="settings-nav-empty">
+                    <span>未找到「{searchQuery.trim()}」</span>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setSearchOpen(false);
+                      }}
+                    >
+                      清除
+                    </button>
+                  </div>
+                ) : (
+                  <ul>
+                    {searchResults.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          className="settings-nav-hit"
+                          onClick={() => jumpToSetting(item)}
+                        >
+                          <div>
+                            <strong>{item.title}</strong>
+                            <small>{item.category}</small>
+                          </div>
+                          <ChevronRight size={13} aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
       </div>
 
       {snapshot.connection.error && !globalErrorShown && (
@@ -779,10 +750,62 @@ export default function SettingsPage({
         </div>
       )}
 
-      <div className="settings-workbench settings-studio-workbench">
+      <div className="settings-workbench settings-two-pane">
+        <aside className="settings-rail">
+          <nav className="settings-nav" role="tablist" aria-label="设置分类">
+            {ALL_NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id;
+              return (
+                <button
+                  type="button"
+                  role="tab"
+                  key={item.id}
+                  aria-selected={active}
+                  aria-pressed={active}
+                  className={cx("settings-nav-btn", active && "active is-active")}
+                  onClick={() => switchSection(item.id)}
+                >
+                  {active && (
+                    <motion.i
+                      layoutId="vela-settings-rail-pill"
+                      className="settings-rail-pill"
+                      aria-hidden="true"
+                      transition={VELA_SPRING_TACTILE}
+                    />
+                  )}
+                  <Icon size={14.5} aria-hidden="true" />
+                  <span>{item.name}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="settings-rail-foot">
+            <small>当前混合监听</small>
+            <button
+              type="button"
+              className="settings-rail-port-btn"
+              onClick={() => void copyLiveEndpoint()}
+              title={`点击复制代理监听地址：${liveEndpoint}`}
+              aria-label={`复制当前监听地址 ${liveEndpoint}`}
+            >
+              <span>{liveEndpoint}</span>
+              <Copy size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </aside>
+
         <div className="settings-detail-pane">
           <div ref={detailScrollRef} className="settings-detail-scroll">
-            <div ref={bentoGridRef} className="settings-detail-content settings-bento-grid">
+            <motion.div
+              key={activeSection}
+              ref={bentoGridRef}
+              className="settings-detail-content settings-bento-grid"
+              variants={velaSectionVariants}
+              initial="initial"
+              animate="animate"
+            >
               {activeSection === "general" && (
                 <section className="setting-section general-appearance-card" data-setting-card="appearance">
                   <div className="settings-card-head">
@@ -791,7 +814,7 @@ export default function SettingsPage({
                     </span>
                     <div>
                       <h3>外观主题</h3>
-                      <p>切换深浅外观或跟随系统。</p>
+                      <p>与顶部外观开关实时同步</p>
                     </div>
                   </div>
                   {onSetTheme && (
@@ -803,18 +826,12 @@ export default function SettingsPage({
                         disabled={busy !== null}
                         onClick={() => void onSetTheme("system")}
                       >
-                        <span className="theme-thumb system" aria-hidden="true">
-                          <span className="theme-thumb-half light" />
-                          <span className="theme-thumb-half dark" />
-                          <span className="theme-thumb-horizon" />
-                          <span className="theme-thumb-arc" />
-                          <span className="theme-thumb-dot" />
-                          <span className="theme-thumb-bar system-bar" />
-                        </span>
+                        <span className="theme-swatch is-system" aria-hidden="true" />
                         <span className="theme-card-label">
                           <Monitor size={12.5} aria-hidden="true" />
                           <span>跟随系统</span>
                         </span>
+                        <span className="theme-card-sub">自动匹配系统日夜外观</span>
                       </button>
                       <button
                         type="button"
@@ -823,16 +840,12 @@ export default function SettingsPage({
                         disabled={busy !== null}
                         onClick={() => void onSetTheme("light")}
                       >
-                        <span className="theme-thumb light" aria-hidden="true">
-                          <span className="theme-thumb-horizon" />
-                          <span className="theme-thumb-arc" />
-                          <span className="theme-thumb-dot" />
-                          <span className="theme-thumb-bar" />
-                        </span>
+                        <span className="theme-swatch is-light" aria-hidden="true" />
                         <span className="theme-card-label">
                           <Sun size={12.5} aria-hidden="true" />
-                          <span>浅色</span>
+                          <span>浅色 Alabaster</span>
                         </span>
+                        <span className="theme-card-sub">温润宣纸白昼画布</span>
                       </button>
                       <button
                         type="button"
@@ -841,16 +854,12 @@ export default function SettingsPage({
                         disabled={busy !== null}
                         onClick={() => void onSetTheme("dark")}
                       >
-                        <span className="theme-thumb dark" aria-hidden="true">
-                          <span className="theme-thumb-horizon" />
-                          <span className="theme-thumb-arc" />
-                          <span className="theme-thumb-dot" />
-                          <span className="theme-thumb-bar" />
-                        </span>
+                        <span className="theme-swatch is-dark" aria-hidden="true" />
                         <span className="theme-card-label">
                           <Moon size={12.5} aria-hidden="true" />
-                          <span>深色</span>
+                          <span>暗色 Obsidian</span>
                         </span>
+                        <span className="theme-card-sub">深邃黑曜石夜间画布</span>
                       </button>
                     </div>
                   )}
@@ -1425,7 +1434,7 @@ export default function SettingsPage({
                   />
                 </>
               )}
-            </div>
+            </motion.div>
           </div>
         </div>
       </div>

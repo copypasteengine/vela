@@ -55,6 +55,8 @@ pub struct ParsedSubscription {
     pub resources: std::collections::BTreeMap<String, crate::rule_resources::Resource>,
     pub proxies: Vec<ParsedProxy>,
     pub rules: Vec<ParsedSubscriptionRule>,
+    pub mapped_direct_rules: usize,
+    pub mapped_reject_rules: usize,
     pub mapped_default_rules: usize,
     pub skipped_unsupported: usize,
     pub skipped_catch_all: usize,

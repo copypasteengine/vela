@@ -1,5 +1,5 @@
 import { motion } from "motion/react";
-import { SPRING_SNAPPY } from "../motion";
+import { VELA_SPRING_TACTILE } from "../motion";
 import type { RoutingPolicy } from "../types";
 import { cx } from "../utils";
 
@@ -53,10 +53,10 @@ export default function RoutingPolicySwitch({
             >
               {active && (
                 <motion.i
-                  layoutId="aura-topbar-policy-pill"
+                  layoutId="vela-topbar-policy-pill"
                   className="hz4-topbar-pill"
                   aria-hidden="true"
-                  transition={SPRING_SNAPPY}
+                  transition={VELA_SPRING_TACTILE}
                 />
               )}
               <span>{option.label}</span>
@@ -89,10 +89,10 @@ export default function RoutingPolicySwitch({
               {option.label}
               {active && (
                 <motion.i
-                  layoutId="aura-inline-policy-bar"
+                  layoutId="vela-inline-policy-bar"
                   className="r7-slide-pill"
                   aria-hidden="true"
-                  transition={SPRING_SNAPPY}
+                  transition={VELA_SPRING_TACTILE}
                 />
               )}
             </button>

@@ -648,7 +648,9 @@ export default function SubscriptionsPage({
                                         .join(" · ")}
                                     >
                                       <Filter size={10.5} aria-hidden="true" />
-                                      已设过滤
+                                      {source.nodeFilter.excludePattern?.trim()
+                                        ? "已设过滤"
+                                        : "滤除信息节点"}
                                     </span>
                                   )}
                                 </div>
@@ -1488,7 +1490,7 @@ function SubscriptionModal({
                   setError(null);
                 }}
                 placeholder="拖拽 .yaml / .yml / .txt 文件到此处，或粘贴 Clash/Mihomo YAML、Base64 / 纯文本分享链接..."
-                rows={8}
+                rows={5}
                 autoFocus
               />
               {loadedFileName && (
@@ -1510,8 +1512,8 @@ function SubscriptionModal({
           <div>
             <span>导入订阅规则</span>
             <small>
-              保留域名/IP 条件；兜底 MATCH
-              和不支持的规则会跳过，代理组目标使用当前默认代理出口。
+              保留域名/IP 条件；按订阅策略组自动识别直连、拦截与默认代理出口，兜底
+              MATCH 与不支持的规则会跳过。
             </small>
           </div>
           <Switch
@@ -1606,7 +1608,7 @@ function RuleImportDetailModal({
       description={`${source.name} · ${note.summary}`}
       onClose={onClose}
       footer={
-        <button className="button primary" type="button" onClick={onClose}>
+        <button className="button subtle" type="button" onClick={onClose}>
           关闭
         </button>
       }
@@ -1756,6 +1758,7 @@ function NodeFilterModal({
 
   return (
     <SpatialDrillDown
+      className="compact"
       title="节点过滤规则"
       backLabel="返回订阅"
       description={`${source.name} · 保存后可在下次刷新或立即刷新时应用。`}
@@ -1820,7 +1823,9 @@ function NodeFilterModal({
             placeholder="关键词用 | 或逗号分隔（如 倍率|测试），或使用 /正则/"
             aria-label="自定义排除规则"
           />
-          <small>支持多关键词分隔或 `/正则/i`；若匹配全部节点会拒绝应用以防误清空。</small>
+          <small>
+            支持多关键词分隔或 <code>/正则/i</code>；若匹配全部节点会拒绝应用以防误清空。
+          </small>
         </label>
         {error && (
           <p className="form-error field full" role="alert">

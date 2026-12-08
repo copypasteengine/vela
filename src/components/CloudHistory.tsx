@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Star } from "lucide-react";
 import { api } from "../api";
 import type { CloudHistoryView, SyncProvider, SyncStatus } from "../types";
-import { cx, dateTime, formatRelative } from "../utils";
+import { cx, dateTimeSeconds, formatRelative } from "../utils";
 import { Select, SpatialDrillDown, Spinner } from "./ui";
 
 export default function CloudHistory({
@@ -216,7 +216,7 @@ export default function CloudHistory({
             >
               <div className="cloud-version-copy">
                 <strong title={new Date(item.version.createdAt).toLocaleString()}>
-                  {dateTime(item.version.createdAt)}
+                  {dateTimeSeconds(item.version.createdAt)}
                 </strong>
                 <small>
                   <span>{formatRelative(item.version.createdAt)}</span>

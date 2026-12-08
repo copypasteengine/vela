@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, X } from "lucide-react";
+import { cx } from "../utils";
 import { Select } from "./ui";
 
 export function useTransientSaved(durationMs = 1600): [boolean, () => void] {
@@ -168,7 +169,7 @@ export function DomainEntry({
   const prefix = value.startsWith("+.") ? "+." : value.startsWith("*.") ? "*." : "";
   const host = value.slice(prefix.length);
   return (
-    <div className="domain-entry">
+    <div className={cx("domain-entry", !scope && "no-scope")}>
       <div className="field">
         <label className="field-label" htmlFor={`${id}-input`}>
           {label}
