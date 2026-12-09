@@ -282,7 +282,7 @@ def main():
         return len(payload)
 
     def disconnect():
-        label = wait(lambda: next((row['title'] for row in rows() if row['role'] == 'AXButton' and row['title'].startswith('断开')), None))
+        label = wait(lambda: next((row['title'] for row in rows() if row['role'] == 'AXButton' and row['title'].startswith(('断开', '已连接'))), None))
         press(label)
         wait(lambda: (read('native-state.json') or {}).get('connected') is False)
 
@@ -302,11 +302,11 @@ def main():
             press('节点')
             press('链式代理')
             current_stage = 'create-chain'
-            wait(lambda: any('目标服务' in row['value'] or '目标服务' in row['title'] for row in rows()))
+            wait(lambda: any('链式代理航线台' in row['value'] or '链式代理航线台' in row['title'] for row in rows()))
             assert not any('网站' in row['value'] or '网站' in row['title'] for row in rows())
             press('入口节点：入口 A')
             press('落地节点：落地 SOCKS5')
-            ax('fill', '线路名称', '原生双跳测试')
+            ax('fill', '链路名称', '原生双跳测试')
             evidence('native-chain-dark')
             command('theme', theme='light')
             evidence('native-chain-light')

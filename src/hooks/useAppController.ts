@@ -359,7 +359,6 @@ export function useAppController() {
 
       if (mode === "disconnect") {
         disconnectInFlight.current = true;
-        exclusiveInFlight.current = "disconnect";
         ownerToken = ++busyOwnerRef.current;
         setBusy("disconnect");
       } else if (mode === "exclusive") {
@@ -401,9 +400,6 @@ export function useAppController() {
         } finally {
           if (mode === "disconnect") {
             disconnectInFlight.current = false;
-            if (exclusiveInFlight.current === "disconnect") {
-              exclusiveInFlight.current = null;
-            }
           } else if (mode === "exclusive" && exclusiveInFlight.current === label) {
             exclusiveInFlight.current = null;
           }
@@ -411,7 +407,11 @@ export function useAppController() {
             dnsInFlightRef.current = false;
           }
           if (ownerToken !== 0 && ownerToken === busyOwnerRef.current) {
-            setBusy(null);
+            setBusy(
+              disconnectInFlight.current
+                ? "disconnect"
+                : exclusiveInFlight.current,
+            );
           }
         }
       };
@@ -432,25 +432,26 @@ export function useAppController() {
   );
 
   const connect = useCallback(async () => {
-    if (!snapshot) return;
+    if (!latestSnapshot.current) return;
     setDismissedError(null);
     const result = await runAction("connect", api.connect);
     if (result) {
       await refresh();
     }
-  }, [refresh, runAction, snapshot]);
+  }, [refresh, runAction]);
 
   const requestConnect = useCallback(() => {
-    if (!snapshot) return;
+    const current = latestSnapshot.current;
+    if (!current) return;
     if (
-      snapshot.connectionMode === "tun" &&
-      !snapshot.connection.helperInstalled
+      current.connectionMode === "tun" &&
+      !current.connection.helperInstalled
     ) {
       setPermissionPrompt(true);
       return;
     }
     void connect();
-  }, [connect, snapshot]);
+  }, [connect]);
 
   const disconnect = useCallback(async () => {
     const ok = await runAction("disconnect", api.disconnect, { silent: true });
@@ -751,31 +752,30 @@ export function useAppController() {
   const saveProxyChain = useCallback(
     async (id: string | null, value: NodeConfig, onError?: ActionErrorHandler) => {
       const before = new Set(latestSnapshot.current?.nodes.map((node) => node.id));
+      const findCreated = (nodes: NodeView[]) => {
+        const trimmed = String(value.name).trim();
+        return (
+          nodes.find(
+            (node) => !before.has(node.id) && node.manual && node.name === trimmed,
+          ) ??
+          nodes.find((node) => !before.has(node.id) && node.manual) ??
+          null
+        );
+      };
       let saved: NodeView | null = null;
       const ok = await runAction(
         "chain",
         async () => {
           const result = await api.saveNodeConfig(id, value);
-          saved =
-            result.snapshot.nodes.find((node) =>
-              id
-                ? node.id === id
-                : !before.has(node.id) &&
-                  node.manual &&
-                  node.name === String(value.name).trim(),
-            ) ?? null;
+          saved = id
+            ? (result.snapshot.nodes.find((node) => node.id === id) ?? null)
+            : findCreated(result.snapshot.nodes);
           return result;
         },
         { onError },
       );
-      if (!ok && !id) {
-        saved =
-          latestSnapshot.current?.nodes.find(
-            (node) =>
-              !before.has(node.id) &&
-              node.manual &&
-              node.name === String(value.name).trim(),
-          ) ?? null;
+      if (!ok && !id && latestSnapshot.current) {
+        saved = findCreated(latestSnapshot.current.nodes);
       }
       return saved;
     },

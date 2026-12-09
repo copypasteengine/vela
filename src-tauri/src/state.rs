@@ -291,6 +291,17 @@ impl AppInner {
     }
 
     pub(crate) fn set_log_demand(&self, enabled: bool) {
+        use tauri::Manager;
+        let enabled = if self
+            .app_handle
+            .as_ref()
+            .and_then(|app| app.get_webview_window("main"))
+            .is_some_and(|window| !window.is_visible().unwrap_or(false))
+        {
+            false
+        } else {
+            enabled
+        };
         if self.log_demand.swap(enabled, Ordering::SeqCst) != enabled {
             self.log_notify.notify_one();
         }

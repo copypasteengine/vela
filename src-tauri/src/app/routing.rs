@@ -773,6 +773,7 @@ impl AppInner {
     }
 
     pub async fn set_theme(&self, theme: ThemePreference) -> Result<ActionResult> {
+        let _config = self.config_apply.lock().await;
         let previous = self.data.read().await.theme;
         if previous != theme {
             self.data.write().await.theme = theme;

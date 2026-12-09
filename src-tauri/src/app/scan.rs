@@ -302,8 +302,16 @@ impl AppInner {
                     if self.scan_cancel.load(Ordering::SeqCst) { cancelled = true; break; }
                     self.scan.lock().await.current = Some(node.name.clone());
                     let result = tokio::select! {
-                        result = async { if background { crate::geo::probe_node_incremental(&route, node).await } else { probe_node(&route, node).await } } => result,
+                        biased;
                         _ = wait_for_scan_cancel(&self.scan_cancel) => { cancelled = true; break; }
+                        result = async {
+                            let _lane = route.lock_lane().await;
+                            if background {
+                                crate::geo::probe_node_incremental(&route, node).await
+                            } else {
+                                probe_node(&route, node).await
+                            }
+                        } => result,
                     };
                     // A cancellation or shutdown must not persist results from a
                     // probe whose serving core is about to be torn down.
@@ -639,15 +647,28 @@ impl AppInner {
             (ctrl, Some(core))
         };
 
+        let check_url = state
+            .routing_strategy
+            .clone()
+            .normalized()
+            .unwrap_or_default()
+            .health_check_url;
         let results = match mihomo_api::client() {
             Ok(client) => {
                 use futures_util::stream::{self, StreamExt};
                 stream::iter(targets.into_iter().map(|node| {
                     let client = client.clone();
                     let controller = controller.clone();
+                    let check_url = check_url.clone();
                     async move {
-                        let delay =
-                            mihomo_api::proxy_delay(&client, &controller, &node.name, 5000).await;
+                        let delay = mihomo_api::proxy_delay_with_url(
+                            &client,
+                            &controller,
+                            &node.name,
+                            &check_url,
+                            5000,
+                        )
+                        .await;
                         (node.id, delay)
                     }
                 }))
@@ -692,14 +713,24 @@ impl AppInner {
             })
             .collect::<HashMap<_, _>>();
         {
-            let mut data = self.data.write().await;
-            for node in &mut data.nodes {
-                if let Some(delay) = updates.get(&node.id) {
-                    node.latency_ms = *delay;
+            let _config = self.config_apply.lock().await;
+            let scan_running = self.scan.lock().await.running;
+            let has_pending_preview = self.pending_subscription.lock().await.is_some()
+                || self.pending_restore.lock().await.is_some();
+            if !scan_running {
+                {
+                    let mut data = self.data.write().await;
+                    for node in &mut data.nodes {
+                        if let Some(delay) = updates.get(&node.id) {
+                            node.latency_ms = *delay;
+                        }
+                    }
+                }
+                if !has_pending_preview {
+                    self.persist().await?;
                 }
             }
         }
-        self.persist().await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(format!("测速完成：{succeeded} 个可用，{failed} 个超时或失败")),

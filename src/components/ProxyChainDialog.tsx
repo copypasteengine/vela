@@ -133,22 +133,25 @@ export default function ProxyChainDialog({
   canCloseRef.current = canClose;
   onCloseRef.current = onClose;
 
-  const validation = !exit
-    ? "请选择落地节点。"
-    : !exit.available
-      ? "落地节点的来源已停用，请先启用来源。"
-      : !entryId && !editing
-        ? "请选择入口节点。"
-        : entryId && !entry
-          ? "原入口节点已不存在，请重新选择。"
-          : entry && (entry.id === exit.id || blocked.has(entry.name))
-            ? "入口不能是落地节点自身，也不能经过这条链路。"
-            : (entryChain.error ??
-              (!name.trim()
-                ? "请填写链路名称。"
-                : !editing && nodes.some((node) => node.name === name.trim())
-                  ? "已有同名链路，请换一个名称。"
-                  : null));
+  const validation =
+    saving || saved
+      ? null
+      : !exit
+        ? "请选择落地节点。"
+        : !exit.available
+          ? "落地节点的来源已停用，请先启用来源。"
+          : !entryId && !editing
+            ? "请选择入口节点。"
+            : entryId && !entry
+              ? "原入口节点已不存在，请重新选择。"
+              : entry && (entry.id === exit.id || blocked.has(entry.name))
+                ? "入口不能是落地节点自身，也不能经过这条链路。"
+                : (entryChain.error ??
+                  (!name.trim()
+                    ? "请填写链路名称。"
+                    : !editing && nodes.some((node) => node.name === name.trim())
+                      ? "已有同名链路，请换一个名称。"
+                      : null));
 
   const savedNode = saved
     ? nodes.find((node) => node.id === saved.id)

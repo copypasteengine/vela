@@ -1654,10 +1654,14 @@
   align-items: center;
   justify-content: center;
   padding: 12px var(--page-gutter) 14px;
-  background: color-mix(in srgb, var(--bg) 78%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   pointer-events: auto;
+}
+
+:root[data-theme="light"] .spatial-drilldown-stage {
+  background: color-mix(in srgb, var(--bg) 95%, transparent);
 }
 
 .spatial-drilldown-stage.exiting {

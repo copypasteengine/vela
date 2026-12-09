@@ -817,6 +817,7 @@ export default function RulesPage({
           <button
             type="button"
             className={cx(sourceFilter === "all" && "active")}
+            aria-label="全部规则"
             aria-pressed={sourceFilter === "all"}
             onClick={() => {
               setSourceFilter("all");
@@ -828,6 +829,7 @@ export default function RulesPage({
           <button
             type="button"
             className={cx(sourceFilter === "local" && "active")}
+            aria-label="本地规则"
             aria-pressed={sourceFilter === "local"}
             onClick={() => {
               setSourceFilter("local");
@@ -839,6 +841,7 @@ export default function RulesPage({
           <button
             type="button"
             className={cx(sourceFilter === "subscription" && "active")}
+            aria-label="订阅规则"
             aria-pressed={sourceFilter === "subscription"}
             onClick={() => {
               setSourceFilter("subscription");

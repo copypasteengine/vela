@@ -440,25 +440,35 @@ impl AppInner {
                 Err(error) => errors.push(format!("停止本地内核任务失败：{error}")),
             }
         }
-        match helper::status(&self.helper_token).await {
-            Ok(status) if status.running => {
-                match helper::request_async(
-                    self.helper_token.clone(),
-                    HelperCommand::Stop,
-                    Duration::from_secs(8),
-                )
-                .await
-                {
-                    Ok(response) => {
-                        if response.status.is_some_and(|status| status.running) {
-                            errors.push("特权助手没有停止 TUN 内核".into());
-                        }
+        let helper_unreachable = |error: &anyhow::Error| {
+            error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+            })
+        };
+        let stop_helper = match helper::status(&self.helper_token).await {
+            Ok(status) => status.running,
+            Err(error) => !helper_unreachable(&error),
+        };
+        if stop_helper {
+            match helper::request_async(
+                self.helper_token.clone(),
+                HelperCommand::Stop,
+                Duration::from_secs(8),
+            )
+            .await
+            {
+                Ok(response) => {
+                    if response.status.is_some_and(|status| status.running) {
+                        errors.push("特权助手没有停止 TUN 内核".into());
                     }
-                    Err(error) => errors.push(format!("停止 TUN 内核失败：{error}")),
                 }
+                Err(error) if !helper_unreachable(&error) => {
+                    errors.push(format!("停止 TUN 内核失败：{error}"));
+                }
+                Err(_) => {}
             }
-            Ok(_) => {}
-            Err(_) => {}
         }
         if proxy_port != 0 {
             let deadline = Instant::now() + Duration::from_secs(2);

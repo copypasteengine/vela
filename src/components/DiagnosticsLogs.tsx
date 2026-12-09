@@ -47,7 +47,13 @@ export default function DiagnosticsLogs({
   useEffect(() => {
     if (tab !== "kernel") return;
     let active = true;
-    void setLogDemand(true).catch(() => undefined);
+    let windowVisible = !document.hidden;
+    const syncDemand = (visible: boolean) => {
+      windowVisible = visible;
+      if (!active) return;
+      void setLogDemand(visible).catch(() => undefined);
+    };
+    syncDemand(!document.hidden);
     void api
       .kernelLogs()
       .then((initial) => {
@@ -57,12 +63,21 @@ export default function DiagnosticsLogs({
         if (active) setError(String(cause));
       });
     const stop = listen<KernelLogEntry>("kernel-log", (event) => {
-      if (!active || kernelPausedRef.current) return;
+      if (!active || !windowVisible || kernelPausedRef.current) return;
       setKernelLogs((current) => [...current.slice(-499), event.payload]);
     });
+    const stopVisibility = listen<boolean>("vela://visibility", (event) => {
+      syncDemand(Boolean(event.payload));
+    });
+    const onVisibilityChange = () => {
+      syncDemand(!document.hidden);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       void stop.then((unlisten) => unlisten()).catch(() => undefined);
+      void stopVisibility.then((unlisten) => unlisten()).catch(() => undefined);
       void setLogDemand(false).catch(() => undefined);
     };
   }, [tab]);

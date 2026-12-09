@@ -357,6 +357,7 @@ mod validation_tests {
             group: "PIN-PROBE-0".into(),
             selected: Default::default(),
             selection_gate: Default::default(),
+            lane_gate: Default::default(),
         };
 
         route.select_global("US-Node").await.unwrap();
@@ -735,6 +736,7 @@ impl ProbeCore {
             group: "GLOBAL".into(),
             selected: Default::default(),
             selection_gate: Default::default(),
+            lane_gate: Default::default(),
         }
     }
     #[cfg(test)]
@@ -1176,6 +1178,7 @@ pub struct ProbeRoute {
     group: String,
     selected: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     selection_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
+    lane_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 impl ProbeRoute {
     pub fn allocate(
@@ -1198,6 +1201,7 @@ impl ProbeRoute {
                 group: format!("PIN-PROBE-{}", uuid::Uuid::new_v4().simple()),
                 selected: Default::default(),
                 selection_gate: selection_gate.clone(),
+                lane_gate: Default::default(),
             });
             reservations.push(socket);
         }
@@ -1263,6 +1267,7 @@ impl ProbeRoute {
                 group: format!("PIN-PROBE-{i:032x}"),
                 selected: Default::default(),
                 selection_gate: Default::default(),
+                lane_gate: Default::default(),
             })
             .collect::<Vec<_>>();
         Self::attach(yaml, &routes)
@@ -1326,6 +1331,10 @@ impl ProbeRoute {
 
     pub async fn lock_selection(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.selection_gate.lock().await
+    }
+
+    pub async fn lock_lane(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lane_gate.lock().await
     }
 
     pub async fn delay(&self, node_name: &str) -> Result<u32> {

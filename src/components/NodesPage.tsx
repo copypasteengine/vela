@@ -318,26 +318,32 @@ export default function NodesPage({
           <div className="hz-hero-actions nodes-hero-actions">
             {snapshot.nodes.length > 0 && filter !== "all" && (
               <>
-                <button
-                  type="button"
-                  className="icon-button region-icon-button"
-                  disabled={controlsDisabled || scanning || activeRegionAvailableIds.length === 0}
-                  onClick={() => void onTestNodeDelays(activeRegionAvailableIds)}
-                  title={`快速测速 ${activeLabel} 地区节点`}
-                  aria-label={`测速 ${activeLabel} 地区节点`}
-                >
-                  <Gauge size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-button region-icon-button"
-                  disabled={controlsDisabled || activeRegionAvailableIds.length === 0}
-                  onClick={() => onVerifyNodes(activeRegionAvailableIds)}
-                  title={filter === "unscanned" ? "重新检测等待识别的节点" : `核验 ${activeLabel} 地区全部节点`}
-                  aria-label={filter === "unscanned" ? "重新检测等待识别的节点" : `核验 ${activeLabel} 地区全部节点`}
-                >
-                  {activeVerifying ? <Spinner size={14} /> : <RefreshCw size={14} />}
-                </button>
+                <div className="nodes-region-actions">
+                  <span className="nodes-region-actions-tag" aria-hidden="true">
+                    {filter === "unscanned" ? "待识" : countryMark(filter)}
+                  </span>
+                  <button
+                    type="button"
+                    className="icon-button region-icon-button"
+                    disabled={controlsDisabled || scanning || activeRegionAvailableIds.length === 0}
+                    onClick={() => void onTestNodeDelays(activeRegionAvailableIds)}
+                    title={`快速测速 ${activeLabel} 地区节点`}
+                    aria-label={`测速 ${activeLabel} 地区节点`}
+                  >
+                    <Gauge size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button region-icon-button"
+                    disabled={controlsDisabled || activeRegionAvailableIds.length === 0}
+                    onClick={() => onVerifyNodes(activeRegionAvailableIds)}
+                    title={filter === "unscanned" ? "重新检测等待识别的节点" : `核验 ${activeLabel} 地区全部节点`}
+                    aria-label={filter === "unscanned" ? "重新检测等待识别的节点" : `核验 ${activeLabel} 地区全部节点`}
+                  >
+                    {activeVerifying ? <Spinner size={14} /> : <RefreshCw size={14} />}
+                  </button>
+                </div>
+                <span className="nodes-actions-sep" aria-hidden="true" />
               </>
             )}
             <button
@@ -373,24 +379,26 @@ export default function NodesPage({
             )}
             {foregroundScan ? (
               <button
-                className="icon-button"
+                className="button subtle"
                 type="button"
                 onClick={onCancelScan}
                 title="停止核验"
                 aria-label="停止核验"
               >
-                <X size={16} />
+                <X size={15} aria-hidden="true" />
+                停止核验
               </button>
             ) : (
               <button
-                className="icon-button"
+                className="button subtle"
                 type="button"
                 onClick={onScan}
                 disabled={controlsDisabled || !snapshot.nodes.some((node) => node.available)}
                 title="核验全部节点"
                 aria-label="核验全部节点"
               >
-                <RefreshCw size={16} />
+                <RefreshCw size={15} aria-hidden="true" />
+                核验全部
               </button>
             )}
           </div>
@@ -823,18 +831,6 @@ function NodeCard({
       </div>
 
         <div className="node-mode">
-          {node.available && node.geo && !node.probeError && (
-            <button
-              type="button"
-              className={cx("node-icon-action", node.selected && "active")}
-              disabled={disabled || node.selected}
-              onClick={() => void onUseNodeExit(node.id)}
-              title={node.selected ? "当前已是默认出口" : "设为默认出口"}
-              aria-label={`将 ${node.name} 设为默认出口`}
-            >
-              <ArrowRightCircle size={14} aria-hidden="true" />
-            </button>
-          )}
           <button
             type="button"
             className="node-icon-action"
@@ -853,22 +849,6 @@ function NodeCard({
             aria-label={`分享节点 ${node.name}`}
           >
             <QrCode size={13} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}
-            disabled={disabled || !node.available || !canCreateChain}
-            onClick={onChain}
-            title={
-              !canCreateChain
-                ? "至少需要 2 个可用节点才能创建链式代理"
-                : node.manual && node.dialerProxy
-                  ? "编辑链式代理"
-                  : "创建链式代理"
-            }
-            aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}
-          >
-            <Link2 size={14} aria-hidden="true" />
           </button>
           {node.manual && (
             <button
@@ -892,6 +872,34 @@ function NodeCard({
           >
             {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
           </button>
+          <button
+            type="button"
+            className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}
+            disabled={disabled || !node.available || !canCreateChain}
+            onClick={onChain}
+            title={
+              !canCreateChain
+                ? "至少需要 2 个可用节点才能创建链式代理"
+                : node.manual && node.dialerProxy
+                  ? "编辑链式代理"
+                  : "创建链式代理"
+            }
+            aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}
+          >
+            <Link2 size={14} aria-hidden="true" />
+          </button>
+          {node.available && node.geo && !node.probeError && (
+            <button
+              type="button"
+              className={cx("node-icon-action", node.selected && "active")}
+              disabled={disabled || node.selected}
+              onClick={() => void onUseNodeExit(node.id)}
+              title={node.selected ? "当前已是默认出口" : "设为默认出口"}
+              aria-label={`将 ${node.name} 设为默认出口`}
+            >
+              <ArrowRightCircle size={14} aria-hidden="true" />
+            </button>
+          )}
           {(regionCode !== "unscanned" || node.regionPinned) && (
             <button
               type="button"

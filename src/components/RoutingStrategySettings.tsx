@@ -297,6 +297,7 @@ export default function RoutingStrategySettings({
         <button
           type="button"
           className="button ghost small"
+          aria-label="恢复默认选路策略"
           disabled={blocked || (isDefault && !dirty)}
           onClick={handleRestoreDefaults}
         >

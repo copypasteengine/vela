@@ -619,8 +619,8 @@ fn dispatch(state: &State, command: HelperCommand) -> HelperResponse {
 }
 
 fn status(state: &State) -> HelperStatus {
-    let mut inner = lock_recover(&state.inner);
-    maybe_probe_tun(&mut inner);
+    maybe_probe_tun(state);
+    let inner = lock_recover(&state.inner);
     HelperStatus {
         running: inner.child.is_some(),
         pid: inner.pid,
@@ -637,35 +637,41 @@ fn status(state: &State) -> HelperStatus {
 }
 
 #[cfg(target_os = "macos")]
-fn maybe_probe_tun(inner: &mut Inner) {
-    if inner.tun_probed {
-        return;
-    }
-    let (Some(pid), Some(started)) = (inner.pid, inner.started) else {
-        return;
+fn maybe_probe_tun(state: &State) {
+    let (pid, started) = {
+        let inner = lock_recover(&state.inner);
+        if inner.tun_probed {
+            return;
+        }
+        let (Some(pid), Some(started)) = (inner.pid, inner.started) else {
+            return;
+        };
+        if started.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        (pid, started)
     };
-    if started.elapsed() < Duration::from_secs(1) {
-        return;
-    }
-    inner.tun_probed = true;
-    let Ok(output) = vela_runtime::background_command("lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn"])
-        .output()
+
+    let mut command = vela_runtime::background_command("lsof");
+    command.args(["-nP", "-a", "-p", &pid.to_string(), "-Fn"]);
+    let Ok(output) = vela_runtime::probe::command_output(command, Duration::from_millis(1500))
     else {
         return;
     };
     let names = parse_utun_names(&String::from_utf8_lossy(&output.stdout));
-    if names.is_empty() && started.elapsed() < Duration::from_secs(30) {
-        // mihomo may create the utun device shortly after Start; retry a few
-        // times, then accept that this session does not use TUN.
-        inner.tun_probed = false;
-    } else {
+
+    let mut inner = lock_recover(&state.inner);
+    if inner.pid != Some(pid) {
+        return;
+    }
+    inner.tun_probed = !(names.is_empty() && started.elapsed() < Duration::from_secs(30));
+    if !names.is_empty() {
         inner.tun_interfaces = names;
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn maybe_probe_tun(_inner: &mut Inner) {}
+fn maybe_probe_tun(_state: &State) {}
 
 #[cfg(target_os = "macos")]
 fn parse_utun_names(text: &str) -> Vec<String> {

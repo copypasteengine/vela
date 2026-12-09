@@ -255,6 +255,46 @@ button.node-book-empty { cursor: pointer; }
   padding-bottom: 4px;
 }
 
+.nodes-region-actions {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 2px 4px 2px 9px;
+  gap: 2px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+}
+
+.nodes-region-actions-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  margin-right: 2px;
+}
+
+.nodes-region-actions .region-icon-button {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.nodes-region-actions .region-icon-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.nodes-actions-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--hairline);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 /* Unified Embedded Region Selector + Popover (Adapts cleanly to 0 / few / 100+ regions) */
 .hz-region-filter-wrap {
   display: inline-flex;
@@ -863,13 +903,14 @@ button.node-book-empty { cursor: pointer; }
 }
 
 /* Row actions stay out of the way until the row is hovered or focused; any
-   action that carries state (current exit, pinned, chained) stays visible. */
+   action that carries state (current exit, pinned, chained) stays visible.
+   Use pointer-events rather than visibility: hidden so keyboard Tab and
+   screen readers/VoiceOver can still inspect and activate row actions. */
 .node-pass .node-icon-action:not(.active) {
   opacity: 0;
-  visibility: hidden;
+  pointer-events: none;
   transition:
     opacity 120ms ease,
-    visibility 0s linear 120ms,
     border-color 140ms ease,
     background-color 140ms ease,
     color 140ms ease,
@@ -879,10 +920,9 @@ button.node-book-empty { cursor: pointer; }
 .node-pass:hover .node-icon-action:not(.active),
 .node-pass:focus-within .node-icon-action:not(.active) {
   opacity: 1;
-  visibility: visible;
+  pointer-events: auto;
   transition:
     opacity 120ms ease,
-    visibility 0s linear 0s,
     border-color 140ms ease,
     background-color 140ms ease,
     color 140ms ease,
@@ -892,7 +932,7 @@ button.node-book-empty { cursor: pointer; }
 @media (hover: none) {
   .node-pass .node-icon-action:not(.active) {
     opacity: 1;
-    visibility: visible;
+    pointer-events: auto;
   }
 }
 

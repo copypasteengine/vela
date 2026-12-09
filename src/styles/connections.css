@@ -330,9 +330,9 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-  padding: 11px 10px 10px;
+  padding: 8px 10px;
   border: 0;
   border-bottom: 1px solid var(--hairline-subtle);
   border-radius: 0;
@@ -373,11 +373,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   flex: 0 0 auto;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--hz-control-bg);
   color: var(--text-soft);
   font-family: var(--mono);
@@ -423,7 +423,7 @@
   flex-direction: column;
   min-width: 0;
   flex: 1;
-  gap: 2px;
+  gap: 1px;
 }
 
 .conn-pass-title-col strong {
@@ -490,7 +490,7 @@
   gap: 6px;
   max-width: 58%;
   min-width: 0;
-  padding: 2px 9px 2px 4px;
+  padding: 1px 8px 1px 3px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--hz-control-bg);
@@ -551,7 +551,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid var(--line-subtle);
   background: var(--surface-recessed);

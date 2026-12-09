@@ -186,7 +186,8 @@ def main():
             for page in ['概览', '连接', '节点', '规则', '订阅', '设置']:
                 def navigate(page=page):
                     press(page)
-                    wait(lambda: any(r['role'] == 'AXHeading' and r['title'] in ([page, '欢迎使用 Vela'] if page == '概览' else [page]) for r in rows()))
+                    headings = ['概览', '欢迎使用 Vela', '导入节点或订阅，核验出口后即可一键接管'] if page == '概览' else [page]
+                    wait(lambda: any(r['role'] == 'AXHeading' and r['title'] in headings for r in rows()))
                     evidence('page-' + page)
                 case('Navigate actual native page: ' + page, navigate)
 
@@ -217,9 +218,9 @@ def main():
                 wait(lambda: find('删除规则'))
                 evidence('rule-crud')
                 press('删除规则')
-                press('取消')
-                assert len(state()['rules']) == 1
-                press('删除规则')
+                wait(lambda: not state().get('rules'))
+                press('撤销')
+                wait(lambda: len(state().get('rules', [])) == 1)
                 press('删除规则')
                 wait(lambda: not state().get('rules'))
                 fill('搜索规则', '')
@@ -274,17 +275,15 @@ def main():
                 wait(lambda: len(state().get('subscriptions', [])) == 1)
                 source = state()['subscriptions'][0]
                 assert source['name'] == '原生完整验收订阅'
-                # Source settings are a real disclosure triangle in WKWebView.
-                press('来源设置')
                 press('原生完整验收订阅 自动更新')
                 wait(lambda: state()['subscriptions'][0].get('autoUpdate') is False)
                 press('原生完整验收订阅 自动更新')
                 wait(lambda: state()['subscriptions'][0].get('autoUpdate') is True)
-                press('原生完整验收订阅 参与出口')
+                press('原生完整验收订阅 用于自动选择')
                 press('切换直连并停用')
                 wait(lambda: state()['subscriptions'][0].get('enabled') is False)
                 assert any(n['subscriptionId'] == source['id'] for n in state()['nodes'] if not n.get('manual'))
-                press('原生完整验收订阅 参与出口')
+                press('原生完整验收订阅 用于自动选择')
                 wait(lambda: state()['subscriptions'][0]['enabled'])
                 subscription_version[0] = 2
                 press('刷新订阅')

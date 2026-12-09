@@ -314,6 +314,13 @@ impl AppInner {
         let (node_name, session) = self.acquire_probe_session(&node_id).await?;
         let route = session.route().clone();
         let outcome = async {
+            let _lane = tokio::select! {
+                biased;
+                _ = wait_cancelled(&self.node_probe_cancel, &self.node_probe_cancel_notify) => {
+                    bail!("已取消测速");
+                }
+                guard = route.lock_lane() => guard,
+            };
             route.select_global(&node_name).await?;
             let client = build_speed_client(&route)?;
             run_speed_download_with_notify(
@@ -342,6 +349,13 @@ impl AppInner {
         let (node_name, session) = self.acquire_probe_session(&node_id).await?;
         let route = session.route().clone();
         let outcome = async {
+            let _lane = tokio::select! {
+                biased;
+                _ = wait_cancelled(&self.node_probe_cancel, &self.node_probe_cancel_notify) => {
+                    bail!("已取消解锁探测");
+                }
+                guard = route.lock_lane() => guard,
+            };
             route.select_global(&node_name).await?;
             if self.node_probe_cancel.load(Ordering::SeqCst) {
                 bail!("已取消解锁探测");

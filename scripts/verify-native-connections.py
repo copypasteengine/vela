@@ -154,6 +154,7 @@ def main():
             passed('End this connection terminates the actual TCP stream')
 
             second, third = stream(), stream()
+            press('批量')
             wait(lambda: len([r for r in rows() if r['role'] == 'AXCheckBox' and r['title'].startswith('选择连接 ')]) >= 2)
             press('选中本页连接')
             press('结束选中连接')
@@ -168,8 +169,8 @@ def main():
             assert ended(second) and ended(third), 'batch close left a real stream running'
             passed('Confirmed batch close terminates both actual TCP streams')
             evidence('connections-after-close')
-            label = wait(lambda: next((r['title'] for r in rows() if r['role'] == 'AXButton' and r['title'].startswith('断开')), None))
-            press(label)
+            label = wait(lambda: next((r['title'] for r in rows() if r['role'] == 'AXButton' and r['title'].startswith(('断开', '已连接'))), None))
+            ax('press', label)
             wait(lambda: read('native-state.json').get('connected') is False)
             passed('Native disconnect stops the real Mihomo runtime')
             outcome = 'PASS'

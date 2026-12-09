@@ -381,6 +381,7 @@ pub fn hide_main_window(app: &AppHandle) {
     }
     if let Some(state) = app.try_state::<AppState>() {
         let _ = state.inner.set_telemetry_demand(0);
+        state.inner.set_log_demand(false);
     }
     let _ = app.emit("vela://visibility", false);
     #[cfg(target_os = "macos")]

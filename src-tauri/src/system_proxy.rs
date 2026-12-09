@@ -558,11 +558,12 @@ fn existing_services() -> Result<std::collections::HashSet<String>> {
 fn restore_proxy(service: &str, setting: &ProxySetting, set: &str, state: &str) -> Result<()> {
     let port = setting.port.to_string();
     if !setting.enabled {
-        // Disable before changing the endpoint: -setwebproxy implicitly
-        // enables the proxy, and a failure in between must not leave a
-        // previously disabled proxy active.
+        // Disable before changing the endpoint, and disable again afterwards:
+        // macOS -setwebproxy / -setsecurewebproxy / -setsocksfirewallproxy
+        // implicitly turn the proxy back on when setting server/port.
         networksetup(&[state, service, "off"])?;
         networksetup(&[set, service, &setting.server, &port])?;
+        networksetup(&[state, service, "off"])?;
         return Ok(());
     }
     networksetup(&[set, service, &setting.server, &port])?;
@@ -577,10 +578,10 @@ fn verify_no_vela_proxy(backup: &ProxyBackup) -> Result<()> {
         if !services.contains(&service.name) {
             continue;
         }
-        for (command, label) in [
-            ("-getwebproxy", "HTTP"),
-            ("-getsecurewebproxy", "HTTPS"),
-            ("-getsocksfirewallproxy", "SOCKS"),
+        for (command, label, original) in [
+            ("-getwebproxy", "HTTP", &service.web),
+            ("-getsecurewebproxy", "HTTPS", &service.secure_web),
+            ("-getsocksfirewallproxy", "SOCKS", &service.socks),
         ] {
             let current = get_proxy(&service.name, command)?;
             if current.enabled
@@ -588,6 +589,13 @@ fn verify_no_vela_proxy(backup: &ProxyBackup) -> Result<()> {
                 && current.port == backup.applied_port
             {
                 bail!("{} 的 {} 代理仍指向 Vela", service.name, label);
+            }
+            if !original.enabled
+                && current.enabled
+                && current.server == original.server
+                && current.port == original.port
+            {
+                bail!("{} 的 {} 代理未按原状态关闭", service.name, label);
             }
         }
     }

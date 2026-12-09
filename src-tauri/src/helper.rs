@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::{Instant, sleep};
 use vela_ipc::{
-    HELPER_ADDRESS, HELPER_VERSION, HelperCommand, HelperRequest, HelperResponse, HelperStatus,
+    HELPER_ADDRESS, HELPER_PROTOCOL_SUFFIX, HELPER_VERSION, HelperCommand, HelperRequest,
+    HelperResponse, HelperStatus,
 };
 
 pub fn helper_request(
@@ -77,8 +78,12 @@ pub async fn ping(token: &str) -> Result<HelperStatus> {
         .ok_or_else(|| anyhow!("特权助手没有返回状态"))
 }
 
+pub fn is_compatible_helper_version(installed: &str) -> bool {
+    installed == HELPER_VERSION || installed.ends_with(HELPER_PROTOCOL_SUFFIX)
+}
+
 pub fn needs_update(status: &HelperStatus, expected_core: Option<&str>) -> bool {
-    status.version != HELPER_VERSION
+    !is_compatible_helper_version(&status.version)
         || expected_core.is_some_and(|expected| status.core_version.as_deref() != Some(expected))
 }
 
@@ -395,6 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn compatible_ipc4_release_helper_does_not_trigger_upgrade() {
+        for legacy in ["0.1.0-ipc4", "0.1.78-ipc4", "0.2.0-ipc4"] {
+            let status = HelperStatus {
+                version: legacy.into(),
+                core_version: Some("Mihomo v1.19.33 darwin arm64".into()),
+                ..HelperStatus::default()
+            };
+            assert!(
+                !needs_update(&status, status.core_version.as_deref()),
+                "{legacy} should remain compatible without triggering reinstall"
+            );
+        }
+    }
+
+    #[test]
     fn changed_or_unreported_core_needs_sync() {
         let mut status = current_status();
         assert!(needs_update(&status, Some("Mihomo v1.19.34 darwin arm64")));
@@ -405,6 +425,9 @@ mod tests {
     #[test]
     fn old_helper_needs_update_even_with_matching_core() {
         let mut status = current_status();
+        status.version = "0.1.10-ipc3".into();
+        assert!(needs_update(&status, status.core_version.as_deref()));
+        assert!(needs_update(&status, None));
         status.version = "outdated".into();
         assert!(needs_update(&status, status.core_version.as_deref()));
         assert!(needs_update(&status, None));

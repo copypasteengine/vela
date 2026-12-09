@@ -749,23 +749,24 @@ body.is-dragging-rule * {
   gap: 2px;
   flex-shrink: 0;
   opacity: 0;
-  visibility: hidden;
-  transition: opacity 120ms ease, visibility 0s linear 120ms;
+  pointer-events: none;
+  transition: opacity 120ms ease;
 }
 
-/* Seven icons per row read as noise; reveal them with the row. */
+/* Seven icons per row read as noise; keep them focusable/accessible for
+   keyboard Tab & screen readers while fading visually on hover or focus. */
 .rule-pass:hover .rule-actions,
 .rule-pass:focus-within .rule-actions,
 .rule-actions:focus-within {
   opacity: 1;
-  visibility: visible;
-  transition: opacity 120ms ease, visibility 0s linear 0s;
+  pointer-events: auto;
+  transition: opacity 120ms ease;
 }
 
 @media (hover: none) {
   .rule-actions {
     opacity: 1;
-    visibility: visible;
+    pointer-events: auto;
   }
 }
 

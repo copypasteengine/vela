@@ -185,6 +185,7 @@ export default function SystemProxyBypassSettings({
         <button
           type="button"
           className="button ghost small"
+          aria-label="恢复默认忽略列表"
           disabled={blocked || (isDefault && !dirty)}
           onClick={handleRestoreDefaults}
         >

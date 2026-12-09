@@ -4,7 +4,11 @@ pub const MAX_HELPER_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 
 pub const HELPER_LABEL: &str = "app.vela.helper";
 pub const HELPER_ADDRESS: &str = "127.0.0.1:47832";
-pub const HELPER_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-ipc4");
+/// Protocol suffix shared by all compatible ipc4 helper installations.
+pub const HELPER_PROTOCOL_SUFFIX: &str = "-ipc4";
+/// Independent TUN helper revision. Only bump when `helper/` or `crates/ipc/`
+/// changes in a way that requires reinstalling the privileged service.
+pub const HELPER_VERSION: &str = "4-ipc4";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelperRequest {

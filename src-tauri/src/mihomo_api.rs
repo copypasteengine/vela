@@ -246,22 +246,6 @@ struct DelayResponse {
     delay: u32,
 }
 
-pub async fn proxy_delay(
-    client: &reqwest::Client,
-    controller: &ControllerInfo,
-    node_name: &str,
-    timeout_ms: u32,
-) -> Result<u32> {
-    proxy_delay_with_url(
-        client,
-        controller,
-        node_name,
-        "https://www.gstatic.com/generate_204",
-        timeout_ms,
-    )
-    .await
-}
-
 pub async fn proxy_delay_with_url(
     client: &reqwest::Client,
     controller: &ControllerInfo,

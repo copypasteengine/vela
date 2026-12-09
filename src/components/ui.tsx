@@ -298,13 +298,20 @@ export function Select<T extends string>({
   const [activeIndex, setActiveIndex] = useState(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const suppressScrollUntilRef = useRef(0);
   const listId = useId();
   const selectedIndex = options.findIndex((option) => option.value === value);
   const selected = selectedIndex >= 0 ? options[selectedIndex] : null;
 
   const show = () => {
     if (disabled || !triggerRef.current) return;
-    setRect(triggerRef.current.getBoundingClientRect());
+    suppressScrollUntilRef.current = performance.now() + 240;
+    let nextRect = triggerRef.current.getBoundingClientRect();
+    if (nextRect.top < 12 || nextRect.bottom > window.innerHeight - 12) {
+      triggerRef.current.scrollIntoView({ block: "center" });
+      nextRect = triggerRef.current.getBoundingClientRect();
+    }
+    setRect(nextRect);
     setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
     setOpen(true);
   };
@@ -334,6 +341,12 @@ export function Select<T extends string>({
     };
     const onScroll = (event: Event) => {
       if (menuRef.current?.contains(event.target as Node)) return;
+      if (performance.now() < suppressScrollUntilRef.current) {
+        if (triggerRef.current) {
+          setRect(triggerRef.current.getBoundingClientRect());
+        }
+        return;
+      }
       close();
     };
     const onResize = () => close();

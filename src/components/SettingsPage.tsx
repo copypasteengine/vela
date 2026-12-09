@@ -850,7 +850,6 @@ export default function SettingsPage({
         <div className="settings-detail-pane">
           <div ref={detailScrollRef} className="settings-detail-scroll">
             <motion.div
-              key={activeSection}
               ref={bentoGridRef}
               className="settings-detail-content settings-bento-grid"
               variants={velaSectionVariants}

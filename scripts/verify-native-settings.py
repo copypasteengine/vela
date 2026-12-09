@@ -252,9 +252,22 @@ def main():
             # Sharing must change every enable command's host, even before connecting.
             press('局域网共享')
             wait(lambda: (read('state.json') or {}).get('allowLan'))
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-                route.connect(('1.1.1.1', 80))
-                lan_ip = route.getsockname()[0]
+            lan_ip = None
+            if sys.platform == 'darwin':
+                route_table = subprocess.run(['/usr/sbin/netstat', '-rn', '-f', 'inet'], capture_output=True, text=True).stdout
+                for line in route_table.splitlines():
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[0] == 'default' and 'U' in parts[2]:
+                        iface = parts[3]
+                        if not iface.startswith(('utun', 'tun', 'tap', 'wg', 'ppp', 'ipsec', 'lo')):
+                            addr = subprocess.run(['/usr/sbin/ipconfig', 'getifaddr', iface], capture_output=True, text=True).stdout.strip()
+                            if addr:
+                                lan_ip = addr
+                                break
+            if not lan_ip:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+                    route.connect(('1.1.1.1', 80))
+                    lan_ip = route.getsockname()[0]
             fill('混合代理端口', '17891')
             ax('key', '36')
             wait(lambda: (read('state.json') or {}).get('proxyPort') == 17891)
@@ -351,7 +364,7 @@ def main():
             stop.set()
             traffic_thread.join(timeout=5)
             # Use the actual disconnect button; the fixture never applied OS proxy settings.
-            disconnect = next(r['title'] for r in rows() if r['role'] == 'AXButton' and r['title'].startswith('断开'))
+            disconnect = next(r['title'] for r in rows() if r['role'] == 'AXButton' and r['title'].startswith(('断开', '已连接')))
             press(disconnect)
             wait(lambda: not read('native-state.json')['connected'])
             assert samples('traffic-after-disconnect') == 0
