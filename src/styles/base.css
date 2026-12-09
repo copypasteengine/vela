@@ -184,9 +184,36 @@ a:focus-visible,
   outline-offset: 2px;
 }
 
+/* Roving keyboard focus on list rows: crisp left accent bar instead of a
+   clipped outer ring, while :focus-within reveals the row's actions. */
+[data-list-row]:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* Disabled controls dim only if they stay disabled: short in-flight actions
+   (a toggle, a queued save) no longer flash every unrelated control. Re-enable
+   is immediate because removing the animation restores full opacity. */
 button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
+  animation: velaDisabledDim 140ms ease 180ms both;
+}
+
+@keyframes velaDisabledDim {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button:disabled {
+    animation: none;
+  }
 }
 
 input:focus-visible,
@@ -267,18 +294,20 @@ select:focus-visible {
     180deg,
     rgba(10, 12, 16, 0.42) 0%,
     rgba(10, 12, 16, 0) 14%,
-    rgba(10, 12, 16, 0) 72%,
-    rgba(10, 12, 16, 0.72) 100%
+    rgba(10, 12, 16, 0) 64%,
+    rgba(10, 12, 16, 0.78) 84%,
+    rgba(10, 12, 16, 0.94) 100%
   );
 }
 
 :root[data-theme="light"] .hz2-stage-veil {
   background: linear-gradient(
     180deg,
-    rgba(246, 245, 241, 0.56) 0%,
+    rgba(246, 245, 241, 0.54) 0%,
     rgba(246, 245, 241, 0) 14%,
-    rgba(246, 245, 241, 0) 74%,
-    rgba(246, 245, 241, 0.74) 100%
+    rgba(246, 245, 241, 0) 64%,
+    rgba(246, 245, 241, 0.80) 84%,
+    rgba(246, 245, 241, 0.95) 100%
   );
 }
 
@@ -554,12 +583,56 @@ select:focus-visible {
 
 .hz4-topbar-pill {
   position: absolute;
-  inset: 0;
-  z-index: -1;
+  left: 0;
+  top: 0;
+  z-index: 0;
   border-radius: var(--radius-pill);
   background: var(--seg-thumb);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
   pointer-events: none;
+}
+
+/* Shared measured sliding thumb (useSlidingThumb). Transform-driven so the
+   glide stays on the compositor and retargets smoothly mid-flight. */
+.slide-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.slide-thumb[data-animated="true"] {
+  transition:
+    transform 260ms cubic-bezier(0.3, 0.75, 0.1, 1),
+    width 260ms cubic-bezier(0.3, 0.75, 0.1, 1),
+    height 260ms cubic-bezier(0.3, 0.75, 0.1, 1),
+    opacity 160ms ease;
+}
+
+/* Long-running commits (e.g. switching to TUN restarts the core): after a
+   beat, the thumb breathes softly so the choice reads as "applying". */
+.is-pending > .slide-thumb {
+  animation: velaThumbBreath 1.2s ease-in-out 420ms infinite;
+}
+
+@keyframes velaThumbBreath {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide-thumb[data-animated="true"] {
+    transition: opacity 120ms ease;
+  }
+  .is-pending > .slide-thumb {
+    animation: none;
+  }
 }
 
 .hz4-topbar-seg button {
@@ -575,7 +648,7 @@ select:focus-visible {
   background: transparent;
   color: var(--text-muted);
   font-size: var(--fs-meta);
-  font-weight: 540;
+  font-weight: 580;
   white-space: nowrap;
   cursor: pointer;
   transition: color 150ms ease;
@@ -592,7 +665,12 @@ select:focus-visible {
 
 .hz4-topbar-seg button.active {
   color: var(--seg-thumb-fg);
-  font-weight: 600;
+}
+
+/* The current choice stays legible while the group is temporarily locked. */
+.hz4-topbar-seg button.active:disabled {
+  animation: none;
+  opacity: 1;
 }
 
 .hz4-topbar-tools {
@@ -886,6 +964,9 @@ select:focus-visible {
 .app-shell[data-page="overview"] .dock-scrim {
   height: 82px;
   opacity: 0.78;
+  /* Sit between the map and the overview chrome: it should shade the map
+     behind the dock, not wash out the corner readouts drawn above it. */
+  z-index: 4;
 }
 
 .app-shell[data-chain-active="true"] .dock-scrim {

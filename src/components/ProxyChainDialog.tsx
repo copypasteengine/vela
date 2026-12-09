@@ -142,12 +142,12 @@ export default function ProxyChainDialog({
         : entryId && !entry
           ? "原入口节点已不存在，请重新选择。"
           : entry && (entry.id === exit.id || blocked.has(entry.name))
-            ? "入口不能是落地节点自身，也不能经过这条线路。"
+            ? "入口不能是落地节点自身，也不能经过这条链路。"
             : (entryChain.error ??
               (!name.trim()
-                ? "请填写线路名称。"
+                ? "请填写链路名称。"
                 : !editing && nodes.some((node) => node.name === name.trim())
-                  ? "已有同名线路，请换一个名称。"
+                  ? "已有同名链路，请换一个名称。"
                   : null));
 
   const savedNode = saved
@@ -235,7 +235,9 @@ export default function ProxyChainDialog({
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        if (event.defaultPrevented) return;
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+          return;
+        }
         event.preventDefault();
         requestClose();
         return;
@@ -259,7 +261,9 @@ export default function ProxyChainDialog({
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      if (previousFocus?.isConnected) previousFocus.focus();
+      if (previousFocus?.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     };
   }, [requestClose, previousFocus]);
 
@@ -698,7 +702,7 @@ export default function ProxyChainDialog({
               <input
                 value={name}
                 readOnly={editing}
-                aria-label="线路名称"
+                aria-label="链路名称"
                 placeholder="选定双跳后自动命名，也可自定义"
                 onChange={(event) => setCustomName(event.target.value)}
               />
@@ -837,7 +841,7 @@ export default function ProxyChainDialog({
                           : ""}
                       </p>
                     ) : (
-                      <p>线路已保存，尚未完成真实出口核验。</p>
+                      <p>链路已保存，尚未完成真实出口核验。</p>
                     )}
                   </div>
                   {!snapshot.scan.running && !ready && !savedChain.error && (
@@ -852,7 +856,7 @@ export default function ProxyChainDialog({
                   )}
                 </div>
                 <p className="chain-result-footnote">
-                  设为默认出口会固定对应地区的线路，使用该地区的规则也会跟随。
+                  设为默认出口会固定对应地区的节点，使用该地区的规则也会跟随。
                   {snapshot.directOnly
                     ? "当前为全部直连，使用后将切换为分流。"
                     : "分流时，直连规则继续生效。"}
@@ -1016,7 +1020,7 @@ export default function ProxyChainDialog({
                           )}
                         </div>
                         <small>
-                          修改前置入口后，系统会自动重新核验这条线路的真实出口。
+                          修改前置入口后，系统会自动重新核验这条链路的真实出口。
                         </small>
                       </div>
                     </section>
@@ -1070,7 +1074,7 @@ export default function ProxyChainDialog({
                   )}
                   {!editing && exit?.dialerProxy && (
                     <p className="chain-hint">
-                      新线路将使用本次选择的入口替代落地节点原有的前置链路。
+                      新链路将使用本次选择的入口替代落地节点原有的前置链路。
                     </p>
                   )}
                   {editing && !entryId && (
@@ -1341,7 +1345,7 @@ function ChainNodePicker({
             <span className="chain-opt-code">—</span>
             <span className="chain-opt-body">
               <strong>不使用前置节点</strong>
-              <small>移除这条线路的入口</small>
+              <small>移除这条链路的入口</small>
             </span>
             <span className={cx("chain-opt-check", !value && "checked")}>
               <Check size={11} aria-hidden="true" />

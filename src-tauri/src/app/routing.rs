@@ -1,6 +1,56 @@
 use super::*;
 use crate::sync_util::MutexExt;
 
+fn needs_capacity_recheck(previous: &StoredState, next: &StoredState) -> bool {
+    if previous.connection_mode != next.connection_mode
+        || previous.direct_only != next.direct_only
+        || previous.dns != next.dns
+        || previous.tun != next.tun
+        || previous.routing_strategy != next.routing_strategy
+        || previous.system_proxy_bypass != next.system_proxy_bypass
+    {
+        return true;
+    }
+    if previous.nodes.len() != next.nodes.len()
+        || !previous.nodes.iter().zip(&next.nodes).all(|(a, b)| {
+            a.id == b.id
+                && a.name == b.name
+                && previous.node_available(a) == next.node_available(b)
+        })
+    {
+        return true;
+    }
+    if !previous
+        .subscriptions
+        .iter()
+        .map(|source| (&source.id, source.enabled))
+        .eq(next
+            .subscriptions
+            .iter()
+            .map(|source| (&source.id, source.enabled)))
+    {
+        return true;
+    }
+    if previous.rules.len() != next.rules.len()
+        || serde_json::to_vec(&previous.rules).ok() != serde_json::to_vec(&next.rules).ok()
+    {
+        return true;
+    }
+    previous.rule_resources.len() != next.rule_resources.len()
+        || !previous
+            .rule_resources
+            .iter()
+            .zip(next.rule_resources.iter())
+            .all(|((k1, r1), (k2, r2))| {
+                k1 == k2
+                    && r1.name == r2.name
+                    && r1.behavior == r2.behavior
+                    && r1.url == r2.url
+                    && r1.updated_at == r2.updated_at
+                    && r1.payload == r2.payload
+            })
+}
+
 fn needs_core_config_validation(previous: &StoredState, next: &StoredState) -> bool {
     if previous.connection_mode != next.connection_mode
         || previous.allow_lan != next.allow_lan
@@ -87,18 +137,18 @@ impl AppInner {
             crate::nodes::probe_nodes(data, &HashSet::from([node_id.as_str()]))?;
             let node = data
                 .node(&node_id)
-                .ok_or_else(|| anyhow!("节点已不存在，请重新选择线路"))?;
+                .ok_or_else(|| anyhow!("节点已不存在，请重新选择节点"))?;
             anyhow::ensure!(data.node_available(node), "此节点的来源已停用");
-            anyhow::ensure!(node.probe_error.is_none(), "线路核验失败，请重新核验后使用");
+            anyhow::ensure!(node.probe_error.is_none(), "节点核验失败，请重新核验后使用");
             let code = node
                 .geo
                 .as_ref()
-                .ok_or_else(|| anyhow!("请等待线路完成出口核验"))?
+                .ok_or_else(|| anyhow!("请等待节点完成出口核验"))?
                 .country_code
                 .to_ascii_uppercase();
             anyhow::ensure!(
                 code.len() == 2 && code.bytes().all(|ch| ch.is_ascii_alphabetic()),
-                "线路尚未获得有效的出口地区"
+                "节点尚未获得有效的出口地区"
             );
             data.region_pins.insert(code.clone(), node_id.clone());
             data.selected_region = Some(code);
@@ -109,7 +159,7 @@ impl AppInner {
         .await?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
-            message: Some("已将线路设为默认出口；该地区的规则也会使用此线路".into()),
+            message: Some("已将节点设为默认出口；该地区的规则也会使用此节点".into()),
         })
     }
 
@@ -187,7 +237,9 @@ impl AppInner {
                 .context("无法应用更改，请先调整默认地区或断开连接")?;
         }
         next.block_unavailable_regions = connected;
-        self.check_capacity(&next).await?;
+        if needs_capacity_recheck(&previous, &next) {
+            self.check_capacity(&next).await?;
+        }
         self.require_geo_ready(&next).await?;
         // Metadata and fresh verification timestamps do not require a core reload.
         if crate::backup::full_config_hash(&previous) == crate::backup::full_config_hash(&next)
@@ -256,7 +308,7 @@ impl AppInner {
                 if !groups.is_empty() {
                     let raw = mihomo_api::connections(&client, &controller)
                         .await
-                        .context("无法预览受影响连接，尚未切换线路")?;
+                        .context("无法预览受影响连接，尚未切换出口")?;
                     let ids = raw
                         .connections
                         .into_iter()
@@ -321,13 +373,13 @@ impl AppInner {
                 Ok(result) if result.failed == 0 => {}
                 Ok(result) => {
                     self.connection.lock().await.warning = Some(format!(
-                        "线路已切换，{} 条旧连接未能结束，请在连接页重试",
+                        "出口已切换，{} 条旧连接未能结束，请在连接页重试",
                         result.failed
                     ))
                 }
                 Err(error) => {
                     self.connection.lock().await.warning =
-                        Some(format!("线路已切换，结束旧连接失败：{error}"))
+                        Some(format!("出口已切换，结束旧连接失败：{error}"))
                 }
             }
         }
@@ -360,7 +412,7 @@ impl AppInner {
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(if connected {
-                format!("已切换默认出口地区：{code}；新连接使用新线路，已有连接可在连接页结束")
+                format!("已切换默认出口地区：{code}；新连接使用新出口，已有连接可在连接页结束")
             } else {
                 format!("已预设默认出口地区：{code}")
             }),
@@ -424,7 +476,7 @@ impl AppInner {
                 }
                 None => {
                     if data.region_pins.remove(&code).is_some() {
-                        format!("{code} 地区已恢复自动选择，不再锁定单条线路")
+                        format!("{code} 地区已恢复自动选择，不再锁定单个节点")
                     } else {
                         format!("{code} 地区当前没有固定节点")
                     }
@@ -721,14 +773,16 @@ impl AppInner {
     }
 
     pub async fn set_theme(&self, theme: ThemePreference) -> Result<ActionResult> {
-        let _config = self.config_apply.lock().await;
         let previous = self.data.read().await.theme;
-        self.data.write().await.theme = theme;
-        if let Err(error) = self.persist().await {
-            self.data.write().await.theme = previous;
-            return Err(error);
+        if previous != theme {
+            self.data.write().await.theme = theme;
+            if let Err(error) = self.persist().await {
+                self.data.write().await.theme = previous;
+                return Err(error);
+            }
         }
-        self.apply_native_theme(theme)?;
+        let latest = self.data.read().await.theme;
+        self.apply_native_theme(latest)?;
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(

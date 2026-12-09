@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, MaintenancePreferences } from "../types";
@@ -14,12 +15,23 @@ export default function MaintenanceSettings({
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
   const [saved, markSaved] = useTransientSaved();
+  // Accumulate edits made in quick succession: each queued save carries every
+  // earlier pending change instead of re-sending the stale `preferences` prop.
+  const pendingRef = useRef<Partial<MaintenancePreferences>>({});
+  const inflightRef = useRef(0);
   const save = (patch: Partial<MaintenancePreferences>) => {
-    void onAction("maintenance", () =>
-      api.setMaintenancePreferences({ ...preferences, ...patch }),
-    ).then((ok) => {
-      if (ok) markSaved();
-    });
+    pendingRef.current = { ...pendingRef.current, ...patch };
+    const merged = { ...preferences, ...pendingRef.current };
+    inflightRef.current += 1;
+    return onAction("maintenance", () => api.setMaintenancePreferences(merged))
+      .then((ok) => {
+        if (ok) markSaved();
+        return ok;
+      })
+      .finally(() => {
+        inflightRef.current -= 1;
+        if (inflightRef.current === 0) pendingRef.current = {};
+      });
   };
   return (
     <section className="setting-section maintenance-settings">

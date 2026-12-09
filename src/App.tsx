@@ -31,13 +31,11 @@ import SettingsPage from "./components/SettingsPage";
 import BrandMark from "./components/BrandMark";
 import HorizonMapCanvas from "./components/HorizonMapCanvas";
 import RoutingPolicySwitch from "./components/RoutingPolicySwitch";
+import SegmentedSwitch, {
+  type SegmentedOption,
+} from "./components/SegmentedSwitch";
 import SpotlightPalette from "./components/SpotlightPalette";
 import TerminalCopyControl from "./components/TerminalCopyControl";
-import {
-  loadTelemetryVizMode,
-  saveTelemetryVizMode,
-  type TelemetryVizMode,
-} from "./components/TelemetryChamber";
 import { Spinner, Toast } from "./components/ui";
 import { KernelLiveProvider } from "./context/KernelLiveContext";
 import {
@@ -54,7 +52,6 @@ import {
 import {
   velaPageVariants,
   VELA_SPRING_STAGE,
-  VELA_SPRING_TACTILE,
   type VelaPageTransitionContext,
 } from "./motion";
 import {
@@ -102,7 +99,6 @@ function AppContent() {
   const { snapshot, page, setPage } = controller;
 
   const [dockTray, setDockTrayState] = useState<DockTray>("none");
-  const [vizMode, setVizMode] = useState<TelemetryVizMode>(loadTelemetryVizMode);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [hoveredRegion, setHoveredRegion] = useState<string | null>(null);
   const [hoveredSubRegions, setHoveredSubRegions] = useState<string[] | null>(
@@ -146,11 +142,6 @@ function AppContent() {
   useEffect(() => {
     setDockTrayState("none");
   }, [page]);
-
-  const handleVizModeChange = useCallback((next: TelemetryVizMode) => {
-    setVizMode(next);
-    saveTelemetryVizMode(next);
-  }, []);
 
   if (prevPageRef.current !== page) {
     transitionCtxRef.current = {
@@ -592,7 +583,6 @@ function AppContent() {
 
           <div className="topbar-meta" data-no-drag>
             <RoutingPolicySwitch
-              variant="topbar"
               value={policy}
               disabled={mapSelectBusy}
               onChange={controller.setRoutingPolicy}
@@ -653,7 +643,6 @@ function AppContent() {
                 className="hz4-topbar-icon-btn"
                 aria-label="切换外观主题"
                 title={themeTooltip}
-                disabled={controller.busy === "theme"}
                 onClick={() => void controller.setTheme(nextTheme)}
               >
                 <ThemeIcon size={13.5} aria-hidden="true" />
@@ -770,7 +759,7 @@ function AppContent() {
                     查看
                     {routingNoticeDestination(snapshot) === "rules"
                       ? "规则"
-                      : "线路"}
+                      : "节点"}
                   </button>
                 )}
             </div>
@@ -799,11 +788,7 @@ function AppContent() {
                   <Overview
                     snapshot={snapshot}
                     busy={controller.busy}
-                    dockTray={dockTray}
-                    onToggleTelemetry={() =>
-                      setDockTray(dockTray === "telemetry" ? "none" : "telemetry")
-                    }
-                    vizMode={vizMode}
+                    dockTray={effectiveDockTray === "none" ? "none" : "region"}
                     hoveredRegion={hoveredRegion}
                     onHoverRegion={setHoveredRegion}
                     onSelectRegion={controller.selectRegion}
@@ -943,8 +928,6 @@ function AppContent() {
           onDisconnect={controller.disconnect}
           dockTray={dockTray}
           onDockTrayChange={setDockTray}
-          vizMode={vizMode}
-          onVizModeChange={handleVizModeChange}
           onSelectRegion={controller.selectRegion}
           onSelectAuto={controller.selectAutoExit}
           onTestDelays={controller.testNodeDelays}
@@ -971,6 +954,7 @@ function AppContent() {
             key={controller.toast.id}
             message={controller.toast.message}
             tone={controller.toast.tone}
+            action={controller.toast.action}
             onClose={() => controller.setToast(null)}
           />
         )}
@@ -998,6 +982,19 @@ function AppContent() {
   );
 }
 
+const MODE_OPTIONS: ReadonlyArray<SegmentedOption<ConnectionMode>> = [
+  {
+    value: "systemProxy",
+    label: "代理",
+    title: "为支持系统代理的应用接管 HTTP/SOCKS 流量",
+  },
+  {
+    value: "tun",
+    label: "TUN",
+    title: "使用虚拟网卡全局接管（支持终端与全部应用）",
+  },
+];
+
 function TopbarModeSwitch({
   value,
   disabled,
@@ -1005,51 +1002,16 @@ function TopbarModeSwitch({
 }: {
   value: ConnectionMode;
   disabled?: boolean;
-  onChange: (mode: ConnectionMode) => void;
+  onChange: (mode: ConnectionMode) => unknown;
 }) {
   return (
-    <div
-      className="hz4-topbar-seg mode-switch"
-      role="group"
-      aria-label="接管方式"
-    >
-      {(
-        [
-          {
-            id: "systemProxy",
-            label: "代理",
-            title: "为支持系统代理的应用接管 HTTP/SOCKS 流量",
-          },
-          {
-            id: "tun",
-            label: "TUN",
-            title: "使用虚拟网卡全局接管（支持终端与全部应用）",
-          },
-        ] as const
-      ).map((item) => {
-        const active = value === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            className={cx(active && "active")}
-            aria-pressed={active}
-            disabled={disabled}
-            title={item.title}
-            onClick={() => onChange(item.id)}
-          >
-            {active && (
-              <motion.i
-                layoutId="vela-topbar-mode-pill"
-                className="hz4-topbar-pill"
-                aria-hidden="true"
-                transition={VELA_SPRING_TACTILE}
-              />
-            )}
-            <span>{item.label}</span>
-          </button>
-        );
-      })}
-    </div>
+    <SegmentedSwitch
+      className="mode-switch"
+      ariaLabel="接管方式"
+      options={MODE_OPTIONS}
+      value={value}
+      disabled={disabled}
+      onChange={onChange}
+    />
   );
 }

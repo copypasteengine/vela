@@ -505,8 +505,8 @@ impl AppInner {
         {
             connection.exit_geo = None;
             connection.exit_error =
-                Some("核验期间线路发生切换，出口结果暂未确认，请稍后刷新".into());
-            bail!("核验结果无法归属到稳定线路，未暂停任何节点");
+                Some("核验期间出口发生切换，出口结果暂未确认，请稍后刷新".into());
+            bail!("核验结果无法归属到稳定节点，未暂停任何节点");
         }
         let result = match result {
             Ok(actual) => {

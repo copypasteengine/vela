@@ -99,6 +99,8 @@ export default function NodeEditor({
   const [generation, setGeneration] = useState(0);
   const errorId = useId();
   const errorRef = useRef<HTMLDivElement>(null);
+  const editorBodyRef = useRef<HTMLDivElement>(null);
+  const prevLoadingRef = useRef(loading);
   const protocol = String(config.type);
   const fields = PROTOCOL_FIELDS[protocol]?.fields ?? [];
   const groups = useMemo(
@@ -135,6 +137,25 @@ export default function NodeEditor({
       active = false;
     };
   }, [nodeId]);
+
+  useEffect(() => {
+    const justFinishedLoading = prevLoadingRef.current && !loading;
+    prevLoadingRef.current = loading;
+    if (loading || loadFailed) return;
+    if (!justFinishedLoading && mode !== "yaml" && mode !== "links") return;
+    const raf = window.requestAnimationFrame(() => {
+      const root = editorBodyRef.current;
+      if (!root) return;
+      const target =
+        mode === "yaml" || mode === "links"
+          ? root.querySelector<HTMLElement>("textarea:not(:disabled)")
+          : [...root.querySelectorAll<HTMLElement>('input:not(:disabled):not([type="hidden"]), textarea:not(:disabled)')].find(
+              (el) => el.getClientRects().length > 0,
+            );
+      target?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [loading, loadFailed, mode]);
 
   useEffect(() => {
     if (!error) return;
@@ -232,7 +253,7 @@ export default function NodeEditor({
           正在读取完整节点配置
         </div>
       ) : (
-        <>
+        <div ref={editorBodyRef}>
           <div className="editor-toolbar">
             <GlidingGroup activeKey={`${mode}:${Boolean(!nodeId && onLinks)}`} className="segmented" ariaLabel="节点编辑方式">
               <button
@@ -377,7 +398,7 @@ export default function NodeEditor({
               </p>
             </>
           )}
-        </>
+        </div>
       )}
     </Modal>
   );

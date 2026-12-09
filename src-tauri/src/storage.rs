@@ -169,11 +169,11 @@ pub async fn save_state(data_dir: &Path, state: &StoredState) -> Result<()> {
         node.probe_error = None;
     }
     let bytes = serde_json::to_vec_pretty(&config)?;
-    atomic_write(
-        &data_dir.join("node-cache.json"),
-        &serde_json::to_vec(&cache)?,
-    )
-    .await?;
+    let cache_path = data_dir.join("node-cache.json");
+    let cache_bytes = serde_json::to_vec(&cache)?;
+    if fs::read(&cache_path).await.ok().as_deref() != Some(cache_bytes.as_slice()) {
+        atomic_write(&cache_path, &cache_bytes).await?;
+    }
     let path = data_dir.join("state.json");
     let old = fs::read(&path).await.ok();
     if old.as_deref() == Some(&bytes) {

@@ -1,13 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
   ArrowRight,
   Check,
-  ChevronUp,
+  ChevronRight,
   Compass,
   Copy,
-  Info,
   RefreshCw,
   Rss,
   Zap,
@@ -19,62 +18,52 @@ import { interactionState, routingNoticeDestination } from "../experience";
 import type {
   ActionErrorHandler,
   ConnectionMode,
-  KernelTraffic,
   RoutingPolicy,
   Snapshot,
 } from "../types";
 import {
   countryName,
   cx,
-  formatBytes,
-  formatRate,
   formatRelative,
-  formatTrafficBytes,
   latencyTone,
 } from "../utils";
 import type { DockTray, Page } from "./CommandBar";
-import type { TelemetryVizMode } from "./TelemetryChamber";
+import OverviewTelemetry from "./OverviewTelemetry";
 import { AnchoredPopover, Spinner } from "./ui";
 
-function buildMiniBars(history: KernelTraffic[], count = 10): number[] {
-  if (!history.length) return Array.from({ length: count }, () => 18);
-  const recent = history.slice(-count);
-  const peak = Math.max(1024, ...recent.map((p) => p.downloadBps));
-  const padded = [
-    ...Array.from({ length: Math.max(0, count - recent.length) }, () => 0),
-    ...recent.map((p) => p.downloadBps),
-  ];
-  return padded.map((v) =>
-    Math.max(14, Math.min(100, Math.round((v / peak) * 100))),
-  );
+const shortZhRegions = new Intl.DisplayNames(["zh-CN"], {
+  type: "region",
+  style: "short",
+});
+const shortEnRegions = new Intl.DisplayNames(["en"], {
+  type: "region",
+  style: "short",
+});
+
+function shortRegionTitle(code?: string | null): string {
+  if (!code) return "未知地区";
+  const upper = code.toUpperCase();
+  try {
+    return shortZhRegions.of(upper) || countryName(upper);
+  } catch {
+    return countryName(upper);
+  }
 }
 
-function buildMiniCurve(history: KernelTraffic[]) {
-  const recent = history.slice(-16);
-  if (recent.length < 2) return { down: "", up: "" };
-  const peak = Math.max(
-    1024,
-    ...recent.flatMap((p) => [p.downloadBps, p.uploadBps]),
-  );
-  const w = 44;
-  const h = 15;
-  const makePath = (key: "downloadBps" | "uploadBps") =>
-    recent
-      .map((p, i) => {
-        const x = (i / (recent.length - 1)) * w;
-        const y = h - 1.5 - (p[key] / peak) * (h - 3);
-        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-  return { down: makePath("downloadBps"), up: makePath("uploadBps") };
+function shortEnglishRegion(code?: string | null): string {
+  if (!code) return "";
+  const upper = code.toUpperCase();
+  try {
+    return shortEnRegions.of(upper) || "";
+  } catch {
+    return "";
+  }
 }
 
 export default function Overview({
   snapshot,
   busy,
   dockTray,
-  onToggleTelemetry,
-  vizMode,
   hoveredRegion,
   onNavigate,
   onSetRoutingPolicy,
@@ -87,8 +76,6 @@ export default function Overview({
   snapshot: Snapshot;
   busy: string | null;
   dockTray: DockTray;
-  onToggleTelemetry: () => void;
-  vizMode: TelemetryVizMode;
   hoveredRegion: string | null;
   onHoverRegion: (code: string | null) => void;
   onSelectRegion: (
@@ -106,8 +93,8 @@ export default function Overview({
 }) {
   const live = useKernelLiveContext();
   const [showDetails, setShowDetails] = useState(false);
-  const [exitPopoverOpen, setExitPopoverOpen] = useState(false);
   const [ipCopied, setIpCopied] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeExit, setActiveExit] = useState<{
     node: string | null;
     delayMs: number | null;
@@ -118,8 +105,6 @@ export default function Overview({
   const probeEpochRef = useRef(0);
   const mountedRef = useRef(true);
   const noticeBtnRef = useRef<HTMLButtonElement>(null);
-  const exitPopoverRef = useRef<HTMLDivElement>(null);
-  const exitInfoBtnRef = useRef<HTMLButtonElement>(null);
 
   const connected = snapshot.connection.connected;
   const starting = snapshot.connection.starting || busy === "connect";
@@ -132,38 +117,25 @@ export default function Overview({
     };
   }, [onActiveLatencyChange]);
 
-  // Close Exit Details Popover when Dock tray expands or clicking outside / Esc
+  // Keep the live uptime clock ticking smoothly once per second while connected.
   useEffect(() => {
-    if (dockTray !== "none" && exitPopoverOpen) {
-      setExitPopoverOpen(false);
-    }
-  }, [dockTray, exitPopoverOpen]);
+    if (!connected) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [connected]);
 
-  useEffect(() => {
-    if (!exitPopoverOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (
-        exitPopoverRef.current?.contains(target) ||
-        exitInfoBtnRef.current?.contains(target)
-      ) {
-        return;
-      }
-      setExitPopoverOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setExitPopoverOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [exitPopoverOpen]);
+  // Portal anchor in topbar center (used only for map-pin hover preview so the
+  // topbar stays calm and never duplicates the bottom-left hero).
+  const [topbarCenterEl, setTopbarCenterEl] = useState<HTMLElement | null>(() =>
+    typeof document !== "undefined"
+      ? document.getElementById("vela-topbar-center")
+      : null,
+  );
+  useLayoutEffect(() => {
+    const el = document.getElementById("vela-topbar-center");
+    if (el) setTopbarCenterEl(el);
+  }, []);
 
   const probeExitDelay = async (manual = false) => {
     if (!connected || snapshot.directOnly || probingExitRef.current) return;
@@ -308,11 +280,11 @@ export default function Overview({
   const startedMs = started ? Date.parse(started) : Number.NaN;
   const elapsed =
     connected && Number.isFinite(startedMs)
-      ? Math.max(0, Math.floor((Date.now() - startedMs) / 1000))
+      ? Math.max(0, Math.floor((nowMs - startedMs) / 1000))
       : null;
   const uptime =
     elapsed == null
-      ? "—"
+      ? null
       : [
           Math.floor(elapsed / 3600),
           Math.floor(elapsed / 60) % 60,
@@ -333,12 +305,6 @@ export default function Overview({
     }
   };
 
-  const miniBars = useMemo(
-    () => buildMiniBars(live.history, 10),
-    [live.history],
-  );
-  const miniCurve = useMemo(() => buildMiniCurve(live.history), [live.history]);
-
   if (!snapshot.nodes.length && !snapshot.directOnly && !connected) {
     return (
       <FirstFlight
@@ -349,7 +315,6 @@ export default function Overview({
     );
   }
 
-  const originCity = snapshot.directExit?.city || "本地";
   const activeRegionCode =
     !starting &&
     connected &&
@@ -362,25 +327,49 @@ export default function Overview({
           snapshot.selectedRegion
         ? snapshot.selectedRegion.toUpperCase()
         : null;
-  const activeRegionName = activeRegionCode
-    ? countryName(activeRegionCode)
-    : "自动择优";
 
   const activeRegionView = activeRegionCode
     ? snapshot.regions.find(
         (r) => r.code.toUpperCase() === activeRegionCode,
       )
     : undefined;
+
+  // Hero always truthfully shows the current active network exit:
+  // connected proxy -> exitGeo (fallback selectedRegion); disconnected -> directExit.
+  const heroCode =
+    !starting && network?.countryCode
+      ? network.countryCode.toUpperCase()
+      : activeRegionCode;
+
+  const regionTitle = starting
+    ? "连接中"
+    : network?.countryCode
+      ? shortRegionTitle(network.countryCode)
+      : !snapshot.directOnly && activeRegionCode
+        ? shortRegionTitle(activeRegionCode)
+        : snapshot.directOnly
+          ? "本机直连"
+          : "自动择优";
+
+  const enName = shortEnglishRegion(heroCode);
+  const rawCity = !starting ? network?.city?.trim() || "" : "";
+  const cityDistinct =
+    rawCity &&
+    rawCity.toLowerCase() !== regionTitle.toLowerCase() &&
+    rawCity.toLowerCase() !== enName.toLowerCase();
+  const heroSub = starting
+    ? ""
+    : cityDistinct
+      ? `${rawCity}${heroCode ? ` · ${heroCode}` : ""}`
+      : enName
+        ? `${enName}${heroCode ? ` · ${heroCode}` : ""}`
+        : heroCode || "";
+
   const displayNodeName =
     activeExit?.node ||
     activeRegionView?.pinnedNodeName ||
     activeRegionView?.fastestNodeName ||
     null;
-  const whisperDestText = displayNodeName
-    ? displayNodeName.includes(activeRegionName)
-      ? displayNodeName
-      : `${activeRegionName} · ${displayNodeName}`
-    : activeRegionName;
   const displayDelayMs =
     activeExit?.delayMs ?? activeRegionView?.bestLatencyMs ?? null;
   const delayToneCls = latencyTone(displayDelayMs);
@@ -390,7 +379,16 @@ export default function Overview({
       ? network.asn
         ? `AS${network.asn}${network.organization ? ` · ${network.organization}` : ""}`
         : network.organization
-      : "—";
+      : null;
+
+  const modeText = snapshot.connectionMode === "tun" ? "TUN" : "系统代理";
+  const statusLineText = starting
+    ? `正在建立${modeText}连接…`
+    : connected
+      ? snapshot.directOnly
+        ? `直连运行中${uptime ? ` · ${uptime}` : ""}`
+        : `已连接${uptime ? ` · ${uptime}` : ""}`
+      : `待命 · 本机直连 · ${modeText}`;
 
   const firstConn =
     connected && live.connections
@@ -413,21 +411,16 @@ export default function Overview({
       ? `${firstConn.process ? `${firstConn.process} · ` : ""}${firstConn.host} → ${formatWhisperExit(firstConn)}`
       : connected
         ? snapshot.directOnly
-          ? "全部直连运行中"
+          ? "全部流量直连"
           : `${snapshot.nodes.filter((n) => n.available).length} 节点就绪`
-        : `未接管系统流量 · 连接后按${snapshot.connectionMode === "tun" ? " TUN " : "系统代理"}生效`;
+        : null;
 
   const activeConnCount =
     connected && live.connections
       ? (live.connections.activeCount ?? live.connections.connections.length)
       : null;
 
-  const totalTraffic =
-    connected && live.connections
-      ? live.connections.downloadTotal + live.connections.uploadTotal
-      : null;
-
-  // Bare Typographic Topbar Center Route Whisper (Portaled cleanly into #vela-topbar-center)
+  // Map-pin hover preview whisper in topbar center (keeps topbar completely empty at rest).
   const previewRegion =
     hoveredRegion && hoveredRegion.toUpperCase() !== activeRegionCode
       ? snapshot.regions.find(
@@ -435,115 +428,50 @@ export default function Overview({
         ) ?? null
       : null;
 
-  const [topbarCenterEl, setTopbarCenterEl] = useState<HTMLElement | null>(() =>
-    typeof document !== "undefined"
-      ? document.getElementById("vela-topbar-center")
-      : null,
-  );
-  useLayoutEffect(() => {
-    const el = document.getElementById("vela-topbar-center");
-    if (el) setTopbarCenterEl(el);
-  }, []);
+  const previewNode =
+    topbarCenterEl && previewRegion
+      ? createPortal(
+          <div className="route-whisper" aria-live="polite">
+            <i className="whisper-dot" aria-hidden="true" />
+            <em className="whisper-preview">预览</em>
+            <span className="whisper-sep" aria-hidden="true">
+              →
+            </span>
+            <span className="whisper-link">
+              {(() => {
+                const label = shortRegionTitle(previewRegion.code);
+                const fast = previewRegion.fastestNodeName;
+                if (!fast) return label;
+                return fast.includes(label) ? fast : `${label} · ${fast}`;
+              })()}
+            </span>
+            {previewRegion.bestLatencyMs != null && (
+              <span className="whisper-mono">
+                {previewRegion.bestLatencyMs} ms
+              </span>
+            )}
+          </div>,
+          topbarCenterEl,
+        )
+      : null;
 
-  const routeWhisperNode = topbarCenterEl
-    ? createPortal(
-        <div className="route-whisper" aria-live="polite">
-          <i className="whisper-dot" aria-hidden="true" />
-          {previewRegion ? (
-            <>
-              <em className="whisper-preview">预览</em>
-              <span className="whisper-sep" aria-hidden="true">
-                →
-              </span>
-              <span className="whisper-link">
-                {(() => {
-                  const previewLabel = countryName(previewRegion.code);
-                  const fast = previewRegion.fastestNodeName;
-                  if (!fast) return previewLabel;
-                  return fast.includes(previewLabel)
-                    ? fast
-                    : `${previewLabel} · ${fast}`;
-                })()}
-              </span>
-              {previewRegion.bestLatencyMs != null && (
-                <span className="whisper-mono">
-                  {previewRegion.bestLatencyMs} ms
-                </span>
-              )}
-            </>
-          ) : snapshot.directOnly ? (
-            <>
-              <span className="whisper-origin">{originCity}</span>
-              <span className="whisper-sep" aria-hidden="true">
-                ·
-              </span>
-              <span className="whisper-link is-muted">
-                {connected ? "直连模式运行中" : "已设直连模式"}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="whisper-origin">{originCity}</span>
-              <span className="whisper-sep" aria-hidden="true">
-                →
-              </span>
-              <button
-                type="button"
-                className={cx("whisper-link", !connected && "is-muted")}
-                onClick={() => onNavigate("nodes")}
-                title="查看和管理节点"
-              >
-                {whisperDestText}
-              </button>
-              {connected && !snapshot.directOnly && (
-                <button
-                  type="button"
-                  className={cx(
-                    "whisper-delay-btn overview-exit-delay-btn",
-                    delayToneCls,
-                  )}
-                  disabled={probingExitDelay}
-                  onClick={() => void probeExitDelay(true)}
-                  title="点击立即实测当前出口延迟"
-                >
-                  {probingExitDelay
-                    ? "测速中…"
-                    : displayDelayMs != null
-                      ? `${displayDelayMs} ms`
-                      : "测延迟"}
-                </button>
-              )}
-              {activeConnCount != null && (
-                <>
-                  <span className="whisper-sep" aria-hidden="true">
-                    ·
-                  </span>
-                  <button
-                    type="button"
-                    className="whisper-link is-muted"
-                    onClick={() => onNavigate("connections")}
-                    title="查看实时活跃连接"
-                  >
-                    {activeConnCount} 活跃会话
-                  </button>
-                </>
-              )}
-            </>
-          )}
-        </div>,
-        topbarCenterEl,
-      )
-    : null;
+  const ipTooltip = [
+    network?.ip,
+    ispLabel,
+    network?.checkedAt ? `核验 ${formatRelative(network.checkedAt)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div
       className="page network-overview hz0-overview"
-      data-atlas-open={dockTray === "region" ? "true" : "false"}
+      data-atlas-open={dockTray !== "none" ? "true" : "false"}
       data-conn-state={
         starting ? "starting" : connected ? "connected" : "disconnected"
       }
     >
-      {topbarCenterEl && routeWhisperNode}
+      {previewNode}
 
       {/* Subtle Actionable Notice Pill (only visible when attention needed) */}
       {message && (
@@ -560,7 +488,7 @@ export default function Overview({
             }
           >
             {message === snapshot.connection.routingWarning
-              ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "线路"}`
+              ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "节点"}`
               : "查看详情"}
           </button>
         </div>
@@ -577,240 +505,141 @@ export default function Overview({
         <p className="overview-notice-details">{message}</p>
       </AnchoredPopover>
 
-      {/* Symmetrical Bottom-Left 46px Horizon Wing: Live Rates + Mini-Wave -> Morphs Open Dock Chamber B */}
-      <div className="map-corner-telemetry">
-        <button
-          type="button"
-          className={cx("tel-wing-btn", dockTray === "telemetry" && "is-open")}
-          aria-expanded={dockTray === "telemetry"}
-          aria-label="展开实时上下行波形"
-          title="展开 / 收起 60 秒实时吞吐波形（微柱 / 曲线）"
-          onClick={() => {
-            setExitPopoverOpen(false);
-            onToggleTelemetry();
-          }}
-        >
-          <span className="corner-speeds">
-            <span className="corner-speed is-down">
-              <em>↓</em>
-              <strong>
-                {connected && live.traffic
-                  ? formatRate(live.traffic.downloadBps)
-                  : "0 B/s"}
-              </strong>
-            </span>
-            <span className="corner-speed is-up">
-              <em>↑</em>
-              <strong>
-                {connected && live.traffic
-                  ? formatRate(live.traffic.uploadBps)
-                  : "0 B/s"}
-              </strong>
-            </span>
-          </span>
-
-          <span className="mini-viz" aria-hidden="true">
-            {vizMode === "bars" ? (
-              <span className="mini-bars">
-                {miniBars.map((pct, idx) => (
-                  <i key={idx} style={{ height: `${connected ? pct : 18}%` }} />
-                ))}
-              </span>
-            ) : (
-              <svg viewBox="0 0 44 15" preserveAspectRatio="none">
-                {miniCurve.down ? (
-                  <>
-                    <path d={miniCurve.down} className="mini-curve-stroke" />
-                    <path d={miniCurve.up} className="mini-curve-up" />
-                  </>
-                ) : (
-                  <line
-                    x1="0"
-                    y1="13"
-                    x2="44"
-                    y2="13"
-                    className="mini-curve-stroke"
-                    opacity="0.35"
-                  />
+      {/* Frameless Dual-Horizon directly on the map canvas, cleanly above the centered Dock */}
+      <div className="hz0-fg">
+        <div className="hz0-dual-row">
+          <section
+            className="hz0-hero"
+            aria-label={
+              connected && !snapshot.directOnly ? "默认代理出口" : "当前网络出口"
+            }
+          >
+            <div className="hz0-status-line">
+              <i
+                className={cx(
+                  "hz0-status-dot",
+                  connected && "online",
+                  starting && "connecting",
                 )}
-              </svg>
-            )}
-          </span>
+                aria-hidden="true"
+              />
+              <span>{statusLineText}</span>
+            </div>
 
-          <ChevronUp className="tel-wing-chev" aria-hidden="true" />
-        </button>
-      </div>
-
-      {/* Symmetrical Bottom-Right 46px Horizon Wing: Exit IP Copy + Origin-Aware Exit Info Popover */}
-      <div className="map-corner-exit">
-        <button
-          type="button"
-          className={cx("corner-ip-btn", ipCopied && "is-done")}
-          disabled={!network?.ip || starting}
-          onClick={() => void copyNetworkIp()}
-          title={
-            network?.ip
-              ? `点击复制出口 IP：${network.ip}`
-              : checkingExit
-                ? "正在核验出口 IP…"
-                : "暂无出口 IP"
-          }
-        >
-          {ipCopied ? (
-            <Check size={12.5} aria-hidden="true" />
-          ) : (
-            <Copy size={12.5} aria-hidden="true" />
-          )}
-          <span>
-            {checkingExit
-              ? "核验中…"
-              : network?.ip || (connected ? "等待核验" : "未检测")}
-          </span>
-        </button>
-
-        <button
-          ref={exitInfoBtnRef}
-          type="button"
-          className={cx("corner-info-btn", exitPopoverOpen && "is-active")}
-          aria-expanded={exitPopoverOpen}
-          aria-label="出口详情与会话统计"
-          title="查看当前出口详情、内存与连接统计"
-          onClick={() => setExitPopoverOpen((prev) => !prev)}
-        >
-          <Info size={14} aria-hidden="true" />
-        </button>
-      </div>
-
-      {/* Origin-Aware Exit Details Popover (Always mounted for instant transitions & DOM telemetry readout) */}
-      <div
-        ref={exitPopoverRef}
-        className={cx("exit-popover", exitPopoverOpen && "is-open")}
-        aria-hidden={!exitPopoverOpen}
-      >
-        <div className="exit-pop-head">
-          <strong>
-            {connected && !snapshot.directOnly
-              ? `${activeRegionName} 出口`
-              : "当前网络出口"}
-          </strong>
-          <div className="exit-pop-head-acts">
-            <span
-              className={cx(
-                "exit-pop-badge",
-                starting ? "is-starting" : !connected && "is-idle",
+            <div className="hz0-headline-row">
+              <h1 title={regionTitle}>{regionTitle}</h1>
+              {heroSub && (
+                <span className="hz0-hero-sub" title={heroSub}>
+                  {heroSub}
+                </span>
               )}
-            >
-              {starting
-                ? "连接中"
-                : connected
-                  ? "已接管"
-                  : "待命"}
-            </span>
-            <button
-              type="button"
-              className="rail-icon-btn"
-              disabled={checkingExit || disabled}
-              aria-label="刷新出口 IP 与归属"
-              title="刷新出口 IP 与归属"
-              onClick={onRefreshNetworkExit}
-            >
-              {checkingExit ? (
-                <Spinner size={12} />
-              ) : (
-                <RefreshCw size={12.5} aria-hidden="true" />
-              )}
-            </button>
-          </div>
-        </div>
+            </div>
 
-        <div className="exit-pop-rows" aria-label="网络统计">
-          <div className="exit-pop-row">
-            <span>{connected ? "出口线路" : "待选线路"}</span>
-            <button
-              type="button"
-              className="exit-pop-link-btn"
-              onClick={() => {
-                setExitPopoverOpen(false);
-                onNavigate("nodes");
-              }}
-            >
-              {displayNodeName || (snapshot.directOnly ? "本地直连" : "自动择优")}
-            </button>
-          </div>
-          <div className="exit-pop-row">
-            <span>{connected && !snapshot.directOnly ? "出口 IP" : "本机直连 IP"}</span>
-            <strong>{network?.ip || "—"}</strong>
-          </div>
-          <div className="exit-pop-row">
-            <span>运营商 / ASN</span>
-            <strong title={ispLabel || undefined}>{ispLabel}</strong>
-          </div>
-          <div className="exit-pop-row">
-            <span>接管与内核</span>
-            <strong>
-              {snapshot.connectionMode === "tun" ? "TUN" : "系统代理"}
-              {memory ? ` · ${formatBytes(memory)}` : ""}
-            </strong>
-          </div>
-          <div className="exit-pop-row">
-            <span>活跃连接</span>
-            <button
-              type="button"
-              className="exit-pop-link-btn"
-              onClick={() => {
-                setExitPopoverOpen(false);
-                onNavigate("connections");
-              }}
-            >
-              {activeConnCount != null ? `${activeConnCount} 条` : "0 条"}
-            </button>
-          </div>
-          <div className="exit-pop-row">
-            <span>本次累计</span>
-            <strong>
-              {totalTraffic != null ? formatTrafficBytes(totalTraffic) : "—"}
-            </strong>
-          </div>
-          <div className="exit-pop-row">
-            <span>已运行时长</span>
-            <strong>
-              {uptime}
-              {network?.checkedAt
-                ? ` · 核验 ${formatRelative(network.checkedAt)}`
-                : ""}
-            </strong>
-          </div>
-        </div>
+            <div className="hz0-meta-row">
+              <span className="hz0-ip" title={ipTooltip || undefined}>
+                {checkingExit
+                  ? "核验中…"
+                  : network?.ip || (connected ? "等待核验" : "—")}
+              </span>
 
-        <div className="exit-pop-lead">
-          <span className="hz0-live-whisper" title={liveWhisper}>
-            {liveWhisper}
-          </span>
-          {connected && displayDelayMs != null && (
-            <strong>{displayDelayMs} ms</strong>
-          )}
-        </div>
+              {connected && !snapshot.directOnly && displayNodeName ? (
+                <>
+                  <span className="hz0-meta-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    className="overview-exit-node-btn"
+                    title={`查看或管理节点：${displayNodeName}`}
+                    onClick={() => onNavigate("nodes")}
+                  >
+                    <span className="overview-exit-node-name">
+                      {displayNodeName}
+                    </span>
+                    <ChevronRight
+                      size={12.5}
+                      className="overview-exit-node-arrow"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(
+                      "overview-exit-delay-btn",
+                      delayToneCls,
+                    )}
+                    disabled={probingExitDelay}
+                    onClick={() => void probeExitDelay(true)}
+                    title="点击立即实测当前出口延迟"
+                  >
+                    {probingExitDelay
+                      ? "测速中…"
+                      : displayDelayMs != null
+                        ? `${displayDelayMs} ms`
+                        : "测延迟"}
+                  </button>
+                </>
+              ) : ispLabel ? (
+                <>
+                  <span className="hz0-meta-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hz0-meta-isp" title={ispLabel}>
+                    {ispLabel}
+                  </span>
+                </>
+              ) : null}
 
-        <div className="exit-pop-foot">
-          <button
-            type="button"
-            className="text-button"
-            disabled={!network?.ip || starting}
-            onClick={() => void copyNetworkIp()}
-          >
-            <Copy size={12.5} aria-hidden="true" />
-            {connected && !snapshot.directOnly ? "复制出口 IP" : "复制本机 IP"}
-          </button>
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => {
-              setExitPopoverOpen(false);
-              onNavigate("nodes");
-            }}
-          >
-            管理节点 →
-          </button>
+              <div className="hz0-ip-tools">
+                <button
+                  className={cx("hz0-icon-btn", ipCopied && "is-done")}
+                  type="button"
+                  onClick={() => void copyNetworkIp()}
+                  disabled={starting || !network?.ip}
+                  title={
+                    network?.ip
+                      ? `复制当前出口 IP：${network.ip}`
+                      : "暂无出口 IP"
+                  }
+                  aria-label="复制当前网络出口 IP"
+                >
+                  {ipCopied ? <Check size={12.5} /> : <Copy size={12.5} />}
+                </button>
+                <button
+                  className="hz0-icon-btn"
+                  type="button"
+                  onClick={onRefreshNetworkExit}
+                  disabled={disabled || checkingExit}
+                  title="刷新当前网络出口 IP 与归属"
+                  aria-label="刷新当前网络出口"
+                >
+                  {checkingExit ? (
+                    <Spinner size={12.5} />
+                  ) : (
+                    <RefreshCw size={12.5} />
+                  )}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <OverviewTelemetry
+            connected={connected}
+            fresh={live.trafficFresh}
+            stale={stale}
+            history={live.history}
+            liveTraffic={live.traffic}
+            downloadTotal={
+              connected ? (live.connections?.downloadTotal ?? null) : null
+            }
+            uploadTotal={
+              connected ? (live.connections?.uploadTotal ?? null) : null
+            }
+            activeConnCount={activeConnCount}
+            memoryBytes={memory}
+            liveWhisper={liveWhisper}
+            onOpenConnections={() => onNavigate("connections")}
+          />
         </div>
       </div>
     </div>
@@ -838,7 +667,7 @@ function FirstFlight({
 
         <h1>导入节点或订阅，核验出口后即可一键接管</h1>
         <p className="welcome-lead">
-          Vela 会自动识别各线路的真实落地国家与连接延迟，只启用实测可用的节点。支持系统代理与
+          Vela 会自动识别各节点的真实落地国家与连接延迟，只启用实测可用的节点。支持系统代理与
           TUN 虚拟网卡双模式。
         </p>
 
@@ -859,7 +688,7 @@ function FirstFlight({
 
         <ol className="welcome-steps">
           <li>
-            <span className="welcome-step-number">01 · 导入线路</span>
+            <span className="welcome-step-number">01 · 导入节点</span>
             <strong>
               <Rss size={14} aria-hidden="true" />
               订阅链接或单条分享配置

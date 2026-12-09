@@ -1,6 +1,7 @@
 import { RuleModal } from "./RulesPage";
 import { ConfirmDialog, GlidingGroup, SearchInput, Select } from "./ui";
 import { interactionState } from "../experience";
+import { handleListKeyDown, handleSearchArrowDown } from "../hooks/useListKeyboard";
 import { api } from "../api";
 import { useKernelLiveContext } from "../context/KernelLiveContext";
 import { usePageState, usePageScroll } from "../usePageState";
@@ -364,7 +365,7 @@ export default function ConnectionsPage({
               <i className={cx("hz-kicker-dot", connected && "live")} aria-hidden="true" />
               {connected ? (
                 <span>
-                  {connections.length} 活跃会话 · 代理 {proxyCount} · 直连 {directCount}
+                  {connections.length} 条活跃连接 · 代理 {proxyCount} · 直连 {directCount}
                   {liveExitRegions.length > 0 ? ` · ${liveExitRegions.length} 个出站地区` : ""}
                 </span>
               ) : (
@@ -383,7 +384,7 @@ export default function ConnectionsPage({
                 title={`代理 ${proxyCount} · 直连 ${directCount}`}
               >
                 <div className="conn-session">
-                  <span>会话流量</span>
+                  <span>本次流量</span>
                   <strong>
                     ↑ {formatBytes(data?.uploadTotal || 0)}
                     <i>·</i>↓ {formatBytes(data?.downloadTotal || 0)}
@@ -412,12 +413,12 @@ export default function ConnectionsPage({
               <button
                 type="button"
                 className="button subtle"
-                aria-label={paused ? "恢复推送" : "暂停画面"}
+                aria-label={paused ? "继续实时刷新" : "暂停实时刷新"}
                 disabled={!paused && !live.connections}
                 onClick={togglePaused}
               >
                 {paused ? <Play size={14} aria-hidden="true" /> : <Pause size={14} aria-hidden="true" />}
-                {paused ? "恢复推送" : "暂停画面"}
+                {paused ? "继续" : "暂停"}
               </button>
 
               {connections.length > 0 && (
@@ -443,16 +444,27 @@ export default function ConnectionsPage({
                   <button
                     type="button"
                     className="button subtle destructive"
-                    disabled={batchBusy || (!paused && !isFresh)}
+                    disabled={
+                      batchBusy || (!paused && !isFresh) || filtered.length === 0
+                    }
+                    title={
+                      filtered.length === connections.length
+                        ? "结束全部活跃连接"
+                        : `仅结束当前筛选出的 ${filtered.length} 条连接`
+                    }
                     onClick={() =>
                       void prepareClose({
                         kind: "selected",
-                        value: connections.slice(0, 1000).map((item) => item.id),
+                        // Respect the active filters: never end connections
+                        // the user cannot see.
+                        value: filtered.slice(0, 1000).map((item) => item.id),
                       })
                     }
                   >
                     <Trash2 size={14} aria-hidden="true" />
-                    结束全部
+                    {filtered.length === connections.length
+                      ? "结束全部"
+                      : `结束 ${filtered.length} 条`}
                   </button>
                 </>
               )}
@@ -602,6 +614,7 @@ export default function ConnectionsPage({
               placeholder="搜索进程、域名、IP、节点或规则"
               ariaLabel="搜索活动连接"
               className="connection-search-pill"
+              onKeyDown={(event) => handleSearchArrowDown(event, listScroll.ref.current)}
             />
 
             {viewTab !== "ranking" && (
@@ -737,8 +750,8 @@ export default function ConnectionsPage({
               rankingItems.length === 0 ? (
                 <div className="conn-empty-card">
                   <BarChart3 size={24} />
-                  <strong>{normalizedQuery ? "没有匹配的流量排行" : "暂无会话流量统计"}</strong>
-                  <p>当前会话内的活跃与已结束连接流量会自动累计于此，断开连接后自动清零。</p>
+                  <strong>{normalizedQuery ? "没有匹配的流量排行" : "暂无流量统计"}</strong>
+                  <p>本次连接期间的活跃与已结束连接流量会自动累计于此，断开连接后自动清零。</p>
                 </div>
               ) : (
                 <div className="conn-ranking-list">
@@ -827,12 +840,36 @@ export default function ConnectionsPage({
                   </p>
                 </div>
               ) : (
-                <div className="conn-card-grid">
-                  {filteredClosed.map((connection) => {
+                <div
+                  className="conn-card-grid"
+                  onKeyDown={(event) =>
+                    handleListKeyDown(event, {
+                      onEnter: (row) => {
+                        const rowKey = row.dataset.rowId;
+                        if (rowKey) {
+                          setExpanded((current) =>
+                            current === rowKey ? null : rowKey,
+                          );
+                        }
+                      },
+                      onSpace: (row) => {
+                        const rowKey = row.dataset.rowId;
+                        if (rowKey) {
+                          setExpanded((current) =>
+                            current === rowKey ? null : rowKey,
+                          );
+                        }
+                      },
+                    })
+                  }
+                >
+                  {filteredClosed.map((connection, rowIndex) => {
                     const rowKey = `${connection.id}:${connection.closedAt}`;
                     return (
                       <ConnectionPassCard
                         key={rowKey}
+                        rowId={rowKey}
+                        rowIndex={rowIndex}
                         connection={connection}
                         closedAt={connection.closedAt}
                         showSelect={false}
@@ -869,10 +906,60 @@ export default function ConnectionsPage({
                 </p>
               </div>
             ) : (
-              <div className="conn-card-grid">
-                {rendered.map((connection) => (
+              <div
+                className="conn-card-grid"
+                onKeyDown={(event) =>
+                  handleListKeyDown(event, {
+                    onEnter: (row) => {
+                      const id = row.dataset.rowId;
+                      if (id) {
+                        setExpanded((current) => (current === id ? null : id));
+                      }
+                    },
+                    onSpace: (row) => {
+                      const id = row.dataset.rowId;
+                      if (id) {
+                        setExpanded((current) => (current === id ? null : id));
+                      }
+                    },
+                    onDelete: (row) => {
+                      const id = row.dataset.rowId;
+                      const session = snapshot.connection.startedAt;
+                      if (!id || !session || closing || routingBusy || batchBusy) return;
+                      void (async () => {
+                        setClosing(id);
+                        setCloseError(null);
+                        try {
+                          await api.closeConnection(id, session);
+                          setExpanded((cur) => (cur === id ? null : cur));
+                          setSelected((current) => current.filter((item) => item !== id));
+                          if (paused) {
+                            setFrozenConnections((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    connections: prev.connections.filter(
+                                      (item) => item.id !== id,
+                                    ),
+                                  }
+                                : prev,
+                            );
+                          }
+                        } catch (err) {
+                          setCloseError(String(err));
+                        } finally {
+                          setClosing(null);
+                        }
+                      })();
+                    },
+                  })
+                }
+              >
+                {rendered.map((connection, rowIndex) => (
                   <ConnectionPassCard
                     key={connection.id}
+                    rowId={connection.id}
+                    rowIndex={rowIndex}
                     connection={connection}
                     showSelect={batchMode || selected.length > 0}
                     selected={selected.includes(connection.id)}
@@ -935,7 +1022,7 @@ export default function ConnectionsPage({
           {viewTab === "active" && filtered.length > MAX_RENDERED && (
             <nav className="hz-floating-pager" aria-label="连接分页">
               <div className="hz-floating-pager-stats">
-                <span>共 {filtered.length} 条会话</span>
+                <span>共 {filtered.length} 条连接</span>
               </div>
               <div className="hz-floating-pager-controls">
                 <span className="hz-floating-pager-indicator">
@@ -1025,6 +1112,8 @@ function FilterButton({
 }
 
 function ConnectionPassCard({
+  rowId,
+  rowIndex,
   connection,
   closedAt,
   snapshot,
@@ -1042,6 +1131,8 @@ function ConnectionPassCard({
   onCloseGroup,
   onToast,
 }: {
+  rowId: string;
+  rowIndex: number;
   connection: LiveConnectionView;
   closedAt?: string;
   showSelect: boolean;
@@ -1092,6 +1183,14 @@ function ConnectionPassCard({
         selected && "selected",
         expanded && "expanded",
       )}
+      data-list-row=""
+      data-row-id={rowId}
+      tabIndex={rowIndex === 0 ? 0 : -1}
+      onFocus={() => {
+        if (connection.exitKind === "proxy" && connection.countryCode) {
+          onHoverRegion?.(connection.countryCode.toUpperCase());
+        }
+      }}
       onMouseEnter={() => {
         if (connection.exitKind === "proxy" && connection.countryCode) {
           onHoverRegion?.(connection.countryCode.toUpperCase());

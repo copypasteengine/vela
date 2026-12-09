@@ -1,9 +1,7 @@
-import { motion } from "motion/react";
-import { VELA_SPRING_TACTILE } from "../motion";
 import type { RoutingPolicy } from "../types";
-import { cx } from "../utils";
+import SegmentedSwitch, { type SegmentedOption } from "./SegmentedSwitch";
 
-const options: Array<{ value: RoutingPolicy; label: string; title: string }> = [
+const options: ReadonlyArray<SegmentedOption<RoutingPolicy>> = [
   {
     value: "direct",
     label: "直连",
@@ -24,103 +22,20 @@ const options: Array<{ value: RoutingPolicy; label: string; title: string }> = [
 export default function RoutingPolicySwitch({
   value,
   disabled,
-  variant = "segmented",
   onChange,
 }: {
   value: RoutingPolicy;
   disabled?: boolean;
-  variant?: "segmented" | "inline" | "topbar";
-  onChange: (value: RoutingPolicy) => void;
+  onChange: (value: RoutingPolicy) => unknown;
 }) {
-  if (variant === "topbar") {
-    return (
-      <div
-        className="hz4-topbar-seg policy-switch"
-        role="group"
-        aria-label="路由模式"
-      >
-        {options.map((option) => {
-          const active = value === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className={cx(active && "active")}
-              aria-pressed={active}
-              disabled={disabled}
-              title={option.title}
-              onClick={() => onChange(option.value)}
-            >
-              {active && (
-                <motion.i
-                  layoutId="vela-topbar-policy-pill"
-                  className="hz4-topbar-pill"
-                  aria-hidden="true"
-                  transition={VELA_SPRING_TACTILE}
-                />
-              )}
-              <span>{option.label}</span>
-            </button>
-          );
-        })}
-      </div>
-    );
-  }
-
-  if (variant === "inline") {
-    return (
-      <div
-        className="hz0-inline-mode policy-switch r7-slide-group"
-        role="group"
-        aria-label="路由模式"
-      >
-        {options.map((option) => {
-          const active = value === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              className={cx(active && "active")}
-              aria-pressed={active}
-              disabled={disabled}
-              title={option.title}
-              onClick={() => onChange(option.value)}
-            >
-              {option.label}
-              {active && (
-                <motion.i
-                  layoutId="vela-inline-policy-bar"
-                  className="r7-slide-pill"
-                  aria-hidden="true"
-                  transition={VELA_SPRING_TACTILE}
-                />
-              )}
-            </button>
-          );
-        })}
-      </div>
-    );
-  }
-
   return (
-    <div
-      className="segmented compact-mode policy-switch"
-      role="group"
-      aria-label="路由模式"
-    >
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          className={cx(value === option.value && "active")}
-          aria-pressed={value === option.value}
-          disabled={disabled}
-          title={option.title}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
+    <SegmentedSwitch
+      className="policy-switch"
+      ariaLabel="路由模式"
+      options={options}
+      value={value}
+      disabled={disabled}
+      onChange={onChange}
+    />
   );
 }

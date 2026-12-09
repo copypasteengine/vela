@@ -2,6 +2,7 @@ import OperationProgress from "./OperationProgress";
 import { api } from "../api";
 import type { ConfigurationCapacity, SubscriptionPreview } from "../types";
 import { interactionState } from "../experience";
+import { handleListKeyDown, handleSearchArrowDown } from "../hooks/useListKeyboard";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -224,6 +225,7 @@ export default function SubscriptionsPage({
     finally { setRefreshing(null); }
   };
   const [subscriptionModal, setSubscriptionModal] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
   const [manualModal, setManualModal] = useState(false);
   const [editingNode, setEditingNode] = useState<string | null>(null);
   const [filteringSource, setFilteringSource] = useState<SubscriptionView | null>(null);
@@ -247,10 +249,6 @@ export default function SubscriptionsPage({
   const [subsQuery, setSubsQuery] = useState("");
   const [subsTab, setSubsTab] = useState<"all" | "subscriptions" | "manual">("all");
   const manualNodes = snapshot.nodes.filter((node) => node.manual);
-  const totalRulesCount = snapshot.subscriptions.reduce(
-    (sum, s) => sum + (s.importRules ? s.ruleCount : 0),
-    0,
-  );
   const latestUpdatedAt = useMemo(() => {
     let latest: string | null = null;
     for (const sub of snapshot.subscriptions) {
@@ -273,15 +271,6 @@ export default function SubscriptionsPage({
     () => snapshot.nodes.filter((n) => n.available && Boolean(n.geo) && !n.probeError).length,
     [snapshot.nodes],
   );
-  const bestLatencyMs = useMemo(() => {
-    let best: number | null = null;
-    for (const r of snapshot.regions) {
-      if (r.bestLatencyMs != null && (best == null || r.bestLatencyMs < best)) {
-        best = r.bestLatencyMs;
-      }
-    }
-    return best;
-  }, [snapshot.regions]);
   const coverageBySub = useMemo(() => {
     const map = new Map<string, { code: string; count: number; bestMs: number | null }[]>();
     const raw = new Map<string, Map<string, { count: number; bestMs: number | null }>>();
@@ -472,6 +461,7 @@ export default function SubscriptionsPage({
             placeholder="搜索订阅源、域名或手动节点"
             ariaLabel="搜索订阅或手动节点"
             className="subs-search-pill"
+            onKeyDown={(event) => handleSearchArrowDown(event, stageRef.current)}
           />
 
           <GlidingGroup
@@ -509,14 +499,31 @@ export default function SubscriptionsPage({
             </button>
           </GlidingGroup>
 
-          <div className="subs-toolbar-telemetry">
-            {totalRulesCount > 0 && <span>{totalRulesCount} 条规则</span>}
-            {bestLatencyMs != null && <em>最快 {bestLatencyMs} ms</em>}
-          </div>
         </div>
       )}
 
-      <div className="sources-stage">
+      <div
+        ref={stageRef}
+        className="sources-stage"
+        onKeyDown={(event) =>
+          handleListKeyDown(event, {
+            onEnter: (row) => {
+              if (controlsDisabled) return;
+              const manualId = row.dataset.manualNodeId;
+              if (manualId) {
+                setEditingNode(manualId);
+                setManualModal(true);
+                return;
+              }
+              const sourceId = row.dataset.sourceId;
+              if (sourceId) {
+                const source = filteredSubscriptions.find((s) => s.id === sourceId);
+                if (source) setFilteringSource(source);
+              }
+            },
+          })
+        }
+      >
         {!hasAnyInventory ? (
           <div className="subs-empty-stage">
             <div className="subs-empty-orb" aria-hidden="true">
@@ -581,7 +588,7 @@ export default function SubscriptionsPage({
                   </div>
                 ) : (
                   <div className="source-list">
-                    {filteredSubscriptions.map((source) => {
+                    {filteredSubscriptions.map((source, sourceIdx) => {
                       const ruleNoteParts = parseRuleImportNote(source.ruleImportNote);
                       const subRegions =
                         coverageBySub.get(source.id) ??
@@ -595,6 +602,15 @@ export default function SubscriptionsPage({
                         <article
                           className={cx("source-pass-card", !source.enabled && "source-paused")}
                           key={source.id}
+                          data-list-row=""
+                          data-row-id={source.id}
+                          data-source-id={source.id}
+                          tabIndex={sourceIdx === 0 ? 0 : -1}
+                          onFocus={() => {
+                            if (subRegions.length) {
+                              onHoverRegions?.(subRegions.map((r) => r.code));
+                            }
+                          }}
                           onMouseEnter={() => {
                             if (subRegions.length) {
                               onHoverRegions?.(subRegions.map((r) => r.code));
@@ -616,22 +632,16 @@ export default function SubscriptionsPage({
                               <div className="source-pass-title-wrap">
                                 <div className="source-title-line">
                                   <strong title={source.name}>{source.name}</strong>
-                                  <span
-                                    className={cx(
-                                      "source-pass-status",
-                                      !source.enabled
-                                        ? "paused"
-                                        : source.lastError
-                                          ? "error"
-                                          : "ready",
-                                    )}
-                                  >
-                                    {!source.enabled
-                                      ? "已停用"
-                                      : source.lastError
-                                        ? "更新异常"
-                                        : "运行正常"}
-                                  </span>
+                                  {(!source.enabled || source.lastError) && (
+                                    <span
+                                      className={cx(
+                                        "source-pass-status",
+                                        !source.enabled ? "paused" : "error",
+                                      )}
+                                    >
+                                      {!source.enabled ? "已停用" : "更新异常"}
+                                    </span>
+                                  )}
                                   {(source.nodeFilter?.excludeInfoNodes ||
                                     source.nodeFilter?.excludePattern) && (
                                     <span
@@ -667,7 +677,9 @@ export default function SubscriptionsPage({
                                   >
                                     {formatSubscriptionHost(source.url)}
                                   </span>
-                                  <span>更新于 {formatRelative(source.updatedAt)}</span>
+                                  <span title={source.refreshNote || undefined}>
+                                    更新于 {formatRelative(source.updatedAt)}
+                                  </span>
                                 </div>
                               </div>
                             </div>
@@ -724,7 +736,7 @@ export default function SubscriptionsPage({
                             </div>
                           </div>
 
-                          {(source.lastError || source.traffic || source.refreshNote) && (
+                          {(source.lastError || source.traffic) && (
                             <div className="source-pass-body">
                               {source.lastError && (
                                 <div className="source-pass-alert" role="alert">
@@ -750,9 +762,6 @@ export default function SubscriptionsPage({
                               {source.traffic && (
                                 <SubscriptionTrafficMeter traffic={source.traffic} />
                               )}
-                              {source.refreshNote && (
-                                <p className="source-refresh-note">{source.refreshNote}</p>
-                              )}
                             </div>
                           )}
 
@@ -766,18 +775,18 @@ export default function SubscriptionsPage({
                                     : "来源已停用，保留节点与规则"
                                 }
                               >
-                                <span>参与出口</span>
+                                <span>用于自动选择</span>
                                 <Switch
                                   checked={source.enabled}
                                   onChange={(enabled) => {
-                                    if (enabled) void onSetSubscriptionEnabled(source.id, true);
-                                    else {
-                                      setPauseError(null);
-                                      setPausingSource(source);
-                                    }
+                                    if (enabled) return onSetSubscriptionEnabled(source.id, true);
+                                    // Pausing asks first; keep the switch on until confirmed.
+                                    setPauseError(null);
+                                    setPausingSource(source);
+                                    return false;
                                   }}
-                                  disabled={controlsDisabled}
-                                  label={`${source.name} 参与出口`}
+                                  disabled={(routingBusy || refreshing === source.id)}
+                                  label={`${source.name} 用于自动选择`}
                                 />
                               </label>
                               <span className="source-switch-sep" aria-hidden="true" />
@@ -799,9 +808,9 @@ export default function SubscriptionsPage({
                                 <Switch
                                   checked={source.autoUpdate}
                                   onChange={(enabled) =>
-                                    void onSetSubscriptionAutoUpdate(source.id, enabled)
+                                    onSetSubscriptionAutoUpdate(source.id, enabled)
                                   }
-                                  disabled={controlsDisabled || !source.url}
+                                  disabled={(routingBusy || refreshing === source.id) || !source.url}
                                   label={`${source.name} 自动更新`}
                                 />
                               </label>
@@ -814,13 +823,13 @@ export default function SubscriptionsPage({
                                     : "关闭时只更新节点，不导入规则"
                                 }
                               >
-                                <span>订阅规则</span>
+                                <span>使用订阅规则</span>
                                 <Switch
                                   checked={source.importRules}
                                   onChange={(enabled) =>
                                     onSetSubscriptionRuleImport(source.id, enabled)
                                   }
-                                  disabled={controlsDisabled}
+                                  disabled={(routingBusy || refreshing === source.id)}
                                   label={`${source.name} 订阅规则导入`}
                                 />
                               </label>
@@ -837,7 +846,7 @@ export default function SubscriptionsPage({
                                           : "自动回退：优先直连下载，失败时自动改走本地代理"
                                     }
                                   >
-                                    <span>通道</span>
+                                    <span>更新方式</span>
                                     <div className="source-channel-select">
                                       <Select
                                         value={source.fetchMode ?? "auto"}
@@ -847,8 +856,8 @@ export default function SubscriptionsPage({
                                             value as SubscriptionFetchMode,
                                           )
                                         }
-                                        disabled={controlsDisabled}
-                                        ariaLabel={`${source.name} 更新通道`}
+                                        disabled={(routingBusy || refreshing === source.id)}
+                                        ariaLabel={`${source.name} 更新方式`}
                                         options={[
                                           { value: "auto", label: "自动" },
                                           { value: "direct", label: "仅直连" },
@@ -918,8 +927,20 @@ export default function SubscriptionsPage({
                   </div>
                 ) : (
                   <div className="manual-list manual-grid">
-                    {filteredManualNodes.map((node) => (
-                      <article className="manual-pass" key={node.id}>
+                    {filteredManualNodes.map((node, nodeIdx) => (
+                      <article
+                        className="manual-pass"
+                        key={node.id}
+                        data-list-row=""
+                        data-row-id={node.id}
+                        data-manual-node-id={node.id}
+                        tabIndex={
+                          (!showSubscriptionsSection || filteredSubscriptions.length === 0) &&
+                          nodeIdx === 0
+                            ? 0
+                            : -1
+                        }
+                      >
                         <div className="manual-pass-head">
                           <span className="manual-flag">
                             {node.geo ? countryMark(node.geo.countryCode) : <Server size={14} />}
@@ -1123,26 +1144,32 @@ function SubscriptionTrafficMeter({
       className={cx("source-traffic", tone)}
       title={`上传 ${formatBytes(traffic.uploadBytes)} · 下载 ${formatBytes(traffic.downloadBytes)}`}
     >
+      {/* One line: used / total · expiry, with a hairline meter beneath. */}
       <div className="source-traffic-head">
         <span>
-          剩余{" "}
-          <strong>{total == null ? "未提供" : formatBytes(remaining)}</strong>
+          {total == null ? (
+            <>已用 <strong>{formatBytes(traffic.usedBytes)}</strong></>
+          ) : (
+            <>
+              <strong>{formatBytes(traffic.usedBytes)}</strong>
+              <span className="source-traffic-total"> / {formatBytes(total)}</span>
+              <span className="source-traffic-remaining">
+                {" "}· 剩余 {formatBytes(remaining)}
+              </span>
+            </>
+          )}
         </span>
-        <small>{total == null ? "服务商未提供总额度" : `共 ${formatBytes(total)}`}</small>
+        <small>
+          {traffic.expiresAt
+            ? `${expired ? "已到期" : "到期"} ${dateOnly(traffic.expiresAt)}`
+            : "长期有效"}
+        </small>
       </div>
       {total != null && (
         <div className="source-traffic-track" aria-hidden="true">
           <span style={{ width: `${percent}%` }} />
         </div>
       )}
-      <div className="source-traffic-meta">
-        <span>已用 {formatBytes(traffic.usedBytes)}</span>
-        <span>
-          {traffic.expiresAt
-            ? `${expired ? "已到期" : "到期"} ${dateOnly(traffic.expiresAt)}`
-            : "未提供到期时间"}
-        </span>
-      </div>
     </div>
   );
 }
@@ -1285,7 +1312,7 @@ function SubscriptionModal({
             </div>
           )}
           <div className="preview-stat info">
-            <span>订阅规则</span>
+            <span>使用订阅规则</span>
             <strong>{preview.rulesBefore}<i>→</i>{preview.rulesAfter}</strong>
           </div>
         </div>
@@ -1398,14 +1425,14 @@ function SubscriptionModal({
             </label>
             <div className="field full inline-field">
               <div>
-                <span>更新通道</span>
+                <span>更新方式</span>
                 <small>部分机场仅允许直连拉取，部分则需代理访问；可随时在订阅卡片上切换。</small>
               </div>
               <div className="settings-row-select">
                 <Select
                   value={fetchMode}
                   onChange={(value) => setFetchMode(value as SubscriptionFetchMode)}
-                  ariaLabel="新订阅更新通道"
+                  ariaLabel="新订阅更新方式"
                   options={[
                     { value: "auto", label: "自动（直连优先）" },
                     { value: "direct", label: "仅直连" },
@@ -1525,7 +1552,7 @@ function SubscriptionModal({
         <div className="field full inline-field">
           <div>
             <span>过滤信息提示节点</span>
-            <small>自动跳过“剩余流量 / 到期 / 官网 / 群组”等非线路提示条目。</small>
+            <small>自动跳过“剩余流量 / 到期 / 官网 / 群组”等非节点提示条目。</small>
           </div>
           <Switch
             checked={excludeInfoNodes}
@@ -1674,7 +1701,7 @@ function PauseSourceIslandPrompt({
         ? {
             tone: "warning" as const,
             title: `停用订阅来源「${source.name}」？`,
-            description: `${source.nodeCount} 个节点和 ${source.ruleCount} 条来源规则将暂停（数据保留）。若当前地区无剩余线路，可选择切换直连后停用。`,
+            description: `${source.nodeCount} 个节点和 ${source.ruleCount} 条来源规则将暂停（数据保留）。若当前地区无剩余可用节点，可选择切换直连后停用。`,
             error,
             canClose: !busy,
             onClose: () => onCloseRef.current(),
@@ -1864,7 +1891,7 @@ function SubscriptionRefreshPreview({ preview }: { preview: SubscriptionPreview 
         </div>
       )}
       <div className="preview-stat info">
-        <span>订阅规则</span>
+        <span>使用订阅规则</span>
         <strong>{preview.rulesBefore}<i>→</i>{preview.rulesAfter}</strong>
       </div>
     </div>

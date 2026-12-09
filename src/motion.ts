@@ -21,11 +21,18 @@ export const VELA_SPRING_TACTILE: Transition = {
   bounce: 0,
 };
 
-/** Subtle physical rise for floating Dock decks (Region Atlas / Telemetry / Confirm Prompt) */
+/** Organic cushion rise for unified bottom Dock upward expansion */
 export const VELA_SPRING_DECK: Transition = {
   type: "spring",
-  duration: 0.34,
-  bounce: 0.08,
+  duration: 0.38,
+  bounce: 0.06,
+};
+
+/** Crisp critically-damped tuck when closing bottom Dock upward panel */
+export const VELA_SPRING_DECK_CLOSE: Transition = {
+  type: "spring",
+  duration: 0.26,
+  bounce: 0,
 };
 
 /** Momentum-driven snapback strictly for physical drag-to-dismiss release */

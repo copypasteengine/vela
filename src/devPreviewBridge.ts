@@ -1961,23 +1961,21 @@ export function installDevPreviewBridge(): void {
       case "save_rule": {
         const ruleId = (args.ruleId as string | null) ?? null;
         const input = (args.input ?? {}) as RuleInput;
-        if (ruleId) {
-          const idx = rules.findIndex((r) => r.id === ruleId);
-          if (idx >= 0) {
-            rules[idx] = {
-              ...rules[idx],
-              matchType: input.matchType,
-              value: input.value,
-              target: input.target,
-              enabled: input.enabled ?? rules[idx].enabled,
-              noResolve: input.noResolve ?? rules[idx].noResolve,
-            };
-          }
+        const existingIdx = ruleId ? rules.findIndex((r) => r.id === ruleId) : -1;
+        if (existingIdx >= 0) {
+          rules[existingIdx] = {
+            ...rules[existingIdx],
+            matchType: input.matchType,
+            value: input.value,
+            target: input.target,
+            enabled: input.enabled ?? rules[existingIdx].enabled,
+            noResolve: input.noResolve ?? rules[existingIdx].noResolve,
+          };
           rulesRevNum += 1;
           return ok("已更新规则", true);
         }
         const created: RouteRule = {
-          id: `r-${Date.now()}`,
+          id: ruleId || `r-${Date.now()}`,
           matchType: input.matchType,
           value: input.value,
           target: input.target,

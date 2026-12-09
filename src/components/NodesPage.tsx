@@ -1,4 +1,5 @@
 import { interactionState, maintenanceMessage } from "../experience";
+import { handleListKeyDown, handleSearchArrowDown } from "../hooks/useListKeyboard";
 import { usePageState } from "../usePageState";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
@@ -91,6 +92,7 @@ export default function NodesPage({
   const [, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
   const [pages, setPages] = usePageState<Record<string, number>>("nodes.pages", {});
   const lastFocusRef = useRef<string | undefined>(focusRegion);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const chooseFilter = (code: string) => {
     lastFocusRef.current = code;
@@ -262,12 +264,12 @@ export default function NodesPage({
               {filter === "all" ? (
                 <span>
                   {snapshot.nodes.length > 0
-                    ? `${snapshot.nodes.length} 条线路 · ${regions.length} 地区${bestLatency != null ? ` · 最快 ${bestLatency} ms` : ""}`
+                    ? `${snapshot.nodes.length} 个节点 · ${regions.length} 地区${bestLatency != null ? ` · 最快 ${bestLatency} ms` : ""}`
                     : "导入订阅或手动添加节点以启用智能路由"}
                 </span>
               ) : (
                 <span>
-                  {activeRegionNodes.length} 条线路
+                  {activeRegionNodes.length} 个节点
                   {activeRegion?.bestLatencyMs != null ? ` · 最佳 ${activeRegion.bestLatencyMs} ms` : ""}
                 </span>
               )}
@@ -285,7 +287,7 @@ export default function NodesPage({
                   className="button subtle tiny"
                   disabled={controlsDisabled}
                   onClick={() => onSetRegionPin(filter, null)}
-                  title={`取消 ${activeLabel} 的固定线路，恢复自动选择`}
+                  title={`取消 ${activeLabel} 的固定节点，恢复自动选择`}
                 >
                   {busy === `pin:${filter}:auto` ? <Spinner size={12} /> : null}
                   恢复自动
@@ -404,6 +406,7 @@ export default function NodesPage({
           ariaLabel="搜索节点"
           clearLabel="清除搜索"
           className="node-search-pill"
+          onKeyDown={(event) => handleSearchArrowDown(event, listRef.current)}
         />
 
         {snapshot.nodes.length > 0 && (
@@ -496,8 +499,8 @@ export default function NodesPage({
           <div className={cx("scan-strip", backgroundScan && "background-maintenance")} role="status">
             {backgroundScan ? <RefreshCw size={16} /> : <Spinner size={16} />}
             <div>
-              <strong>{backgroundScan ? "正在后台更新线路资料" : snapshot.scan.current || snapshot.scan.message}</strong>
-              <span>{backgroundScan ? "已核验线路可继续使用，操作时会自动暂停维护。" : "正在使用节点自身线路验证真实出口"}</span>
+              <strong>{backgroundScan ? "正在后台更新节点资料" : snapshot.scan.current || snapshot.scan.message}</strong>
+              <span>{backgroundScan ? "已核验节点可继续使用，操作时会自动暂停维护。" : "正在通过节点自身验证真实出口"}</span>
             </div>
             <div className="scan-count">
               {snapshot.scan.done}/{snapshot.scan.total}
@@ -526,7 +529,7 @@ export default function NodesPage({
             onClick={onNavigateSubscriptions}
           >
             <Server size={26} />
-            <strong>还没有线路</strong>
+            <strong>还没有节点</strong>
             <span>导入订阅，或者手动添加第一个节点。</span>
             <em className="node-empty-cta" aria-hidden="true">
               导入订阅
@@ -536,7 +539,7 @@ export default function NodesPage({
           statusFilter === "chain" && !query.trim() && filter === "all" ? (
             <div className="node-book-empty">
               <Link2 size={24} />
-              <strong>暂无链式代理线路</strong>
+              <strong>暂无链式代理</strong>
               <span>将高速中转入口与目标地区落地节点串联为双跳链路，兼顾稳定延迟与纯净出口。</span>
               <div className="node-empty-actions">
                 {availableNodeCount >= 2 && (
@@ -566,7 +569,7 @@ export default function NodesPage({
             <div className="node-book-empty">
               <Pin size={24} />
               <strong>暂无已固定节点</strong>
-              <span>在节点卡片右侧点击图钉图标，即可将该地区出口固定为指定线路。</span>
+              <span>在节点卡片右侧点击图钉图标，即可将该地区出口固定为指定节点。</span>
               <div className="node-empty-actions">
                 <button
                   className="button subtle"
@@ -594,11 +597,34 @@ export default function NodesPage({
           )
         ) : (
           <>
-            <div className="nodes-card-grid">
-              {pagedNodes.map((node) => (
+            <div
+              ref={listRef}
+              className="nodes-card-grid"
+              onKeyDown={(event) =>
+                handleListKeyDown(event, {
+                  onEnter: (row) => {
+                    const targetNode = pagedNodes.find(
+                      (item) => item.id === row.dataset.rowId,
+                    );
+                    if (
+                      targetNode &&
+                      !controlsDisabled &&
+                      targetNode.available &&
+                      targetNode.geo &&
+                      !targetNode.probeError &&
+                      !targetNode.selected
+                    ) {
+                      void onUseNodeExit(targetNode.id);
+                    }
+                  },
+                })
+              }
+            >
+              {pagedNodes.map((node, rowIndex) => (
                 <NodeCard
                   key={node.id}
                   node={node}
+                  rowIndex={rowIndex}
                   regionCode={node.geo?.countryCode || "unscanned"}
                   showRegionMark={filter === "all"}
                   enableFlip={pagedNodes.length <= FLIP_LAYOUT_LIMIT}
@@ -666,6 +692,7 @@ export default function NodesPage({
 
 function NodeCard({
   node,
+  rowIndex,
   regionCode,
   showRegionMark = false,
   enableFlip = false,
@@ -684,6 +711,7 @@ function NodeCard({
   onToast,
 }: {
   node: NodeView;
+  rowIndex: number;
   regionCode: string;
   showRegionMark?: boolean;
   enableFlip?: boolean;
@@ -730,12 +758,18 @@ function NodeCard({
         node.selected && "is-selected",
         !node.available && "source-paused",
       )}
+      data-list-row=""
+      data-row-id={node.id}
+      tabIndex={rowIndex === 0 ? 0 : -1}
+      onFocus={() => {
+        if (regionCode !== "unscanned") onHoverRegion?.(regionCode);
+      }}
       onMouseEnter={() => {
         if (regionCode !== "unscanned") onHoverRegion?.(regionCode);
       }}
       onMouseLeave={() => onHoverRegion?.(null)}
     >
-      <div className="node-pass-head">
+      <div className="node-pass-main">
         <div className="node-name-row">
           {showRegionMark && (
             <span className="node-region-pill" title={regionCode === "unscanned" ? "等待识别" : countryName(regionCode)}>
@@ -746,27 +780,23 @@ function NodeCard({
           {node.selected && <em className="node-status-tag current">当前出口</em>}
           {node.regionPinned && !node.selected && <em className="node-status-tag pinned">已固定</em>}
         </div>
-        <div className={cx("node-pass-delay", tone)}>
-          <span className="node-signal-bars" aria-hidden="true">
-            {[1, 2, 3, 4].map((lv) => (
-              <i key={lv} className={lv <= bars ? "lit" : undefined} />
-            ))}
+        <div className="node-pass-telemetry">
+          <span className="node-pass-loc" title={node.geo ? locationLine(node) : undefined}>
+            {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史" : ""}` : node.probeError ? "核验失败" : "等待检测"}
           </span>
-          <strong>{node.probeError ? "异常" : latencyLabel(node.latencyMs)}</strong>
-        </div>
-      </div>
-
-      <div className="node-pass-telemetry">
-        <span className="node-pass-loc" title={node.geo ? locationLine(node) : undefined}>
-          {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史" : ""}` : node.probeError ? "核验失败" : "等待检测"}
-        </span>
-        <span className="node-pass-sep" aria-hidden="true">·</span>
-        <span className="node-asn" title={node.geo?.organization || `${node.server}:${node.port}`}>
-          {networkMeta}
-        </span>
-        {exitIp && (
-          <>
-            <span className="node-pass-sep" aria-hidden="true">·</span>
+          <span className="node-pass-sep" aria-hidden="true">·</span>
+          <span
+            className="node-pass-meta"
+            title={node.checkedAt ? `最近核验：${formatRelative(node.checkedAt)}` : undefined}
+          >
+            {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
+            {!node.available ? " · 来源已停用" : ""}
+          </span>
+          <span className="node-pass-sep" aria-hidden="true">·</span>
+          <span className="node-asn" title={node.geo?.organization || `${node.server}:${node.port}`}>
+            {networkMeta}
+          </span>
+          {exitIp && (
             <button
               type="button"
               className="node-pass-ip-btn"
@@ -777,12 +807,7 @@ function NodeCard({
               <code>{exitIp}</code>
               <Copy size={10.5} aria-hidden="true" />
             </button>
-          </>
-        )}
-      </div>
-
-      {node.dialerProxy || !node.geo || node.probeError ? (
-        <div className="node-pass-notes">
+          )}
           {node.dialerProxy && (
             <span className="node-chain-summary" title={`经 ${node.dialerProxy} → ${node.name}`}>
               <Link2 size={12} aria-hidden="true" />
@@ -795,16 +820,7 @@ function NodeCard({
             </span>
           )}
         </div>
-      ) : null}
-
-      <div className="node-pass-foot">
-        <span
-          className="node-pass-meta"
-          title={node.checkedAt ? `最近核验：${formatRelative(node.checkedAt)}` : undefined}
-        >
-          {protocolLabel(node.protocol)} · {node.subscriptionName || "手动节点"}
-          {!node.available ? " · 来源已停用" : ""}
-        </span>
+      </div>
 
         <div className="node-mode">
           {node.available && node.geo && !node.probeError && (
@@ -886,13 +902,13 @@ function NodeCard({
               }
               title={
                 node.regionPinned
-                  ? `${pinRegion} 地区已固定到这条线路，点击恢复自动`
-                  : `将 ${regionCode} 地区的自动选择锁定到这条线路`
+                  ? `${pinRegion} 地区已固定到这个节点，点击恢复自动`
+                  : `将 ${regionCode} 地区的自动选择锁定到这个节点`
               }
               aria-label={
                 node.regionPinned
-                  ? `取消 ${pinRegion} 地区固定线路`
-                  : `将 ${node.name} 固定为 ${regionCode} 地区线路`
+                  ? `取消 ${pinRegion} 地区固定节点`
+                  : `将 ${node.name} 固定为 ${regionCode} 地区节点`
               }
             >
               {pinningRegion ? (
@@ -906,7 +922,14 @@ function NodeCard({
             </button>
           )}
         </div>
-      </div>
+        <div className={cx("node-pass-delay", tone)}>
+          <span className="node-signal-bars" aria-hidden="true">
+            {[1, 2, 3, 4].map((lv) => (
+              <i key={lv} className={lv <= bars ? "lit" : undefined} />
+            ))}
+          </span>
+          <strong>{node.probeError ? "异常" : latencyLabel(node.latencyMs)}</strong>
+        </div>
     </motion.article>
   );
 }

@@ -715,13 +715,19 @@ export default function HorizonMapCanvas({
       }
       const previewCode = lastPreviewCodeRef.current;
 
-      // Static rock-steady Full 360° Eura-Pacific Panorama projection (ZERO hover camera jitter, ZERO cropped continents!)
+      // Static rock-steady Full 360° Eura-Pacific Panorama projection.
+      // Reserve clean lower horizon on Overview so the bare editorial hero and
+      // live telemetry sit below the continents without touching South America.
       const focalX = W * 0.5;
-      const topSafe = isAmbient ? 24 : 58;
-      const bottomSafe = isChain ? Math.min(352, H * 0.46) : isAmbient ? 24 : 86;
+      const topSafe = isAmbient ? 24 : 52;
+      const bottomSafe = isChain
+        ? Math.min(352, H * 0.46)
+        : isAmbient
+          ? 24
+          : Math.min(208, Math.max(170, H * 0.27));
       const availW = Math.max(320, W - 24);
       const availH = Math.max(180, H - topSafe - bottomSafe);
-      const focalY = topSafe + availH * (isChain ? 0.5 : 0.49);
+      const focalY = topSafe + availH * (isChain ? 0.5 : 0.48);
       const scale = Math.min(availW / PANORAMA.spanW, availH / PANORAMA.spanH);
       const toScreen = (wx: number, wy: number): [number, number] => [
         focalX + (wx - PANORAMA.cx) * scale,

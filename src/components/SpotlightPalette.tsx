@@ -20,6 +20,7 @@ import { api } from "../api";
 import type { RuleTestResult, Snapshot, ThemePreference } from "../types";
 import { countryName, cx, matchTypeLabels, targetLabel } from "../utils";
 import type { Page } from "./CommandBar";
+import { SearchClearButton } from "./ui";
 
 interface PaletteItem {
   id: string;
@@ -63,17 +64,35 @@ export default function SpotlightPalette({
   const [focusIdx, setFocusIdx] = useState(0);
   const [traceResult, setTraceResult] = useState<RuleTestResult | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const skipFocusRestoreRef = useRef(false);
+  const wasOpenRef = useRef(false);
   const mod = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
 
   useEffect(() => {
     if (!open) {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        if (!skipFocusRestoreRef.current && previousFocusRef.current?.isConnected) {
+          previousFocusRef.current.focus({ preventScroll: true });
+        }
+        skipFocusRestoreRef.current = false;
+        previousFocusRef.current = null;
+      }
       setQuery("");
       setFocusIdx(0);
       setTraceResult(null);
       return;
     }
+    wasOpenRef.current = true;
+    skipFocusRestoreRef.current = false;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const raf = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
+      inputRef.current?.focus({ preventScroll: true });
     });
     return () => window.cancelAnimationFrame(raf);
   }, [open]);
@@ -110,14 +129,14 @@ export default function SpotlightPalette({
       themeOrder[(themeOrder.indexOf(curTheme) + 1) % themeOrder.length];
     const themeNames: Record<ThemePreference, string> = {
       system: "跟随系统",
-      light: "浅色 Alabaster",
-      dark: "暗色 Obsidian",
+      light: "浅色",
+      dark: "深色",
     };
 
     const navItems: PaletteItem[] = [
       { id: "nav-overview", group: "页面导航", label: "概览 · 全球航线地图", shortcut: `${mod}1`, icon: "page", run: () => onNavigate("overview") },
-      { id: "nav-connections", group: "页面导航", label: "连接 · 实时会话监控", shortcut: `${mod}2`, icon: "page", run: () => onNavigate("connections") },
-      { id: "nav-nodes", group: "页面导航", label: "节点 · 线路与链式代理", shortcut: `${mod}3`, icon: "page", run: () => onNavigate("nodes") },
+      { id: "nav-connections", group: "页面导航", label: "连接 · 实时连接监控", shortcut: `${mod}2`, icon: "page", run: () => onNavigate("connections") },
+      { id: "nav-nodes", group: "页面导航", label: "节点 · 测速、固定与链式代理", shortcut: `${mod}3`, icon: "page", run: () => onNavigate("nodes") },
       { id: "nav-rules", group: "页面导航", label: "规则 · 智能分流与测试", shortcut: `${mod}4`, icon: "page", run: () => onNavigate("rules") },
       { id: "nav-subscriptions", group: "页面导航", label: "订阅 · 节点源与手动配置", shortcut: `${mod}5`, icon: "page", run: () => onNavigate("subscriptions") },
       { id: "nav-settings", group: "页面导航", label: "设置 · 系统与内核维护", shortcut: `${mod}6`, icon: "page", run: () => onNavigate("settings") },
@@ -213,8 +232,17 @@ export default function SpotlightPalette({
   }, [query]);
 
   useEffect(() => {
+    if (!open || !listRef.current) return;
+    const el = listRef.current.querySelector<HTMLElement>(
+      `[data-palette-idx="${focusIdx}"]`,
+    );
+    el?.scrollIntoView({ block: "nearest" });
+  }, [open, focusIdx]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -229,10 +257,14 @@ export default function SpotlightPalette({
         );
       } else if (event.key === "Enter" && filtered[focusIdx]) {
         event.preventDefault();
+        if (filtered[focusIdx].icon === "page") {
+          skipFocusRestoreRef.current = true;
+        }
         filtered[focusIdx].run();
         onClose();
       } else if (event.key === "Enter" && !filtered.length && traceResult) {
         event.preventDefault();
+        skipFocusRestoreRef.current = true;
         onNavigate("rules");
         onClose();
       }
@@ -300,16 +332,25 @@ export default function SpotlightPalette({
                 placeholder="输入命令、国家地区，或直接输入域名 / IP 诊断规则命中…"
                 aria-label="命令面板搜索"
               />
+              <SearchClearButton
+                value={query}
+                label="清空命令搜索"
+                onClear={() => {
+                  setQuery("");
+                  inputRef.current?.focus({ preventScroll: true });
+                }}
+              />
               <kbd>ESC</kbd>
             </div>
 
-            <div className="cmd-list" role="listbox" aria-label="快捷命令">
+            <div ref={listRef} className="cmd-list" role="listbox" aria-label="快捷命令">
               {traceResult && (
                 <button
                   type="button"
                   className="cmd-trace-banner"
                   role="status"
                   onClick={() => {
+                    skipFocusRestoreRef.current = true;
                     onNavigate("rules");
                     onClose();
                   }}
@@ -348,6 +389,7 @@ export default function SpotlightPalette({
                         key={item.id}
                         type="button"
                         role="option"
+                        data-palette-idx={flatIdx}
                         aria-selected={flatIdx === focusIdx}
                         className={cx(
                           "cmd-item",
@@ -355,6 +397,9 @@ export default function SpotlightPalette({
                         )}
                         onMouseEnter={() => setFocusIdx(flatIdx)}
                         onClick={() => {
+                          if (item.icon === "page") {
+                            skipFocusRestoreRef.current = true;
+                          }
                           item.run();
                           onClose();
                         }}

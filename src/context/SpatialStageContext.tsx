@@ -49,10 +49,16 @@ export interface IslandPrompt {
   actions: IslandPromptAction[];
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
 export interface IslandToast {
   id: number;
   message: string;
   tone: "success" | "error" | "neutral";
+  action?: ToastAction;
   onClose: () => void;
 }
 

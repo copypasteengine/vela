@@ -343,9 +343,9 @@ try {
   await evaluate(`document.querySelector('.toast-close')?.click()`);
 
   // Current impact has a direct recovery action and clears when health returns.
-  await invoke("fixture_connection", { connected: true, warning: "US 暂无已核验线路，相关代理请求已阻断。可在节点页核验或更换地区。" });
+  await invoke("fixture_connection", { connected: true, warning: "US 暂无已核验节点，相关代理请求已阻断。可在节点页核验或更换地区。" });
   await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('概览')).click()`);
-  await until(`document.querySelector('.overview-notice')?.textContent.includes('查看线路')`);
+  await until(`document.querySelector('.overview-notice')?.textContent.includes('查看节点')`);
   await evaluate(`document.querySelector('.overview-notice button').click()`);
   await until(`document.querySelector('.nodes-page')`);
   await invoke("fixture_connection", { connected: false });
@@ -455,7 +455,7 @@ try {
   await until(`document.querySelector('.chain-picker input:checked')?.value === 'fixture-node-2'`);
   await chainPick('入口节点', 'Node 000');
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('.chain-route strong')].map(el => el.textContent)`), ['Node 000', 'Node 001']);
-  assert.equal(await evaluate(`document.querySelector('[aria-label="线路名称"]').value`), 'Node 001 · 经 Node 000');
+  assert.equal(await evaluate(`document.querySelector('[aria-label="链路名称"]').value`), 'Node 001 · 经 Node 000');
   assert.equal(await evaluate(`document.querySelectorAll('.proxy-chain-dialog textarea').length`), 0, 'chain operation never requires YAML');
   await fill('搜索入口节点', 'no-such-node');
   await until(`document.querySelector('.chain-picker-empty')`);
@@ -840,7 +840,7 @@ try {
   await until(`document.querySelector('[aria-label="posix-enable"]').textContent.includes('127.0.0.1:18901')`);
   assert.equal(await evaluate(`document.querySelectorAll('.terminal-proxy button:disabled').length`), 0);
   await invoke('fixture_connection', { connected: false });
-  await until(`document.querySelector('.connect-control').textContent.includes('连接')`);
+  await until(`document.querySelector('.connect-control').textContent.includes('连接') && !document.querySelector('.connect-control').textContent.includes('断开')`);
   assert.equal(await evaluate(`document.querySelectorAll('.terminal-proxy button:disabled').length`), 0);
   assert(await evaluate(`document.querySelector('[aria-label="posix-enable"]').textContent.includes(':${commandPort}')`));
   await invoke('set_allow_lan', { allow: true });

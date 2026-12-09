@@ -655,7 +655,8 @@
   transition: background-color var(--motion-fast) ease;
 }
 
-.settings-nav-hit:hover { background: var(--surface-hover); }
+.settings-nav-hit:hover,
+.settings-nav-hit.is-focused { background: var(--surface-hover); }
 
 .settings-nav-hit > div {
   display: flex;
@@ -1943,6 +1944,7 @@
 }
 
 .settings-nav {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1961,7 +1963,7 @@
   align-items: center;
   gap: 9.5px;
   font-size: var(--fs-sm);
-  font-weight: 500;
+  font-weight: 540;
   color: var(--text-muted);
   text-align: left;
   cursor: pointer;
@@ -1973,10 +1975,8 @@
 }
 
 .settings-rail-pill {
-  position: absolute;
-  inset: 0;
   z-index: 0;
-  border-radius: inherit;
+  border-radius: 10px;
   background: var(--bg-active);
   border: 1px solid var(--hairline);
   pointer-events: none;
@@ -2009,7 +2009,6 @@
 
 .settings-nav-btn.is-active {
   color: var(--text);
-  font-weight: 600;
 }
 
 .settings-nav-btn.is-active svg {

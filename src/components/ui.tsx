@@ -34,6 +34,7 @@ import {
 import {
   useIslandPromptRegistration,
   useOptionalSpatialStage,
+  type ToastAction,
 } from "../context/SpatialStageContext";
 import {
   DRAWER_DISMISS_OFFSET_PX,
@@ -47,6 +48,7 @@ import {
   velaPopoverVariants,
   velaToastVariants,
 } from "../motion";
+import { useIntent } from "../hooks/useIntent";
 import { cx, latencyTone } from "../utils";
 
 function prefersReducedMotion(): boolean {
@@ -102,17 +104,20 @@ export function SearchInput({
     | "onKeyDown"
   >;
 }) {
+  const internalRef = useRef<HTMLInputElement>(null);
+  const resolvedRef = inputRef ?? internalRef;
+
   const handleClear = () => {
     if (onClear) onClear();
     else onChange("");
-    inputRef?.current?.focus({ preventScroll: true });
+    resolvedRef.current?.focus({ preventScroll: true });
   };
 
   return (
     <label className={cx("hz-search-field", size === "sm" && "sm", className)}>
       <Search size={size === "sm" ? 13 : 14} aria-hidden="true" />
       <input
-        ref={inputRef}
+        ref={resolvedRef}
         type="search"
         value={value}
         disabled={disabled}
@@ -242,21 +247,25 @@ export function Switch({
   title,
 }: {
   checked: boolean;
-  onChange: (value: boolean) => void;
+  onChange: (value: boolean) => unknown;
   disabled?: boolean;
   label: string;
   title?: string;
 }) {
+  // Flip on the click frame; the confirmed value takes over once the commit
+  // settles (and quietly reverts it if the commit failed).
+  const [shown, setShown, pending] = useIntent(checked, onChange);
   return (
     <button
       type="button"
       role="switch"
-      aria-checked={checked}
+      aria-checked={shown}
+      aria-busy={pending || undefined}
       aria-label={label}
       title={title}
       disabled={disabled}
-      className={cx("switch", checked && "on")}
-      onClick={() => onChange(!checked)}
+      className={cx("switch", shown && "on", pending && "is-pending")}
+      onClick={() => setShown(!shown)}
     >
       <span />
     </button>
@@ -309,7 +318,7 @@ export function Select<T extends string>({
     if (!option || option.disabled) return;
     onChange(option.value);
     close();
-    triggerRef.current?.focus();
+    triggerRef.current?.focus({ preventScroll: true });
   };
 
   useEffect(() => {
@@ -329,7 +338,13 @@ export function Select<T extends string>({
     };
     const onResize = () => close();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (
+        event.key !== "Escape" ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       close();
@@ -537,7 +552,14 @@ export function AnchoredPopover({
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       onClose();
@@ -712,15 +734,21 @@ export function Modal({
         (element) =>
           element.tabIndex >= 0 && element.getClientRects().length > 0,
       );
-    const field = dialogRef.current?.querySelector<HTMLElement>(
-      "input:not(:disabled), textarea:not(:disabled)",
-    );
+    const field = [
+      ...(dialogRef.current?.querySelectorAll<HTMLElement>(
+        'input:not(:disabled):not([type="hidden"]), textarea:not(:disabled)',
+      ) ?? []),
+    ].find((element) => element.getClientRects().length > 0);
     if (!dialogRef.current?.contains(document.activeElement)) {
-      (field ?? focusable()[0] ?? dialogRef.current)?.focus();
+      (field ?? focusable()[0] ?? dialogRef.current)?.focus({
+        preventScroll: true,
+      });
     }
     const handler = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        if (event.defaultPrevented) return;
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+          return;
+        }
         event.preventDefault();
         requestClose();
       }
@@ -730,7 +758,7 @@ export function Modal({
       const last = items[items.length - 1];
       if (!first) {
         event.preventDefault();
-        dialogRef.current?.focus();
+        dialogRef.current?.focus({ preventScroll: true });
         return;
       }
       if (
@@ -755,7 +783,9 @@ export function Modal({
     return () => {
       window.removeEventListener("keydown", handler);
       document.body.style.overflow = previous;
-      if (previousFocus?.isConnected) previousFocus.focus();
+      if (previousFocus?.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     };
   }, [requestClose, previousFocus]);
 
@@ -939,21 +969,32 @@ export function SpatialDrillDown({
   }, []);
 
   useEffect(() => {
-    const field = panelRef.current?.querySelector<HTMLElement>(
-      "input:not(:disabled), textarea:not(:disabled)",
-    );
+    const field = [
+      ...(panelRef.current?.querySelectorAll<HTMLElement>(
+        'input:not(:disabled):not([type="hidden"]), textarea:not(:disabled)',
+      ) ?? []),
+    ].find((element) => element.getClientRects().length > 0);
     if (!panelRef.current?.contains(document.activeElement)) {
       (field ?? panelRef.current)?.focus({ preventScroll: true });
     }
     const handler = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
       event.preventDefault();
       requestClose();
     };
     window.addEventListener("keydown", handler);
     return () => {
       window.removeEventListener("keydown", handler);
-      if (previousFocus?.isConnected) previousFocus.focus();
+      if (previousFocus?.isConnected) {
+        previousFocus.focus({ preventScroll: true });
+      }
     };
   }, [requestClose, previousFocus]);
 
@@ -1149,39 +1190,54 @@ export function SearchClearButton({
 export function Toast({
   message,
   tone,
+  action,
   onClose,
 }: {
   message: string;
   tone: "success" | "error" | "neutral";
+  action?: ToastAction;
   onClose: () => void;
 }) {
   const stage = useOptionalSpatialStage();
   const setIslandToast = stage?.setIslandToast;
   const closeRef = useRef(onClose);
+  const actionRef = useRef(action);
   const toastIdRef = useRef(Date.now());
   closeRef.current = onClose;
+  actionRef.current = action;
+  const hasAction = Boolean(action);
 
   useEffect(() => {
     const timer = window.setTimeout(
       () => closeRef.current(),
-      tone === "error" ? 6500 : 3800,
+      tone === "error" ? 6500 : hasAction ? 6200 : 3800,
     );
     return () => window.clearTimeout(timer);
-  }, [message, tone]);
+  }, [message, tone, hasAction]);
 
   useEffect(() => {
     if (!setIslandToast) return;
     const id = ++toastIdRef.current;
+    const currentAction = actionRef.current;
     setIslandToast({
       id,
       message,
       tone,
+      action: currentAction
+        ? {
+            label: currentAction.label,
+            onClick: () => {
+              closeRef.current();
+              void currentAction.onClick();
+            },
+          }
+        : undefined,
       onClose: () => closeRef.current(),
     });
     return () => {
       setIslandToast(null);
     };
-  }, [setIslandToast, message, tone]);
+  }, [setIslandToast, message, tone, hasAction]);
 
   if (setIslandToast) return null;
 
@@ -1198,6 +1254,18 @@ export function Toast({
         {tone === "error" ? <AlertCircle size={17} /> : <Check size={17} />}
       </span>
       <span>{message}</span>
+      {action && (
+        <button
+          type="button"
+          className="toast-action"
+          onClick={() => {
+            closeRef.current();
+            void action.onClick();
+          }}
+        >
+          {action.label}
+        </button>
+      )}
       <button
         type="button"
         className="toast-close"

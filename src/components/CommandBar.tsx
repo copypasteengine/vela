@@ -1,10 +1,13 @@
 import {
   memo,
+  startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
@@ -23,12 +26,13 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useKernelLiveContext } from "../context/KernelLiveContext";
 import { useOptionalSpatialStage } from "../context/SpatialStageContext";
 import { interactionState } from "../experience";
+import { useSlidingThumb } from "../hooks/useSlidingThumb";
 import {
   VELA_EASE_OUT,
   VELA_SPRING_DECK,
+  VELA_SPRING_DECK_CLOSE,
   VELA_SPRING_STAGE,
   VELA_SPRING_TACTILE,
   velaToastVariants,
@@ -36,7 +40,6 @@ import {
 import type { ActionErrorHandler, Snapshot } from "../types";
 import { countryName, cx, selectedRegion } from "../utils";
 import RegionPanel from "./RegionPanel";
-import TelemetryChamber, { type TelemetryVizMode } from "./TelemetryChamber";
 import { Spinner } from "./ui";
 
 export type Page =
@@ -47,7 +50,7 @@ export type Page =
   | "subscriptions"
   | "settings";
 
-export type DockTray = "none" | "region" | "telemetry";
+export type DockTray = "none" | "region";
 
 const NAV_ITEMS: Array<{ id: Page; label: string; icon: LucideIcon }> = [
   { id: "overview", label: "概览", icon: Compass },
@@ -75,6 +78,109 @@ function loadPinnedCodes(): string[] {
   }
 }
 
+const DockTrayShell = memo(function DockTrayShell({
+  trayKey,
+  pinnedWidth,
+  reducedMotion,
+  children,
+}: {
+  trayKey: "region" | "prompt";
+  pinnedWidth: number | null;
+  reducedMotion: boolean;
+  children: ReactNode;
+}) {
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [trayHeight, setTrayHeight] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = measureRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.ceil(el.offsetHeight);
+      if (next > 0) {
+        setTrayHeight((prev) => (prev === next ? prev : next));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [trayKey, pinnedWidth]);
+
+  return (
+    <motion.div
+      className="dock-tray-collapse"
+      initial={reducedMotion ? { opacity: 0 } : { height: 0 }}
+      animate={
+        reducedMotion
+          ? { opacity: 1, height: "auto", transition: { duration: 0.14 } }
+          : {
+              height: trayHeight,
+              transition: { height: VELA_SPRING_DECK },
+            }
+      }
+      exit={
+        reducedMotion
+          ? { opacity: 0, transition: { duration: 0.11 } }
+          : {
+              height: 0,
+              transition: { height: VELA_SPRING_DECK_CLOSE },
+            }
+      }
+    >
+      <div className="dock-tray-clip">
+        <motion.div
+          ref={measureRef}
+          key={trayKey}
+          className="dock-tray-measure"
+          style={
+            pinnedWidth != null
+              ? { width: Math.max(240, pinnedWidth - 2) }
+              : undefined
+          }
+          initial={
+            reducedMotion
+              ? { opacity: 0 }
+              : { opacity: 0, y: 14, scale: 0.978 }
+          }
+          animate={
+            reducedMotion
+              ? { opacity: 1, transition: { duration: 0.12 } }
+              : {
+                  opacity: 1,
+                  y: 0,
+                  scale: 1,
+                  transition: {
+                    opacity: { duration: 0.17, ease: VELA_EASE_OUT },
+                    y: VELA_SPRING_DECK,
+                    scale: VELA_SPRING_DECK,
+                  },
+                }
+          }
+          exit={
+            reducedMotion
+              ? { opacity: 0, transition: { duration: 0.1 } }
+              : {
+                  opacity: 0,
+                  y: 10,
+                  scale: 0.985,
+                  transition: {
+                    opacity: { duration: 0.11, ease: VELA_EASE_OUT },
+                    y: VELA_SPRING_DECK_CLOSE,
+                    scale: VELA_SPRING_DECK_CLOSE,
+                  },
+                }
+          }
+        >
+          {children}
+          <div className="dock-tray-divider" aria-hidden="true" />
+        </motion.div>
+      </div>
+    </motion.div>
+  );
+});
+
 const CommandBar = memo(function CommandBar({
   snapshot,
   page,
@@ -84,8 +190,6 @@ const CommandBar = memo(function CommandBar({
   onDisconnect,
   dockTray,
   onDockTrayChange,
-  vizMode,
-  onVizModeChange,
   onSelectRegion,
   onSelectAuto,
   onTestDelays,
@@ -100,8 +204,6 @@ const CommandBar = memo(function CommandBar({
   onDisconnect: () => void;
   dockTray: DockTray;
   onDockTrayChange: (tray: DockTray) => void;
-  vizMode: TelemetryVizMode;
-  onVizModeChange: (mode: TelemetryVizMode) => void;
   onSelectRegion: (
     code: string,
     onError?: ActionErrorHandler,
@@ -112,8 +214,7 @@ const CommandBar = memo(function CommandBar({
   onHoverRegion?: (code: string | null) => void;
 }) {
   const stage = useOptionalSpatialStage();
-  const live = useKernelLiveContext();
-  const reducedMotion = useReducedMotion();
+  const reducedMotion = Boolean(useReducedMotion());
   const islandPrompt = stage?.islandPrompt ?? null;
   const islandToast = stage?.islandToast ?? null;
   const chainActive = Boolean(stage?.chainStage?.active);
@@ -121,27 +222,60 @@ const CommandBar = memo(function CommandBar({
 
   const dockRef = useRef<HTMLElement>(null);
   const islandRef = useRef<HTMLDivElement>(null);
+  const barRowRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const promptRef = useRef<HTMLDivElement>(null);
 
   const [pinnedCodes, setPinnedCodes] = useState<string[]>(loadPinnedCodes);
+  const [navIntent, setNavIntent] = useState<Page | null>(null);
+  const shownPage = navIntent ?? page;
+  const navThumb = useSlidingThumb<HTMLElement>(shownPage);
+  useEffect(() => {
+    // The real page caught up (or another path such as ⌘-digits navigated).
+    setNavIntent(null);
+  }, [page]);
+  const [barWidth, setBarWidth] = useState<number>(0);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1200,
+  );
 
-  const effectiveTray: "none" | "region" | "telemetry" | "prompt" = islandPrompt
+  const effectiveTray: "none" | "region" | "prompt" = islandPrompt
     ? "prompt"
     : dockTray;
   const regionExpanded = effectiveTray === "region";
-  const telemetryExpanded = effectiveTray === "telemetry";
+
+  useLayoutEffect(() => {
+    const row = barRowRef.current;
+    if (!row) return;
+    const measure = () => {
+      const next = Math.ceil(row.getBoundingClientRect().width + 2);
+      setBarWidth((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   const closeTray = useCallback(
     (restoreFocus = false) => {
       onDockTrayChange("none");
       onHoverRegion?.(null);
-      if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
+      if (restoreFocus) {
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     },
     [onDockTrayChange, onHoverRegion],
   );
 
-  // Auto-collapse region/telemetry tray when a Living Island prompt opens
+  // Auto-collapse region tray when a Living Island prompt opens
   useEffect(() => {
     if (islandPrompt && dockTray !== "none") {
       onDockTrayChange("none");
@@ -166,7 +300,14 @@ const CommandBar = memo(function CommandBar({
   useEffect(() => {
     if (!islandPrompt) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
       if (islandPrompt.canClose === false) return;
       event.preventDefault();
       event.stopPropagation();
@@ -176,19 +317,25 @@ const CommandBar = memo(function CommandBar({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [islandPrompt]);
 
-  // Outside click / Escape dismissal for Region Rail & Telemetry Chamber
+  // Outside click / Escape dismissal for Region Atlas
   useEffect(() => {
-    if (effectiveTray !== "region" && effectiveTray !== "telemetry") return;
+    if (effectiveTray !== "region") return;
     const outside = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (dockRef.current?.contains(target)) return;
-      if (target?.closest(".map-corner-telemetry")) return;
       closeTray(false);
     };
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
       event.preventDefault();
-      closeTray(effectiveTray === "region");
+      closeTray(true);
     };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", onEscape);
@@ -267,11 +414,23 @@ const CommandBar = memo(function CommandBar({
 
   const shortcutMod = snapshot.platform.startsWith("macos") ? "⌘" : "Ctrl+";
   const dockHidden = (chainActive || workbenchActive) && !islandPrompt;
-
-  const memoryBytes =
-    live.connections?.memoryBytes && live.connections.memoryBytes > 0
-      ? live.connections.memoryBytes
+  const maxAvailableWidth = Math.max(320, viewportWidth - 24);
+  const desiredTrayWidth =
+    effectiveTray === "region"
+      ? 668
+      : effectiveTray === "prompt"
+        ? 636
+        : 0;
+  const expandedIslandWidth =
+    effectiveTray !== "none"
+      ? Math.min(Math.max(barWidth || desiredTrayWidth, desiredTrayWidth), maxAvailableWidth)
       : null;
+  const targetIslandWidth =
+    effectiveTray !== "none"
+      ? expandedIslandWidth
+      : barWidth > 0
+        ? Math.min(barWidth, maxAvailableWidth)
+        : null;
 
   const toastNode = (
     <AnimatePresence mode="popLayout">
@@ -293,6 +452,15 @@ const CommandBar = memo(function CommandBar({
             )}
           </span>
           <span>{islandToast.message}</span>
+          {islandToast.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => void islandToast.action?.onClick()}
+            >
+              {islandToast.action.label}
+            </button>
+          )}
           <button
             type="button"
             className="toast-close"
@@ -306,11 +474,19 @@ const CommandBar = memo(function CommandBar({
     </AnimatePresence>
   );
 
+  const toastAtTop =
+    page === "overview" && !dockHidden && effectiveTray === "none";
+
   return (
     <>
       {/* Detached Toast Slot when Dock is hidden behind a Right Drawer or Chain Studio */}
       {dockHidden && (
         <div className="aura-detached-toast-slot">{toastNode}</div>
+      )}
+
+      {/* Overview Top-Center Toast Slot so toasts never collide with the bare dual-horizon */}
+      {toastAtTop && (
+        <div className="aura-overview-toast-slot">{toastNode}</div>
       )}
 
       <div
@@ -334,7 +510,6 @@ const CommandBar = memo(function CommandBar({
         className={cx(
           "command-bar command-dock",
           regionExpanded && "expanded",
-          telemetryExpanded && "telemetry-open",
           islandPrompt && "prompt-active",
           page === "overview" && "on-overview",
         )}
@@ -345,177 +520,20 @@ const CommandBar = memo(function CommandBar({
         transition={VELA_SPRING_STAGE}
         style={{ pointerEvents: dockHidden ? "none" : undefined }}
       >
-        {/* Integrated Luminous Toast Crown floating cleanly above Dock */}
-        {!dockHidden && (
+        {/* Integrated Luminous Toast Crown floating cleanly above Unified Dock */}
+        {!dockHidden && !toastAtTop && (
           <div
             className={cx(
               "aura-island-toast-slot",
-              effectiveTray !== "none" && "is-top-detached",
+              effectiveTray !== "none" && "is-tray-open",
             )}
           >
             {toastNode}
           </div>
         )}
 
-        {/* GPU-Composited Floating Deck anchored cleanly above Rock-Steady Dock */}
-        <AnimatePresence mode="wait">
-          {effectiveTray !== "none" && (
-            <motion.div
-              key={effectiveTray}
-              className={cx(
-                "dock-floating-deck",
-                effectiveTray === "prompt" &&
-                  islandPrompt &&
-                  `tone-${islandPrompt.tone}`,
-              )}
-              initial={
-                reducedMotion
-                  ? { opacity: 0 }
-                  : { opacity: 0, y: 16, scale: 0.965 }
-              }
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={
-                reducedMotion
-                  ? { opacity: 0, transition: { duration: 0.14 } }
-                  : {
-                      opacity: 0,
-                      y: 12,
-                      scale: 0.97,
-                      transition: {
-                        duration: 0.2,
-                        ease: VELA_EASE_OUT,
-                      },
-                    }
-              }
-              transition={
-                reducedMotion ? { duration: 0.14 } : VELA_SPRING_DECK
-              }
-              style={{ transformOrigin: "bottom center" }}
-            >
-              {regionExpanded && (
-                <RegionPanel
-                  regions={snapshot.regions}
-                  selected={autoExit ? null : snapshot.selectedRegion}
-                  autoExit={autoExit}
-                  autoCount={autoCount}
-                  pinnedCodes={pinnedCodes}
-                  onTogglePin={togglePin}
-                  onTestDelays={onTestDelays}
-                  busyScan={busyAction === "delay-test"}
-                  onSelectAuto={onSelectAuto}
-                  active={regionExpanded}
-                  busy={Boolean(busyAction) || blockingScan || starting}
-                  directOnly={directOnly}
-                  onSelect={onSelectRegion}
-                  onHoverRegion={onHoverRegion}
-                  onClosed={() => closeTray(true)}
-                />
-              )}
-
-              {telemetryExpanded && (
-                <TelemetryChamber
-                  open={telemetryExpanded}
-                  renderOverviewCurve={page === "overview"}
-                  vizMode={vizMode}
-                  onVizModeChange={onVizModeChange}
-                  connected={connected}
-                  fresh={live.trafficFresh}
-                  history={live.history}
-                  liveTraffic={live.traffic}
-                  memoryBytes={memoryBytes}
-                  onClose={() => closeTray(false)}
-                />
-              )}
-
-              {islandPrompt && (
-                <div
-                  ref={promptRef}
-                  tabIndex={-1}
-                  role="dialog"
-                  aria-modal="true"
-                  aria-label={islandPrompt.title}
-                  className="dock-chamber is-prompt aura-island-prompt"
-                >
-                  <div className="aura-island-prompt-main">
-                    <span
-                      className={cx(
-                        "aura-island-prompt-orb",
-                        islandPrompt.tone,
-                      )}
-                      aria-hidden="true"
-                    >
-                      {islandPrompt.tone === "info" ? (
-                        <ShieldCheck size={15} />
-                      ) : (
-                        <AlertCircle size={15} />
-                      )}
-                    </span>
-                    <div className="aura-island-prompt-copy">
-                      <strong>{islandPrompt.title}</strong>
-                      {islandPrompt.description && (
-                        <p>{islandPrompt.description}</p>
-                      )}
-                      {islandPrompt.note && (
-                        <small className="aura-island-prompt-note">
-                          {islandPrompt.note}
-                        </small>
-                      )}
-                      {islandPrompt.error && (
-                        <div className="aura-island-prompt-error" role="alert">
-                          {islandPrompt.error}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  <div className="aura-island-prompt-actions">
-                    {islandPrompt.actions.map((action) => (
-                      <button
-                        key={action.label}
-                        type="button"
-                        className={cx(
-                          "button small",
-                          action.tone === "danger"
-                            ? "danger"
-                            : action.tone === "primary"
-                              ? "primary"
-                              : action.tone === "subtle"
-                                ? "subtle"
-                                : "ghost",
-                        )}
-                        disabled={action.disabled}
-                        onClick={() => void action.onClick()}
-                      >
-                        {action.busy && <Spinner size={12} />}
-                        {action.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Keep Overview background telemetry SVG hydrated while Telemetry Deck is collapsed */}
-        {page === "overview" && !telemetryExpanded && (
-          <div className="sr-only-telemetry-keeper" aria-hidden="true">
-            <TelemetryChamber
-              open={false}
-              renderOverviewCurve
-              vizMode={vizMode}
-              onVizModeChange={onVizModeChange}
-              connected={connected}
-              fresh={live.trafficFresh}
-              history={live.history}
-              liveTraffic={live.traffic}
-              memoryBytes={memoryBytes}
-              onClose={() => closeTray(false)}
-            />
-          </div>
-        )}
-
-        {/* Rock-Steady Single Dock Bar (Zero layout shift or width jump on deck open/close!) */}
-        <div
+        {/* Single-Body Morphing Dock Island (Expands Upward Smoothly as One Unit) */}
+        <motion.div
           ref={islandRef}
           className={cx(
             "hz4-dock-island",
@@ -523,32 +541,151 @@ const CommandBar = memo(function CommandBar({
           )}
           data-tray={effectiveTray}
           onMouseMove={handleIslandPointerMove}
+          initial={false}
+          animate={
+            targetIslandWidth != null
+              ? {
+                  width: targetIslandWidth,
+                  borderRadius: effectiveTray === "none" ? 23 : 21,
+                }
+              : {
+                  borderRadius: effectiveTray === "none" ? 23 : 21,
+                }
+          }
+          transition={
+            reducedMotion
+              ? { duration: 0.14 }
+              : effectiveTray === "none"
+                ? VELA_SPRING_DECK_CLOSE
+                : VELA_SPRING_DECK
+          }
         >
-          <div className="dock-bar-row">
-            <nav className="hz4-dock-nav" aria-label="主导航">
+          <AnimatePresence initial={false}>
+            {effectiveTray !== "none" && (
+              <DockTrayShell
+                key="dock-tray-shell"
+                trayKey={effectiveTray}
+                pinnedWidth={expandedIslandWidth}
+                reducedMotion={reducedMotion}
+              >
+                {regionExpanded && (
+                  <RegionPanel
+                    regions={snapshot.regions}
+                    selected={autoExit ? null : snapshot.selectedRegion}
+                    autoExit={autoExit}
+                    autoCount={autoCount}
+                    pinnedCodes={pinnedCodes}
+                    onTogglePin={togglePin}
+                    onTestDelays={onTestDelays}
+                    busyScan={busyAction === "delay-test"}
+                    onSelectAuto={onSelectAuto}
+                    active={regionExpanded}
+                    busy={
+                      blockingScan ||
+                      starting ||
+                      busyAction === "connect" ||
+                      busyAction === "disconnect" ||
+                      busyAction === "connection-mode"
+                    }
+                    directOnly={directOnly}
+                    onSelect={onSelectRegion}
+                    onHoverRegion={onHoverRegion}
+                    onClosed={() => closeTray(true)}
+                  />
+                )}
+
+                {islandPrompt && (
+                  <div
+                    ref={promptRef}
+                    tabIndex={-1}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={islandPrompt.title}
+                    className="dock-chamber is-prompt aura-island-prompt"
+                  >
+                    <div className="aura-island-prompt-main">
+                      <span
+                        className={cx(
+                          "aura-island-prompt-orb",
+                          islandPrompt.tone,
+                        )}
+                        aria-hidden="true"
+                      >
+                        {islandPrompt.tone === "info" ? (
+                          <ShieldCheck size={15} />
+                        ) : (
+                          <AlertCircle size={15} />
+                        )}
+                      </span>
+                      <div className="aura-island-prompt-copy">
+                        <strong>{islandPrompt.title}</strong>
+                        {islandPrompt.description && (
+                          <p>{islandPrompt.description}</p>
+                        )}
+                        {islandPrompt.note && (
+                          <small className="aura-island-prompt-note">
+                            {islandPrompt.note}
+                          </small>
+                        )}
+                        {islandPrompt.error && (
+                          <div className="aura-island-prompt-error" role="alert">
+                            {islandPrompt.error}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="aura-island-prompt-actions">
+                      {islandPrompt.actions.map((action) => (
+                        <button
+                          key={action.label}
+                          type="button"
+                          className={cx(
+                            "button small",
+                            action.tone === "danger"
+                              ? "danger"
+                              : action.tone === "primary"
+                                ? "primary"
+                                : action.tone === "subtle"
+                                  ? "subtle"
+                                  : "ghost",
+                          )}
+                          disabled={action.disabled}
+                          onClick={() => void action.onClick()}
+                        >
+                          {action.busy && <Spinner size={12} />}
+                          {action.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </DockTrayShell>
+            )}
+          </AnimatePresence>
+
+          <div ref={barRowRef} className="dock-bar-row">
+            <nav ref={navThumb.ref} className="hz4-dock-nav" aria-label="主导航">
+              <i className="slide-thumb hz4-dock-nav-pill" {...navThumb.thumbProps} />
               {NAV_ITEMS.map((item, index) => {
                 const Icon = item.icon;
-                const active = page === item.id;
+                const active = shownPage === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     className={cx("hz4-dock-nav-btn", active && "active")}
                     aria-current={active ? "page" : undefined}
+                    data-thumb-active={active ? "true" : undefined}
                     title={`${item.label} (${shortcutMod}${index + 1})`}
                     onClick={() => {
                       if (dockTray !== "none") closeTray(false);
-                      onNavigate(item.id);
+                      if (item.id === shownPage) return;
+                      // Move the thumb on this frame; mount the next page as
+                      // an interruptible transition so it never blocks it.
+                      setNavIntent(item.id);
+                      startTransition(() => onNavigate(item.id));
                     }}
                   >
-                    {active && (
-                      <motion.i
-                        layoutId="vela-dock-nav-pill"
-                        className="hz4-dock-nav-pill"
-                        aria-hidden="true"
-                        transition={VELA_SPRING_TACTILE}
-                      />
-                    )}
                     <Icon size={13.5} aria-hidden="true" />
                     <span>{item.label}</span>
                   </button>
@@ -616,8 +753,11 @@ const CommandBar = memo(function CommandBar({
                   ? false
                   : connected
                     ? !canDisconnect
-                    : Boolean(busyAction) ||
-                      blockingScan ||
+                    : blockingScan ||
+                      busyAction === "connect" ||
+                      busyAction === "connection-mode" ||
+                      busyAction === "scan" ||
+                      busyAction === "helper" ||
                       !snapshot.coreAvailable)
               }
               onClick={connected || connecting ? onDisconnect : onConnect}
@@ -649,20 +789,29 @@ const CommandBar = memo(function CommandBar({
                 )}
               </span>
               <span className="hz0-connect-labels">
-                <strong>
-                  {disconnecting
-                    ? "正在断开"
-                    : connecting
-                      ? "取消连接"
-                      : connected
-                        ? "断开"
+                {connected && !connecting && !disconnecting ? (
+                  // State first, action on intent: green reads "connected",
+                  // hover/focus swaps to the destructive "断开".
+                  <strong className="connect-swap">
+                    <span className="connect-swap-state">已连接</span>
+                    <span className="connect-swap-action" aria-hidden="true">
+                      断开
+                    </span>
+                  </strong>
+                ) : (
+                  <strong>
+                    {disconnecting
+                      ? "正在断开"
+                      : connecting
+                        ? "取消连接"
                         : "一键连接"}
-                </strong>
+                  </strong>
+                )}
                 {connectSub && <small>{connectSub}</small>}
               </span>
             </button>
           </div>
-        </div>
+        </motion.div>
       </motion.footer>
     </>
   );

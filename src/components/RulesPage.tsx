@@ -67,6 +67,13 @@ import {
   matchTypeLabels,
   targetLabel,
 } from "../utils";
+import type { ToastAction } from "../context/SpatialStageContext";
+import {
+  focusListRow,
+  focusListRowById,
+  handleListKeyDown,
+  handleSearchArrowDown,
+} from "../hooks/useListKeyboard";
 import { ConfirmDialog, GlidingGroup, Modal, ModalDismissButton, SearchInput, Select, Spinner, Switch } from "./ui";
 
 const matchTypes: MatchType[] = [
@@ -150,11 +157,21 @@ export default function RulesPage({
     target?: RuleTarget | null,
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
-  onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
+  onToast?: (
+    message: string,
+    tone?: "success" | "error" | "neutral",
+    action?: ToastAction,
+  ) => void;
 }) {
   const [editing, setEditing] = useState<RuleModalState | null>(null);
-  const [deleting, setDeleting] = useState<RuleListItem | null>(null);
   const [rulePage, setRulePage] = useState<RulePage | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const listScroll = usePageScroll("rules.list", Boolean(rulePage));
   const [query, setQuery] = usePageState("rules.query", "");
   const [sourceFilter, setSourceFilter] = usePageState<RuleSourceFilter>("rules.source", "all");
@@ -454,6 +471,7 @@ export default function RulesPage({
   }, [snapshot.connection.connected, snapshot.connection.startedAt, strategyKey]);
 
   const refreshCurrentPage = async () => {
+    if (!mountedRef.current) return;
     const next = await fetchRules(offset);
     if (next && next.items.length === 0 && next.filteredTotal > 0) {
       const lastPageOffset =
@@ -461,6 +479,47 @@ export default function RulesPage({
       setOffset(lastPageOffset);
       await fetchRules(lastPageOffset);
     }
+  };
+
+  // Single-rule delete skips the confirmation dialog and offers one-click undo.
+  const handleDeleteRule = async (rule: RuleListItem, rowIndex: number) => {
+    const beforeRuleId = rulePage?.items[rowIndex + 1]?.id ?? null;
+    const insertFirst = rule.priority === 1 && !beforeRuleId;
+    setRulePage((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.filter((item) => item.id !== rule.id),
+            total: Math.max(0, prev.total - 1),
+            filteredTotal: Math.max(0, prev.filteredTotal - 1),
+            localTotal: Math.max(0, prev.localTotal - 1),
+          }
+        : prev,
+    );
+    const ok = await onDeleteRule(rule.id);
+    if (!ok) {
+      await refreshCurrentPage();
+      return;
+    }
+    void refreshCurrentPage();
+    onToast?.(`已删除规则「${rule.value}」`, "neutral", {
+      label: "撤销",
+      onClick: async () => {
+        const restored = await onSaveRule(rule.id, {
+          matchType: rule.matchType,
+          noResolve: rule.noResolve,
+          value: rule.value,
+          target: rule.target,
+          enabled: rule.enabled,
+          beforeRuleId,
+          insertFirst,
+        });
+        if (restored) {
+          if (mountedRef.current) await refreshCurrentPage();
+          onToast?.(`已恢复规则「${rule.value}」`, "success");
+        }
+      },
+    });
   };
 
   const startRulePointerDrag = useCallback(
@@ -746,6 +805,7 @@ export default function RulesPage({
           placeholder="搜索域名、IP 或订阅来源"
           ariaLabel="搜索规则"
           className="rule-search-pill"
+          onKeyDown={(event) => handleSearchArrowDown(event, gridRef.current)}
         />
 
         <GlidingGroup
@@ -1247,11 +1307,75 @@ export default function RulesPage({
             className={cx("rules-card-grid", dragSession && "is-dragging")}
             data-rules-source={loadedSource}
             data-rules-loading={loadingRules ? "true" : "false"}
+            onKeyDown={(event) =>
+              handleListKeyDown(event, {
+                onEnter: (row) => {
+                  if (controlsDisabled) return;
+                  const targetRule = rulePage.items.find(
+                    (item) => item.id === row.dataset.rowId,
+                  );
+                  if (!targetRule) return;
+                  if (targetRule.subscriptionId) {
+                    setEditing({ mode: "fromRule", source: targetRule });
+                  } else {
+                    setEditing({ mode: "edit", rule: targetRule });
+                  }
+                },
+                onSpace: (row) => {
+                  if (controlsDisabled) return;
+                  const targetRule = rulePage.items.find(
+                    (item) => item.id === row.dataset.rowId,
+                  );
+                  if (!targetRule) return;
+                  void (async () => {
+                    const ok = await onSaveRule(targetRule.id, {
+                      matchType: targetRule.matchType,
+                      noResolve: targetRule.noResolve,
+                      value: targetRule.value,
+                      target: targetRule.target,
+                      enabled: !targetRule.enabled,
+                    });
+                    if (ok) await refreshCurrentPage();
+                  })();
+                },
+                onDelete: (row, index) => {
+                  if (controlsDisabled) return;
+                  const targetRule = rulePage.items.find(
+                    (item) => item.id === row.dataset.rowId,
+                  );
+                  if (!targetRule || targetRule.subscriptionId) return;
+                  void handleDeleteRule(targetRule, index);
+                  const nextIndex = Math.min(index, rulePage.items.length - 2);
+                  window.requestAnimationFrame(() =>
+                    focusListRow(gridRef.current, nextIndex),
+                  );
+                },
+                onAltMove: (row, _index, direction) => {
+                  if (controlsDisabled) return;
+                  const targetRule = rulePage.items.find(
+                    (item) => item.id === row.dataset.rowId,
+                  );
+                  if (!targetRule) return;
+                  if (direction < 0 && !targetRule.canMoveUp) return;
+                  if (direction > 0 && !targetRule.canMoveDown) return;
+                  void (async () => {
+                    const ok = await onReorderRule(targetRule.id, direction);
+                    if (ok) {
+                      await refreshCurrentPage();
+                      window.requestAnimationFrame(() =>
+                        focusListRowById(gridRef.current, targetRule.id),
+                      );
+                    }
+                  })();
+                },
+              })
+            }
           >
             {rulePage.items.map((rule, rowIndex) => (
               <RulePassCard
                 key={rule.id}
                 rule={rule}
+                rowIndex={rowIndex}
                 snapshot={snapshot}
                 disabled={directOnly || globalProxy}
                 controlsDisabled={controlsDisabled}
@@ -1271,7 +1395,7 @@ export default function RulesPage({
                 onPointerDragStart={(event) => startRulePointerDrag(event, rule, rowIndex)}
                 onEdit={() => setEditing({ mode: "edit", rule })}
                 onDerive={() => setEditing({ mode: "fromRule", source: rule })}
-                onDelete={() => setDeleting(rule)}
+                onDelete={() => void handleDeleteRule(rule, rowIndex)}
                 onToggle={async () => {
                   const ok = await onSaveRule(rule.id, {
                     matchType: rule.matchType,
@@ -1309,7 +1433,7 @@ export default function RulesPage({
                 : rulePage.enabledTotal !== rulePage.total
                   ? ` · 启用 ${rulePage.enabledTotal}`
                   : ""}
-              {canDragRules ? " · 拖拽卡片或按钮可调整全部规则优先级" : ""}
+              {canDragRules ? " · 拖拽行或按钮可调整全部规则优先级" : ""}
             </span>
             {loadingRules && <small>更新中</small>}
           </div>
@@ -1448,36 +1572,13 @@ export default function RulesPage({
           onConfirm={() => void runBatchAction({ kind: "delete" })}
         />
       )}
-
-      {deleting && (
-        <ConfirmDialog
-          title="删除这条规则？"
-          description={
-            directOnly || globalProxy
-              ? `当前模式未启用规则，删除 ${deleting.value} 不会影响当前流量路径。`
-              : fallbackDirect
-                ? `删除后，匹配 ${deleting.value} 的流量将回落为直连。`
-                : `删除后，匹配 ${deleting.value} 的流量将回落到默认出口。`
-          }
-          confirmLabel="删除规则"
-          danger
-          busy={busy === "rule"}
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            const ok = await onDeleteRule(deleting.id);
-            if (ok) {
-              setDeleting(null);
-              await refreshCurrentPage();
-            }
-          }}
-        />
-      )}
     </div>
   );
 }
 
 function RulePassCard({
   rule,
+  rowIndex,
   snapshot,
   disabled,
   controlsDisabled,
@@ -1502,6 +1603,7 @@ function RulePassCard({
   onToast,
 }: {
   rule: RuleListItem;
+  rowIndex: number;
   snapshot: Snapshot;
   disabled: boolean;
   controlsDisabled: boolean;
@@ -1520,7 +1622,7 @@ function RulePassCard({
   onEdit: () => void;
   onDerive: () => void;
   onDelete: () => void;
-  onToggle: () => void;
+  onToggle: () => unknown;
   onMove: (direction: number) => void;
   onPinTop: () => void;
   onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
@@ -1576,6 +1678,12 @@ function RulePassCard({
         dragPosition === "after" && "drag-over-after",
       )}
       data-draggable-rule-id={canDrag ? rule.id : undefined}
+      data-list-row=""
+      data-row-id={rule.id}
+      tabIndex={rowIndex === 0 ? 0 : -1}
+      onFocus={() => {
+        if (code) onHoverRegion?.(code);
+      }}
       onClick={
         batchMode && !imported
           ? (event) => {
@@ -1591,55 +1699,47 @@ function RulePassCard({
       }}
       onMouseLeave={() => onHoverRegion?.(null)}
     >
-      <div className="rule-pass-head">
-        <div className="rule-pass-badges">
-          {batchMode && !imported && (
-            <button
-              type="button"
-              className={cx("rule-batch-check", selected && "checked")}
-              aria-pressed={selected}
-              aria-label={`选择规则 ${rule.value}`}
-              onClick={() => onToggleSelect?.()}
-            >
-              {selected && <Check size={11} aria-hidden="true" />}
-            </button>
-          )}
-          {canDrag && (
-            <span
-              className="rule-drag-handle"
-              title="按住拖拽调整优先级排序"
-              aria-hidden="true"
-            >
-              <GripVertical size={13} className="rule-drag-grip" />
-            </span>
-          )}
-          <span className="rule-number">
-            #{String(rule.priority).padStart(2, "0")}
+      <div className="rule-pass-lead">
+        {batchMode && !imported && (
+          <button
+            type="button"
+            className={cx("rule-batch-check", selected && "checked")}
+            aria-pressed={selected}
+            aria-label={`选择规则 ${rule.value}`}
+            onClick={() => onToggleSelect?.()}
+          >
+            {selected && <Check size={11} aria-hidden="true" />}
+          </button>
+        )}
+        {canDrag ? (
+          <span
+            className="rule-drag-handle"
+            title="按住拖拽调整优先级排序"
+            aria-hidden="true"
+          >
+            <GripVertical size={13} className="rule-drag-grip" />
           </span>
-          <span className="match-kind-badge">{matchTypeLabels[rule.matchType]}</span>
-          {imported ? (
-            <em className="subscription-rule-tag" title={`${sourceLabel}（订阅规则 · 可调整优先级，内容只读）`}>
-              <LockKeyhole size={10} /> {sourceLabel}
-            </em>
-          ) : (
-            <em className="local-rule-tag">本地规则</em>
-          )}
-        </div>
-
-        <div className="rule-head-controls">
-          <Switch
-            checked={rule.enabled}
-            onChange={onToggle}
-            disabled={controlsDisabled}
-            label={`${rule.value} 规则开关`}
-          />
-        </div>
+        ) : (
+          <span className="rule-drag-spacer" aria-hidden="true" />
+        )}
+        <span className="rule-number">
+          #{String(rule.priority).padStart(2, "0")}
+        </span>
+        <span className="match-kind-badge">{matchTypeLabels[rule.matchType]}</span>
       </div>
 
       <div className="rule-pass-flow">
         <strong className="rule-pass-pattern" title={rule.value}>
           {rule.value}
         </strong>
+        {imported && (
+          <em className="subscription-rule-tag" title={`${sourceLabel}（订阅规则 · 可调整优先级，内容只读）`}>
+            <LockKeyhole size={10} /> {sourceLabel}
+          </em>
+        )}
+      </div>
+
+      <div className="rule-pass-route">
         <ArrowRight size={13} className="rule-flow-arrow" aria-hidden="true" />
         <span
           className={cx("rule-target-pill", targetTone)}
@@ -1655,14 +1755,15 @@ function RulePassCard({
         </span>
       </div>
 
-      <div className="rule-pass-foot">
-        <span
-          className={cx("rule-runtime", runtime?.error && "has-error")}
-          title={rule.pauseReason || runtimeTitle(runtime)}
-        >
-          {caption || (imported ? "可调整优先级 · 订阅刷新保留顺序" : "按列表顺序优先匹配")}
-        </span>
-
+      <div className="rule-pass-detail">
+        {caption ? (
+          <span
+            className={cx("rule-runtime", runtime?.error && "has-error")}
+            title={rule.pauseReason || runtimeTitle(runtime)}
+          >
+            {caption}
+          </span>
+        ) : null}
         <div className="rule-actions">
           <button
             className="icon-button small"
@@ -1749,6 +1850,15 @@ function RulePassCard({
             </>
           )}
         </div>
+      </div>
+
+      <div className="rule-head-controls">
+        <Switch
+          checked={rule.enabled}
+          onChange={onToggle}
+          disabled={controlsDisabled}
+          label={`${rule.value} 规则开关`}
+        />
       </div>
     </motion.article>
   );
@@ -2168,7 +2278,7 @@ export function RuleModal({
           </GlidingGroup>
           {targetKind === "default" && (
             <small>
-              跟随底部工具栏选择的默认地区；地区锁定线路后也会同步使用固定线路。
+              跟随底部工具栏选择的默认地区；地区固定节点后也会使用该节点。
             </small>
           )}
         </div>
@@ -2176,7 +2286,7 @@ export function RuleModal({
         {snapshot.nodes.some((n) => n.available) && (
           <div className="field full rule-target-probe-box">
             <div className="rule-target-probe-head">
-              <span>按目标实测最快线路</span>
+              <span>按目标实测最快节点</span>
               <small>按实际访问目标 URL 并发测速，点击结果即可选用</small>
             </div>
             <div className="rule-target-probe-bar">
@@ -2252,7 +2362,7 @@ export function RuleModal({
             {targetProbe &&
               targetProbe.url === effectiveProbeUrl.trim() &&
               targetProbe.scope === (targetKind === "node" ? "nodes" : "regions") && (
-              <div className="rule-target-probe-results" role="list" aria-label="目标测速推荐线路">
+              <div className="rule-target-probe-results" role="list" aria-label="目标测速推荐节点">
                 <button
                   type="button"
                   className={cx(
@@ -2382,7 +2492,7 @@ export function RuleModal({
             )}
             <small>
               {selectedRegionOption?.pinnedNodeUnavailable
-                ? `该地区固定线路「${selectedRegionOption.pinnedNodeName || "已选节点"}」暂不可用，命中该地区的请求将被阻断；可在节点页重新核验或取消固定。`
+                ? `该地区固定节点「${selectedRegionOption.pinnedNodeName || "已选节点"}」暂不可用，命中该地区的请求将被阻断；可在节点页重新核验或取消固定。`
                 : selectedRegionOption?.pinnedNodeName
                   ? `该地区已固定到「${selectedRegionOption.pinnedNodeName}」，命中后不会自动切换。`
                   : "命中后只使用该真实归属地的节点；最快节点变化或掉线时自动切换。"}
@@ -2490,7 +2600,7 @@ export function RuleModal({
             <Switch checked={disableOriginal} onChange={setDisableOriginal} label="同时停用原订阅规则" disabled={busy} />
           </div>
         )}
-        {(snapshot.directOnly || snapshot.globalProxy) && <p className="form-note field full">当前模式暂停分流规则，保存后需切换到“分流”才能生效。已有连接保持原线路，可在连接页结束后重新建立。</p>}
+        {(snapshot.directOnly || snapshot.globalProxy) && <p className="form-note field full">当前模式暂停分流规则，保存后需切换到“分流”才能生效。已有连接保持原出口，可在连接页结束后重新建立。</p>}
         <div className="field full inline-field">
           <div>
             <span>启用规则</span>

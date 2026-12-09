@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import type { Page } from "../components/CommandBar";
+import type { ToastAction } from "../context/SpatialStageContext";
 import type {
   ActionErrorHandler,
   ActionResult,
@@ -25,9 +26,50 @@ export type ToastState = {
   id: number;
   message: string;
   tone: "success" | "error" | "neutral";
+  action?: ToastAction;
 };
 
 type AsyncActionResult = Promise<ActionResult>;
+type OptimisticPatch = (snapshot: Snapshot) => Snapshot;
+type ActionMode = "queued" | "exclusive" | "disconnect";
+
+const EXCLUSIVE_ACTIONS = new Set([
+  "connect",
+  "connection-mode",
+  "scan",
+  "helper",
+  "apply-subscription",
+  "delete",
+  "restore",
+  "delay-test",
+  "helper-check",
+  "core-check",
+  "core-recheck",
+  "network-exit",
+]);
+
+const SILENT_BUSY_PREFIXES = [
+  "routing-policy",
+  "fallback",
+  "lan",
+  "dns",
+  "ipv6",
+  "close-on-switch",
+  "region:",
+  "exit:auto",
+  "pin:",
+  "core-preferences",
+  "maintenance",
+  "subscription-rules:",
+  "source-auto:",
+  "source-fetch:",
+];
+
+function isSilentBusyLabel(label: string): boolean {
+  return SILENT_BUSY_PREFIXES.some((prefix) =>
+    prefix.endsWith(":") ? label.startsWith(prefix) : label === prefix,
+  );
+}
 
 export function humanError(error: unknown): string {
   if (typeof error === "string") return error;
@@ -38,14 +80,62 @@ export function humanError(error: unknown): string {
 export function useAppController() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const latestSnapshot = useRef<Snapshot | null>(null);
-  const acceptSnapshot = useCallback((next: Snapshot) => {
-    if (!latestSnapshot.current || next.revision >= latestSnapshot.current.revision) {
-      latestSnapshot.current = next;
+  const optimisticPatchesRef = useRef<Map<string, OptimisticPatch>>(new Map());
+  const optimisticSeqRef = useRef<Map<string, number>>(new Map());
+
+  const applyView = useCallback((base: Snapshot): Snapshot => {
+    if (optimisticPatchesRef.current.size === 0) return base;
+    let view = base;
+    for (const patch of optimisticPatchesRef.current.values()) {
+      view = patch(view);
     }
-    setSnapshot((current) =>
-      current && current.revision > next.revision ? current : next,
-    );
+    return view;
   }, []);
+
+  const acceptSnapshot = useCallback(
+    (next: Snapshot) => {
+      if (!latestSnapshot.current || next.revision >= latestSnapshot.current.revision) {
+        latestSnapshot.current = next;
+      }
+      const base = latestSnapshot.current ?? next;
+      setSnapshot((current) => {
+        if (
+          current &&
+          current.revision > base.revision &&
+          optimisticPatchesRef.current.size === 0
+        ) {
+          return current;
+        }
+        return applyView(base);
+      });
+    },
+    [applyView],
+  );
+
+  const setOptimisticPatch = useCallback(
+    (key: string, patch: OptimisticPatch): number => {
+      const seq = (optimisticSeqRef.current.get(key) ?? 0) + 1;
+      optimisticSeqRef.current.set(key, seq);
+      optimisticPatchesRef.current.set(key, patch);
+      setSnapshot((current) => {
+        const base = latestSnapshot.current ?? current;
+        return base ? applyView(base) : current;
+      });
+      return seq;
+    },
+    [applyView],
+  );
+
+  const clearOptimisticPatch = useCallback(
+    (key: string, seq: number, syncView = true) => {
+      if (optimisticSeqRef.current.get(key) !== seq) return;
+      optimisticPatchesRef.current.delete(key);
+      if (syncView && latestSnapshot.current) {
+        setSnapshot(applyView(latestSnapshot.current));
+      }
+    },
+    [applyView],
+  );
 
   const [resourceRules, setResourceRules] = useState<string | null>(null);
   const [page, setPage] = useState<Page>("overview");
@@ -58,8 +148,14 @@ export function useAppController() {
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [permissionPrompt, setPermissionPrompt] = useState(false);
   const scanWasRunning = useRef(false);
-  const actionInFlight = useRef<string | null>(null);
+  const exclusiveInFlight = useRef<string | null>(null);
+  const dnsInFlightRef = useRef(false);
+  const disconnectInFlight = useRef(false);
+  const busyOwnerRef = useRef(0);
   const actionRevision = useRef(0);
+  const mutationQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const themeChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const themeSeqRef = useRef(0);
 
   useEffect(() => {
     setRegionsOpen(false);
@@ -95,8 +191,12 @@ export function useAppController() {
   }, [snapshot?.theme]);
 
   const showToast = useCallback(
-    (message: string, tone: "success" | "error" | "neutral" = "success") => {
-      setToast({ id: Date.now() + Math.random(), message, tone });
+    (
+      message: string,
+      tone: "success" | "error" | "neutral" = "success",
+      action?: ToastAction,
+    ) => {
+      setToast({ id: Date.now() + Math.random(), message, tone, action });
     },
     [],
   );
@@ -227,38 +327,108 @@ export function useAppController() {
     async (
       label: string,
       action: () => AsyncActionResult,
-      options?: { silent?: boolean; onError?: ActionErrorHandler },
+      options?: {
+        silent?: boolean;
+        onError?: ActionErrorHandler;
+        mode?: ActionMode;
+        optimistic?: { key: string; patch: OptimisticPatch };
+      },
     ): Promise<boolean> => {
-      if (
-        actionInFlight.current &&
-        (label !== "disconnect" || actionInFlight.current === "disconnect")
-      ) {
-        return false;
+      const mode: ActionMode =
+        options?.mode ??
+        (label === "disconnect"
+          ? "disconnect"
+          : EXCLUSIVE_ACTIONS.has(label)
+            ? "exclusive"
+            : "queued");
+
+      const isDnsDomain = label.startsWith("dns-");
+
+      if (mode === "disconnect") {
+        if (disconnectInFlight.current) return false;
+      } else if (mode === "exclusive") {
+        if (exclusiveInFlight.current || disconnectInFlight.current) return false;
+      } else if (isDnsDomain) {
+        if (dnsInFlightRef.current || disconnectInFlight.current) return false;
       }
+
       const revision = ++actionRevision.current;
-      actionInFlight.current = label;
-      setBusy(label);
-      try {
-        const result = await action();
-        acceptSnapshot(result.snapshot);
-        if (revision === actionRevision.current && result.message && !options?.silent) {
-          showToast(result.message, "success");
-        }
-        return true;
-      } catch (error) {
-        const message = humanError(error);
-        options?.onError?.(message);
-        if (revision === actionRevision.current) showToast(message, "error");
-        await refresh();
-        return false;
-      } finally {
-        if (revision === actionRevision.current) {
-          actionInFlight.current = null;
-          setBusy(null);
+      const shouldSetBusy =
+        mode === "disconnect" || mode === "exclusive" || !isSilentBusyLabel(label);
+      let ownerToken = 0;
+
+      if (mode === "disconnect") {
+        disconnectInFlight.current = true;
+        exclusiveInFlight.current = "disconnect";
+        ownerToken = ++busyOwnerRef.current;
+        setBusy("disconnect");
+      } else if (mode === "exclusive") {
+        exclusiveInFlight.current = label;
+        ownerToken = ++busyOwnerRef.current;
+        setBusy(label);
+      } else {
+        if (isDnsDomain) dnsInFlightRef.current = true;
+        if (shouldSetBusy && !disconnectInFlight.current && !exclusiveInFlight.current) {
+          ownerToken = ++busyOwnerRef.current;
+          setBusy(label);
         }
       }
+
+      const optSeq = options?.optimistic
+        ? setOptimisticPatch(options.optimistic.key, options.optimistic.patch)
+        : 0;
+
+      const execute = async (): Promise<boolean> => {
+        try {
+          const result = await action();
+          if (options?.optimistic) {
+            clearOptimisticPatch(options.optimistic.key, optSeq, false);
+          }
+          acceptSnapshot(result.snapshot);
+          if (revision === actionRevision.current && result.message && !options?.silent) {
+            showToast(result.message, "success");
+          }
+          return true;
+        } catch (error) {
+          if (options?.optimistic) {
+            clearOptimisticPatch(options.optimistic.key, optSeq, true);
+          }
+          const message = humanError(error);
+          options?.onError?.(message);
+          if (revision === actionRevision.current) showToast(message, "error");
+          await refresh();
+          return false;
+        } finally {
+          if (mode === "disconnect") {
+            disconnectInFlight.current = false;
+            if (exclusiveInFlight.current === "disconnect") {
+              exclusiveInFlight.current = null;
+            }
+          } else if (mode === "exclusive" && exclusiveInFlight.current === label) {
+            exclusiveInFlight.current = null;
+          }
+          if (isDnsDomain) {
+            dnsInFlightRef.current = false;
+          }
+          if (ownerToken !== 0 && ownerToken === busyOwnerRef.current) {
+            setBusy(null);
+          }
+        }
+      };
+
+      // Disconnect bypasses queued slow preferences; normal switches queue FIFO
+      if (mode === "queued") {
+        const queued = mutationQueueRef.current.then(execute, execute);
+        mutationQueueRef.current = queued.then(
+          () => undefined,
+          () => undefined,
+        );
+        return queued;
+      }
+
+      return execute();
     },
-    [acceptSnapshot, refresh, showToast],
+    [acceptSnapshot, clearOptimisticPatch, refresh, setOptimisticPatch, showToast],
   );
 
   const connect = useCallback(async () => {
@@ -283,9 +453,15 @@ export function useAppController() {
   }, [connect, snapshot]);
 
   const disconnect = useCallback(async () => {
-    await runAction("disconnect", api.disconnect);
+    const ok = await runAction("disconnect", api.disconnect, { silent: true });
+    if (ok) {
+      showToast("已断开连接，系统代理已恢复", "neutral", {
+        label: "重新连接",
+        onClick: () => requestConnect(),
+      });
+    }
     await refresh();
-  }, [refresh, runAction]);
+  }, [refresh, requestConnect, runAction, showToast]);
 
   const runScan = useCallback(
     async (nodeIds?: string[]): Promise<boolean> => {
@@ -329,56 +505,121 @@ export function useAppController() {
 
   const setRoutingPolicy = useCallback(
     async (policy: RoutingPolicy) => {
-      const current: RoutingPolicy = snapshot?.directOnly
+      const effective = latestSnapshot.current
+        ? applyView(latestSnapshot.current)
+        : snapshot;
+      if (!effective) return;
+      const current: RoutingPolicy = effective.directOnly
         ? "direct"
-        : snapshot?.globalProxy
+        : effective.globalProxy
           ? "global"
           : "split";
-      if (!snapshot || current === policy) return;
-      await runAction("routing-policy", () => {
-        if (snapshot.connection.connected) {
-          showToast("正在应用分流设置…", "neutral");
-        }
-        return api.setRoutingPolicy(policy);
+      if (current === policy) return true;
+      return runAction("routing-policy", () => api.setRoutingPolicy(policy), {
+        optimistic: {
+          key: "routing-policy",
+          patch: (s) => ({
+            ...s,
+            directOnly: policy === "direct",
+            globalProxy: policy === "global",
+          }),
+        },
       });
     },
-    [runAction, showToast, snapshot],
+    [applyView, runAction, snapshot],
   );
 
   const setFallback = useCallback(
     async (fallback: DefaultFallback) => {
-      if (!snapshot || snapshot.fallback === fallback) return;
-      await runAction("fallback", () => api.setFallback(fallback));
+      const effective = latestSnapshot.current
+        ? applyView(latestSnapshot.current)
+        : snapshot;
+      if (!effective || effective.fallback === fallback) return true;
+      return runAction("fallback", () => api.setFallback(fallback), {
+        optimistic: {
+          key: "fallback",
+          patch: (s) => ({ ...s, fallback }),
+        },
+      });
     },
-    [runAction, snapshot],
+    [applyView, runAction, snapshot],
   );
 
   const setConnectionMode = useCallback(
     async (mode: ConnectionMode) => {
-      if (!snapshot || snapshot.connectionMode === mode) return;
-      await runAction("connection-mode", () => api.setConnectionMode(mode));
+      const effective = latestSnapshot.current
+        ? applyView(latestSnapshot.current)
+        : snapshot;
+      if (!effective || effective.connectionMode === mode) return true;
+      return runAction("connection-mode", () => api.setConnectionMode(mode), {
+        optimistic: {
+          key: "connection-mode",
+          patch: (s) => ({ ...s, connectionMode: mode }),
+        },
+      });
     },
-    [runAction, snapshot],
+    [applyView, runAction, snapshot],
   );
 
   const setAllowLan = useCallback(
-    async (allow: boolean) => runAction("lan", () => api.setAllowLan(allow)),
+    async (allow: boolean) =>
+      runAction("lan", () => api.setAllowLan(allow), {
+        optimistic: {
+          key: "lan",
+          patch: (s) => ({ ...s, allowLan: allow }),
+        },
+      }),
     [runAction],
   );
   const setDnsEnhanced = useCallback(
     async (enabled: boolean) =>
-      runAction("dns", () => api.setDnsEnhanced(enabled)),
+      runAction("dns", () => api.setDnsEnhanced(enabled), {
+        optimistic: {
+          key: "dns",
+          patch: (s) => ({ ...s, dnsEnhanced: enabled }),
+        },
+      }),
     [runAction],
   );
   const setIpv6Enabled = useCallback(
     async (enabled: boolean) =>
-      runAction("ipv6", () => api.setIpv6Enabled(enabled)),
+      runAction("ipv6", () => api.setIpv6Enabled(enabled), {
+        optimistic: {
+          key: "ipv6",
+          patch: (s) => ({ ...s, ipv6Enabled: enabled }),
+        },
+      }),
     [runAction],
   );
   const setTheme = useCallback(
-    async (theme: ThemePreference) =>
-      runAction("theme", () => api.setTheme(theme)),
-    [runAction],
+    async (theme: ThemePreference) => {
+      const seq = ++themeSeqRef.current;
+      const optSeq = setOptimisticPatch("theme", (s) => ({ ...s, theme }));
+      const task = themeChainRef.current.then(async () => {
+        try {
+          const result = await api.setTheme(theme);
+          clearOptimisticPatch("theme", optSeq, false);
+          acceptSnapshot(result.snapshot);
+          if (seq === themeSeqRef.current && result.message) {
+            showToast(result.message, "success");
+          }
+          return true;
+        } catch (error) {
+          clearOptimisticPatch("theme", optSeq, true);
+          if (seq === themeSeqRef.current) {
+            showToast(humanError(error), "error");
+          }
+          await refresh();
+          return false;
+        }
+      });
+      themeChainRef.current = task.then(
+        () => undefined,
+        () => undefined,
+      );
+      return task;
+    },
+    [acceptSnapshot, clearOptimisticPatch, refresh, setOptimisticPatch, showToast],
   );
 
   const checkCoreUpdate = useCallback(
@@ -566,7 +807,7 @@ export function useAppController() {
   );
   const deleteRule = useCallback(
     async (ruleId: string) =>
-      runAction("rule", () => api.deleteRule(ruleId)),
+      runAction("rule", () => api.deleteRule(ruleId), { silent: true }),
     [runAction],
   );
   const reorderRule = useCallback(

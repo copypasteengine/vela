@@ -20,7 +20,7 @@ export function traceProxyChain(node: NodeView | undefined, nodes: NodeView[]) {
     hops.unshift(current);
     if (!current.dialerProxy) break;
     if (duplicates.has(current.dialerProxy)) {
-      return { hops: [], error: `存在多个同名节点「${current.dialerProxy}」，无法确定前置线路，请先重命名。` };
+      return { hops: [], error: `存在多个同名节点「${current.dialerProxy}」，无法确定前置节点，请先重命名。` };
     }
     const next = byName.get(current.dialerProxy);
     if (!next) return { hops: [], error: `找不到前置节点「${current.dialerProxy}」，请重新选择入口。` };

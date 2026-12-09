@@ -513,7 +513,7 @@ fn validate_region_pin(state: &StoredState, code: &str) -> Result<()> {
                 || n.probe_error.is_some()
         })
     {
-        bail!("{upper} 的固定线路暂不可用，请核验或更换线路");
+        bail!("{upper} 的固定节点暂不可用，请核验或更换节点");
     }
     Ok(())
 }

@@ -40,6 +40,8 @@ export default function DiagnosticsLogs({
   const [kernelQuery, setKernelQuery] = useState("");
   const [kernelPaused, setKernelPaused] = useState(false);
   const kernelPausedRef = useRef(kernelPaused);
+  const queryInputRef = useRef<HTMLInputElement>(null);
+  const kernelQueryInputRef = useRef<HTMLInputElement>(null);
   kernelPausedRef.current = kernelPaused;
 
   useEffect(() => {
@@ -200,13 +202,25 @@ export default function DiagnosticsLogs({
                   <div className="log-search-box">
                     <Search size={13.5} aria-hidden="true" />
                     <input
+                      ref={queryInputRef}
                       type="search"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      onKeyDown={(e) => clearSearchOnEscape(e, query, () => setQuery(""))}
+                      onKeyDown={(e) =>
+                        clearSearchOnEscape(e, query, () => {
+                          setQuery("");
+                          queryInputRef.current?.focus({ preventScroll: true });
+                        })
+                      }
                       placeholder="输入关键词"
                     />
-                    <SearchClearButton value={query} onClear={() => setQuery("")} />
+                    <SearchClearButton
+                      value={query}
+                      onClear={() => {
+                        setQuery("");
+                        queryInputRef.current?.focus({ preventScroll: true });
+                      }}
+                    />
                   </div>
                 </label>
                 <div className="diagnostic-select">
@@ -265,17 +279,24 @@ export default function DiagnosticsLogs({
               <div className="log-search-box">
                 <Search size={13.5} aria-hidden="true" />
                 <input
+                  ref={kernelQueryInputRef}
                   type="search"
                   value={kernelQuery}
                   onChange={(e) => setKernelQuery(e.target.value)}
                   onKeyDown={(e) =>
-                    clearSearchOnEscape(e, kernelQuery, () => setKernelQuery(""))
+                    clearSearchOnEscape(e, kernelQuery, () => {
+                      setKernelQuery("");
+                      kernelQueryInputRef.current?.focus({ preventScroll: true });
+                    })
                   }
                   placeholder="输入域名、规则或关键字"
                 />
                 <SearchClearButton
                   value={kernelQuery}
-                  onClear={() => setKernelQuery("")}
+                  onClear={() => {
+                    setKernelQuery("");
+                    kernelQueryInputRef.current?.focus({ preventScroll: true });
+                  }}
                 />
               </div>
             </label>

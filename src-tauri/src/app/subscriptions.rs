@@ -344,7 +344,7 @@ impl AppInner {
             if !enabled && pause_proxy { data.direct_only = true; data.global_proxy = false; }
             if !enabled && !data.direct_only {
                 for (code, node_id) in &data.region_pins {
-                    if data.node(node_id).is_some_and(|n| !data.node_available(n)) { bail!("{code} 的固定线路来自此订阅；请解除固定、更换线路，或选择切换直连后停用"); }
+                    if data.node(node_id).is_some_and(|n| !data.node_available(n)) { bail!("{code} 的固定节点来自此订阅；请解除固定、更换节点，或选择切换直连后停用"); }
                 }
             }
             Ok(())

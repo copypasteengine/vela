@@ -67,7 +67,7 @@ export default function NodeRegionFilter({
     (restore = false) => {
       onHoverRegion?.(null);
       setOpen(false);
-      if (restore) triggerRef.current?.focus();
+      if (restore) triggerRef.current?.focus({ preventScroll: true });
     },
     [onHoverRegion],
   );
@@ -92,13 +92,26 @@ export default function NodeRegionFilter({
 
   useEffect(() => {
     if (!open) return;
-    if (regions.length > 6) {
-      const raf = window.requestAnimationFrame(() => {
+    const raf = window.requestAnimationFrame(() => {
+      if (regions.length > 6) {
         inputRef.current?.focus({ preventScroll: true });
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }
+      } else {
+        menuRef.current?.focus({ preventScroll: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [open, regions.length]);
+
+  const activeIndex = Math.min(active, Math.max(0, navigableCodes.length - 1));
+
+  useEffect(() => {
+    if (!open || !menuRef.current) return;
+    const code = navigableCodes[activeIndex];
+    if (!code) return;
+    menuRef.current
+      .querySelector<HTMLElement>(`[data-region-opt="${code}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex, navigableCodes]);
 
   useEffect(() => {
     if (!open) return;
@@ -118,7 +131,7 @@ export default function NodeRegionFilter({
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       if (event.defaultPrevented) return;
       if (
-        search.trim().length > 0 &&
+        search.length > 0 &&
         inputRef.current &&
         document.activeElement === inputRef.current
       ) {
@@ -145,7 +158,6 @@ export default function NodeRegionFilter({
 
   if (!hasAnyOptions) return null;
 
-  const activeIndex = Math.min(active, Math.max(0, navigableCodes.length - 1));
   const showSearch = regions.length > 6;
   const menuWidth = regions.length <= 4 ? 276 : 418;
 
@@ -174,7 +186,8 @@ export default function NodeRegionFilter({
         onKeyDown={(event) => {
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
-            show();
+            if (!open) show();
+            else menuRef.current?.focus({ preventScroll: true });
           }
         }}
       >
@@ -228,6 +241,7 @@ export default function NodeRegionFilter({
               key="region-popover"
               ref={menuRef}
               id={`${id}-popup`}
+              tabIndex={-1}
               className="hz-region-popover aura-popover"
               role="dialog"
               aria-label="选择节点地区"
@@ -288,6 +302,7 @@ export default function NodeRegionFilter({
               <div className="hz-region-popover-quick">
                 <button
                   type="button"
+                  data-region-opt="all"
                   className={cx(
                     "hz-region-quick-item",
                     value === "all" && "selected",
@@ -304,6 +319,7 @@ export default function NodeRegionFilter({
                 {unscannedCount > 0 && (
                   <button
                     type="button"
+                    data-region-opt="unscanned"
                     className={cx(
                       "hz-region-quick-item",
                       value === "unscanned" && "selected",
@@ -341,6 +357,7 @@ export default function NodeRegionFilter({
                       key={item.code}
                       type="button"
                       role="option"
+                      data-region-opt={item.code}
                       aria-selected={isSelected}
                       className={cx(
                         "hz-region-opt",

@@ -486,7 +486,7 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
         }
     }
     for id in archive.config.region_pins.values() {
-        ensure!(ids.contains(id), "固定线路引用了不存在的节点");
+        ensure!(ids.contains(id), "固定节点引用了不存在的节点");
     }
     let mut attachment_size = 0;
     for (id, bytes) in &archive.attachments {

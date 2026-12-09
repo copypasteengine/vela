@@ -509,10 +509,10 @@ impl AppInner {
             Some(
                 if data.region_pins.contains_key(&code.to_ascii_uppercase()) {
                     format!(
-                        "{code} 的固定线路暂不可用，相关请求已阻断。可在节点页核验或改为自动选择。"
+                        "{code} 的固定节点暂不可用，相关请求已阻断。可在节点页核验或改为自动选择。"
                     )
                 } else {
-                    format!("{code} 暂无已核验线路，相关代理请求已阻断。可在节点页核验或更换地区。")
+                    format!("{code} 暂无已核验节点，相关代理请求已阻断。可在节点页核验或更换地区。")
                 },
             )
         } else {
@@ -538,7 +538,7 @@ impl AppInner {
                 })
                 .count();
             (blocked > 0)
-                .then(|| format!("{blocked} 条规则暂无可用线路，相关请求已阻断。可在规则页查看。"))
+                .then(|| format!("{blocked} 条规则暂无可用节点，相关请求已阻断。可在规则页查看。"))
         };
     }
 

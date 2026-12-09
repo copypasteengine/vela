@@ -128,7 +128,7 @@ export default function GeoSettings({
                 ariaLabel="GeoIP 使用方式"
                 value={prefs.enabled ? "onDemand" : "off"}
                 onChange={(v) =>
-                  void savePreferences({
+                  savePreferences({
                     ...prefs,
                     url: prefs.url,
                     enabled: v === "onDemand",
@@ -153,7 +153,7 @@ export default function GeoSettings({
                 ariaLabel="GeoIP 下载通道"
                 value={prefs.viaProxy ? "proxy" : "direct"}
                 onChange={(v) =>
-                  void savePreferences({
+                  savePreferences({
                     ...prefs,
                     url: prefs.url,
                     viaProxy: v === "proxy",
@@ -176,7 +176,7 @@ export default function GeoSettings({
             <Switch
               checked={prefs.autoUpdate}
               onChange={(v) =>
-                void savePreferences({
+                savePreferences({
                   ...prefs,
                   url: prefs.url,
                   autoUpdate: v,

@@ -15,11 +15,10 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { motion } from "motion/react";
-import { VELA_SPRING_TACTILE } from "../motion";
+import { useSlidingThumb } from "../hooks/useSlidingThumb";
 import type { ActionErrorHandler, RegionView } from "../types";
 import { countryName, cx, latencyLabel, latencyTone } from "../utils";
-import { Spinner } from "./ui";
+import { Spinner, SearchClearButton, clearSearchOnEscape } from "./ui";
 
 const englishNames = new Intl.DisplayNames(["en"], { type: "region" });
 
@@ -81,12 +80,15 @@ function RegionPanel({
 }) {
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState<AtlasGroup>("all");
+  const groupThumb = useSlidingThumb<HTMLDivElement>(group);
   const [sortBy, setSortBy] = useState<"latency" | "name">("latency");
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [kbdIndex, setKbdIndex] = useState<number | null>(null);
   const requestInFlight = useRef(false);
   const mounted = useRef(true);
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
 
   const pinnedSet = useMemo(
@@ -181,9 +183,16 @@ function RegionPanel({
         setQuery("");
         setGroup("all");
         setError(null);
+        setKbdIndex(null);
       }, 220);
       return () => window.clearTimeout(timer);
     }
+    setKbdIndex(null);
+    if (listRef.current) listRef.current.scrollTop = 0;
+    const raf = window.requestAnimationFrame(() => {
+      searchRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [panelActive]);
 
   const close = useCallback(() => onClosed(), [onClosed]);
@@ -208,13 +217,13 @@ function RegionPanel({
           : onSelect(code, onError));
         if (!mounted.current) return;
         if (applied) close();
-        else setError(backendError || "出口切换未完成，请重试或在节点页检查线路。");
+        else setError(backendError || "出口切换未完成，请重试或在节点页检查节点。");
       } catch (cause) {
         if (mounted.current) {
           setError(
             backendError ||
               (cause instanceof Error ? cause.message : String(cause)) ||
-              "出口切换未完成，请重试或在节点页检查线路。",
+              "出口切换未完成，请重试或在节点页检查节点。",
           );
         }
       } finally {
@@ -225,23 +234,95 @@ function RegionPanel({
     [busy, onSelect, onSelectAuto, selected, autoExit, close],
   );
 
-  const handleSearchKey = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "Enter" && filtered[0]) {
-      event.preventDefault();
-      void select(filtered[0].code);
-    } else if (event.key === "Escape") {
-      if (query) {
-        event.preventDefault();
-        event.stopPropagation();
-        setQuery("");
-      }
-    }
-  };
-
   const showAuto =
     (group === "all" || group === "pinned") &&
     (!query.trim() || "自动优选 auto 智能 全部节点".includes(query.trim().toLowerCase()));
+
+  const navigableItems = useMemo(
+    () => [...(showAuto ? ["auto"] : []), ...filtered.map((r) => r.code)],
+    [showAuto, filtered],
+  );
+
+  useEffect(() => {
+    if (!panelActive) return;
+    if (query.trim().length > 0) {
+      setKbdIndex(navigableItems.length > 0 ? 0 : null);
+    } else {
+      setKbdIndex(null);
+    }
+  }, [panelActive, query, group, navigableItems.length]);
+
+  useEffect(() => {
+    if (!panelActive || kbdIndex == null || !listRef.current) return;
+    const targetCode = navigableItems[kbdIndex];
+    if (!targetCode) return;
+    const el = listRef.current.querySelector<HTMLElement>(
+      `[data-kbd-key="${targetCode}"]`,
+    );
+    el?.scrollIntoView({ block: "nearest" });
+  }, [panelActive, kbdIndex, navigableItems]);
+
+  const clearSearch = useCallback(() => {
+    setQuery("");
+    setKbdIndex(null);
+    setError(null);
+    searchRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const moveKeyboardSelection = (delta: number) => {
+    const total = navigableItems.length;
+    if (!total) return;
+    let nextIdx: number;
+    if (kbdIndex === null) {
+      nextIdx = delta > 0 ? 0 : total - 1;
+    } else {
+      nextIdx = Math.max(0, Math.min(total - 1, kbdIndex + delta));
+    }
+    setKbdIndex(nextIdx);
+    const code = navigableItems[nextIdx];
+    onHoverRegion?.(code === "auto" ? (fastest?.code ?? null) : code);
+  };
+
+  const handleSearchKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveKeyboardSelection(kbdIndex === null ? 1 : 3);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveKeyboardSelection(-3);
+      return;
+    }
+    if ((event.key === "ArrowRight" || event.key === "ArrowLeft") && query === "") {
+      event.preventDefault();
+      moveKeyboardSelection(event.key === "ArrowRight" ? 1 : -1);
+      return;
+    }
+    if (event.key === "Enter") {
+      const targetCode =
+        kbdIndex !== null
+          ? navigableItems[kbdIndex]
+          : query.trim()
+            ? navigableItems[0]
+            : undefined;
+      if (targetCode) {
+        event.preventDefault();
+        void select(targetCode);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      clearSearchOnEscape(event, query, clearSearch);
+    }
+  };
+
+  const activeKbdCode =
+    kbdIndex !== null ? navigableItems[kbdIndex] : undefined;
+  const activeOptionId = activeKbdCode
+    ? `${listId}-opt-${activeKbdCode}`
+    : undefined;
 
   return (
     <section
@@ -263,20 +344,18 @@ function RegionPanel({
             onKeyDown={handleSearchKey}
             placeholder="筛选地区、国家或代码…"
             aria-label="搜索代理地区"
+            aria-controls={listId}
+            aria-activedescendant={activeOptionId}
           />
-          {query && (
-            <button
-              type="button"
-              className="search-clear-btn"
-              aria-label="清空地区搜索"
-              onClick={() => setQuery("")}
-            >
-              <X size={12} aria-hidden="true" />
-            </button>
-          )}
+          <SearchClearButton
+            value={query}
+            label="清空地区搜索"
+            onClear={clearSearch}
+          />
         </label>
 
-        <div className="atlas-group-pills" role="tablist" aria-label="大洲分组">
+        <div ref={groupThumb.ref} className="atlas-group-pills" role="tablist" aria-label="大洲分组">
+          <i className="slide-thumb atlas-grp-pill" {...groupThumb.thumbProps} />
           {groupTabs.map((tab) => {
             const isActive = group === tab.id;
             return (
@@ -286,16 +365,9 @@ function RegionPanel({
                 role="tab"
                 aria-selected={isActive}
                 className={cx("atlas-grp-btn", isActive && "is-active")}
+                data-thumb-active={isActive ? "true" : undefined}
                 onClick={() => setGroup(tab.id)}
               >
-                {isActive && (
-                  <motion.i
-                    layoutId="vela-atlas-group-pill"
-                    className="atlas-grp-pill"
-                    aria-hidden="true"
-                    transition={VELA_SPRING_TACTILE}
-                  />
-                )}
                 <span>{tab.label}</span>
               </button>
             );
@@ -352,16 +424,19 @@ function RegionPanel({
           onPointerLeave={() => onHoverRegion?.(null)}
         >
           {showAuto || filtered.length > 0 ? (
-            <div className="rail-items is-expanded">
+            <div ref={listRef} className="rail-items is-expanded">
               {showAuto && (
                 <button
                   type="button"
+                  id={`${listId}-opt-auto`}
+                  data-kbd-key="auto"
                   className={cx(
                     "rail-item region-auto-option",
                     autoExit && "is-selected active selected",
+                    activeKbdCode === "auto" && "is-kbd-focused",
                   )}
                   aria-pressed={autoExit}
-                  disabled={busy || pending !== null || autoCount === 0}
+                  disabled={busy || autoCount === 0}
                   onPointerEnter={() => onHoverRegion?.(fastest?.code ?? null)}
                   onClick={() => void select("auto")}
                 >
@@ -405,12 +480,18 @@ function RegionPanel({
                 return (
                   <div
                     key={region.code}
-                    className={cx("rail-item", isSelected && "is-selected")}
+                    id={`${listId}-opt-${region.code}`}
+                    data-kbd-key={region.code}
+                    className={cx(
+                      "rail-item",
+                      isSelected && "is-selected",
+                      activeKbdCode === region.code && "is-kbd-focused",
+                    )}
                     role="option"
                     tabIndex={0}
                     data-region={region.code}
                     aria-selected={isSelected}
-                    aria-disabled={busy || pending !== null}
+                    aria-disabled={busy}
                     onPointerEnter={() => onHoverRegion?.(region.code)}
                     onClick={() => void select(region.code)}
                     onKeyDown={(event) => {

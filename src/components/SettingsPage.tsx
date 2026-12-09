@@ -16,10 +16,10 @@ import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  VELA_SPRING_TACTILE,
   velaPopoverVariants,
   velaSectionVariants,
 } from "../motion";
+import { useSlidingThumb } from "../hooks/useSlidingThumb";
 import {
   Activity,
   ChevronRight,
@@ -165,7 +165,7 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
     category: "代理与连接",
     section: "proxy",
     selector: '[data-setting-card="lan-port"]',
-    keywords: "端口 port 7890 socks http 局域网 lan 共享 切换线路 结束连接",
+    keywords: "端口 port 7890 socks http 局域网 lan 共享 切换出口 切换线路 结束连接",
   },
   {
     id: "system-proxy-bypass",
@@ -374,13 +374,16 @@ export default function SettingsPage({
 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [searchActiveIdx, setSearchActiveIdx] = useState(0);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const highlightTimer = useRef<number | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
+  const searchPopoverRef = useRef<HTMLDivElement>(null);
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const bentoGridRef = useRef<HTMLDivElement>(null);
   const prevSectionRef = useRef<SettingsSection>(activeSection);
+  const railThumb = useSlidingThumb<HTMLElement>(activeSection, "y");
   const [portDraft, setPortDraft] = useState(String(snapshot.proxyPort));
   const [portError, setPortError] = useState<string | null>(null);
   const [portSaved, markPortSaved] = useTransientSaved();
@@ -447,6 +450,18 @@ export default function SettingsPage({
       return tokens.every((token) => haystack.includes(token));
     });
   }, [searchQuery]);
+
+  useEffect(() => {
+    setSearchActiveIdx(0);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (!searchOpen || !searchPopoverRef.current) return;
+    const active = searchPopoverRef.current.querySelector<HTMLElement>(
+      `[data-settings-idx="${searchActiveIdx}"]`,
+    );
+    active?.scrollIntoView({ block: "nearest" });
+  }, [searchActiveIdx, searchOpen]);
 
   const switchSection = (next: SettingsSection) => {
     setSection(next);
@@ -544,7 +559,7 @@ export default function SettingsPage({
     } catch (error) {
       onToast(humanError(error), "error");
     } finally {
-      setLaunchBusy(null);
+      setLaunchBusy((cur) => (cur === "autostart" ? null : cur));
     }
   };
 
@@ -560,7 +575,7 @@ export default function SettingsPage({
     } catch (error) {
       onToast(humanError(error), "error");
     } finally {
-      setLaunchBusy(null);
+      setLaunchBusy((cur) => (cur === "silent" ? null : cur));
     }
   };
 
@@ -576,7 +591,7 @@ export default function SettingsPage({
     } catch (error) {
       onToast(humanError(error), "error");
     } finally {
-      setLaunchBusy(null);
+      setLaunchBusy((cur) => (cur === "autoconnect" ? null : cur));
     }
   };
 
@@ -648,11 +663,11 @@ export default function SettingsPage({
     <div ref={pageRef} className="page settings-page" data-highlight={highlightedId || undefined}>
       <div className="settings-head-bar">
         <div className="settings-head-left">
-          <h1>系统设置</h1>
+          <h1>设置</h1>
           <span className="settings-head-sub">
             <i className={cx("hz-kicker-dot", core.available && "live")} aria-hidden="true" />
             <span>
-              {core.available ? (coreVerShort ? `Mihomo ${coreVerShort}` : "Mihomo 就绪") : "内核缺失"} · {snapshot.allowLan ? "局域网共享" : "仅本机"} · 修改即时写入并同步内核
+              {core.available ? (coreVerShort ? `Mihomo ${coreVerShort}` : "Mihomo 就绪") : "内核缺失"} · {snapshot.allowLan ? "局域网共享" : "仅本机"} · 修改自动保存
             </span>
           </span>
         </div>
@@ -672,13 +687,33 @@ export default function SettingsPage({
               if (searchQuery.trim()) setSearchOpen(true);
             }}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape" && !searchQuery) {
-                setSearchOpen(false);
+                if (searchOpen) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setSearchOpen(false);
+                }
+                return;
+              }
+              if (event.key === "ArrowDown" && searchResults.length > 0) {
+                event.preventDefault();
+                setSearchOpen(true);
+                setSearchActiveIdx((i) => (i + 1) % searchResults.length);
+                return;
+              }
+              if (event.key === "ArrowUp" && searchResults.length > 0) {
+                event.preventDefault();
+                setSearchOpen(true);
+                setSearchActiveIdx(
+                  (i) => (i - 1 + searchResults.length) % searchResults.length,
+                );
                 return;
               }
               if (event.key === "Enter" && searchResults.length > 0) {
                 event.preventDefault();
-                jumpToSetting(searchResults[0]);
+                const target = searchResults[searchActiveIdx] ?? searchResults[0];
+                if (target) jumpToSetting(target);
               }
             }}
             placeholder="搜索设置（TUN、WebDAV、快捷键）…"
@@ -691,6 +726,7 @@ export default function SettingsPage({
             {searchOpen && searchQuery.trim() && (
               <motion.div
                 key="settings-spotlight-pop"
+                ref={searchPopoverRef}
                 className="settings-search-popover aura-popover"
                 role="region"
                 aria-label="设置搜索结果"
@@ -717,11 +753,16 @@ export default function SettingsPage({
                   </div>
                 ) : (
                   <ul>
-                    {searchResults.map((item) => (
+                    {searchResults.map((item, idx) => (
                       <li key={item.id}>
                         <button
                           type="button"
-                          className="settings-nav-hit"
+                          data-settings-idx={idx}
+                          className={cx(
+                            "settings-nav-hit",
+                            idx === searchActiveIdx && "is-focused",
+                          )}
+                          onMouseEnter={() => setSearchActiveIdx(idx)}
                           onClick={() => jumpToSetting(item)}
                         >
                           <div>
@@ -752,7 +793,8 @@ export default function SettingsPage({
 
       <div className="settings-workbench settings-two-pane">
         <aside className="settings-rail">
-          <nav className="settings-nav" role="tablist" aria-label="设置分类">
+          <nav ref={railThumb.ref} className="settings-nav" role="tablist" aria-label="设置分类">
+            <i className="slide-thumb settings-rail-pill" {...railThumb.thumbProps} />
             {ALL_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeSection === item.id;
@@ -764,16 +806,9 @@ export default function SettingsPage({
                   aria-selected={active}
                   aria-pressed={active}
                   className={cx("settings-nav-btn", active && "active is-active")}
+                  data-thumb-active={active ? "true" : undefined}
                   onClick={() => switchSection(item.id)}
                 >
-                  {active && (
-                    <motion.i
-                      layoutId="vela-settings-rail-pill"
-                      className="settings-rail-pill"
-                      aria-hidden="true"
-                      transition={VELA_SPRING_TACTILE}
-                    />
-                  )}
                   <Icon size={14.5} aria-hidden="true" />
                   <span>{item.name}</span>
                 </button>
@@ -823,7 +858,6 @@ export default function SettingsPage({
                         type="button"
                         className={cx("theme-preview-card", snapshot.theme === "system" && "active")}
                         aria-pressed={snapshot.theme === "system"}
-                        disabled={busy !== null}
                         onClick={() => void onSetTheme("system")}
                       >
                         <span className="theme-swatch is-system" aria-hidden="true" />
@@ -831,35 +865,33 @@ export default function SettingsPage({
                           <Monitor size={12.5} aria-hidden="true" />
                           <span>跟随系统</span>
                         </span>
-                        <span className="theme-card-sub">自动匹配系统日夜外观</span>
+                        <span className="theme-card-sub">随系统切换浅色与深色</span>
                       </button>
                       <button
                         type="button"
                         className={cx("theme-preview-card", snapshot.theme === "light" && "active")}
                         aria-pressed={snapshot.theme === "light"}
-                        disabled={busy !== null}
                         onClick={() => void onSetTheme("light")}
                       >
                         <span className="theme-swatch is-light" aria-hidden="true" />
                         <span className="theme-card-label">
                           <Sun size={12.5} aria-hidden="true" />
-                          <span>浅色 Alabaster</span>
+                          <span>浅色</span>
                         </span>
-                        <span className="theme-card-sub">温润宣纸白昼画布</span>
+                        <span className="theme-card-sub">适合明亮环境</span>
                       </button>
                       <button
                         type="button"
                         className={cx("theme-preview-card", snapshot.theme === "dark" && "active")}
                         aria-pressed={snapshot.theme === "dark"}
-                        disabled={busy !== null}
                         onClick={() => void onSetTheme("dark")}
                       >
                         <span className="theme-swatch is-dark" aria-hidden="true" />
                         <span className="theme-card-label">
                           <Moon size={12.5} aria-hidden="true" />
-                          <span>暗色 Obsidian</span>
+                          <span>深色</span>
                         </span>
-                        <span className="theme-card-sub">深邃黑曜石夜间画布</span>
+                        <span className="theme-card-sub">适合夜间与低光环境</span>
                       </button>
                     </div>
                   )}
@@ -884,7 +916,7 @@ export default function SettingsPage({
                   <Switch
                     checked={launchSettings?.autostartEnabled ?? false}
                     onChange={setAutostart}
-                    disabled={!launchSettings || launchBusy !== null}
+                    disabled={!launchSettings || launchBusy === "autostart"}
                     label="登录时自动启动"
                   />
                 </div>
@@ -896,7 +928,7 @@ export default function SettingsPage({
                   <Switch
                     checked={launchSettings?.silentStart ?? true}
                     onChange={setSilentStart}
-                    disabled={!launchSettings || launchBusy !== null}
+                    disabled={!launchSettings || launchBusy === "silent"}
                     label="静默启动"
                   />
                 </div>
@@ -908,7 +940,7 @@ export default function SettingsPage({
                   <Switch
                     checked={launchSettings?.autoConnect ?? snapshot.autoConnect ?? false}
                     onChange={setAutoConnect}
-                    disabled={!launchSettings || launchBusy !== null}
+                    disabled={!launchSettings || launchBusy === "autoconnect"}
                     label="启动后自动连接"
                   />
                 </div>
@@ -1025,7 +1057,7 @@ export default function SettingsPage({
                     <Switch
                       checked={snapshot.allowLan}
                       onChange={(value) => {
-                        void onSetAllowLan(value).then((ok) => {
+                        return onSetAllowLan(value).then((ok) => {
                           if (ok) markPortSaved();
                         });
                       }}
@@ -1050,15 +1082,15 @@ export default function SettingsPage({
 
                 <div className="settings-item-row route-switch-setting">
                   <div>
-                    <span>切换线路时结束受影响连接</span>
-                    <small>关闭则保留已有会话。</small>
+                    <span>切换出口时结束受影响的连接</span>
+                    <small>关闭则保留已有连接。</small>
                   </div>
                   <Switch
                     checked={snapshot.closeConnectionsOnSwitch}
                     disabled={controlsDisabled}
-                    label="切换线路时结束受影响连接"
+                    label="切换出口时结束受影响的连接"
                     onChange={(enabled) => {
-                      void onAction("close-on-switch", () =>
+                      return onAction("close-on-switch", () =>
                         api.setCloseOnSwitch(enabled),
                       ).then((ok) => {
                         if (ok) markPortSaved();
@@ -1106,7 +1138,7 @@ export default function SettingsPage({
                     <Switch
                       checked={snapshot.dnsEnhanced}
                       onChange={(enabled) => {
-                        void onSetDnsEnhanced(enabled).then((ok) => {
+                        return onSetDnsEnhanced(enabled).then((ok) => {
                           if (ok) markNetworkSaved();
                         });
                       }}
@@ -1124,7 +1156,7 @@ export default function SettingsPage({
                     <Switch
                       checked={snapshot.ipv6Enabled}
                       onChange={(enabled) => {
-                        void onSetIpv6Enabled(enabled).then((ok) => {
+                        return onSetIpv6Enabled(enabled).then((ok) => {
                           if (ok) markNetworkSaved();
                         });
                       }}
@@ -1151,7 +1183,7 @@ export default function SettingsPage({
                     <button
                       className="button subtle tiny"
                       type="button"
-                      disabled={busy !== null}
+                      disabled={busy === "helper-check" || busy === "helper"}
                       onClick={onCheckHelper}
                       title="检查助手状态"
                       aria-label="检查助手状态"
@@ -1229,7 +1261,7 @@ export default function SettingsPage({
                   hidden={activeSection !== "dns"}
                   preferences={snapshot.dns}
                   enhanced={snapshot.dnsEnhanced}
-                  busy={controlsDisabled}
+                  busy={controlsDisabled || Boolean(busy?.startsWith("dns-"))}
                   onAction={onAction}
                 />
               ))}
@@ -1272,7 +1304,7 @@ export default function SettingsPage({
                       <button
                         className="button subtle tiny"
                         type="button"
-                        disabled={busy !== null || coreUpdating}
+                        disabled={busy === "core-check" || coreUpdating}
                         onClick={onCheckCoreUpdate}
                       >
                         {busy === "core-check" ? <Spinner size={14} /> : <RefreshCw size={14} />}
@@ -1326,7 +1358,7 @@ export default function SettingsPage({
                           onChange={(enabled) =>
                             onSetCoreUpdatePreferences(enabled, enabled ? core.autoUpdate : false)
                           }
-                          disabled={busy !== null}
+                          disabled={controlsDisabled}
                           label="自动检查内核更新"
                         />
                       </div>
@@ -1338,7 +1370,7 @@ export default function SettingsPage({
                         <Switch
                           checked={core.autoUpdate}
                           onChange={(enabled) => onSetCoreUpdatePreferences(true, enabled)}
-                          disabled={busy !== null}
+                          disabled={controlsDisabled}
                           label="自动安装内核更新"
                         />
                       </div>
@@ -1370,7 +1402,7 @@ export default function SettingsPage({
                     </div>
                   </section>
 
-                  <MaintenanceSettings preferences={snapshot.maintenance} busy={busy !== null} onAction={onAction} />
+                  <MaintenanceSettings preferences={snapshot.maintenance} busy={controlsDisabled} onAction={onAction} />
                 </>
               )}
 

@@ -354,13 +354,16 @@ body.is-dragging-rule * {
   cursor: grabbing !important;
 }
 
+/* One rule, one line: [drag · # · kind] pattern  → target   detail/actions  [on] */
 .rule-pass {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(150px, 210px) 204px auto;
+  align-items: center;
+  column-gap: 14px;
   min-width: 0;
-  padding: 11px 10px 10px;
+  min-height: 44px;
+  padding: 6px 12px 6px 8px;
   border: 0;
   border-bottom: 1px solid var(--hairline-subtle);
   border-radius: 0;
@@ -500,9 +503,69 @@ body.is-dragging-rule * {
   flex-wrap: wrap;
 }
 
+.rule-pass-lead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rule-drag-spacer {
+  width: 16px;
+  flex: none;
+}
+
+.rule-pass-lead .match-kind-badge {
+  justify-content: center;
+  min-width: 74px;
+}
+
+.rule-pass-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rule-pass-route .rule-target-pill {
+  max-width: calc(100% - 22px);
+  min-width: 0;
+}
+
+.rule-pass-flow .rule-pass-pattern {
+  flex: 0 1 auto;
+}
+
+/* The resolved node and the row actions share one cell: hovering swaps them. */
+.rule-pass-detail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  height: 28px;
+}
+
+.rule-pass-detail .rule-runtime {
+  transition: opacity 120ms ease;
+}
+
+.rule-pass-detail .rule-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.rule-pass:hover .rule-pass-detail .rule-runtime,
+.rule-pass:focus-within .rule-pass-detail .rule-runtime {
+  opacity: 0;
+}
+
 .rule-number {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  min-width: 26px;
   gap: 3px;
   color: var(--faint);
   font-family: var(--mono);
@@ -514,9 +577,8 @@ body.is-dragging-rule * {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
+  width: 16px;
   height: 20px;
-  margin-left: -4px;
   border-radius: 6px;
   color: var(--muted);
   cursor: grab;
@@ -583,8 +645,12 @@ body.is-dragging-rule * {
 .rule-pass-flow {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
+}
+
+.rule-pass-flow .subscription-rule-tag {
+  flex-shrink: 0;
 }
 
 .rule-pass-pattern {
@@ -594,9 +660,9 @@ body.is-dragging-rule * {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
-  font-size: 13.5px;
-  font-weight: 620;
-  letter-spacing: -0.01em;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
 }
 
 .rule-flow-arrow {
@@ -611,7 +677,7 @@ body.is-dragging-rule * {
   gap: 5px;
   flex-shrink: 0;
   max-width: 48%;
-  padding: 3px 10px;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--hz-control-bg);
@@ -682,14 +748,25 @@ body.is-dragging-rule * {
   justify-content: flex-end;
   gap: 2px;
   flex-shrink: 0;
-  opacity: 0.44;
-  transition: opacity 150ms ease;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 120ms ease, visibility 0s linear 120ms;
 }
 
+/* Seven icons per row read as noise; reveal them with the row. */
 .rule-pass:hover .rule-actions,
 .rule-pass:focus-within .rule-actions,
 .rule-actions:focus-within {
   opacity: 1;
+  visibility: visible;
+  transition: opacity 120ms ease, visibility 0s linear 0s;
+}
+
+@media (hover: none) {
+  .rule-actions {
+    opacity: 1;
+    visibility: visible;
+  }
 }
 
 .rule-actions button {

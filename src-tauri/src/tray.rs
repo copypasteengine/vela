@@ -438,9 +438,9 @@ fn start_route_updates(app: AppHandle) {
                                 rule_id: None,
                                 group_name: Some("PIN-CURRENT".into()),
                                 error: if node.as_deref() == Some("REJECT") {
-                                    Some("默认代理地区暂无可用线路，相关流量已阻断".into())
+                                    Some("默认代理地区暂无可用节点，相关流量已阻断".into())
                                 } else if node.is_none() {
-                                    Some("内核尚未选出默认线路".into())
+                                    Some("内核尚未选出默认节点".into())
                                 } else {
                                     None
                                 },

@@ -233,7 +233,7 @@ pub fn menu(
             Entry::check(
                 format!("region:{}", r.code),
                 format!(
-                    "{} · {} 条线路 · {}",
+                    "{} · {} 个节点 · {}",
                     r.code,
                     r.node_count,
                     latency(r.best_latency_ms)
@@ -250,7 +250,7 @@ pub fn menu(
                 0,
                 Entry::check(
                     format!("region:{code}"),
-                    format!("{code} · 暂无可用线路"),
+                    format!("{code} · 暂无可用节点"),
                     false,
                     true,
                     Action::Region(code.clone()),
@@ -291,7 +291,7 @@ pub fn menu(
             .find(|n| s.selected_region_pin.as_deref() == Some(&n.id));
         lines.push(Entry::check(
             format!("auto:{code}"),
-            "自动选择同地区线路",
+            "自动选择同地区节点",
             can_route,
             pinned.is_none(),
             Action::Pin(code.clone(), None),
@@ -341,7 +341,7 @@ pub fn menu(
             ));
         }
         if nodes.is_empty() {
-            lines.push(Entry::info("lines-empty", "该地区暂无可用线路"));
+            lines.push(Entry::info("lines-empty", "该地区暂无可用节点"));
         }
     } else {
         lines.push(Entry::info("lines-empty", "请先选择默认地区"));
@@ -371,9 +371,9 @@ pub fn menu(
         Entry::group(
             "lines",
             if auto_exit {
-                "自动选择线路"
+                "自动选择节点"
             } else {
-                "当前地区线路"
+                "当前地区节点"
             },
             lines,
         ),
@@ -517,11 +517,11 @@ pub fn tooltip(s: &AppSnapshot, route: Option<&StrategyExitView>) -> String {
         })
         .unwrap_or_else(|| "出口尚未核验".into());
     let active = if route.is_some_and(|r| r.error.is_some()) {
-        "当前线路暂不可用".into()
+        "当前节点暂不可用".into()
     } else {
         route
             .and_then(|r| r.active_node.as_deref())
-            .map(|name| format!("当前线路 {}", label(name, 24)))
+            .map(|name| format!("当前节点 {}", label(name, 24)))
             .unwrap_or_default()
     };
     format!("Vela · {state}\n{exit}\n{active}")
