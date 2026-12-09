@@ -9,14 +9,33 @@ use vela_ipc::{
     HelperResponse, HelperStatus,
 };
 
+#[derive(Debug)]
+pub struct HelperConnectError(pub std::io::Error);
+
+impl std::fmt::Display for HelperConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("无法连接 Vela 特权助手")
+    }
+}
+
+impl std::error::Error for HelperConnectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+pub fn is_connect_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<HelperConnectError>())
+}
+
 pub fn helper_request(
     token: &str,
     command: HelperCommand,
     timeout: Duration,
 ) -> Result<HelperResponse> {
     let addr: SocketAddr = HELPER_ADDRESS.parse()?;
-    let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).context("无法连接 Vela 特权助手")?;
+    let connect_timeout = timeout.min(Duration::from_millis(500));
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout).map_err(HelperConnectError)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     let request = HelperRequest {
@@ -431,5 +450,19 @@ mod tests {
         status.version = "outdated".into();
         assert!(needs_update(&status, status.core_version.as_deref()));
         assert!(needs_update(&status, None));
+    }
+
+    #[test]
+    fn connect_errors_include_timeouts_but_exclude_post_connect_reads() {
+        let timed_out_connect =
+            anyhow::Error::new(HelperConnectError(std::io::Error::from(std::io::ErrorKind::TimedOut)));
+        let refused_connect = anyhow::Error::new(HelperConnectError(std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused,
+        )));
+        let post_connect_read_timeout =
+            anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut));
+        assert!(is_connect_error(&timed_out_connect));
+        assert!(is_connect_error(&refused_connect));
+        assert!(!is_connect_error(&post_connect_read_timeout));
     }
 }

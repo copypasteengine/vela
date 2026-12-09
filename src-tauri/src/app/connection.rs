@@ -440,16 +440,9 @@ impl AppInner {
                 Err(error) => errors.push(format!("停止本地内核任务失败：{error}")),
             }
         }
-        let helper_unreachable = |error: &anyhow::Error| {
-            error.chain().any(|cause| {
-                cause
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
-            })
-        };
         let stop_helper = match helper::status(&self.helper_token).await {
             Ok(status) => status.running,
-            Err(error) => !helper_unreachable(&error),
+            Err(error) => !helper::is_connect_error(&error),
         };
         if stop_helper {
             match helper::request_async(
@@ -464,7 +457,7 @@ impl AppInner {
                         errors.push("特权助手没有停止 TUN 内核".into());
                     }
                 }
-                Err(error) if !helper_unreachable(&error) => {
+                Err(error) if !helper::is_connect_error(&error) => {
                     errors.push(format!("停止 TUN 内核失败：{error}"));
                 }
                 Err(_) => {}
