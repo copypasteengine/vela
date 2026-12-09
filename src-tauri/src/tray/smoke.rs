@@ -171,9 +171,18 @@ fn write(dir: &Path, name: &str, value: &Value) -> Result<()> {
     let path = dir.join(name);
     let temp = dir.join(format!("{name}.tmp"));
     std::fs::write(&temp, serde_json::to_vec_pretty(value)?)?;
-    // Windows rename cannot replace an existing destination.
-    let _ = std::fs::remove_file(&path);
-    std::fs::rename(temp, path)?;
+    // On Windows, a concurrent reader polling the destination file can leave it
+    // briefly delete-pending (os error 5 / PermissionDenied); retry briefly.
+    for attempt in 0..8 {
+        let _ = std::fs::remove_file(&path);
+        match std::fs::rename(&temp, &path) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 7 && err.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
     Ok(())
 }
 fn items(handles: Vec<MenuItemKind<tauri::Wry>>) -> Result<Vec<Value>> {
