@@ -394,6 +394,7 @@ export default function SettingsPage({
   const [confirmQuit, setConfirmQuit] = useState(false);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
   const [launchRevision, setLaunchRevision] = useState(0);
+  const launchOverridesRef = useRef<Partial<LaunchSettings>>({});
   const [launchBusy, setLaunchBusy] = useState<
     "autostart" | "silent" | "autoconnect" | null
   >(null);
@@ -533,11 +534,14 @@ export default function SettingsPage({
 
   useEffect(() => {
     let active = true;
+    launchOverridesRef.current = {};
     setLaunchSettings(null);
     void api
       .launchSettings()
       .then((settings) => {
-        if (active) setLaunchSettings(settings);
+        if (active) {
+          setLaunchSettings({ ...settings, ...launchOverridesRef.current });
+        }
       })
       .catch((error) => {
         if (active) onToast(`读取启动设置失败：${humanError(error)}`, "error");
@@ -551,7 +555,11 @@ export default function SettingsPage({
     setLaunchBusy("autostart");
     try {
       const settings = await api.setAutostart(enabled);
-      setLaunchSettings(settings);
+      launchOverridesRef.current.autostartEnabled = settings.autostartEnabled;
+      setLaunchSettings((prev) => ({
+        ...(prev ?? settings),
+        autostartEnabled: settings.autostartEnabled,
+      }));
       onToast(
         enabled ? "已设置为登录时自动启动" : "已关闭登录时自动启动",
         "success",
@@ -567,7 +575,11 @@ export default function SettingsPage({
     setLaunchBusy("silent");
     try {
       const settings = await api.setSilentStart(enabled);
-      setLaunchSettings(settings);
+      launchOverridesRef.current.silentStart = settings.silentStart;
+      setLaunchSettings((prev) => ({
+        ...(prev ?? settings),
+        silentStart: settings.silentStart,
+      }));
       onToast(
         enabled ? "自动启动时将隐藏主窗口" : "自动启动时将显示主窗口",
         "success",
@@ -583,7 +595,11 @@ export default function SettingsPage({
     setLaunchBusy("autoconnect");
     try {
       const settings = await api.setAutoConnect(enabled);
-      setLaunchSettings(settings);
+      launchOverridesRef.current.autoConnect = settings.autoConnect;
+      setLaunchSettings((prev) => ({
+        ...(prev ?? settings),
+        autoConnect: settings.autoConnect,
+      }));
       onToast(
         enabled ? "下次启动 Vela 后将自动连接" : "已关闭启动后自动连接",
         "success",
@@ -940,7 +956,7 @@ export default function SettingsPage({
                   <Switch
                     checked={launchSettings?.autoConnect ?? snapshot.autoConnect ?? false}
                     onChange={setAutoConnect}
-                    disabled={!launchSettings || launchBusy === "autoconnect"}
+                    disabled={launchBusy === "autoconnect"}
                     label="启动后自动连接"
                   />
                 </div>
