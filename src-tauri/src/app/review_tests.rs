@@ -210,3 +210,140 @@ async fn connection_or_scan_started_during_download_prevents_core_replacement() 
         }));
     }
 }
+
+#[tokio::test]
+async fn probe_active_exit_delay_updates_node_latency_and_invalidates_catalogue() {
+    let server = test_support::HttpFixture::new(|req| {
+        let first_line = req.lines().next().unwrap_or_default();
+        let body = if first_line.contains("/proxies/PIN%2DCURRENT") {
+            r#"{"now":"Test","all":["Test"]}"#
+        } else if first_line.contains("/proxies/Test/delay") {
+            r#"{"delay":73}"#
+        } else if first_line.contains("/proxies/Test") {
+            r#"{"history":[{"delay":40}]}"#
+        } else {
+            "{}"
+        };
+        test_support::http_response("200 OK", "Content-Type: application/json\r\n", body.as_bytes())
+    })
+    .await;
+
+    let dir = TestDir::new();
+    let mut config = test_support::config();
+    config.direct_only = false;
+    config.selected_region = Some("US".into());
+    config.nodes[0].latency_ms = Some(40);
+    config.nodes[0].geo = Some(
+        serde_json::from_value(serde_json::json!({
+            "ip": "203.0.113.10",
+            "countryCode": "US",
+            "country": "United States",
+            "source": "fixture",
+            "checkedAt": Utc::now()
+        }))
+        .unwrap(),
+    );
+
+    let app = test_support::app(dir.path(), config);
+    app.connection.lock().await.connected = true;
+    *app.runtime_controller.lock_recover() = Some(ControllerInfo {
+        port: server.port,
+        secret: "test-secret".into(),
+    });
+
+    let before_rev = app.snapshot().await.catalogue_revision;
+    let probe = app.probe_active_exit_delay().await.unwrap();
+    assert_eq!(probe.active_node.as_deref(), Some("Test"));
+    assert_eq!(probe.delay_ms, Some(73));
+    assert_eq!(app.data.read().await.nodes[0].latency_ms, Some(73));
+
+    let after_first_rev = match app.snapshot_update(Some(before_rev)).await {
+        crate::models::SnapshotUpdate::Full(snap) => {
+            assert!(snap.catalogue_revision > before_rev);
+            assert_eq!(snap.nodes[0].latency_ms, Some(73));
+            assert_eq!(snap.regions[0].best_latency_ms, Some(73));
+            snap.catalogue_revision
+        }
+        crate::models::SnapshotUpdate::Live(_) => {
+            panic!("expected full snapshot update after active exit delay changed");
+        }
+    };
+
+    let probe_again = app.probe_active_exit_delay().await.unwrap();
+    assert_eq!(probe_again.delay_ms, Some(73));
+    assert_eq!(app.snapshot().await.catalogue_revision, after_first_rev);
+    assert!(matches!(
+        app.snapshot_update(Some(after_first_rev)).await,
+        crate::models::SnapshotUpdate::Live(_)
+    ));
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn strategy_exits_syncs_runtime_delay_and_respects_scan_and_error_guards() {
+    let server = test_support::HttpFixture::new(|req| {
+        let first_line = req.lines().next().unwrap_or_default();
+        let body = if first_line.contains("/proxies/PIN%2DCURRENT") {
+            r#"{"now":"Test","all":["Test"]}"#
+        } else if first_line.contains("/proxies/Test") {
+            r#"{"history":[{"delay":91}]}"#
+        } else {
+            "{}"
+        };
+        test_support::http_response("200 OK", "Content-Type: application/json\r\n", body.as_bytes())
+    })
+    .await;
+
+    let dir = TestDir::new();
+    let mut config = test_support::config();
+    config.direct_only = false;
+    config.selected_region = Some("US".into());
+    config.nodes[0].latency_ms = Some(40);
+    config.nodes[0].geo = Some(
+        serde_json::from_value(serde_json::json!({
+            "ip": "203.0.113.10",
+            "countryCode": "US",
+            "country": "United States",
+            "source": "fixture",
+            "checkedAt": Utc::now()
+        }))
+        .unwrap(),
+    );
+
+    let app = test_support::app(dir.path(), config);
+    app.connection.lock().await.connected = true;
+    *app.runtime_controller.lock_recover() = Some(ControllerInfo {
+        port: server.port,
+        secret: "test-secret".into(),
+    });
+
+    let rev_initial = app.snapshot().await.catalogue_revision;
+    app.scan.lock().await.running = true;
+    let during_scan = app.strategy_exits(Some(vec![])).await.unwrap();
+    assert_eq!(during_scan.default_exit.delay_ms, Some(91));
+    assert_eq!(app.data.read().await.nodes[0].latency_ms, Some(40));
+    assert_eq!(app.snapshot().await.catalogue_revision, rev_initial);
+    app.scan.lock().await.running = false;
+
+    app.data.write().await.nodes[0].probe_error = Some("failed".into());
+    let _ = app.strategy_exits(Some(vec![])).await.unwrap();
+    assert_eq!(app.data.read().await.nodes[0].latency_ms, Some(40));
+    assert_eq!(app.snapshot().await.catalogue_revision, rev_initial);
+    app.data.write().await.nodes[0].probe_error = None;
+
+    let exits = app.strategy_exits(Some(vec![])).await.unwrap();
+    assert_eq!(exits.default_exit.delay_ms, Some(91));
+    assert_eq!(app.data.read().await.nodes[0].latency_ms, Some(91));
+    match app.snapshot_update(Some(rev_initial)).await {
+        crate::models::SnapshotUpdate::Full(snap) => {
+            assert!(snap.catalogue_revision > rev_initial);
+            assert_eq!(snap.regions[0].best_latency_ms, Some(91));
+        }
+        crate::models::SnapshotUpdate::Live(_) => {
+            panic!("expected full snapshot update after strategy_exits synced delay");
+        }
+    }
+
+    server.stop().await;
+}

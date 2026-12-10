@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
@@ -60,6 +67,14 @@ function shortEnglishRegion(code?: string | null): string {
   }
 }
 
+export type ActiveExitState = {
+  contextKey: string;
+  node: string | null;
+  countryCode: string | null;
+  delayMs: number | null;
+  checkedAt?: string | null;
+};
+
 export default function Overview({
   snapshot,
   busy,
@@ -69,7 +84,9 @@ export default function Overview({
   onSetRoutingPolicy,
   onRefreshNetworkExit,
   onToast,
-  onActiveLatencyChange,
+  activeExit,
+  exitContextKey,
+  onActiveExitChange,
   notice,
   noticeTone,
 }: {
@@ -87,7 +104,9 @@ export default function Overview({
   onSetConnectionMode: (mode: ConnectionMode) => void;
   onRefreshNetworkExit: () => void;
   onToast: (message: string, tone?: "success" | "error" | "neutral") => void;
-  onActiveLatencyChange?: (delayMs: number | null) => void;
+  activeExit: ActiveExitState | null;
+  exitContextKey: string | null;
+  onActiveExitChange: Dispatch<SetStateAction<ActiveExitState | null>>;
   notice?: string | null;
   noticeTone: "error" | "warning";
 }) {
@@ -95,11 +114,6 @@ export default function Overview({
   const [showDetails, setShowDetails] = useState(false);
   const [ipCopied, setIpCopied] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [activeExit, setActiveExit] = useState<{
-    node: string | null;
-    delayMs: number | null;
-    checkedAt?: string | null;
-  } | null>(null);
   const [probingExitDelay, setProbingExitDelay] = useState(false);
   const probingExitRef = useRef(false);
   const probeEpochRef = useRef(0);
@@ -113,9 +127,8 @@ export default function Overview({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      onActiveLatencyChange?.(null);
     };
-  }, [onActiveLatencyChange]);
+  }, []);
 
   // Keep the live uptime clock ticking smoothly once per second while connected.
   useEffect(() => {
@@ -138,25 +151,30 @@ export default function Overview({
   }, []);
 
   const probeExitDelay = async (manual = false) => {
-    if (!connected || snapshot.directOnly || probingExitRef.current) return;
+    const ctx = exitContextKey;
+    if (!connected || snapshot.directOnly || !ctx || probingExitRef.current) return;
     const epoch = probeEpochRef.current;
     probingExitRef.current = true;
     if (manual) setProbingExitDelay(true);
     try {
       const res = await api.probeActiveExitDelay();
       if (!mountedRef.current || probeEpochRef.current !== epoch) return;
-      setActiveExit((prev) => {
+      onActiveExitChange((prev) => {
+        const cur = prev?.contextKey === ctx ? prev : null;
         const sameNode = Boolean(
-          res.activeNode && res.activeNode === prev?.node,
+          res.activeNode && res.activeNode === cur?.node,
         );
         return {
-          node: res.activeNode ?? prev?.node ?? null,
-          delayMs: res.delayMs ?? (sameNode ? (prev?.delayMs ?? null) : null),
+          contextKey: ctx,
+          node: res.activeNode ?? cur?.node ?? null,
+          countryCode:
+            res.countryCode ?? (sameNode ? (cur?.countryCode ?? null) : null),
+          delayMs: res.delayMs ?? (sameNode ? (cur?.delayMs ?? null) : null),
           checkedAt:
             res.delayMs != null
               ? res.checkedAt
               : sameNode
-                ? (prev?.checkedAt ?? null)
+                ? (cur?.checkedAt ?? null)
                 : null,
         };
       });
@@ -180,65 +198,72 @@ export default function Overview({
     }
   };
 
+  const probeExitDelayRef = useRef(probeExitDelay);
+  probeExitDelayRef.current = probeExitDelay;
+
   useEffect(() => {
     probeEpochRef.current += 1;
-    if (!connected || snapshot.directOnly) {
-      setActiveExit(null);
+    if (!connected || snapshot.directOnly || !exitContextKey) {
       return;
     }
-    setActiveExit(null);
     let active = true;
+    const ctx = exitContextKey;
     const epoch = probeEpochRef.current;
     const loadStrategy = () => {
       void api
         .strategyExits([])
         .then((res) => {
           if (!active || probeEpochRef.current !== epoch) return;
-          setActiveExit((prev) => ({
-            node: res.defaultExit.activeNode ?? null,
-            delayMs:
-              res.defaultExit.activeNode === prev?.node && prev?.delayMs != null
-                ? (res.defaultExit.delayMs ?? prev.delayMs)
-                : (res.defaultExit.delayMs ?? null),
-            checkedAt:
-              res.defaultExit.activeNode === prev?.node
-                ? (prev?.checkedAt ?? null)
-                : null,
-          }));
+          onActiveExitChange((prev) => {
+            const cur = prev?.contextKey === ctx ? prev : null;
+            const nextNode = res.defaultExit.activeNode ?? null;
+            const sameNode = Boolean(nextNode && nextNode === cur?.node);
+            return {
+              contextKey: ctx,
+              node: nextNode,
+              countryCode:
+                res.defaultExit.countryCode ??
+                (sameNode ? (cur?.countryCode ?? null) : null),
+              delayMs:
+                sameNode && cur?.delayMs != null
+                  ? (res.defaultExit.delayMs ?? cur.delayMs)
+                  : (res.defaultExit.delayMs ?? null),
+              checkedAt: sameNode ? (cur?.checkedAt ?? null) : null,
+            };
+          });
         })
         .catch(() => undefined);
     };
     loadStrategy();
     const strategyTimer = window.setInterval(loadStrategy, 8000);
-
-    let probeInitialTimer: number | null = null;
-    let probeIntervalTimer: number | null = null;
-    if (live.visible) {
-      probeInitialTimer = window.setTimeout(() => {
-        if (active && probeEpochRef.current === epoch) void probeExitDelay(false);
-      }, 600);
-      probeIntervalTimer = window.setInterval(() => {
-        if (active && probeEpochRef.current === epoch) void probeExitDelay(false);
-      }, 25000);
-    }
     return () => {
       active = false;
       window.clearInterval(strategyTimer);
-      if (probeInitialTimer !== null) window.clearTimeout(probeInitialTimer);
-      if (probeIntervalTimer !== null) window.clearInterval(probeIntervalTimer);
     };
-  }, [
-    connected,
-    snapshot.directOnly,
-    snapshot.selectedRegion,
-    snapshot.defaultExitMode,
-    snapshot.catalogueRevision,
-    live.visible,
-  ]);
+  }, [connected, snapshot.directOnly, exitContextKey, onActiveExitChange]);
 
   useEffect(() => {
-    onActiveLatencyChange?.(activeExit?.delayMs ?? null);
-  }, [activeExit?.delayMs, onActiveLatencyChange]);
+    if (!connected || snapshot.directOnly || !exitContextKey || !live.visible) {
+      return;
+    }
+    let active = true;
+    const epoch = probeEpochRef.current;
+    const probeInitialTimer = window.setTimeout(() => {
+      if (active && probeEpochRef.current === epoch) {
+        void probeExitDelayRef.current(false);
+      }
+    }, 600);
+    const probeIntervalTimer = window.setInterval(() => {
+      if (active && probeEpochRef.current === epoch) {
+        void probeExitDelayRef.current(false);
+      }
+    }, 25000);
+    return () => {
+      active = false;
+      window.clearTimeout(probeInitialTimer);
+      window.clearInterval(probeIntervalTimer);
+    };
+  }, [connected, snapshot.directOnly, exitContextKey, live.visible]);
 
   const { foregroundScan: scanning, routingBusy: disabled } = interactionState(
     snapshot,
@@ -365,13 +390,20 @@ export default function Overview({
         ? `${enName}${heroCode ? ` · ${heroCode}` : ""}`
         : heroCode || "";
 
+  const pinnedNode =
+    activeRegionView?.pinnedNodeId && !activeRegionView.pinnedNodeUnavailable
+      ? snapshot.nodes.find((n) => n.id === activeRegionView.pinnedNodeId)
+      : undefined;
   const displayNodeName =
     activeExit?.node ||
     activeRegionView?.pinnedNodeName ||
     activeRegionView?.fastestNodeName ||
     null;
   const displayDelayMs =
-    activeExit?.delayMs ?? activeRegionView?.bestLatencyMs ?? null;
+    activeExit?.delayMs ??
+    (activeRegionView?.pinnedNodeId && !activeRegionView.pinnedNodeUnavailable
+      ? (pinnedNode?.latencyMs ?? null)
+      : (activeRegionView?.bestLatencyMs ?? null));
   const delayToneCls = latencyTone(displayDelayMs);
 
   const ispLabel =

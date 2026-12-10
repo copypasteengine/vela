@@ -195,6 +195,8 @@ const CommandBar = memo(function CommandBar({
   onTestDelays,
   hoveredRegion: _hoveredRegion,
   onHoverRegion,
+  activeExitLatencyMs,
+  activeExitRegionCode,
 }: {
   snapshot: Snapshot;
   page: Page;
@@ -212,6 +214,8 @@ const CommandBar = memo(function CommandBar({
   onTestDelays?: () => Promise<boolean>;
   hoveredRegion?: string | null;
   onHoverRegion?: (code: string | null) => void;
+  activeExitLatencyMs?: number | null;
+  activeExitRegionCode?: string | null;
 }) {
   const stage = useOptionalSpatialStage();
   const reducedMotion = Boolean(useReducedMotion());
@@ -381,6 +385,21 @@ const CommandBar = memo(function CommandBar({
     ? undefined
     : region?.code || snapshot.selectedRegion || undefined;
   const connected = snapshot.connection.connected;
+  const pinnedNode =
+    region?.pinnedNodeId && !region.pinnedNodeUnavailable
+      ? snapshot.nodes.find((node) => node.id === region.pinnedNodeId)
+      : undefined;
+  const dockRegionLatencyMs =
+    !directOnly && !autoExit && region
+      ? connected &&
+        activeExitLatencyMs != null &&
+        (!activeExitRegionCode ||
+          activeExitRegionCode.toUpperCase() === region.code.toUpperCase())
+        ? activeExitLatencyMs
+        : region.pinnedNodeId && !region.pinnedNodeUnavailable
+          ? (pinnedNode?.latencyMs ?? null)
+          : (region.bestLatencyMs ?? null)
+      : null;
   const starting = snapshot.connection.starting;
   const scanning = snapshot.scan.running;
   const blockingScan = scanning && !snapshot.scan.background;
@@ -721,9 +740,9 @@ const CommandBar = memo(function CommandBar({
                       ? countryName(code)
                       : "选择地区"}
               </span>
-              {!directOnly && !autoExit && region?.bestLatencyMs != null && (
+              {dockRegionLatencyMs != null && (
                 <span className="hz2-dock-exit-ms">
-                  {region.bestLatencyMs} ms
+                  {dockRegionLatencyMs} ms
                 </span>
               )}
               {!directOnly && autoExit && snapshot.regions.length > 0 && (

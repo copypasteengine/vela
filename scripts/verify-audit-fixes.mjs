@@ -1246,12 +1246,15 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await navigate('概览');
   await until(`document.querySelector('[aria-label="网络统计"]')?.textContent.includes('8') && document.querySelector('.hz0-live-whisper')?.textContent.includes('api.openai.com')`);
   await until(`document.querySelector('.overview-exit-delay-btn')?.textContent.includes('58 ms')`);
+  await until(`document.querySelector('.hz2-dock-exit-ms')?.textContent.includes('58 ms')`);
   await pause(300);
   await writeFile(join(evidenceDir, 'fix-overview-live-dark.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
 
   // W2: NodesPage connected + US filter contrast fix (Dark & Light)
   await navigate('节点');
   await until(`document.querySelector('.hz-region-trigger')`);
+  await until(`document.querySelector('.hz2-dock-exit-ms')?.textContent.includes('58 ms')`);
+  await until(`document.querySelector('.node-pass[data-row-id="fixture-node-0"] .node-pass-delay')?.textContent.includes('58 ms')`);
   await evaluate(`document.querySelector('.hz-region-trigger').click()`);
   await until(`document.querySelector('.hz-region-popover')`);
   await evaluate(`[...document.querySelectorAll('.hz-region-popover button')].find(el => el.textContent.includes('美国')).click()`);

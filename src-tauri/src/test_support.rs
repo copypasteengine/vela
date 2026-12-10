@@ -761,6 +761,11 @@ async fn browser_backend() {
                         let connected = app.connection.lock().await.connected;
                         (connected, data.direct_only, data.nodes.first().cloned())
                     };
+                    if connected && !direct_only {
+                        if let Some(ref node) = node {
+                            app.sync_runtime_node_latencies(&[(&node.name, 58)]).await;
+                        }
+                    }
                     serde_json::to_value(crate::node_probe::ActiveExitDelayResult {
                         active_node: (connected && !direct_only).then(|| node.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "Node 000".into())),
                         country_code: (connected && !direct_only).then(|| node.as_ref().and_then(|n| n.geo.as_ref().map(|g| g.country_code.clone())).unwrap_or_else(|| "US".into())),

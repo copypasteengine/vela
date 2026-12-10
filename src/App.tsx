@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import CommandBar, { type DockTray, type Page } from "./components/CommandBar";
-import Overview from "./components/Overview";
+import Overview, { type ActiveExitState } from "./components/Overview";
 import NodesPage from "./components/NodesPage";
 import ConnectionsPage from "./components/ConnectionsPage";
 import RulesPage from "./components/RulesPage";
@@ -113,9 +113,7 @@ function AppContent() {
       return "all";
     }
   });
-  const [overviewExitLatencyMs, setOverviewExitLatencyMs] = useState<
-    number | null
-  >(null);
+  const [activeExit, setActiveExit] = useState<ActiveExitState | null>(null);
   const [settingsSectionReq, setSettingsSectionReq] = useState<{
     section: string;
     seq: number;
@@ -304,19 +302,66 @@ function AppContent() {
     [snapshot?.regions],
   );
 
+  const exitContextKey =
+    snapshot && snapshot.connection.connected && !snapshot.directOnly
+      ? `${snapshot.connection.startedAt ?? ""}|${snapshot.defaultExitMode}|${snapshot.selectedRegion ?? ""}|${snapshot.selectedRegionPin ?? ""}`
+      : null;
+  const effectiveActiveExit =
+    exitContextKey && activeExit?.contextKey === exitContextKey
+      ? activeExit
+      : null;
+
   useEffect(() => {
     if (!snapshot?.connection.connected) {
       setLiveExitCodes([]);
-      setOverviewExitLatencyMs(null);
     }
   }, [snapshot?.connection.connected]);
 
   useEffect(() => {
-    setOverviewExitLatencyMs(null);
+    setActiveExit((prev) =>
+      !exitContextKey
+        ? null
+        : prev && prev.contextKey !== exitContextKey
+          ? null
+          : prev,
+    );
+  }, [exitContextKey]);
+
+  const prevActiveNodeSnapshotRef = useRef<{
+    node: string | null;
+    latencyMs: number | null;
+  }>({ node: null, latencyMs: null });
+
+  useEffect(() => {
+    const activeNodeName = effectiveActiveExit?.node ?? null;
+    if (!snapshot || !activeNodeName || !exitContextKey) {
+      prevActiveNodeSnapshotRef.current = { node: null, latencyMs: null };
+      return;
+    }
+    const matched = snapshot.nodes.find((n) => n.name === activeNodeName);
+    const nextNodeMs = matched?.latencyMs ?? null;
+    if (prevActiveNodeSnapshotRef.current.node !== activeNodeName) {
+      prevActiveNodeSnapshotRef.current = {
+        node: activeNodeName,
+        latencyMs: nextNodeMs,
+      };
+      return;
+    }
+    if (nextNodeMs !== prevActiveNodeSnapshotRef.current.latencyMs) {
+      prevActiveNodeSnapshotRef.current.latencyMs = nextNodeMs;
+      if (nextNodeMs != null && nextNodeMs !== effectiveActiveExit?.delayMs) {
+        setActiveExit((prev) =>
+          prev?.contextKey === exitContextKey && prev.node === activeNodeName
+            ? { ...prev, delayMs: nextNodeMs }
+            : prev,
+        );
+      }
+    }
   }, [
-    snapshot?.selectedRegion,
-    snapshot?.defaultExitMode,
-    snapshot?.directOnly,
+    snapshot,
+    effectiveActiveExit?.node,
+    effectiveActiveExit?.delayMs,
+    exitContextKey,
   ]);
 
   // Register TUN permission prompt into Living Dynamic Island
@@ -419,13 +464,18 @@ function AppContent() {
         (r) => r.code.toUpperCase() === mapActiveCode.toUpperCase(),
       )
     : undefined;
+  const mapPinnedNode =
+    mapRegionItem?.pinnedNodeId && !mapRegionItem.pinnedNodeUnavailable
+      ? snapshot.nodes.find((n) => n.id === mapRegionItem.pinnedNodeId)
+      : undefined;
+  const mapRegionFallbackLatencyMs =
+    mapRegionItem?.pinnedNodeId && !mapRegionItem.pinnedNodeUnavailable
+      ? (mapPinnedNode?.latencyMs ?? null)
+      : (mapRegionItem?.bestLatencyMs ?? null);
   const mapActiveLatencyMs =
     page === "overview" && connected && !snapshot.directOnly
-      ? (overviewExitLatencyMs ??
-        (mapRegionItem?.pinnedNodeId
-          ? null
-          : (mapRegionItem?.bestLatencyMs ?? null)))
-      : (mapRegionItem?.bestLatencyMs ?? null);
+      ? (effectiveActiveExit?.delayMs ?? mapRegionFallbackLatencyMs)
+      : mapRegionFallbackLatencyMs;
   const { routingBusy: mapSelectBusy } = interactionState(
     snapshot,
     controller.busy,
@@ -797,7 +847,9 @@ function AppContent() {
                     onSetConnectionMode={controller.setConnectionMode}
                     onRefreshNetworkExit={controller.refreshNetworkExit}
                     onToast={controller.showToast}
-                    onActiveLatencyChange={setOverviewExitLatencyMs}
+                    activeExit={effectiveActiveExit}
+                    exitContextKey={exitContextKey}
+                    onActiveExitChange={setActiveExit}
                     notice={
                       connectionError || controller.startupError || warning
                     }
@@ -933,6 +985,8 @@ function AppContent() {
           onTestDelays={controller.testNodeDelays}
           hoveredRegion={hoveredRegion}
           onHoverRegion={setHoveredRegion}
+          activeExitLatencyMs={effectiveActiveExit?.delayMs ?? null}
+          activeExitRegionCode={effectiveActiveExit?.countryCode ?? null}
         />
 
         <SpotlightPalette

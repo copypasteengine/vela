@@ -265,11 +265,75 @@ impl AppInner {
         for rule in &mut rules {
             fill_strategy_exit(rule, &proxies, &data.nodes);
         }
+        let runtime_delays = default_exit
+            .active_node
+            .as_deref()
+            .zip(default_exit.delay_ms)
+            .into_iter()
+            .chain(
+                rules
+                    .iter()
+                    .filter_map(|rule| rule.active_node.as_deref().zip(rule.delay_ms)),
+            )
+            .collect::<Vec<_>>();
+        if !runtime_delays.is_empty() {
+            self.sync_runtime_node_latencies(&runtime_delays).await;
+        }
         Ok(StrategyExitSnapshot {
             connected,
             default_exit,
             rules,
         })
+    }
+
+    pub(crate) async fn sync_runtime_node_latencies(&self, updates: &[(&str, u32)]) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
+        // Keep in-memory node latency fresh without breaking pending preview/restore baselines or scan state.
+        // Drop each guard sequentially before acquiring data.write() to preserve lock ordering with snapshot().
+        if self.pending_subscription.lock().await.is_some()
+            || self.pending_restore.lock().await.is_some()
+            || self.scan.lock().await.running
+        {
+            return false;
+        }
+        let updated = {
+            let mut data_guard = self.data.write().await;
+            let data = &mut *data_guard;
+            let enabled_subs = data
+                .subscriptions
+                .iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.id.as_str())
+                .collect::<HashSet<_>>();
+            let mut updated = false;
+            for &(node_name, delay_ms) in updates {
+                if delay_ms == 0
+                    || node_name.eq_ignore_ascii_case("DIRECT")
+                    || node_name.eq_ignore_ascii_case("REJECT")
+                {
+                    continue;
+                }
+                if let Some(node) = data.nodes.iter_mut().find(|n| {
+                    n.name == node_name
+                        && n.probe_error.is_none()
+                        && n.subscription_id
+                            .as_deref()
+                            .is_none_or(|id| enabled_subs.contains(id))
+                }) {
+                    if node.latency_ms != Some(delay_ms) {
+                        node.latency_ms = Some(delay_ms);
+                        updated = true;
+                    }
+                }
+            }
+            updated
+        };
+        if updated {
+            self.invalidate_catalogue();
+        }
+        updated
     }
 
     pub async fn probe_active_exit_delay(&self) -> Result<crate::node_probe::ActiveExitDelayResult> {
@@ -336,23 +400,7 @@ impl AppInner {
             .await
         {
             Ok(delay_ms) => {
-                // Keep in-memory node latency fresh without breaking pending preview/restore baselines or scan state.
-                let safe_to_update = self
-                    .pending_subscription
-                    .try_lock()
-                    .is_ok_and(|pending| pending.is_none())
-                    && self
-                        .pending_restore
-                        .try_lock()
-                        .is_ok_and(|pending| pending.is_none())
-                    && self.scan.try_lock().is_ok_and(|scan| !scan.running);
-                if safe_to_update {
-                    if let Ok(mut data) = self.data.try_write() {
-                        if let Some(node) = data.nodes.iter_mut().find(|n| n.name == node_name) {
-                            node.latency_ms = Some(delay_ms);
-                        }
-                    }
-                }
+                self.sync_runtime_node_latencies(&[(&node_name, delay_ms)]).await;
                 Ok(crate::node_probe::ActiveExitDelayResult {
                     active_node: Some(node_name),
                     country_code,
