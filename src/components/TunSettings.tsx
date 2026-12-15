@@ -64,7 +64,6 @@ export default function TunSettings({
   const dispatchedSeqRef = useRef(0);
   const pendingCommitRef = useRef(false);
   const ownCommitPendingRef = useRef(false);
-  const commitIdRef = useRef(0);
 
   useEffect(() => {
     const p = JSON.parse(savedJson) as TunPreferences;
@@ -140,7 +139,6 @@ export default function TunSettings({
 
       const seq = localEditSeqRef.current;
       const prevDispatched = dispatchedSeqRef.current;
-      const commitId = ++commitIdRef.current;
       dispatchedSeqRef.current = seq;
       ownCommitPendingRef.current = true;
       lastCommittedRef.current = nextJson;
@@ -162,12 +160,11 @@ export default function TunSettings({
           }
         });
         if (ok) {
+          // The next preferences prop is the backend echo of this commit.
+          // Keep ownCommitPendingRef armed until the sync effect consumes that
+          // echo; clearing it from rAF races ahead on slower machines and can
+          // wipe a draft added while the save was still finishing.
           markSaved();
-          requestAnimationFrame(() => {
-            if (commitIdRef.current === commitId) {
-              ownCommitPendingRef.current = false;
-            }
-          });
         } else {
           lastCommittedRef.current = null;
           ownCommitPendingRef.current = false;

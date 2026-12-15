@@ -161,7 +161,6 @@ export default function DnsSettings({
   const customServiceRef = useRef(customService);
   customServiceRef.current = customService;
   const ownCommitPendingRef = useRef(false);
-  const commitIdRef = useRef(0);
   const lastSavedKeyRef = useRef(saved);
   const localEditSeqRef = useRef(0);
   const dispatchedSeqRef = useRef(0);
@@ -392,7 +391,6 @@ export default function DnsSettings({
               lastOk = true;
             } else {
               const prevDispatched = dispatchedSeqRef.current;
-              const commitId = ++commitIdRef.current;
               dispatchedSeqRef.current = localEditSeqRef.current;
               ownCommitPendingRef.current = true;
               let thrown = false;
@@ -409,12 +407,10 @@ export default function DnsSettings({
               });
               if (ok) {
                 lastSavedKeyRef.current = candidateKey;
+                // Leave ownCommitPendingRef armed for the preferences echo;
+                // the sync effect owns clearing it. An rAF clear can race the
+                // echo on slower machines and discard a newly added blank row.
                 markSaved();
-                requestAnimationFrame(() => {
-                  if (commitIdRef.current === commitId) {
-                    ownCommitPendingRef.current = false;
-                  }
-                });
               } else {
                 ownCommitPendingRef.current = false;
                 dispatchedSeqRef.current = prevDispatched;
