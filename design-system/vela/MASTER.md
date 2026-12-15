@@ -6,7 +6,7 @@
 
 ## 品牌定稿
 
-产品名称为 **Vela**。图标采用用户确认的极简黑金 V 形几何标志：炭黑 #171717、暖金 #DDBB7C，左右沿中心轴镜像。正式源文件为 `assets/vela-icon.svg`、`assets/vela-mark.svg` 与 `assets/vela-tray.svg`，应用图标主图为 `assets/vela-icon.png`。小尺寸及 ICO / ICNS 图像必须保持镜像一致。
+产品名称为 **Vela**。当前应用图标为用户于 2026-12-16 确认的 **Warm Gold / Champagne Sail（暖金 · 香槟帆）**：保留极简 V 帆的镜像几何与石墨底（`#22262F → #14171E → #0B0D12`，`896×896` 主体、`212` 圆角、`64px` 透明安全边距），帆面由象牙高光沉入香槟金与古铜暗部（`#FFF7E4 → #F3D9A8 → #D8AA66`，0% / 55% / 100%），圆角描边为 `#FFEAC6` 暖金微光（22% → 5%）。此前的黑金配色与铂金过渡版本均已被取代。正式源文件为 `assets/vela-icon.svg`、`assets/vela-mark.svg` 与 `assets/vela-tray.svg`，应用图标主图为 `assets/vela-icon.png`；应用内 `BrandMark` 继承 `--accent` 香槟金，托盘模板保持单色。小尺寸及 ICO / ICNS 图像必须保持镜像一致。评审记录见 [暖金应用图标提案](proposals/2026-12-16-warm-gold-app-icon/README.md)。
 
 ## 产品与边界
 

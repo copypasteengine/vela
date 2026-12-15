@@ -221,8 +221,8 @@ function drawMapCallout(
   ctx.globalAlpha = clamp(alpha, 0, 1);
   ctx.font =
     accent || preview
-      ? '580 11.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif'
-      : '520 11px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
+      ? '600 11.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif'
+      : '500 11.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
   const textW = ctx.measureText(text).width;
   const padX = 9;
   const bw = Math.ceil(textW + padX * 2);
@@ -235,7 +235,7 @@ function drawMapCallout(
 
   ctx.shadowColor = isDark
     ? "rgba(0, 0, 0, 0.52)"
-    : "rgba(20, 24, 32, 0.14)";
+    : "rgba(62, 48, 30, 0.14)";
   ctx.shadowBlur = 14;
   ctx.shadowOffsetY = 3;
   drawRoundedRect(ctx, bx, by, bw, bh, 999);
@@ -270,29 +270,29 @@ function drawMapCallout(
           ? "#c6f5e3"
           : "#d8e2f0";
   } else {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.fillStyle = "rgba(255, 253, 247, 0.96)";
     ctx.fill();
     ctx.shadowColor = "transparent";
     ctx.strokeStyle = preview
       ? "rgba(15, 109, 79, 0.52)"
       : accent
         ? dim
-          ? "rgba(85, 94, 112, 0.32)"
+          ? "rgba(102, 88, 70, 0.34)"
           : "rgba(122, 82, 20, 0.46)"
         : origin
           ? "rgba(15, 109, 79, 0.40)"
-          : "rgba(26, 36, 54, 0.18)";
+          : "rgba(96, 78, 58, 0.22)";
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.fillStyle = preview
       ? "#0b543c"
       : accent
         ? dim
-          ? "#4e5666"
+          ? "#665a4c"
           : "#613f0d"
         : origin
           ? "#0e5c42"
-          : "#1c2432";
+          : "#2f2922";
   }
 
   ctx.textBaseline = "middle";
@@ -367,7 +367,7 @@ function drawRouteLeg(
     ctx.setLineDash([4, 5]);
     ctx.strokeStyle = isDark
       ? "rgba(139, 149, 168, 0.42)"
-      : "rgba(85, 94, 112, 0.38)";
+      : "rgba(112, 96, 76, 0.40)";
     ctx.lineWidth = 1.4;
     drawPartialQuad(ctx, x0, y0, cx, cy, x1, y1, progress);
     ctx.restore();
@@ -763,10 +763,10 @@ export default function HorizonMapCanvas({
         oceanGrad.addColorStop(
           0,
           isProxyLive || isChain
-            ? "rgba(182, 204, 228, 0.34)"
-            : "rgba(204, 212, 222, 0.20)",
+            ? "rgba(208, 192, 168, 0.38)"
+            : "rgba(218, 208, 190, 0.26)",
         );
-        oceanGrad.addColorStop(0.62, "rgba(224, 232, 240, 0.14)");
+        oceanGrad.addColorStop(0.62, "rgba(234, 225, 208, 0.16)");
         oceanGrad.addColorStop(1, "rgba(246, 245, 241, 0)");
       }
       ctx.fillStyle = oceanGrad;
@@ -777,12 +777,13 @@ export default function HorizonMapCanvas({
       ctx.save();
       ctx.strokeStyle = isDark
         ? "rgba(188, 210, 242, 0.068)"
-        : "rgba(32, 48, 72, 0.065)";
+        : "rgba(104, 84, 58, 0.085)";
       ctx.lineWidth = 0.8;
-      ctx.font = '500 9.5px "SF Mono", Menlo, monospace';
+      // Graticule coordinates are purely decorative; keep them quieter than UI meta copy.
+      ctx.font = '500 10.5px "SF Mono", Menlo, monospace';
       ctx.fillStyle = isDark
         ? "rgba(162, 180, 208, 0.34)"
-        : "rgba(56, 70, 92, 0.38)";
+        : "rgba(104, 86, 64, 0.46)";
 
       for (let lon = -30; lon <= 330; lon += 30) {
         const wx = ((lon + 180) / 360) * 960;
@@ -862,20 +863,20 @@ export default function HorizonMapCanvas({
             landGrad.addColorStop(1, "#121721");
           }
         } else if (isProxyLive || isChain) {
-          landGrad.addColorStop(0, "#e6ebf1");
-          landGrad.addColorStop(0.55, "#dde3ec");
-          landGrad.addColorStop(1, "#d5dce6");
+          landGrad.addColorStop(0, "#ebe6dc");
+          landGrad.addColorStop(0.55, "#e2dcd0");
+          landGrad.addColorStop(1, "#d8d1c3");
         } else {
-          landGrad.addColorStop(0, "#e8ebef");
-          landGrad.addColorStop(1, "#dfe3e9");
+          landGrad.addColorStop(0, "#eeeae1");
+          landGrad.addColorStop(1, "#e4dfd4");
         }
         const coastStroke = isDark
           ? isProxyLive || isChain
             ? "rgba(218, 232, 255, 0.38)"
             : "rgba(182, 198, 224, 0.24)"
           : isProxyLive || isChain
-            ? "rgba(36, 52, 76, 0.30)"
-            : "rgba(62, 74, 92, 0.22)";
+            ? "rgba(92, 74, 52, 0.32)"
+            : "rgba(106, 90, 70, 0.24)";
 
         // Pass 1: Stroke outer coastline across both copies FIRST (width 1.9/scale)
         // so Pass 2's opaque fill completely erases the internal 180° antimeridian seam!
@@ -1147,12 +1148,12 @@ export default function HorizonMapCanvas({
           } else {
             ctx.strokeStyle = isDark
               ? "rgba(212, 226, 248, 0.44)"
-              : "rgba(40, 56, 80, 0.36)";
+              : "rgba(104, 86, 66, 0.36)";
             ctx.lineWidth = 1.1;
             ctx.beginPath();
             ctx.arc(sx, sy, 5.4, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.fillStyle = isDark ? "#dfe7f6" : "#273347";
+            ctx.fillStyle = isDark ? "#dfe7f6" : "#3a3128";
             ctx.beginPath();
             ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
             ctx.fill();
@@ -1174,11 +1175,11 @@ export default function HorizonMapCanvas({
           );
           ctx.save();
           ctx.font =
-            '500 10.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
+            '500 11.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
           ctx.textBaseline = "middle";
           const labelFill = isDark
             ? "rgba(214, 224, 240, 0.80)"
-            : "rgba(32, 42, 60, 0.80)";
+            : "rgba(60, 48, 34, 0.82)";
           const labelHalo = isDark
             ? "rgba(10, 12, 16, 0.78)"
             : "rgba(246, 245, 241, 0.88)";
@@ -1427,7 +1428,7 @@ export default function HorizonMapCanvas({
         } else {
           ctx.strokeStyle = isDark
             ? "rgba(212, 226, 248, 0.36)"
-            : "rgba(40, 56, 80, 0.30)";
+            : "rgba(104, 86, 66, 0.32)";
           ctx.lineWidth = 1.1;
           ctx.beginPath();
           ctx.arc(sx, sy, 5.2, 0, Math.PI * 2);
@@ -1440,7 +1441,7 @@ export default function HorizonMapCanvas({
             : "#0f6d4f"
           : isDark
             ? "#dfe7f6"
-            : "#273347";
+            : "#3a3128";
         ctx.beginPath();
         ctx.arc(sx, sy, isHovered ? 3.5 : 2.6, 0, Math.PI * 2);
         ctx.fill();
@@ -1464,11 +1465,11 @@ export default function HorizonMapCanvas({
         );
         ctx.save();
         ctx.font =
-          '500 10.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
+          '500 11.5px "SF Pro Text", -apple-system, "PingFang SC", sans-serif';
         ctx.textBaseline = "middle";
         const labelFill = isDark
           ? "rgba(214, 224, 240, 0.78)"
-          : "rgba(32, 42, 60, 0.78)";
+          : "rgba(60, 48, 34, 0.82)";
         const labelHalo = isDark
           ? "rgba(10, 12, 16, 0.76)"
           : "rgba(246, 245, 241, 0.86)";
@@ -1599,12 +1600,12 @@ export default function HorizonMapCanvas({
         } else {
           ctx.strokeStyle = isDark
             ? "rgba(162, 174, 194, 0.55)"
-            : "rgba(85, 94, 112, 0.50)";
+            : "rgba(112, 96, 76, 0.52)";
           ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.arc(dx, dy, 8, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.fillStyle = isDark ? "#b4bccb" : "#555e70";
+          ctx.fillStyle = isDark ? "#b4bccb" : "#6a5846";
           ctx.beginPath();
           ctx.arc(dx, dy, 3.4, 0, Math.PI * 2);
           ctx.fill();

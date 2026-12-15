@@ -13,6 +13,13 @@
   gap: 10px;
 }
 
+/* Connections is a live monitor first: keep the chrome compact so the ledger
+   wins the vertical budget at 1000x680. */
+.connections-page .conn-panorama-head {
+  min-height: 0;
+  padding: 2px 0 6px;
+}
+
 .conn-hero-telemetry .button.active {
   border-color: var(--accent-line);
   background: var(--accent-soft);
@@ -26,7 +33,7 @@
   height: 32px;
   padding: 0 12px;
   border: 1px solid var(--hairline);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-subtle);
   box-shadow: none;
 }
@@ -39,14 +46,14 @@
 
 .conn-session span {
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
   white-space: nowrap;
 }
 
 .conn-session strong {
   color: var(--text);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -67,7 +74,7 @@
 .conn-ratio-bar {
   width: 100%;
   height: 4px;
-  border-radius: 99px;
+  border-radius: var(--radius-pill);
   background: rgba(var(--text-rgb), 0.12);
   overflow: hidden;
 }
@@ -76,7 +83,7 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--emerald);
+  background: var(--ok);
   transition: width 260ms var(--ease-out);
 }
 
@@ -86,13 +93,13 @@
   gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
-  background: var(--red-soft);
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
+  background: var(--danger-soft);
   box-shadow: none;
-  color: var(--red);
-  font-size: 11.5px;
-  font-weight: 560;
+  color: var(--danger);
+  font-size: var(--fs-meta);
+  font-weight: 500;
 }
 
 .connection-live-badge i {
@@ -127,12 +134,12 @@
   height: 28px;
   padding: 0 10px;
   border: 1px solid var(--hairline);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   box-shadow: none;
   color: var(--text-soft);
-  font-size: 12px;
-  font-weight: 520;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   white-space: nowrap;
   flex: 0 0 auto;
   cursor: pointer;
@@ -146,34 +153,36 @@
 }
 
 .conn-region-chip.active {
-  border-color: var(--emerald-line);
-  background: var(--emerald-soft);
-  color: var(--emerald);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-weight: 600;
 }
 
 .conn-chip-code {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-meta);
   font-weight: 700;
   color: var(--faint);
   letter-spacing: 0.04em;
 }
 
 .conn-region-chip.active .conn-chip-code {
-  color: var(--acid);
+  color: var(--accent);
 }
 
 .conn-region-chip em {
   font-style: normal;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 
-.connection-float-bar {
+.connections-page .connection-float-bar {
   flex-wrap: nowrap;
+  padding-bottom: 6px;
+  margin-bottom: 0;
 }
 
 .connection-search-pill {
@@ -188,7 +197,7 @@
   padding: 2px;
   gap: 2px;
   border: 1px solid var(--hairline);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   min-height: 32px;
   background: var(--bg-subtle);
   box-shadow: none;
@@ -203,10 +212,10 @@
   padding: 0 11px;
   gap: 6px;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -232,9 +241,8 @@
 .connection-filter em {
   color: currentColor;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-meta);
   font-style: normal;
-  opacity: 0.72;
 }
 
 .connection-sort-control {
@@ -255,12 +263,12 @@
 .conn-alert-bar {
   margin-bottom: 10px;
   padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--orange) 28%, transparent);
-  background: var(--amber-soft);
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  background: var(--warn-soft);
   box-shadow: none;
-  color: var(--orange);
-  font-size: 12px;
+  color: var(--warn);
+  font-size: var(--fs-sm);
   line-height: 1.5;
   flex: 0 0 auto;
 }
@@ -278,7 +286,7 @@
   border-radius: 0;
   background: var(--bg-subtle);
   box-shadow: none;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   flex: 0 0 auto;
 }
 
@@ -287,7 +295,7 @@
   align-items: center;
   gap: 7px;
   color: var(--text-soft);
-  font-weight: 540;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -300,7 +308,7 @@
   min-height: 25px;
   height: 25px;
   padding: 0 10px;
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
 }
 
 .conn-close-all {
@@ -377,12 +385,12 @@
   height: 26px;
   flex: 0 0 auto;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   background: var(--hz-control-bg);
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 650;
+  font-size: var(--fs-meta);
+  font-weight: 700;
 }
 
 .conn-pass-trigger {
@@ -431,8 +439,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text);
-  font-size: 13.5px;
-  font-weight: 620;
+  font-size: var(--fs-body);
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 
@@ -440,8 +448,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted);
-  font-size: 11.5px;
+  color: var(--text-soft);
+  font-size: var(--fs-meta);
 }
 
 .conn-pass-traffic-col {
@@ -456,13 +464,13 @@
 
 .conn-pass-traffic-col strong {
   color: var(--text);
-  font-size: 12.5px;
-  font-weight: 640;
+  font-size: var(--fs-sm);
+  font-weight: 600;
 }
 
 .conn-pass-traffic-col small {
-  color: var(--faint);
-  font-size: 11px;
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
 }
 
 .connection-chevron {
@@ -472,7 +480,7 @@
 }
 
 .connection-chevron.open {
-  color: var(--acid);
+  color: var(--accent);
   transform: rotate(180deg);
 }
 
@@ -491,10 +499,10 @@
   max-width: 58%;
   min-width: 0;
   padding: 1px 8px 1px 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--line);
   background: var(--hz-control-bg);
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
 }
 
 .conn-exit-pill strong {
@@ -511,18 +519,23 @@
   min-width: 24px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: rgba(var(--text-rgb), 0.06);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-meta);
   font-weight: 700;
   flex-shrink: 0;
 }
 
 .conn-exit-pill.proxy {
-  border-color: var(--acid-line);
-  background: var(--acid-soft);
-  color: var(--acid);
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.conn-exit-pill.proxy .conn-exit-code,
+.conn-exit-pill.reject .conn-exit-code {
+  background: transparent;
 }
 
 .conn-exit-pill.direct {
@@ -532,9 +545,9 @@
 }
 
 .conn-exit-pill.reject {
-  border-color: rgba(242, 132, 130, 0.30);
-  background: var(--red-soft);
-  color: var(--red);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .conn-route-arrow {
@@ -552,17 +565,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--line-subtle);
   background: var(--surface-recessed);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--fs-meta);
 }
 
 .conn-pass-age {
   margin-left: auto;
-  color: var(--faint);
-  font-size: 11px;
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -585,8 +598,8 @@
 
 .conn-inspector-label {
   color: var(--faint);
-  font-size: 11px;
-  font-weight: 560;
+  font-size: var(--fs-meta);
+  font-weight: 500;
 }
 
 .conn-chain-strip {
@@ -607,19 +620,28 @@
   display: inline-flex;
   align-items: center;
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--line);
   background: var(--surface-recessed);
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 540;
+  font-size: var(--fs-meta);
+  font-weight: 500;
 }
 
 .conn-chain-chip.proxy {
-  border-color: var(--acid-line);
-  background: var(--acid-soft);
-  color: var(--acid);
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+/* Closed history is a record, not a live route: keep it neutral so emerald
+   continues to mean "flowing right now" in the active ledger. */
+.conn-pass.is-closed .conn-exit-pill.proxy,
+.conn-pass.is-closed .conn-chain-chip.proxy {
+  border-color: var(--hairline);
+  background: var(--bg-soft);
+  color: var(--text-soft);
 }
 
 .conn-chain-chip.direct {
@@ -640,21 +662,21 @@
   gap: 2px;
   min-width: 0;
   padding: 8px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--line-subtle);
   background: var(--surface-recessed);
 }
 
 .conn-fact-tile small {
   color: var(--faint);
-  font-size: 11px;
+  font-size: var(--fs-meta);
 }
 
 .conn-fact-tile strong {
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 540;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -666,21 +688,21 @@
   align-items: center;
   gap: 10px;
   padding: 7px 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--line-subtle);
   background: var(--surface-recessed);
 }
 
 .conn-path-strip > span {
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
   white-space: nowrap;
 }
 
 .conn-path-strip code {
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
   overflow-wrap: anywhere;
   white-space: normal;
 }
@@ -708,7 +730,7 @@
   gap: 10px;
   margin-left: auto;
   color: var(--faint);
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
 }
 
 .conn-empty-card {
@@ -730,7 +752,7 @@
 
 .conn-empty-card strong {
   color: var(--text);
-  font-size: 14px;
+  font-size: var(--fs-sub);
   font-weight: 600;
 }
 
@@ -738,7 +760,7 @@
 .conn-empty-card p {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 /* Standby Sonar Stage */
@@ -807,8 +829,8 @@
 
 .conn-standby-stage h2 {
   margin: 2px 0 0;
-  font-size: 21px;
-  font-weight: 660;
+  font-size: var(--fs-title);
+  font-weight: 700;
   letter-spacing: -0.025em;
   color: var(--text);
 }
@@ -817,7 +839,7 @@
   max-width: 420px;
   margin: 0 0 8px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-body);
   line-height: 1.6;
 }
 
@@ -842,13 +864,37 @@
   }
 }
 
+/* View switcher and live-exit region ribbon share one strip instead of
+   stacking two filter rows above an already dense search toolbar. */
+.conn-filter-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin-bottom: 3px;
+}
+
+.conn-filter-strip .conn-region-ribbon {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 28px 0 14px;
+  border-left: 1px solid var(--hairline-subtle);
+}
+
 .conn-view-tabs-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 0;
+}
+
+.conn-filter-strip .conn-view-tabs-row {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
 }
 
 .conn-view-tabs-row .segmented {
@@ -866,13 +912,12 @@
 .conn-view-tabs em {
   font-style: normal;
   font-family: var(--mono);
-  font-size: 11px;
-  opacity: 0.78;
+  font-size: var(--fs-meta);
 }
 
 .conn-pass-closed-tag {
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--bg-subtle);
   border: 1px solid var(--hairline-subtle);
 }
@@ -910,8 +955,8 @@
 
 .conn-ranking-rank {
   font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 650;
+  font-size: var(--fs-meta);
+  font-weight: 700;
   color: var(--muted);
   width: 28px;
   flex-shrink: 0;
@@ -929,13 +974,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: var(--fs-body);
   font-weight: 600;
   color: var(--text);
 }
 
 .conn-ranking-copy small {
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
   color: var(--muted);
 }
 
@@ -949,14 +994,14 @@
 
 .conn-ranking-bytes strong {
   font-family: var(--mono);
-  font-size: 13px;
-  font-weight: 640;
+  font-size: var(--fs-body);
+  font-weight: 600;
   color: var(--text);
 }
 
 .conn-ranking-bytes small {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-meta);
   color: var(--muted);
 }
 
@@ -969,7 +1014,7 @@
 
 .conn-ranking-bar {
   height: 4px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   overflow: hidden;
   background: color-mix(in srgb, var(--text) 12%, transparent);
 }
@@ -977,6 +1022,6 @@
 .conn-ranking-bar i {
   display: block;
   height: 100%;
-  border-radius: 999px;
-  background: var(--accent-primary);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
 }

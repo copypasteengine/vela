@@ -11,9 +11,9 @@ Vela is a cross-platform desktop proxy client (Tauri 2 + React 19 + Mihomo) buil
 
 - **Architectural Zero-Card Materiality**: Data-dense workbenches (`连接`, `节点`, `规则`, `订阅`, `设置`) reject nested, shadowed card boxes. Structure comes from whitespace, alignment, and crisp `1px` architectural hairlines (`--hairline`, `--hairline-subtle`).
 - **Dual-Stage Contrast**:
-  - **Overview (`概览`)**: Full-bleed vector world map stage with graticule lines, highlighted exit region, animated route arc, and frameless dual-horizon foreground (verified exit on the left, borderless live traffic telemetry on the right).
+  - **Overview (`概览`)**: Full-bleed vector world map stage with graticule lines, highlighted exit region, animated route arc, and frameless dual-horizon foreground (verified exit on the left, borderless live traffic telemetry on the right). Telemetry stacks four quiet rows: rates + curve/spectrum toggle, live attribution ticker (`process · host → exit`), bare chart, inline totals. The attribution line gets its own full-width row so the exit route is never truncated at `1000–1220px`. In Warm Alabaster Light the map is drawn as **warm-paper cartography** (`HorizonMapCanvas.tsx`: alabaster-stone land gradient, sepia graticule/coast strokes, warm charcoal labels and hub dots) so it belongs to the same sheet as the rest of the UI; Obsidian Graphite Dark keeps its original blue-slate palette. Emerald/gold route, beacon and preview semantics are identical in both themes.
   - **Workbenches (`连接 / 节点 / 规则 / 订阅 / 设置`)**: Quiet, high-contrast surfaces where tabular numbers, rule priorities, and diagnostic details remain legible without visual noise competing behind text.
-- **Brand Identity**: Minimalist black-gold mirrored V geometric mark (`#171717` charcoal + `#DDBB7C` warm gold, source `assets/vela-mark.svg`), paired with Obsidian Graphite Dark and Warm Alabaster Light themes.
+- **Brand Identity**: Minimalist mirrored V sails on an Obsidian graphite squircle. The confirmed **Warm Gold / Champagne Sail** icon (2026-12-16) keeps the geometry and tile (`#22262F → #14171E → #0B0D12`, 896×896 body, 212 radius, transparent 64px safe margin) and warms only the metal: sails `#FFF7E4 → #F3D9A8 → #D8AA66` at 0% / 55% / 100%, rim `#FFEAC6` at 22% → 5%. Master source `assets/vela-icon.svg`; standalone `assets/vela-mark.svg` uses the same sail gradient; in-app `BrandMark` inherits `currentColor` (`--accent`); `assets/vela-tray.svg` stays a monochrome template. Review record lives in `design-system/vela/proposals/2026-12-16-warm-gold-app-icon/`.
 
 ---
 
@@ -23,9 +23,11 @@ All colors MUST be consumed via CSS tokens from [src/styles/tokens.css](src/styl
 
 ### 2.1 Semantic Color Discipline
 
-- **Luminous Emerald (`--ok`)** is strictly reserved for **live network state**: connected indicator, active exit arc, verified low latency (`< 120 ms`), active routing pills, and positive confirmation.
-- **Champagne Gold (`--accent`)** is strictly reserved for **brand & structural emphasis**: Vela mark, pinned/selected region accents, traffic ranking bars, and active region filter pills.
-- Do not mix `--ok` and `--accent` indiscriminately on generic buttons or decorative chrome.
+- **Luminous Emerald (`--ok`)** is strictly reserved for **live network state and verified positives**: connected indicator, active exit arc, low latency (`< 120 ms`), live-connection exit pills, healthy diagnostics, and success confirmations. It is **not** used for static route targets, closed-history records, quota meters, source identity icons, or configuration switches.
+- **Champagne Gold (`--accent`)** carries **brand, deliberate selection and enabled configuration**: Vela mark, pinned/selected region accents, active region filter chips, enabled switches, traffic ranking bars, healthy subscription quota meters, and static emphasis tags (`最新` / `受保护`).
+- **Neutral ink tiers** carry static information. Rule route targets are configuration, not health: proxy targets use a crisp ink pill (`--bg-active` + `--hairline-strong` + `--text`), direct targets a quieter outline (`--text-muted`), and only `reject` / `broken` use `--danger`. Closed connection history stays neutral too.
+- **Quota meters** are usage data, not connectivity: normal fill uses the gold ramp, switching to `--warn` at high usage and `--danger` at critical usage (already computed by `source-traffic` tones). Warning and danger surfaces always consume `--warn*` / `--danger*` tokens, never hand-mixed amber or red literals.
+- **RGB channel triplets** exist for alpha compositing only: `--accent-rgb` is Champagne Gold and `--ok-rgb` is Emerald. Do not reintroduce legacy aliases (`--acid*`, `--accent-primary*`, `--blue*`, `--orange`, `--red*`).
 
 ### 2.2 Token Reference (Dark vs. Light)
 
@@ -43,8 +45,8 @@ All colors MUST be consumed via CSS tokens from [src/styles/tokens.css](src/styl
 | Secondary Ink | `--text-soft` | `#c4cbd8` | `#3a4150` | Body descriptions, metadata values |
 | Muted Ink | `--text-muted` | `#8b95a8` | `#555e70` | Subtitles, column headers, timestamps |
 | Faint Ink | `--text-faint` | `#7f899d` | `#5d6577` | Secondary separators, idle labels |
-| Brand / Gold | `--accent` | `#e5c89b` | `#7a5214` | Brand mark, pinned status, ranking bars, region filter highlight |
-| Live / Success | `--ok` | `#5cd9a6` | `#0f6d4f` | Connected state, exit arc, low latency (`< 120 ms`) |
+| Brand / Gold | `--accent` | `#e5c89b` | `#7a5214` | Brand mark, pinned/selected accents, enabled switches, ranking & quota bars, active region filters, static emphasis tags |
+| Live / Success | `--ok` | `#5cd9a6` | `#0f6d4f` | Connected state, active exit arc, live exit pills, low latency (`< 120 ms`), healthy diagnostics, verified confirmations |
 | Caution / Warn | `--warn` | `#e6b96d` | `#86550d` | Medium latency (`120–300 ms`), stale/historical IP notice |
 | Critical / Danger | `--danger` | `#ee7f76` | `#b52b2b` | Errors, high latency (`> 300 ms`), timeouts, destructive actions |
 | Floating Chrome | `--chrome-bg` | `rgba(16, 19, 27, 0.84)` | `rgba(255, 254, 251, 0.88)` | Floating Dock, popovers, Spotlight palette |
@@ -63,11 +65,15 @@ All colors MUST be consumed via CSS tokens from [src/styles/tokens.css](src/styl
 | Overview Exit Hero | `30–34px` | `600` | `-0.028em` | `1.10` | Active exit country/region headline on Overview |
 | Page Title | `--fs-title` (`21px`) | `600` | `--track-title` (`-0.026em`) | `--lead-title` (`1.20`) | Page titles (`连接`, `节点`, `规则`, `订阅`, `设置`) |
 | Section Subhead | `--fs-sub` (`14.5px`) | `600` | `--track-sub` (`-0.015em`) | `--lead-compact` (`1.32`) | Group headings, drawer titles, node group names |
-| Body / Row Title | `--fs-body` (`13.5px`) | `550–620` | `--track-body` (`0em`) | `--lead-body` (`1.48`) | Node names, connection hosts, setting labels |
+| Body / Row Title | `--fs-body` (`13.5px`) | `500–600` | `--track-body` (`0em`) | `--lead-body` (`1.48`) | Node names, connection hosts, setting labels |
 | Compact Label | `--fs-sm` (`12.5px`) | `500` | `0em` | `1.35` | Segmented controls, toolbar buttons, badges |
-| Metadata / Caption | `--fs-meta` (`11.5px`) | `450–550` | `--track-meta` (`0.015em`) | `1.35` | Secondary IP/ASN lines, timestamps, shortcut hints |
+| Metadata / Caption | `--fs-meta` (`11.5px`) | `400–500` | `--track-meta` (`0.015em`) | `1.35` | Secondary IP/ASN lines, timestamps, shortcut hints |
 
-*Hard floor*: Necessary body/status copy must remain `>= 11.5px` (`--fs-meta`). Avoid `8–10px` micro-text.
+- **Four weights only**: `400` Regular, `500` Medium, `600` Semibold, `700` Bold. Never author intermediate optical weights such as `520`, `560`, `580` or `650` in CSS, canvas fonts or inline styles; non-Apple fallback fonts snap to discrete weights and flatten the hierarchy.
+- **Five UI sizes via tokens**: `--fs-meta` (`11.5px`), `--fs-sm` (`12.5px`), `--fs-body` (`13.5px`), `--fs-sub` (`14.5px`) and `--fs-title` (`21px`). Consume them with `var(--fs-*)` instead of literal px values in UI rules. Only display-scale headlines/numerals (`16px+`, hero `clamp()`) may declare explicit sizes.
+- **Canvas parity**: `HorizonMapCanvas.tsx` uses the same four weights and `11.5px` for every place/region label (`500` idle, `600` active/preview). The 30° graticule coordinates are the sole decorative canvas exception at `10.5px` low-opacity mono.
+
+*Hard floor*: Necessary body/status copy must remain `>= 11.5px` (`--fs-meta`). No `10px` / `10.5px` / `11px` UI text — IP addresses, line names, rule runtime, byte totals, timestamps, Chinese type badges and region codes are functional copy, not fine print. Opacity dimming must never be applied to text that carries meaning (`opacity < 1` on whole rows/badges is forbidden for information); disabled states mute ink tiers and decorative affordances instead.
 
 ---
 
@@ -82,8 +88,11 @@ All colors MUST be consumed via CSS tokens from [src/styles/tokens.css](src/styl
 - **Zero-Card List Rows**:
   - **Nodes (`.node-row` / `.node-pass`)**: Flat hairline-separated rows (`1px solid --line-subtle`). State-carrying actions (chain link `.active`, current exit `.active`, pinned `.active`) cluster on the trailing edge adjacent to latency so hover-only actions (`Zap`, `QrCode`, `Pencil`, `RefreshCw`) never leave visual gaps when idle.
   - **Connections (`.conn-pass`)**: Compact 2-line ledger (`8px 10px` padding, `4px` internal gap) with process badge, target host, mono traffic totals, exit pill, and rule pill; clicking expands inline rule-drafting & connection actions.
-  - **Rules**: Priority-ordered `#01`, `#02` hairline rows with source badge, rule type pill, target arrow, and elastic switch.
-- **Elastic Switches**: Pill track (`--switch-track-off` / `--switch-track-on`) with crisp circular thumb and tactile `150ms` motion.
+  - **Rules**: Priority-ordered `#01`, `#02` hairline rows with neutral type badge, pattern, neutral route-target pill, runtime caption and gold elastic switch. Paused rows (`.rule-pass.off`) never fade the whole row: pattern ink drops one tier to `--text-muted`, the state renders as a readable neutral `已停用` pill, drag/arrow affordances quiet down, while rule text and targets remain AA-legible.
+- **Connections Toolbar (`.conn-filter-strip`)**: View tabs (`活跃连接 / 最近已结束 / 流量排行`) and the live-exit region ribbon share one horizontal strip; search + protocol filters + sort sit in the compact bar beneath it. At `1000×680` this keeps five complete live rows above the scroll fade (six at `1220×760`).
+- **Diagnostics Ledger (`NetworkDiagnosticsCard`)**: Inside Settings, diagnostic results are hairline-separated rows (`--hairline-subtle` top/bottom rules and row separators), not rounded alert cards. Healthy rows keep transparent surfaces with an emerald glyph and `--text-soft` copy; only real `warning` / `error` rows earn a low-alpha tint plus an inset `2px` `--warn` / `--danger` signal bar. The healthy “all clear” row carries the same confirmation glyph as verified results.
+- **Metadata Ink Hierarchy**: In live ledgers, operational metadata (`node protocol · line · ASN · IP`, connection `process · protocol · IP`) uses `--text-soft` at `11.5px/400`; resolved-route captions, upload totals, timestamps and disabled-state captions use `--text-muted`; decorative separators, idle hints and drag affordances use `--text-faint`/opacity. Never lift helper copy to `--text` or drop actionable metadata back to `--text-faint`.
+- **Elastic Switches**: Pill track (`--switch-track-off` / `--switch-track-on`) with crisp circular thumb and tactile `150ms` motion. Configuration switches use the **Champagne Gold** enabled palette (`--switch-track-on` gold tint + `--switch-thumb-on` warm champagne in Dark; deep bronze track + white thumb in Light); the Dock power control keeps its separate emerald `--power-*` live treatment.
 
 ---
 
@@ -98,7 +107,9 @@ All colors MUST be consumed via CSS tokens from [src/styles/tokens.css](src/styl
   - `--radius-control: 9px` (process marks, standard fields)
   - `--radius-md: 11px` / `--radius: 12px` (sub-panels, popovers)
   - `--radius-lg / --radius-panel: 16px` (spatial drill-down sheets)
-  - `--radius-pill: 999px` (Dock, segmented switches, status pills)
+  - `--radius-xl: 20px` (large console surfaces)
+  - `--radius-pill: 999px` (segmented switches, status pills, chips, 4px meters)
+  - Exceptions: true circles use `50%`; tiny signal bars/selection edges may use directional `2–5px` corners; the Dock island's morphing `23px` radius is animated from `CommandBar.tsx`. Every other corner consumes `var(--radius-*)`.
 - **Motion Timing**: `--motion-micro: 110ms`, `--motion-fast: 150ms`, `--motion-base: 210ms`, `--motion-sheet: 300ms`; deceleration curve `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`; drawer curve `--ease-drawer: cubic-bezier(0.32, 0.72, 0, 1)`.
 
 ---
@@ -137,6 +148,7 @@ All colors MUST be consumed via CSS tokens from [src/styles/tokens.css](src/styl
   - `@media (prefers-reduced-transparency: reduce)` strips `backdrop-filter` and switches `--chrome-bg` / `--chrome-bg-strong` to solid `#141820` / `#ffffff`.
   - `@media (prefers-contrast: more)` boosts `--hairline`, `--chrome-border`, and `--text-muted` contrast.
 - **Keyboard First**: `⌘K` opens Spotlight, `⌘J` toggles the Dock RegionPanel, `⌘1–6` switches pages, `Escape` closes only the topmost active popover/drawer/tray.
+- **Pointer Targets**: Visual chrome may stay compact, but every pointer target must offer at least `24×24px` of hit area. `.switch` keeps a `34×20px` track while its invisible `::before` slop yields `44×32px`; `.hz0-terminal-caret` is visually `18×28px` with a `24×32px` pseudo target; segmented buttons have `min-height: 24px`; `.node-pass-ip-btn` is an `~25px`-tall target via `::before` while `.node-pass-telemetry` stays unclipped (`overflow: visible`; children own their ellipsis). Do not add ancestor `overflow: hidden` that would clip these hit regions. Inline IP copy remains an optional inline-target exception if a future layout clips it again.
 
 ---
 
@@ -144,8 +156,10 @@ All colors MUST be consumed via CSS tokens from [src/styles/tokens.css](src/styl
 
 ### Quick Token Cheat-Sheet
 - Canvas: `--bg` (`#0a0c10` dark / `#f6f5f1` light) · Raised: `--bg-raised` · Divider: `--hairline` / `--hairline-subtle`
-- Text: `--text`, `--text-soft`, `--text-muted` · Brand Gold: `--accent` · Live Green: `--ok` · Warn: `--warn` · Danger: `--danger`
+- Text: `--text`, `--text-soft`, `--text-muted` · Brand Gold: `--accent` (+ `--accent-rgb`) · Live Emerald: `--ok` (+ `--ok-rgb`) · Warn: `--warn` · Danger: `--danger`. Enabled switches and quota meters are gold; static tags/targets are neutral ink; emerald means live/verified.
+- Type: four weights `400 / 500 / 600 / 700`; UI sizes `--fs-meta 11.5` / `--fs-sm 12.5` / `--fs-body 13.5` / `--fs-sub 14.5` / `--fs-title 21`. No sub-11.5px functional text; never fade meaningful copy with opacity.
+- Radius: `--radius-xs/sm/control/md/radius/lg/xl/pill`; only circles, micro bar geometry and Dock morph radius are literal.
 - Floating Chrome: `--chrome-bg` + `--chrome-border` + `--chrome-shadow`
 
 ### Prompt Template for New UI Work
-> "Follow `DESIGN.md` and `src/styles/tokens.css` (Vela Pure v2). Build `<feature>` using Architectural Zero-Card Materiality (`1px solid var(--hairline-subtle)` separators, `--shadow-card: none`), native system sans + `tabular-nums` monospace for metrics/IPs, `--ok` strictly for live connection/low-latency states, and `--accent` strictly for brand/pinned emphasis. Preserve bottom Dock clearance (`>= 84px`), support both Dark (`#0a0c10`) and Warm Alabaster Light (`#f6f5f1`) themes, and ensure no existing `aria-label` or `scripts/verify-audit-fixes.mjs` selector is broken."
+> "Follow `DESIGN.md` and `src/styles/tokens.css` (Vela Pure v2). Build `<feature>` using Architectural Zero-Card Materiality (`1px solid var(--hairline-subtle)` separators, `--shadow-card: none`), native system sans + `tabular-nums` monospace for metrics/IPs, `--ok` strictly for live network health and verified positives, `--accent` for brand, selection and enabled configuration (switches, quota/ranking meters, active filters), and neutral ink for static tags/route targets. Use only weights `400/500/600/700` and `var(--fs-*)` tokens for all `10–15.5px` text (hard floor `11.5px`), never opacity-fade informative text, and consume `var(--radius-*)` for corners. Preserve bottom Dock clearance (`>= 84px`), support both Dark (`#0a0c10`) and Warm Alabaster Light (`#f6f5f1`) themes, and ensure no existing `aria-label` or `scripts/verify-audit-fixes.mjs` selector is broken."

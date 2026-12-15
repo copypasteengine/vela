@@ -1,6 +1,6 @@
 # Vela
 
-<img src="assets/vela-icon.png" width="96" height="96" alt="Vela 黑金 V 形图标" />
+<img src="assets/vela-icon.png" width="96" height="96" alt="Vela 石墨底香槟金 V 形图标" />
 
 **按真实出口选择线路的跨平台代理客户端。**
 

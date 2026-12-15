@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Vela · App Icon Study — Platinum vs Warm Gold</title>
+<style>
+  :root {
+    --ink: #14171f;
+    --soft: #3a4150;
+    --muted: #555e70;
+    --paper: #f6f5f1;
+    --hairline: rgba(20, 23, 31, 0.10);
+    --mono: "SF Mono", "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+    --sans: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    width: 1240px;
+    background:
+      radial-gradient(900px 520px at 12% -8%, rgba(214, 197, 163, 0.20), transparent 64%),
+      radial-gradient(820px 480px at 92% 0%, rgba(176, 190, 208, 0.16), transparent 64%),
+      var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  .board { padding: 46px 48px 40px; }
+
+  /* Header */
+  .top { display: flex; flex-direction: column; gap: 10px; margin-bottom: 26px; }
+  .kicker {
+    display: inline-flex; align-items: center; gap: 9px;
+    font: 600 11px/1 var(--mono); letter-spacing: 0.15em; text-transform: uppercase; color: var(--muted);
+  }
+  .kicker i { width: 7px; height: 7px; border-radius: 50%; background: #7a5214; box-shadow: 0 0 0 4px rgba(122, 82, 20, 0.10); }
+  h1 { margin: 4px 0 0; font-size: 37px; line-height: 1.14; font-weight: 600; letter-spacing: -0.032em; }
+  .lede { margin: 2px 0 0; max-width: 760px; font-size: 14px; line-height: 1.65; color: var(--muted); }
+  .lede b { color: var(--soft); font-weight: 600; }
+
+  /* Hero cards */
+  .hero { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin-bottom: 22px; }
+  .card {
+    position: relative; overflow: hidden; border-radius: 26px;
+    border: 1px solid var(--hairline);
+    background: rgba(255, 255, 255, 0.56);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 22px 44px -30px rgba(34, 28, 18, 0.28);
+  }
+  .stage { position: relative; height: 296px; display: flex; align-items: center; justify-content: center; isolation: isolate; }
+  .stage::before {
+    content: ""; position: absolute; z-index: -1; width: 470px; height: 300px; border-radius: 50%; filter: blur(14px);
+  }
+  .platinum .stage::before { background: radial-gradient(closest-side, rgba(174, 185, 202, 0.42), rgba(174, 185, 202, 0)); }
+  .gold .stage::before { background: radial-gradient(closest-side, rgba(229, 200, 155, 0.56), rgba(229, 200, 155, 0)); }
+  .stage img { width: 244px; height: 244px; filter: drop-shadow(0 24px 28px rgba(34, 26, 15, 0.22)) drop-shadow(0 4px 8px rgba(34, 26, 15, 0.10)); }
+  .badge-row { position: absolute; top: 22px; left: 26px; right: 26px; display: flex; justify-content: space-between; align-items: center; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px;
+    font: 600 11px/1 var(--mono); letter-spacing: 0.07em; text-transform: uppercase;
+    color: var(--soft); background: rgba(20, 23, 31, 0.055); border: 1px solid rgba(20, 23, 31, 0.07);
+  }
+  .gold .badge { color: #6b4514; background: rgba(229, 200, 155, 0.34); border-color: rgba(122, 82, 20, 0.20); }
+  .idx { font: 600 11px/1 var(--mono); letter-spacing: 0.10em; color: var(--muted); }
+  .copy { padding: 0 28px 26px; border-top: 1px solid rgba(20, 23, 31, 0.06); padding-top: 20px; }
+  .copy-head { display: flex; align-items: baseline; gap: 10px; }
+  .copy h2 { margin: 0; font-size: 21px; line-height: 1.2; font-weight: 600; letter-spacing: -0.022em; }
+  .copy-head span { font: 500 11px/1 var(--mono); letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+  .copy p { margin: 8px 0 0; min-height: 42px; font-size: 13px; line-height: 1.62; color: var(--muted); }
+  .swatches { display: flex; flex-wrap: wrap; gap: 9px 16px; margin-top: 14px; }
+  .swatch { display: inline-flex; align-items: center; gap: 7px; font: 500 11px/1 var(--mono); color: var(--soft); }
+  .swatch i { width: 15px; height: 15px; border-radius: 50%; border: 1px solid rgba(20, 23, 31, 0.14); box-shadow: inset 0 1px 0 rgba(255,255,255,0.22); }
+
+  /* Size ladders */
+  .surface { border-radius: 24px; padding: 25px 30px 27px; margin-bottom: 18px; }
+  .surface.dark {
+    color: #f2f4f8; background: #0d1016; border: 1px solid rgba(255, 255, 255, 0.075);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 24px 46px -32px rgba(8, 10, 14, 0.72);
+  }
+  .surface.light { background: rgba(255, 253, 248, 0.82); border: 1px solid var(--hairline); }
+  .surface-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 15px; }
+  .surface-head h2 { margin: 0; font-size: 15.5px; font-weight: 600; letter-spacing: -0.01em; }
+  .surface-head span { font: 500 10.5px/1 var(--mono); letter-spacing: 0.10em; text-transform: uppercase; }
+  .dark .surface-head span { color: #8b95a8; }
+  .light .surface-head span { color: var(--muted); }
+  .ladder { display: grid; grid-template-columns: 150px repeat(6, minmax(0, 1fr)); align-items: center; }
+  .ladder + .ladder { margin-top: 14px; padding-top: 17px; border-top: 1px solid rgba(140, 146, 158, 0.16); }
+  .dark .ladder + .ladder { border-top-color: rgba(255, 255, 255, 0.075); }
+  .variant strong { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+  .variant strong i { width: 6px; height: 6px; border-radius: 50%; }
+  .platinum-chip { background: #aeb9ca; box-shadow: 0 0 0 3px rgba(174, 185, 202, 0.16); }
+  .gold-chip { background: #e5c89b; box-shadow: 0 0 0 3px rgba(229, 200, 155, 0.18); }
+  .variant small { display: block; margin-top: 5px; font: 500 10.5px/1.3 var(--mono); letter-spacing: 0.035em; }
+  .dark .variant small { color: #8b9ab0; }
+  .light .variant small { color: var(--muted); }
+  .size { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 11px; }
+  .well { height: 128px; display: flex; align-items: center; justify-content: center; }
+  .well img { display: block; }
+  .dark .well img { filter: drop-shadow(0 10px 16px rgba(0, 0, 0, 0.50)); }
+  .light .well img { filter: drop-shadow(0 8px 12px rgba(34, 28, 18, 0.18)); }
+  .size em { font: 500 10.5px/1 var(--mono); font-style: normal; letter-spacing: 0.035em; }
+  .dark .size em { color: #8b9ab0; }
+  .light .size em { color: var(--muted); }
+
+  /* Footer */
+  .foot { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 22px; padding-top: 19px; border-top: 1px solid var(--hairline); }
+  .note { display: flex; flex-direction: column; gap: 6px; }
+  .note b { font: 600 10.5px/1 var(--mono); letter-spacing: 0.11em; text-transform: uppercase; color: var(--muted); }
+  .note span { font-size: 12.5px; line-height: 1.62; color: var(--soft); }
+  .note code { font-family: var(--mono); font-size: 11.5px; color: var(--ink); }
+  .sign { display: flex; justify-content: space-between; margin-top: 22px; font: 500 10.5px/1 var(--mono); letter-spacing: 0.07em; color: var(--muted); }
+</style>
+</head>
+<body>
+<main class="board">
+  <header class="top">
+    <div class="kicker"><i></i>Vela · App Icon Study · 2026.12</div>
+    <h1>同一枚 V，换一种金属。</h1>
+    <p class="lede">暖金提案保留铂金版的<b>几何、镜像对称、圆角与石墨底</b>，只调整帆面金属渐变与边框色温。两者使用完全相同的渲染管线与透明边距。</p>
+  </header>
+
+  <section class="hero">
+    <article class="card platinum">
+      <div class="stage">
+        <div class="badge-row"><span class="badge">对照 · Platinum</span><span class="idx">01 / REFERENCE</span></div>
+        <img src="assets/vela-icon-platinum-256.png" width="256" height="256" alt="Current platinum Vela app icon" />
+      </div>
+      <div class="copy">
+        <div class="copy-head"><h2>冷银 · 铂金</h2><span>Platinum Sail</span></div>
+        <p>冷调高光与银蓝暗部，理性、锐利、工程技术感。与深色石墨底形成冷静的明度对比。</p>
+        <div class="swatches">
+          <span class="swatch"><i style="background:#f7f9fc"></i>#F7F9FC</span>
+          <span class="swatch"><i style="background:#dce3ee"></i>#DCE3EE</span>
+          <span class="swatch"><i style="background:#aeb9ca"></i>#AEB9CA</span>
+        </div>
+      </div>
+    </article>
+
+    <article class="card gold">
+      <div class="stage">
+        <div class="badge-row"><span class="badge">已采用 · Warm Gold</span><span class="idx">02 / ADOPTED</span></div>
+        <img src="assets/vela-icon-warm-gold-256.png" width="256" height="256" alt="Proposed warm-gold Vela app icon" />
+      </div>
+      <div class="copy">
+        <div class="copy-head"><h2>暖金 · 香槟帆</h2><span>Champagne Sail</span></div>
+        <p>象牙高光沉入香槟金，暗部收在古铜色。让应用图标与界面内的金色品牌标、启用态和暖色浅色地图说同一种语言。</p>
+        <div class="swatches">
+          <span class="swatch"><i style="background:#fff7e4"></i>#FFF7E4</span>
+          <span class="swatch"><i style="background:#f3d9a8"></i>#F3D9A8</span>
+          <span class="swatch"><i style="background:#d8aa66"></i>#D8AA66</span>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <section class="surface dark">
+    <div class="surface-head"><h2>小尺寸 · 深色表面</h2><span>Obsidian Graphite Dark · #0D1016</span></div>
+    <div class="ladder">
+      <div class="variant"><strong><i class="platinum-chip"></i>铂金 · 对照</strong><small>Platinum / reference</small></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-128.png" width="128" height="128" alt="Platinum 128px" /></div><em>128 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-64.png" width="64" height="64" alt="Platinum 64px" /></div><em>64 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-48.png" width="48" height="48" alt="Platinum 48px" /></div><em>48 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-32.png" width="32" height="32" alt="Platinum 32px" /></div><em>32 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-24.png" width="24" height="24" alt="Platinum 24px" /></div><em>24 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-16.png" width="16" height="16" alt="Platinum 16px" /></div><em>16 px</em></div>
+    </div>
+    <div class="ladder">
+      <div class="variant"><strong><i class="gold-chip"></i>暖金 · 已采用</strong><small>Warm Gold / adopted</small></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-128.png" width="128" height="128" alt="Warm gold 128px" /></div><em>128 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-64.png" width="64" height="64" alt="Warm gold 64px" /></div><em>64 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-48.png" width="48" height="48" alt="Warm gold 48px" /></div><em>48 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-32.png" width="32" height="32" alt="Warm gold 32px" /></div><em>32 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-24.png" width="24" height="24" alt="Warm gold 24px" /></div><em>24 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-16.png" width="16" height="16" alt="Warm gold 16px" /></div><em>16 px</em></div>
+    </div>
+  </section>
+
+  <section class="surface light">
+    <div class="surface-head"><h2>小尺寸 · 浅色表面</h2><span>Warm Alabaster Light · #F6F5F1</span></div>
+    <div class="ladder">
+      <div class="variant"><strong><i class="platinum-chip"></i>铂金 · 对照</strong><small>Platinum / reference</small></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-128.png" width="128" height="128" alt="Platinum 128px" /></div><em>128 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-64.png" width="64" height="64" alt="Platinum 64px" /></div><em>64 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-48.png" width="48" height="48" alt="Platinum 48px" /></div><em>48 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-32.png" width="32" height="32" alt="Platinum 32px" /></div><em>32 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-24.png" width="24" height="24" alt="Platinum 24px" /></div><em>24 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-platinum-16.png" width="16" height="16" alt="Platinum 16px" /></div><em>16 px</em></div>
+    </div>
+    <div class="ladder">
+      <div class="variant"><strong><i class="gold-chip"></i>暖金 · 已采用</strong><small>Warm Gold / adopted</small></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-128.png" width="128" height="128" alt="Warm gold 128px" /></div><em>128 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-64.png" width="64" height="64" alt="Warm gold 64px" /></div><em>64 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-48.png" width="48" height="48" alt="Warm gold 48px" /></div><em>48 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-32.png" width="32" height="32" alt="Warm gold 32px" /></div><em>32 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-24.png" width="24" height="24" alt="Warm gold 24px" /></div><em>24 px</em></div>
+      <div class="size"><div class="well"><img src="assets/vela-icon-warm-gold-16.png" width="16" height="16" alt="Warm gold 16px" /></div><em>16 px</em></div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="foot">
+      <div class="note"><b>保持不变 / Locked geometry</b><span>V 帆轮廓与镜像对称 · 主体 <code>896×896</code> · 圆角 <code>212</code> · 透明安全边距 <code>64</code> · 石墨底 <code>#22262F → #14171E → #0B0D12</code></span></div>
+      <div class="note"><b>最终改动 / What shipped</b><span>帆面渐变 <code>#FFF7E4 → #F3D9A8 → #D8AA66</code>；顶部高光偏象牙，底部暗部偏古铜。描边由冷白微光改为暖金微光 <code>#FFEAC6 · 22% → 5%</code>。</span></div>
+    </div>
+    <div class="sign"><span>VELA · ADOPTED 2026-12-16 — WARM GOLD / CHAMPAGNE SAIL</span><span>OFFICIAL ASSETS REGENERATED VIA TAURI ICON PIPELINE</span></div>
+  </footer>
+</main>
+</body>
+</html>

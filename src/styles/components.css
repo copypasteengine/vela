@@ -28,7 +28,7 @@
 .page-heading h1 {
   margin: 0;
   font-size: var(--fs-title);
-  font-weight: 620;
+  font-weight: 600;
   line-height: var(--lead-title);
   letter-spacing: var(--track-title);
   color: var(--text);
@@ -98,7 +98,7 @@
   background: var(--bg-input);
   color: var(--text-soft);
   font-size: var(--fs-sm);
-  font-weight: 530;
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -122,7 +122,7 @@
   border-color: var(--hz-ink-bg);
   background: var(--hz-ink-bg);
   color: var(--hz-ink-fg);
-  font-weight: 580;
+  font-weight: 600;
 }
 
 .button.primary:hover:not(:disabled) {
@@ -147,7 +147,7 @@
   border-color: var(--accent-line);
   background: var(--accent-soft);
   color: var(--accent);
-  font-weight: 580;
+  font-weight: 600;
 }
 
 .button.small {
@@ -167,7 +167,7 @@
   border-color: var(--danger-line);
   background: var(--danger-soft);
   color: var(--danger);
-  font-weight: 580;
+  font-weight: 600;
 }
 
 .button.danger:hover:not(:disabled) {
@@ -246,7 +246,7 @@
   background: transparent;
   color: var(--accent);
   font-size: var(--fs-meta);
-  font-weight: 540;
+  font-weight: 500;
   min-height: 26px;
   cursor: pointer;
   transition: background-color 130ms ease, color 130ms ease;
@@ -268,6 +268,15 @@
   background: var(--switch-track-off);
   cursor: pointer;
   transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+/* Invisible 44x32 hit target around the compact 34x20 track (insets are
+   measured from the 32x18 padding box, hence -6px / -7px). */
+.switch::before {
+  content: "";
+  position: absolute;
+  inset: -7px -6px;
+  border-radius: var(--radius-pill);
 }
 
 .switch span {
@@ -388,7 +397,7 @@
   height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
@@ -433,13 +442,14 @@
   position: relative;
   z-index: 1;
   min-width: 0;
+  min-height: 24px;
   padding: 3px 10px;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-muted);
   font-size: var(--fs-meta);
-  font-weight: 570;
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition: color 150ms ease;
@@ -564,7 +574,7 @@
 .ui-select-option.selected {
   color: var(--accent);
   background: var(--accent-soft);
-  font-weight: 560;
+  font-weight: 500;
 }
 
 .ui-select-option svg {
@@ -582,12 +592,12 @@
   margin-left: auto;
   padding: 2px 7px;
   border: 1px solid var(--hairline);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--bg-input);
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: var(--fs-meta);
-  font-weight: 540;
+  font-weight: 500;
   white-space: nowrap;
 }
 
@@ -625,7 +635,7 @@
   flex: 0 0 auto;
   padding: 2px 7px;
   border: 1px solid var(--hairline);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   color: var(--text-muted);
   font-size: var(--fs-meta);
 }
@@ -738,7 +748,7 @@
 .field-label {
   color: var(--text-soft);
   font-size: var(--fs-sm);
-  font-weight: 520;
+  font-weight: 500;
 }
 
 .field small,
@@ -845,11 +855,11 @@
 .field small code {
   padding: 1px 5px;
   border: 1px solid var(--hairline-subtle);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--bg-input);
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-meta);
 }
 
 .form-error {
@@ -880,7 +890,7 @@
 .format-note strong {
   color: var(--text-soft);
   font-size: var(--fs-meta);
-  font-weight: 560;
+  font-weight: 500;
 }
 
 .inline-field {
@@ -903,7 +913,7 @@
 .inline-field strong {
   color: var(--text);
   font-size: var(--fs-sm);
-  font-weight: 520;
+  font-weight: 500;
 }
 
 .inline-field small {
@@ -1012,7 +1022,7 @@
 .ledger-empty strong {
   color: var(--text);
   font-size: var(--fs-sub);
-  font-weight: 580;
+  font-weight: 600;
 }
 
 .ledger-empty small {
@@ -1028,7 +1038,7 @@
   color: var(--accent);
   font-size: var(--fs-sm);
   font-style: normal;
-  font-weight: 560;
+  font-weight: 500;
 }
 
 .lan-warning {
@@ -1069,7 +1079,7 @@
 .core-manual-note strong {
   color: var(--text-soft);
   font-size: var(--fs-meta);
-  font-weight: 560;
+  font-weight: 500;
 }
 
 .core-manual-note code {
@@ -1225,7 +1235,7 @@
   width: 100%;
   height: 5px;
   accent-color: var(--accent);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
 }
 
 .domain-entry {
@@ -1333,7 +1343,7 @@
 .preview-stat > strong i {
   padding-inline: 5px;
   color: var(--text-faint);
-  font-size: 13px;
+  font-size: var(--fs-body);
   font-style: normal;
   font-weight: 400;
 }
@@ -1408,7 +1418,7 @@
 .preview-change li {
   padding: 3px 7px;
   border: 1px solid var(--hairline);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--bg-subtle);
   color: var(--text-soft);
   font-size: var(--fs-meta);
@@ -1471,7 +1481,7 @@
 .capacity-line strong {
   color: var(--text);
   font-variant-numeric: tabular-nums;
-  font-weight: 540;
+  font-weight: 500;
 }
 
 .capacity-line small {
@@ -1481,7 +1491,7 @@
 .capacity-track {
   height: 3.5px;
   overflow: hidden;
-  border-radius: 99px;
+  border-radius: var(--radius-pill);
   background: var(--hairline);
 }
 
@@ -1573,7 +1583,7 @@
 .spatial-drag-rail > span {
   width: 3px;
   height: 36px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--hairline-strong);
   opacity: 0.34;
   transition: background-color 150ms ease, height 160ms var(--ease-out), opacity 150ms ease;
@@ -1613,7 +1623,7 @@
   margin: 0;
   color: var(--text);
   font-size: 16.5px;
-  font-weight: 620;
+  font-weight: 600;
   letter-spacing: var(--track-sub);
 }
 
@@ -1709,7 +1719,7 @@
   background: var(--bg-input);
   color: var(--text);
   font-size: var(--fs-meta);
-  font-weight: 540;
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
@@ -1730,7 +1740,7 @@
 .spatial-drilldown-titles h2 {
   margin: 0;
   font-size: 16px;
-  font-weight: 620;
+  font-weight: 600;
   letter-spacing: var(--track-sub);
   color: var(--text);
 }
@@ -1964,7 +1974,7 @@
   background: var(--accent-soft);
   color: var(--accent);
   font-size: var(--fs-meta);
-  font-weight: 580;
+  font-weight: 600;
   line-height: 1;
   cursor: pointer;
   white-space: nowrap;
@@ -2010,7 +2020,7 @@
   flex-direction: column;
   align-items: stretch;
   margin-inline: auto;
-  border-radius: 23px;
+  border-radius: 23px; /* morph geometry is animated in CommandBar.tsx */
   background: var(--chrome-bg);
   border: 1px solid var(--chrome-border);
   box-shadow: var(--chrome-shadow);
@@ -2140,7 +2150,7 @@
   background: transparent;
   color: var(--text-muted);
   font-size: var(--fs-sm);
-  font-weight: 560;
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition: color 150ms ease, transform 100ms var(--ease-out);
@@ -2200,7 +2210,7 @@
   background: transparent;
   color: var(--text);
   font-size: var(--fs-sm);
-  font-weight: 550;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
@@ -2370,7 +2380,7 @@
 }
 
 .hz0-connect-btn small {
-  font-size: 11px;
+  font-size: var(--fs-meta);
   font-weight: 500;
   opacity: 0.8;
 }
@@ -2448,7 +2458,7 @@
   border-radius: var(--radius-pill);
   background: transparent;
   font-size: var(--fs-meta);
-  font-weight: 560;
+  font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
   cursor: pointer;
@@ -2553,7 +2563,7 @@
 .rail-item {
   height: 50px;
   padding: 6px 8px;
-  border-radius: 13px;
+  border-radius: var(--radius);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2645,7 +2655,7 @@
 
 .rail-item-top strong {
   font-size: var(--fs-sm);
-  font-weight: 580;
+  font-weight: 600;
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2654,7 +2664,7 @@
 .rail-item-ms {
   font-family: var(--mono);
   font-size: var(--fs-meta);
-  font-weight: 540;
+  font-weight: 500;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -2860,7 +2870,7 @@
 .aura-island-prompt-note {
   display: block;
   margin-top: 3px;
-  font-size: 11px;
+  font-size: var(--fs-meta);
   color: var(--text-faint);
 }
 
@@ -2929,7 +2939,7 @@
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 14px;
+  font-size: var(--fs-sub);
   color: var(--text);
 }
 
@@ -2939,9 +2949,9 @@
 
 .cmd-input-row kbd {
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-meta);
   padding: 2px 6px;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--bg-input);
   border: 1px solid var(--hairline);
   color: var(--text-muted);
@@ -2955,8 +2965,8 @@
 
 .cmd-group-label {
   padding: 8px 10px 4px;
-  font-size: 11px;
-  font-weight: 580;
+  font-size: var(--fs-meta);
+  font-weight: 600;
   color: var(--text-muted);
 }
 
@@ -2989,7 +2999,7 @@
 
 .cmd-item-l strong {
   font-size: var(--fs-sm);
-  font-weight: 540;
+  font-weight: 500;
   color: var(--text);
 }
 
@@ -3053,7 +3063,7 @@
   background: var(--bg-input);
   color: var(--text-soft);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-meta);
 }
 
 .cmd-trace-tail {
@@ -3066,34 +3076,34 @@
 .cmd-trace-banner span {
   color: var(--accent);
   font-family: var(--mono);
-  font-weight: 560;
+  font-weight: 500;
 }
 
 .cmd-trace-tail kbd {
   padding: 2px 6px;
   border: 1px solid var(--hairline);
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: var(--bg-elev);
   color: var(--text-muted);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: var(--fs-meta);
 }
 
 @media (max-width: 1120px) {
   .hz4-dock-nav-btn {
     padding: 0 9.5px;
     gap: 4.5px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .hz4-dock-region-btn {
     max-width: 146px;
     padding: 0 9px;
     gap: 5.5px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .hz0-connect-btn.hz4-dock-connect {
     padding: 0 11px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
 }
 

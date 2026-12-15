@@ -80,7 +80,7 @@
   background: transparent;
   color: inherit;
   font-size: var(--fs-meta);
-  font-weight: 580;
+  font-weight: 600;
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -153,8 +153,8 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
-  font-weight: 560;
+  font-size: var(--fs-sm);
+  font-weight: 500;
   letter-spacing: 0.01em;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -223,7 +223,7 @@
 }
 
 .hz0-hero-sub {
-  font-size: 14.5px;
+  font-size: var(--fs-sub);
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--text-muted);
@@ -240,7 +240,7 @@
   align-items: center;
   flex-wrap: nowrap;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   line-height: 1.3;
   color: var(--text-muted);
   min-width: 0;
@@ -249,8 +249,8 @@
 
 .hz0-ip {
   font-family: var(--mono);
-  font-size: 12.5px;
-  font-weight: 590;
+  font-size: var(--fs-sm);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--text);
   user-select: text;
@@ -286,7 +286,7 @@
   border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-soft);
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   font-weight: 500;
   cursor: pointer;
   transition: color 140ms ease, background-color 140ms ease;
@@ -326,8 +326,8 @@
   background: var(--bg-soft);
   color: var(--text-muted);
   font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 580;
+  font-size: var(--fs-meta);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
@@ -432,7 +432,7 @@
   align-items: center;
   gap: 11px;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
@@ -450,7 +450,7 @@
 
 .hz0-rate.dl strong {
   color: var(--text);
-  font-weight: 620;
+  font-weight: 600;
 }
 
 .hz0-rate.ul svg {
@@ -459,7 +459,7 @@
 
 .hz0-rate.ul span {
   color: var(--text-soft);
-  font-weight: 520;
+  font-weight: 500;
 }
 
 .hz0-scrub-badge {
@@ -469,8 +469,8 @@
   border: 1px solid var(--hairline-subtle);
   color: var(--text-muted);
   font-family: var(--font-ui);
-  font-size: 10.5px;
-  font-weight: 540;
+  font-size: var(--fs-meta);
+  font-weight: 500;
   line-height: 15px;
 }
 
@@ -483,27 +483,58 @@
   flex: 1 1 auto;
 }
 
+/* Dedicated live-attribution ticker: process · host shrink first, while the
+   arrow and exit route stay intact. Full text remains available via title. */
 .hz0-live-whisper {
-  max-width: 176px;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
   padding: 2px 5px;
   margin: -2px -5px;
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--fs-meta);
+  line-height: 16px;
   color: var(--text-muted);
   cursor: pointer;
-  text-align: right;
+  text-align: left;
   transition: color 140ms ease, background-color 140ms ease;
+}
+
+.hz0-live-context {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.hz0-live-route {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 6px;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+
+.hz0-live-arrow {
+  color: var(--accent);
 }
 
 .hz0-live-whisper:hover {
   color: var(--text);
   background: var(--bg-hover);
+}
+
+.hz0-live-whisper:hover .hz0-live-context {
+  color: var(--text);
 }
 
 /* Compact Zero-Bounce Curve | Spectrum Segmented Pill */
@@ -543,8 +574,8 @@
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 560;
+  font-size: var(--fs-meta);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   transition: color 140ms ease;
@@ -565,7 +596,7 @@
   height: 54px;
   cursor: crosshair;
   outline: none;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
 }
 
 .hz0-chart-box.is-idle {
@@ -759,7 +790,7 @@
   right: 0;
   bottom: 14px;
   text-align: right;
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
   color: var(--text-muted);
   opacity: 0.76;
   pointer-events: none;
@@ -772,7 +803,7 @@
   justify-content: space-between;
   gap: 12px;
   padding-top: 2px;
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
   line-height: 1.3;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -792,13 +823,13 @@
 
 .hz0-stat span {
   color: var(--text-muted);
-  font-size: 11.5px;
+  font-size: var(--fs-meta);
 }
 
 .hz0-stat strong {
   font-family: var(--mono);
-  font-size: 11.5px;
-  font-weight: 590;
+  font-size: var(--fs-meta);
+  font-weight: 600;
   color: var(--text-soft);
 }
 
@@ -854,7 +885,7 @@
 .overview-terminal-menu-head > span:first-child {
   color: var(--text);
   font-size: var(--fs-sm);
-  font-weight: 590;
+  font-weight: 600;
 }
 
 .overview-terminal-menu-endpoint {
@@ -870,8 +901,8 @@
   padding: 4px 4px 1px;
   border-top: 1px solid var(--hairline-subtle);
   color: var(--text-faint);
-  font-size: 11px;
-  font-weight: 560;
+  font-size: var(--fs-meta);
+  font-weight: 500;
   letter-spacing: 0.04em;
 }
 
@@ -918,7 +949,7 @@
   gap: 6px;
   flex-wrap: wrap;
   font-size: var(--fs-sm);
-  font-weight: 550;
+  font-weight: 500;
 }
 
 .overview-terminal-menu-copy small {
@@ -933,8 +964,8 @@
   border-radius: 4px;
   background: var(--warn-soft);
   color: var(--warn);
-  font-size: 11px;
-  font-weight: 550;
+  font-size: var(--fs-meta);
+  font-weight: 500;
 }
 
 .overview-terminal-menu-foot {
@@ -1026,8 +1057,8 @@
 .welcome-poster h1 {
   margin: 0;
   color: var(--text);
-  font-size: 21px;
-  font-weight: 630;
+  font-size: var(--fs-title);
+  font-weight: 600;
   letter-spacing: var(--track-title);
   line-height: 1.24;
 }
@@ -1093,7 +1124,7 @@
   gap: 6px;
   color: var(--text);
   font-size: var(--fs-sm);
-  font-weight: 590;
+  font-weight: 600;
 }
 
 .welcome-steps strong svg {
@@ -1125,14 +1156,11 @@
     font-size: clamp(28px, 3.4vw, 38px);
   }
   .hz0-hero-sub {
-    font-size: 13.5px;
+    font-size: var(--fs-body);
   }
   .hz0-tel-col {
     width: 390px;
     min-width: 320px;
-  }
-  .hz0-live-whisper {
-    max-width: 112px;
   }
   .overview-exit-node-btn {
     max-width: 156px;

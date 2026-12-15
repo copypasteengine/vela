@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs><path id="half" d="M240 240L484 784V496Z"/></defs>
-  <g fill="#dce3ee"><use href="#half"/><use href="#half" transform="translate(1024 0) scale(-1 1)"/></g>
+  <defs><linearGradient id="sail" x1="0" y1="240" x2="0" y2="784" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fff7e4"/><stop offset="55%" stop-color="#f3d9a8"/><stop offset="100%" stop-color="#d8aa66"/></linearGradient></defs>
+  <g fill="url(#sail)"><use href="#half"/><use href="#half" transform="translate(1024 0) scale(-1 1)"/></g>
 </svg>

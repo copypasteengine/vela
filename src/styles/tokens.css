@@ -83,41 +83,26 @@
   --accent-soft: rgba(229, 200, 155, 0.115);
   --accent-line: rgba(229, 200, 155, 0.34);
 
+  /* Luminous Emerald: real-time network health and verified positives only.
+     Never used for static categories, quota meters or configuration switches. */
   --ok: #5cd9a6;
   --ok-soft: rgba(92, 217, 166, 0.115);
   --ok-line: rgba(92, 217, 166, 0.32);
-  --emerald: var(--ok);
-  --emerald-soft: var(--ok-soft);
-  --emerald-line: var(--ok-line);
+  --ok-bright: #7be8bc;
+  --on-ok: #061710;
 
   --warn: #e6b96d;
   --warn-soft: rgba(230, 185, 109, 0.12);
   --warn-line: rgba(230, 185, 109, 0.34);
-  --amber-soft: var(--warn-soft);
 
   --danger: #ee7f76;
   --danger-soft: rgba(238, 127, 118, 0.12);
   --danger-line: rgba(238, 127, 118, 0.34);
 
-  /* Legacy accent aliases mapped to Pure v2 Champagne + Emerald */
-  --acid: var(--ok);
-  --acid-bright: #7be8bc;
-  --acid-soft: var(--ok-soft);
-  --acid-line: var(--ok-line);
-  --on-acid: #061710;
-  --on-acid-muted: #0f3a2a;
-  --accent-primary: var(--accent);
-  --accent-primary-soft: var(--accent-soft);
-
-  --blue: var(--accent);
-  --success: var(--ok);
-  --success-soft: var(--ok-soft);
-  --orange: var(--warn);
-  --red: var(--danger);
-  --red-soft: var(--danger-soft);
-
-  --accent-rgb: 92, 217, 166;
-  --blue-rgb: 229, 200, 155;
+  /* RGB channel triplets for alpha compositing.
+     accent = Champagne Gold (brand / selection / emphasis), ok = live Emerald. */
+  --accent-rgb: 229, 200, 155;
+  --ok-rgb: 92, 217, 166;
   --text-rgb: 242, 244, 248;
 
   /* Atmospheric Aura & Scrims */
@@ -140,13 +125,14 @@
   --seg-thumb: rgba(255, 255, 255, 0.145);
   --seg-thumb-fg: #ffffff;
 
-  /* Elastic Switches */
+  /* Elastic Switches — enabled is a deliberate configuration choice, so it
+     speaks in Champagne Gold. Emerald stays reserved for live network state. */
   --switch-track-off: rgba(255, 255, 255, 0.08);
   --switch-border-off: rgba(255, 255, 255, 0.14);
   --switch-thumb-off: #cfd5e1;
-  --switch-track-on: rgba(92, 217, 166, 0.28);
-  --switch-border-on: rgba(92, 217, 166, 0.52);
-  --switch-thumb-on: #9af0cb;
+  --switch-track-on: rgba(229, 200, 155, 0.24);
+  --switch-border-on: rgba(229, 200, 155, 0.50);
+  --switch-thumb-on: #f3d9a8;
 
   /* Power / Connect Pill */
   --power-bg: rgba(255, 255, 255, 0.065);
@@ -260,37 +246,19 @@
   --ok: #0f6d4f;
   --ok-soft: rgba(15, 109, 79, 0.10);
   --ok-line: rgba(15, 109, 79, 0.30);
-  --emerald: var(--ok);
-  --emerald-soft: var(--ok-soft);
-  --emerald-line: var(--ok-line);
+  --ok-bright: #0c5940;
+  --on-ok: #ffffff;
 
   --warn: #86550d;
   --warn-soft: rgba(134, 85, 13, 0.10);
   --warn-line: rgba(134, 85, 13, 0.30);
-  --amber-soft: var(--warn-soft);
 
   --danger: #b52b2b;
   --danger-soft: rgba(181, 43, 43, 0.095);
   --danger-line: rgba(181, 43, 43, 0.30);
 
-  --acid: var(--ok);
-  --acid-bright: #0c5940;
-  --acid-soft: var(--ok-soft);
-  --acid-line: var(--ok-line);
-  --on-acid: #ffffff;
-  --on-acid-muted: rgba(255, 255, 255, 0.84);
-  --accent-primary: var(--accent);
-  --accent-primary-soft: var(--accent-soft);
-
-  --blue: var(--accent);
-  --success: var(--ok);
-  --success-soft: var(--ok-soft);
-  --orange: var(--warn);
-  --red: var(--danger);
-  --red-soft: var(--danger-soft);
-
-  --accent-rgb: 15, 109, 79;
-  --blue-rgb: 122, 82, 20;
+  --accent-rgb: 122, 82, 20;
+  --ok-rgb: 15, 109, 79;
   --text-rgb: 20, 23, 31;
 
   --aura-1: rgba(15, 109, 79, 0.06);
@@ -314,8 +282,8 @@
   --switch-track-off: rgba(20, 24, 32, 0.11);
   --switch-border-off: rgba(20, 24, 32, 0.18);
   --switch-thumb-off: #4a5160;
-  --switch-track-on: #157758;
-  --switch-border-on: #11664b;
+  --switch-track-on: #94651f;
+  --switch-border-on: #7e5518;
   --switch-thumb-on: #ffffff;
 
   --power-bg: rgba(20, 24, 32, 0.068);

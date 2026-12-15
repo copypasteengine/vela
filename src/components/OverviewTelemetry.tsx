@@ -207,6 +207,14 @@ const OverviewTelemetry = memo(function OverviewTelemetry({
   const scrubX = scrubPoint ? curve.xFor(scrubPoint) : null;
   const lastPoint = hasSamples ? history[history.length - 1] : null;
   const maxIndex = chartMode === "spectrum" ? bars.length - 1 : history.length - 1;
+  // Live attribution reads "process · host → exit". Render host and exit as
+  // separate flex children on their own ticker line so the exit route is
+  // never sacrificed to ellipsis at 1000px windows.
+  const whisperRouteAt = liveWhisper?.lastIndexOf(" → ") ?? -1;
+  const whisperContext =
+    whisperRouteAt > 0 ? liveWhisper!.slice(0, whisperRouteAt) : liveWhisper;
+  const whisperRoute =
+    whisperRouteAt > 0 ? liveWhisper!.slice(whisperRouteAt + 3) : null;
 
   const handleScrub = (clientX: number, rect: DOMRect) => {
     if (!hasSamples || !rect.width) return;
@@ -255,16 +263,6 @@ const OverviewTelemetry = memo(function OverviewTelemetry({
         </div>
 
         <div className="hz0-tel-right">
-          {liveWhisper && (
-            <button
-              type="button"
-              className="hz0-live-whisper"
-              title={liveWhisper}
-              onClick={onOpenConnections}
-            >
-              {liveWhisper}
-            </button>
-          )}
           <div
             ref={switchThumb.ref}
             className="hz0-chart-switch"
@@ -298,6 +296,28 @@ const OverviewTelemetry = memo(function OverviewTelemetry({
           </div>
         </div>
       </div>
+
+      {liveWhisper && (
+        <button
+          type="button"
+          className="hz0-live-whisper"
+          title={liveWhisper}
+          aria-label={liveWhisper}
+          onClick={onOpenConnections}
+        >
+          {whisperRoute ? (
+            <>
+              <span className="hz0-live-context">{whisperContext}</span>
+              <span className="hz0-live-route">
+                <span className="hz0-live-arrow" aria-hidden="true">→</span>
+                {whisperRoute}
+              </span>
+            </>
+          ) : (
+            <span className="hz0-live-context">{liveWhisper}</span>
+          )}
+        </button>
+      )}
 
       <div
         className={cx("hz0-chart-box", !hasSamples && "is-idle")}

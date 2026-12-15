@@ -498,114 +498,116 @@ export default function ConnectionsPage({
         </div>
       ) : (
         <>
-          <div className="conn-view-tabs-row">
-            <GlidingGroup
-              activeKey={`${viewTab}:${connections.length}:${recentClosed.length}`}
-              className="segmented compact-mode conn-view-tabs"
-              role="tablist"
-              ariaLabel="连接视图"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewTab === "active"}
-                className={cx(viewTab === "active" && "active")}
-                onClick={() => setViewTab("active")}
-              >
-                <RadioTower size={12.5} aria-hidden="true" />
-                活跃连接
-                <em>{connections.length}</em>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewTab === "closed"}
-                className={cx(viewTab === "closed" && "active")}
-                onClick={() => {
-                  setViewTab("closed");
-                  setBatchMode(false);
-                  setSelected([]);
-                }}
-              >
-                <History size={12.5} aria-hidden="true" />
-                最近已结束
-                <em>{recentClosed.length}</em>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewTab === "ranking"}
-                className={cx(viewTab === "ranking" && "active")}
-                onClick={() => {
-                  setViewTab("ranking");
-                  setBatchMode(false);
-                  setSelected([]);
-                }}
-              >
-                <BarChart3 size={12.5} aria-hidden="true" />
-                流量排行
-              </button>
-            </GlidingGroup>
-
-            {viewTab === "ranking" && (
+          <div className="conn-filter-strip">
+            <div className="conn-view-tabs-row">
               <GlidingGroup
-                activeKey={rankingBy}
-                className="segmented compact-mode"
-                role="group"
-                ariaLabel="流量排行维度"
+                activeKey={`${viewTab}:${connections.length}:${recentClosed.length}`}
+                className="segmented compact-mode conn-view-tabs"
+                role="tablist"
+                ariaLabel="连接视图"
               >
                 <button
                   type="button"
-                  className={cx(rankingBy === "process" && "active")}
-                  aria-pressed={rankingBy === "process"}
-                  onClick={() => setRankingBy("process")}
+                  role="tab"
+                  aria-selected={viewTab === "active"}
+                  className={cx(viewTab === "active" && "active")}
+                  onClick={() => setViewTab("active")}
                 >
-                  按应用
+                  <RadioTower size={12.5} aria-hidden="true" />
+                  活跃连接
+                  <em>{connections.length}</em>
                 </button>
                 <button
                   type="button"
-                  className={cx(rankingBy === "host" && "active")}
-                  aria-pressed={rankingBy === "host"}
-                  onClick={() => setRankingBy("host")}
+                  role="tab"
+                  aria-selected={viewTab === "closed"}
+                  className={cx(viewTab === "closed" && "active")}
+                  onClick={() => {
+                    setViewTab("closed");
+                    setBatchMode(false);
+                    setSelected([]);
+                  }}
                 >
-                  按域名
+                  <History size={12.5} aria-hidden="true" />
+                  最近已结束
+                  <em>{recentClosed.length}</em>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewTab === "ranking"}
+                  className={cx(viewTab === "ranking" && "active")}
+                  onClick={() => {
+                    setViewTab("ranking");
+                    setBatchMode(false);
+                    setSelected([]);
+                  }}
+                >
+                  <BarChart3 size={12.5} aria-hidden="true" />
+                  流量排行
                 </button>
               </GlidingGroup>
+
+              {viewTab === "ranking" && (
+                <GlidingGroup
+                  activeKey={rankingBy}
+                  className="segmented compact-mode"
+                  role="group"
+                  ariaLabel="流量排行维度"
+                >
+                  <button
+                    type="button"
+                    className={cx(rankingBy === "process" && "active")}
+                    aria-pressed={rankingBy === "process"}
+                    onClick={() => setRankingBy("process")}
+                  >
+                    按应用
+                  </button>
+                  <button
+                    type="button"
+                    className={cx(rankingBy === "host" && "active")}
+                    aria-pressed={rankingBy === "host"}
+                    onClick={() => setRankingBy("host")}
+                  >
+                    按域名
+                  </button>
+                </GlidingGroup>
+              )}
+            </div>
+
+            {viewTab === "active" && liveExitRegions.length > 0 && (
+              <div className="conn-region-ribbon" role="group" aria-label="按出站地区筛选">
+                <button
+                  type="button"
+                  className={cx("conn-region-chip", regionFilter === "all" && "active")}
+                  aria-pressed={regionFilter === "all"}
+                  onMouseEnter={() => onHoverRegion?.(null)}
+                  onClick={() => setRegionFilter("all")}
+                >
+                  <Globe2 size={12.5} aria-hidden="true" />
+                  <span>全部出站</span>
+                  <em>{connections.length}</em>
+                </button>
+                {liveExitRegions.map((item) => (
+                  <button
+                    key={item.code}
+                    type="button"
+                    className={cx("conn-region-chip", regionFilter === item.code && "active")}
+                    aria-pressed={regionFilter === item.code}
+                    onMouseEnter={() => onHoverRegion?.(item.code)}
+                    onMouseLeave={() => onHoverRegion?.(null)}
+                    onClick={() =>
+                      setRegionFilter((prev) => (prev === item.code ? "all" : item.code))
+                    }
+                  >
+                    <span className="conn-chip-code">{countryMark(item.code)}</span>
+                    <span>{countryName(item.code)}</span>
+                    <em>{item.count}</em>
+                  </button>
+                ))}
+              </div>
             )}
           </div>
-
-          {viewTab === "active" && liveExitRegions.length > 0 && (
-            <div className="conn-region-ribbon" role="group" aria-label="按出站地区筛选">
-              <button
-                type="button"
-                className={cx("conn-region-chip", regionFilter === "all" && "active")}
-                aria-pressed={regionFilter === "all"}
-                onMouseEnter={() => onHoverRegion?.(null)}
-                onClick={() => setRegionFilter("all")}
-              >
-                <Globe2 size={12.5} aria-hidden="true" />
-                <span>全部出站</span>
-                <em>{connections.length}</em>
-              </button>
-              {liveExitRegions.map((item) => (
-                <button
-                  key={item.code}
-                  type="button"
-                  className={cx("conn-region-chip", regionFilter === item.code && "active")}
-                  aria-pressed={regionFilter === item.code}
-                  onMouseEnter={() => onHoverRegion?.(item.code)}
-                  onMouseLeave={() => onHoverRegion?.(null)}
-                  onClick={() =>
-                    setRegionFilter((prev) => (prev === item.code ? "all" : item.code))
-                  }
-                >
-                  <span className="conn-chip-code">{countryMark(item.code)}</span>
-                  <span>{countryName(item.code)}</span>
-                  <em>{item.count}</em>
-                </button>
-              ))}
-            </div>
-          )}
 
           <div className="hz0-float-bar connection-float-bar">
             <SearchInput
@@ -1180,6 +1182,7 @@ function ConnectionPassCard({
       className={cx(
         "conn-pass",
         `tone-${exit.tone}`,
+        closedAt && "is-closed",
         selected && "selected",
         expanded && "expanded",
       )}
