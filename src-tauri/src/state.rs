@@ -62,6 +62,7 @@ pub struct AppInner {
     pub controller_monitor: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub telemetry_demand: AtomicU16,
     pub telemetry_notify: tokio::sync::Notify,
+    pub telemetry_store: Arc<crate::telemetry_store::TelemetryStore>,
     pub kernel_status: std::sync::Mutex<KernelStatus>,
     pub direct_exit: std::sync::Mutex<Option<GeoInfo>>,
     pub helper_token: String,
@@ -156,6 +157,7 @@ impl AppState {
             }
         }
         let core_user_dir = core_manager::user_core_dir(&data_dir);
+        let telemetry_store = Arc::new(crate::telemetry_store::TelemetryStore::open(&data_dir));
         Ok(Self {
             inner: Arc::new(AppInner {
                 #[cfg(test)]
@@ -201,6 +203,7 @@ impl AppState {
                 controller_monitor: std::sync::Mutex::new(None),
                 telemetry_demand: AtomicU16::new(0),
                 telemetry_notify: tokio::sync::Notify::new(),
+                telemetry_store,
                 kernel_status: std::sync::Mutex::new(KernelStatus::default()),
                 direct_exit: std::sync::Mutex::new(None),
                 helper_token,
@@ -450,6 +453,8 @@ impl AppInner {
         direct_exit: Option<GeoInfo>,
     ) -> AppSnapshot {
         let lan_endpoint = self.lan_endpoint(data, &connection);
+        let stability_map = self.telemetry_store.stability_map();
+        let probe_cache_map = self.telemetry_store.probe_cache_map();
         let subscription_names: HashMap<&str, &str> = data
             .subscriptions
             .iter()
@@ -505,6 +510,8 @@ impl AppInner {
                         }),
                     region_pinned,
                     pinned_region,
+                    stability: stability_map.get(&node.id).cloned(),
+                    probe_cache: probe_cache_map.get(&node.id).cloned(),
                 }
             })
             .collect::<Vec<_>>();

@@ -18,7 +18,13 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { ActionErrorHandler, NodeConfig, NodeView, Snapshot } from "../types";
+import type {
+  ActionErrorHandler,
+  NodeConfig,
+  NodeView,
+  Snapshot,
+  StabilityGrade,
+} from "../types";
 import {
   countryName,
   cx,
@@ -39,8 +45,24 @@ const NodeEditor = lazy(() => import("./NodeEditor"));
 
 const INFO_PSEUDO_NODE_RE = /^(到期|重置|获取|流量|剩余|过期|官网|套餐|距离|下次重置)[:：\s]/i;
 
-type NodeSortMode = "latency" | "name" | "default";
+type NodeSortMode = "latency" | "stability" | "name" | "default";
 type NodeStatusFilter = "all" | "healthy" | "failed" | "unscanned" | "pinned" | "chain";
+type NodeUnlockFilter = "all" | "chatgpt" | "claude" | "gemini" | "netflix" | "youtube";
+
+const GRADE_LABELS: Record<StabilityGrade, string> = {
+  steady: "稳健",
+  fluctuating: "波动",
+  unstable: "不稳定",
+};
+
+const UNLOCK_FILTER_OPTIONS: { value: NodeUnlockFilter; label: string }[] = [
+  { value: "all", label: "全部解锁" },
+  { value: "chatgpt", label: "ChatGPT" },
+  { value: "claude", label: "Claude" },
+  { value: "gemini", label: "Gemini" },
+  { value: "netflix", label: "Netflix" },
+  { value: "youtube", label: "YouTube" },
+];
 
 function latencyBars(ms?: number | null, failed?: boolean): number {
   if (failed || ms == null || ms <= 0) return 0;
@@ -88,6 +110,7 @@ export default function NodesPage({
   const [query, setQuery] = usePageState("nodes.query", "");
   const [filter, setFilter] = usePageState<string>("nodes.filter", "all");
   const [statusFilter, setStatusFilter] = usePageState<NodeStatusFilter>("nodes.statusFilter", "all");
+  const [unlockFilter, setUnlockFilter] = usePageState<NodeUnlockFilter>("nodes.unlockFilter", "all");
   const [sortBy, setSortBy] = usePageState<NodeSortMode>("nodes.sortBy", "latency");
   const [, setExpanded] = usePageState<Record<string, boolean>>("nodes.expanded", {});
   const [pages, setPages] = usePageState<Record<string, number>>("nodes.pages", {});
@@ -186,7 +209,19 @@ export default function NodesPage({
       }
       if (statusFilter === "pinned" && !node.regionPinned) return false;
       if (statusFilter === "chain" && !node.dialerProxy) return false;
+      if (
+        unlockFilter !== "all" &&
+        !node.probeCache?.unlock?.services.some(
+          (item) => item.service === unlockFilter && item.status === "unlocked",
+        )
+      ) {
+        return false;
+      }
       if (!normalized) return true;
+      const unlockedLabels =
+        node.probeCache?.unlock?.services
+          .filter((item) => item.status === "unlocked")
+          .flatMap((item) => [item.service, item.label]) ?? [];
       return [
         node.name,
         node.server,
@@ -195,11 +230,20 @@ export default function NodesPage({
         node.geo?.country,
         node.geo?.countryCode,
         node.geo ? countryName(node.geo.countryCode) : null,
+        ...unlockedLabels,
       ]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(normalized));
     });
-  }, [filter, query, snapshot.nodes, statusFilter]);
+  }, [filter, query, snapshot.nodes, statusFilter, unlockFilter]);
+
+  const hasUnlockCache = useMemo(
+    () =>
+      snapshot.nodes.some((node) =>
+        Boolean(node.probeCache?.unlock?.services.some((s) => s.status === "unlocked")),
+      ),
+    [snapshot.nodes],
+  );
 
   const bestLatency = regions.find((r) => r.bestLatencyMs != null)?.bestLatencyMs ?? null;
   const unscannedCount = useMemo(
@@ -219,6 +263,14 @@ export default function NodesPage({
         left.probeError ? Number.MAX_SAFE_INTEGER : (left.latencyMs ?? Number.MAX_SAFE_INTEGER);
       const rightLatency =
         right.probeError ? Number.MAX_SAFE_INTEGER : (right.latencyMs ?? Number.MAX_SAFE_INTEGER);
+      if (sortBy === "stability") {
+        const leftFailed = Boolean(left.probeError);
+        const rightFailed = Boolean(right.probeError);
+        if (leftFailed !== rightFailed) return leftFailed ? 1 : -1;
+        const leftScore = left.stability?.score ?? -1;
+        const rightScore = right.stability?.score ?? -1;
+        if (leftScore !== rightScore) return rightScore - leftScore;
+      }
       return (
         leftLatency - rightLatency ||
         left.name.localeCompare(right.name, "zh-CN")
@@ -479,6 +531,19 @@ export default function NodesPage({
         </GlidingGroup>
 
         <div className="nodes-float-right">
+          {(hasUnlockCache || unlockFilter !== "all") && (
+            <div className="node-unlock-control">
+              <Select
+                ariaLabel="按解锁服务筛选"
+                value={unlockFilter}
+                onChange={(value) => {
+                  setUnlockFilter(value as NodeUnlockFilter);
+                  setPages({});
+                }}
+                options={UNLOCK_FILTER_OPTIONS}
+              />
+            </div>
+          )}
           <div className="node-sort-control">
             <Select
               ariaLabel="节点排序"
@@ -489,12 +554,13 @@ export default function NodesPage({
               }}
               options={[
                 { value: "latency", label: "延迟优先" },
+                { value: "stability", label: "稳定优先" },
                 { value: "name", label: "按名称" },
                 { value: "default", label: "默认顺序" },
               ]}
             />
           </div>
-          {(filter !== "all" || statusFilter !== "all" || Boolean(query.trim())) && (
+          {(filter !== "all" || statusFilter !== "all" || unlockFilter !== "all" || Boolean(query.trim())) && (
             <span className="node-filter-count">
               {displayedNodes.length} / {snapshot.nodes.length}
             </span>
@@ -600,6 +666,7 @@ export default function NodesPage({
                 {query && <button className="button subtle" onClick={() => { setQuery(""); setPages({}); }}>清空关键词</button>}
                 {filter !== "all" && <button className="button subtle" onClick={() => chooseFilter("all")}>查看全部地区</button>}
                 {statusFilter !== "all" && <button className="button subtle" onClick={() => { setStatusFilter("all"); setPages({}); }}>查看全部状态</button>}
+                {unlockFilter !== "all" && <button className="button subtle" onClick={() => { setUnlockFilter("all"); setPages({}); }}>清空解锁筛选</button>}
               </div>
             </div>
           )
@@ -755,6 +822,19 @@ function NodeCard({
     : `${node.server}:${node.port}`;
   const bars = latencyBars(node.latencyMs, Boolean(node.probeError));
   const tone = latencyTone(node.probeError ? null : node.latencyMs);
+  const stability = node.stability;
+  const stabilityTitle = stability
+    ? [
+        `近 24h 可用率 ${(stability.uptimePct24h ?? 0).toFixed(0)}%（${stability.successCount24h}/${stability.sampleCount24h}）`,
+        stability.p50LatencyMs != null ? `P50 ${stability.p50LatencyMs} ms` : null,
+        stability.jitterMs != null ? `抖动 ±${stability.jitterMs} ms` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : undefined;
+  const cachedSpeed = node.probeCache?.speed ?? null;
+  const unlockedServices =
+    node.probeCache?.unlock?.services.filter((item) => item.status === "unlocked") ?? [];
 
   return (
     <motion.article
@@ -785,6 +865,14 @@ function NodeCard({
             </span>
           )}
           <strong title={node.name}>{node.name}</strong>
+          {stability?.score != null && stability.grade && (
+            <span
+              className={cx("node-stability-pill", stability.grade)}
+              title={stabilityTitle}
+            >
+              {GRADE_LABELS[stability.grade]} {stability.score}
+            </span>
+          )}
           {node.selected && <em className="node-status-tag current">当前出口</em>}
           {node.regionPinned && !node.selected && <em className="node-status-tag pinned">已固定</em>}
         </div>
@@ -821,6 +909,32 @@ function NodeCard({
               <Link2 size={12} aria-hidden="true" />
               经 {node.dialerProxy}
             </span>
+          )}
+          {cachedSpeed && (
+            <button
+              type="button"
+              className="node-probe-chip"
+              onClick={onProbe}
+              title={`实测下行 ${cachedSpeed.downloadMbps.toFixed(1)} Mbps · ${formatRelative(cachedSpeed.testedAt)}`}
+            >
+              {cachedSpeed.downloadMbps.toFixed(1)} Mbps
+            </button>
+          )}
+          {unlockedServices.length > 0 && (
+            <button
+              type="button"
+              className="node-unlock-chip"
+              onClick={onProbe}
+              title={`已解锁：${unlockedServices.map((s) => (s.region ? `${s.label}(${s.region})` : s.label)).join("、")}${
+                node.probeCache?.unlock ? ` · ${formatRelative(node.probeCache.unlock.checkedAt)}` : ""
+              }`}
+            >
+              {unlockedServices
+                .slice(0, 3)
+                .map((s) => s.label)
+                .join(" · ")}
+              {unlockedServices.length > 3 ? ` +${unlockedServices.length - 3}` : ""}
+            </button>
           )}
           {(!node.geo || node.probeError) && (
             <span className={cx("node-probe-note", node.probeError && "node-probe-error")} title={node.probeError || undefined}>

@@ -34,6 +34,7 @@ import type {
   LiveConnectionView,
   RuleInput,
   Snapshot,
+  TrafficHistoryReport,
   TrafficRankingItem,
 } from "../types";
 import { countryMark, countryName, cx, formatBytes, formatRelative } from "../utils";
@@ -41,7 +42,8 @@ import { countryMark, countryName, cx, formatBytes, formatRelative } from "../ut
 type ConnectionFilter = "all" | "proxy" | "direct" | "reject";
 type ConnectionSort = "recent" | "traffic" | "host";
 type ConnectionViewTab = "active" | "closed" | "ranking";
-type RankingDimension = "process" | "host";
+type RankingRange = "session" | "1d" | "7d" | "30d";
+type RankingDimension = "process" | "host" | "node" | "subscription";
 
 const MAX_RENDERED = 200;
 
@@ -165,7 +167,10 @@ export default function ConnectionsPage({
 
   const [query, setQuery] = usePageState("connections.query", "");
   const [viewTab, setViewTab] = usePageState<ConnectionViewTab>("connections.viewTab", "active");
+  const [rankingRange, setRankingRange] = usePageState<RankingRange>("connections.rankingRange", "session");
   const [rankingBy, setRankingBy] = usePageState<RankingDimension>("connections.rankingBy", "process");
+  const [historyReport, setHistoryReport] = useState<TrafficHistoryReport | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [filter, setFilter] = usePageState<ConnectionFilter>("connections.filter", "all");
   const [regionFilter, setRegionFilter] = usePageState<string>("connections.region", "all");
   const [sortBy, setSortBy] = usePageState<ConnectionSort>("connections.sortBy", "recent");
@@ -231,6 +236,47 @@ export default function ConnectionsPage({
       setSelected([]);
     }
   }, [viewTab]);
+
+  useEffect(() => {
+    if (rankingRange === "session" && (rankingBy === "node" || rankingBy === "subscription")) {
+      setRankingBy("process");
+    }
+  }, [rankingBy, rankingRange, setRankingBy]);
+
+  const historyDays =
+    rankingRange === "1d" ? 1 : rankingRange === "7d" ? 7 : rankingRange === "30d" ? 30 : 0;
+
+  useEffect(() => {
+    if (viewTab !== "ranking" || historyDays === 0) return;
+    let active = true;
+    setHistoryLoading(true);
+    const load = () => {
+      void api
+        .getTrafficHistory(historyDays)
+        .then((report) => {
+          if (active) {
+            setHistoryReport(report);
+            setHistoryLoading(false);
+          }
+        })
+        .catch(() => {
+          if (active) setHistoryLoading(false);
+        });
+    };
+    load();
+    if (!connected) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(load, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [connected, historyDays, viewTab]);
+
+  const viewingHistoricalRanking = !connected && viewTab === "ranking" && rankingRange !== "session";
 
   const proxyCount = connections.filter((item) => item.exitKind === "proxy").length;
   const directCount = connections.filter((item) => item.exitKind === "direct").length;
@@ -335,14 +381,43 @@ export default function ConnectionsPage({
     () => recentClosed.filter((item) => item.exitKind === "reject").length,
     [recentClosed],
   );
+  const activeHistoryReport =
+    historyReport && historyReport.days === historyDays ? historyReport : null;
+
   const rankingItems = useMemo<TrafficRankingItem[]>(() => {
-    const base = rankingBy === "process" ? (data?.processStats ?? []) : (data?.hostStats ?? []);
+    const base =
+      rankingRange === "session"
+        ? rankingBy === "host"
+          ? (data?.hostStats ?? [])
+          : (data?.processStats ?? [])
+        : rankingBy === "host"
+          ? (activeHistoryReport?.hosts ?? [])
+          : rankingBy === "node"
+            ? (activeHistoryReport?.nodes ?? [])
+            : rankingBy === "subscription"
+              ? (activeHistoryReport?.subscriptions ?? [])
+              : (activeHistoryReport?.processes ?? []);
     if (!normalizedQuery) return base;
     return base.filter((item) => item.label.toLowerCase().includes(normalizedQuery));
-  }, [data?.hostStats, data?.processStats, normalizedQuery, rankingBy]);
+  }, [
+    activeHistoryReport,
+    data?.hostStats,
+    data?.processStats,
+    normalizedQuery,
+    rankingBy,
+    rankingRange,
+  ]);
   const maxRankingTotal = useMemo(
     () => Math.max(1, ...rankingItems.map((item) => item.total)),
     [rankingItems],
+  );
+  const maxDailyTotal = useMemo(
+    () =>
+      Math.max(
+        1,
+        ...(activeHistoryReport?.daily ?? []).map((item) => item.uploadBytes + item.downloadBytes),
+      ),
+    [activeHistoryReport],
   );
 
   useEffect(() => {
@@ -473,7 +548,7 @@ export default function ConnectionsPage({
         </div>
       </div>
 
-      {!connected ? (
+      {!connected && !viewingHistoricalRanking ? (
         <div className="conn-standby-stage">
           <div className="conn-sonar" aria-hidden="true">
             <span className="conn-sonar-ring r3" />
@@ -485,72 +560,96 @@ export default function ConnectionsPage({
           </div>
           <h2>雷达静默待命</h2>
           <p>接入代理后，实时连接与出站路径将呈现在此。</p>
-          {onConnect && snapshot.coreAvailable && (
+          <div className="conn-standby-actions">
+            {onConnect && snapshot.coreAvailable && (
+              <button
+                type="button"
+                className="button primary"
+                disabled={routingBusy}
+                onClick={onConnect}
+              >
+                立即连接
+              </button>
+            )}
             <button
               type="button"
-              className="button primary"
-              disabled={routingBusy}
-              onClick={onConnect}
+              className="button subtle"
+              onClick={() => {
+                setViewTab("ranking");
+                setRankingRange("7d");
+              }}
             >
-              立即连接
+              <BarChart3 size={14} aria-hidden="true" />
+              查看历史流量
             </button>
-          )}
+          </div>
         </div>
       ) : (
         <>
           <div className="conn-filter-strip">
             <div className="conn-view-tabs-row">
-              <GlidingGroup
-                activeKey={`${viewTab}:${connections.length}:${recentClosed.length}`}
-                className="segmented compact-mode conn-view-tabs"
-                role="tablist"
-                ariaLabel="连接视图"
-              >
+              {connected ? (
+                <GlidingGroup
+                  activeKey={`${viewTab}:${connections.length}:${recentClosed.length}`}
+                  className="segmented compact-mode conn-view-tabs"
+                  role="tablist"
+                  ariaLabel="连接视图"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewTab === "active"}
+                    className={cx(viewTab === "active" && "active")}
+                    onClick={() => setViewTab("active")}
+                  >
+                    <RadioTower size={12.5} aria-hidden="true" />
+                    活跃连接
+                    <em>{connections.length}</em>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewTab === "closed"}
+                    className={cx(viewTab === "closed" && "active")}
+                    onClick={() => {
+                      setViewTab("closed");
+                      setBatchMode(false);
+                      setSelected([]);
+                    }}
+                  >
+                    <History size={12.5} aria-hidden="true" />
+                    最近已结束
+                    <em>{recentClosed.length}</em>
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewTab === "ranking"}
+                    className={cx(viewTab === "ranking" && "active")}
+                    onClick={() => {
+                      setViewTab("ranking");
+                      setBatchMode(false);
+                      setSelected([]);
+                    }}
+                  >
+                    <BarChart3 size={12.5} aria-hidden="true" />
+                    流量排行
+                  </button>
+                </GlidingGroup>
+              ) : (
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={viewTab === "active"}
-                  className={cx(viewTab === "active" && "active")}
+                  className="button subtle tiny"
                   onClick={() => setViewTab("active")}
                 >
-                  <RadioTower size={12.5} aria-hidden="true" />
-                  活跃连接
-                  <em>{connections.length}</em>
+                  <ChevronLeft size={13} aria-hidden="true" />
+                  返回待命
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewTab === "closed"}
-                  className={cx(viewTab === "closed" && "active")}
-                  onClick={() => {
-                    setViewTab("closed");
-                    setBatchMode(false);
-                    setSelected([]);
-                  }}
-                >
-                  <History size={12.5} aria-hidden="true" />
-                  最近已结束
-                  <em>{recentClosed.length}</em>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewTab === "ranking"}
-                  className={cx(viewTab === "ranking" && "active")}
-                  onClick={() => {
-                    setViewTab("ranking");
-                    setBatchMode(false);
-                    setSelected([]);
-                  }}
-                >
-                  <BarChart3 size={12.5} aria-hidden="true" />
-                  流量排行
-                </button>
-              </GlidingGroup>
+              )}
 
               {viewTab === "ranking" && (
                 <GlidingGroup
-                  activeKey={rankingBy}
+                  activeKey={`${rankingRange === "session" ? "session" : "hist"}:${rankingBy}`}
                   className="segmented compact-mode"
                   role="group"
                   ariaLabel="流量排行维度"
@@ -571,11 +670,31 @@ export default function ConnectionsPage({
                   >
                     按域名
                   </button>
+                  {rankingRange !== "session" && (
+                    <>
+                      <button
+                        type="button"
+                        className={cx(rankingBy === "node" && "active")}
+                        aria-pressed={rankingBy === "node"}
+                        onClick={() => setRankingBy("node")}
+                      >
+                        按节点
+                      </button>
+                      <button
+                        type="button"
+                        className={cx(rankingBy === "subscription" && "active")}
+                        aria-pressed={rankingBy === "subscription"}
+                        onClick={() => setRankingBy("subscription")}
+                      >
+                        按订阅
+                      </button>
+                    </>
+                  )}
                 </GlidingGroup>
               )}
             </div>
 
-            {viewTab === "active" && liveExitRegions.length > 0 && (
+            {connected && viewTab === "active" && liveExitRegions.length > 0 && (
               <div className="conn-region-ribbon" role="group" aria-label="按出站地区筛选">
                 <button
                   type="button"
@@ -613,11 +732,64 @@ export default function ConnectionsPage({
             <SearchInput
               value={query}
               onChange={setQuery}
-              placeholder="搜索进程、域名、IP、节点或规则"
+              placeholder={
+                viewTab === "ranking"
+                  ? "筛选应用、域名、节点或订阅"
+                  : "搜索进程、域名、IP、节点或规则"
+              }
               ariaLabel="搜索活动连接"
               className="connection-search-pill"
               onKeyDown={(event) => handleSearchArrowDown(event, listScroll.ref.current)}
             />
+
+            {viewTab === "ranking" && (
+              <GlidingGroup
+                activeKey={`${connected ? "on" : "off"}:${rankingRange}`}
+                className="segmented compact-mode conn-range-glide"
+                role="group"
+                ariaLabel="流量统计范围"
+              >
+                {connected && (
+                  <button
+                    type="button"
+                    className={cx(rankingRange === "session" && "active")}
+                    aria-pressed={rankingRange === "session"}
+                    onClick={() => {
+                      setRankingRange("session");
+                      if (rankingBy === "node" || rankingBy === "subscription") {
+                        setRankingBy("process");
+                      }
+                    }}
+                  >
+                    本次会话
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={cx(rankingRange === "1d" && "active")}
+                  aria-pressed={rankingRange === "1d"}
+                  onClick={() => setRankingRange("1d")}
+                >
+                  今日
+                </button>
+                <button
+                  type="button"
+                  className={cx(rankingRange === "7d" && "active")}
+                  aria-pressed={rankingRange === "7d"}
+                  onClick={() => setRankingRange("7d")}
+                >
+                  近 7 天
+                </button>
+                <button
+                  type="button"
+                  className={cx(rankingRange === "30d" && "active")}
+                  aria-pressed={rankingRange === "30d"}
+                  onClick={() => setRankingRange("30d")}
+                >
+                  近 30 天
+                </button>
+              </GlidingGroup>
+            )}
 
             {viewTab !== "ranking" && (
               <GlidingGroup
@@ -742,94 +914,160 @@ export default function ConnectionsPage({
           )}
 
           <div className="conn-deck-scroll" {...listScroll}>
-            {!data ? (
+            {!data && !(viewTab === "ranking" && rankingRange !== "session") ? (
               <div className="conn-empty-card">
                 <RadioTower size={22} />
                 <strong>正在等待内核连接推送</strong>
                 <span>不会向目标站点发送探测请求</span>
               </div>
             ) : viewTab === "ranking" ? (
-              rankingItems.length === 0 ? (
-                <div className="conn-empty-card">
-                  <BarChart3 size={24} />
-                  <strong>{normalizedQuery ? "没有匹配的流量排行" : "暂无流量统计"}</strong>
-                  <p>本次连接期间的活跃与已结束连接流量会自动累计于此，断开连接后自动清零。</p>
-                </div>
-              ) : (
-                <div className="conn-ranking-list">
-                  {rankingItems.map((item, idx) => {
-                    const pct = Math.max(4, Math.min(100, Math.round((item.total / maxRankingTotal) * 100)));
-                    const isDomain =
-                      rankingBy === "host" &&
-                      !item.label.includes(":") &&
-                      !/^\d+\.\d+\.\d+\.\d+$/.test(item.label);
-                    return (
-                      <article className="conn-ranking-row" key={`${rankingBy}-${item.key}`}>
-                        <div className="conn-ranking-top">
-                          <span className="conn-ranking-rank">#{String(idx + 1).padStart(2, "0")}</span>
-                          <div className="conn-ranking-copy">
-                            <strong title={item.label}>{item.label}</strong>
-                            <small>
-                              累计 {item.connectionCount} 条连接
-                              {item.activeCount > 0 ? ` · ${item.activeCount} 活跃` : ""}
-                            </small>
+              <>
+                {rankingRange !== "session" && activeHistoryReport && (
+                  <div className="conn-history-summary">
+                    <div className="conn-history-head">
+                      <div>
+                        <strong>
+                          {rankingRange === "1d"
+                            ? "今日累计流量"
+                            : rankingRange === "7d"
+                              ? "近 7 天累计流量"
+                              : "近 30 天累计流量"}
+                        </strong>
+                        <small>
+                          总计 {formatBytes(activeHistoryReport.totalUpload + activeHistoryReport.totalDownload)} · ↓{" "}
+                          {formatBytes(activeHistoryReport.totalDownload)} · ↑{" "}
+                          {formatBytes(activeHistoryReport.totalUpload)}
+                        </small>
+                      </div>
+                      {activeHistoryReport.daily.length > 1 && (
+                        <span className="conn-history-range-label">
+                          {activeHistoryReport.daily[0].day.slice(5)} —{" "}
+                          {activeHistoryReport.daily[activeHistoryReport.daily.length - 1].day.slice(5)}
+                        </span>
+                      )}
+                    </div>
+                    {activeHistoryReport.daily.length > 1 && (
+                      <div className="conn-daily-bars" aria-label="每日流量趋势">
+                        {activeHistoryReport.daily.map((point) => {
+                          const total = point.uploadBytes + point.downloadBytes;
+                          const pct =
+                            total > 0
+                              ? Math.max(8, Math.min(100, Math.round((total / maxDailyTotal) * 100)))
+                              : 5;
+                          return (
+                            <div
+                              key={point.day}
+                              className={cx("conn-daily-bar", total === 0 && "is-empty")}
+                              title={`${point.day} · 总计 ${formatBytes(total)}（↓ ${formatBytes(point.downloadBytes)} / ↑ ${formatBytes(point.uploadBytes)}）`}
+                            >
+                              <span style={{ height: `${pct}%` }} />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {rankingRange !== "session" && historyLoading && !activeHistoryReport ? (
+                  <div className="conn-empty-card">
+                    <BarChart3 size={24} />
+                    <strong>正在读取本地流量账本…</strong>
+                  </div>
+                ) : rankingItems.length === 0 ? (
+                  <div className="conn-empty-card">
+                    <BarChart3 size={24} />
+                    <strong>{normalizedQuery ? "没有匹配的流量排行" : "暂无流量统计"}</strong>
+                    <p>
+                      {rankingRange === "session"
+                        ? "本次连接期间的活跃与已结束连接流量会自动累计于此，断开连接后自动清零。"
+                        : "该时间范围内暂无持久化流量记录，可在连接后或稍后再查看。"}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="conn-ranking-list">
+                    {rankingItems.map((item, idx) => {
+                      const pct = Math.max(
+                        4,
+                        Math.min(100, Math.round((item.total / maxRankingTotal) * 100)),
+                      );
+                      const isDomain =
+                        rankingBy === "host" &&
+                        !item.label.includes(":") &&
+                        !/^\d+\.\d+\.\d+\.\d+$/.test(item.label);
+                      return (
+                        <article className="conn-ranking-row" key={`${rankingRange}-${rankingBy}-${item.key}`}>
+                          <div className="conn-ranking-top">
+                            <span className="conn-ranking-rank">#{String(idx + 1).padStart(2, "0")}</span>
+                            <div className="conn-ranking-copy">
+                              <strong title={item.label}>{item.label}</strong>
+                              <small>
+                                累计 {item.connectionCount} 条连接
+                                {rankingRange === "session" && item.activeCount > 0
+                                  ? ` · ${item.activeCount} 活跃`
+                                  : ""}
+                              </small>
+                            </div>
+                            <div className="conn-ranking-bytes">
+                              <strong>{formatBytes(item.total)}</strong>
+                              <small>
+                                ↓ {formatBytes(item.download)} · ↑ {formatBytes(item.upload)}
+                              </small>
+                            </div>
+                            <div className="conn-ranking-actions">
+                              {item.label !== "未知进程" &&
+                                (rankingBy === "process" || rankingBy === "host") && (
+                                  <>
+                                    {rankingRange === "session" && (
+                                      <button
+                                        type="button"
+                                        className="button subtle tiny"
+                                        onClick={() => {
+                                          setFilter("all");
+                                          setRegionFilter("all");
+                                          setQuery(item.label);
+                                          setViewTab(item.activeCount > 0 ? "active" : "closed");
+                                        }}
+                                      >
+                                        <Search size={11.5} aria-hidden="true" />
+                                        查看
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="button subtle tiny"
+                                      disabled={routingBusy}
+                                      onClick={() =>
+                                        createRule(
+                                          rankingBy === "process"
+                                            ? "processName"
+                                            : isDomain
+                                              ? "domainSuffix"
+                                              : item.label.includes(":")
+                                                ? "ipCidr6"
+                                                : "ipCidr",
+                                          rankingBy === "process" || isDomain
+                                            ? item.label
+                                            : `${item.label}/${item.label.includes(":") ? 128 : 32}`,
+                                        )
+                                      }
+                                    >
+                                      <Plus size={11.5} aria-hidden="true" />
+                                      建规则
+                                    </button>
+                                  </>
+                                )}
+                            </div>
                           </div>
-                          <div className="conn-ranking-bytes">
-                            <strong>{formatBytes(item.total)}</strong>
-                            <small>
-                              ↓ {formatBytes(item.download)} · ↑ {formatBytes(item.upload)}
-                            </small>
+                          <div className="conn-ranking-bar" aria-hidden="true">
+                            <i style={{ width: `${pct}%` }} />
                           </div>
-                          <div className="conn-ranking-actions">
-                            {item.label !== "未知进程" && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="button subtle tiny"
-                                  onClick={() => {
-                                    setFilter("all");
-                                    setRegionFilter("all");
-                                    setQuery(item.label);
-                                    setViewTab(item.activeCount > 0 ? "active" : "closed");
-                                  }}
-                                >
-                                  <Search size={11.5} aria-hidden="true" />
-                                  查看
-                                </button>
-                                <button
-                                  type="button"
-                                  className="button subtle tiny"
-                                  disabled={routingBusy}
-                                  onClick={() =>
-                                    createRule(
-                                      rankingBy === "process"
-                                        ? "processName"
-                                        : isDomain
-                                          ? "domainSuffix"
-                                          : item.label.includes(":")
-                                            ? "ipCidr6"
-                                            : "ipCidr",
-                                      rankingBy === "process" || isDomain
-                                        ? item.label
-                                        : `${item.label}/${item.label.includes(":") ? 128 : 32}`,
-                                    )
-                                  }
-                                >
-                                  <Plus size={11.5} aria-hidden="true" />
-                                  建规则
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <div className="conn-ranking-bar" aria-hidden="true">
-                          <i style={{ width: `${pct}%` }} />
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             ) : viewTab === "closed" ? (
               filteredClosed.length === 0 ? (
                 <div className="conn-empty-card">

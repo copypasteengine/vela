@@ -115,6 +115,7 @@ export default function Overview({
   const [ipCopied, setIpCopied] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [probingExitDelay, setProbingExitDelay] = useState(false);
+  const [exitProbeFailures, setExitProbeFailures] = useState(0);
   const probingExitRef = useRef(false);
   const probeEpochRef = useRef(0);
   const mountedRef = useRef(true);
@@ -159,6 +160,7 @@ export default function Overview({
     try {
       const res = await api.probeActiveExitDelay();
       if (!mountedRef.current || probeEpochRef.current !== epoch) return;
+      setExitProbeFailures(res.error ? (res.consecutiveFailures ?? 0) : 0);
       onActiveExitChange((prev) => {
         const cur = prev?.contextKey === ctx ? prev : null;
         const sameNode = Boolean(
@@ -203,6 +205,7 @@ export default function Overview({
 
   useEffect(() => {
     probeEpochRef.current += 1;
+    setExitProbeFailures(0);
     if (!connected || snapshot.directOnly || !exitContextKey) {
       return;
     }
@@ -282,6 +285,10 @@ export default function Overview({
     );
   const liveLabel =
     !connected || liveReady ? null : stale ? "正在重连" : "等待推送";
+  const exitProbeWarning =
+    connected && !snapshot.directOnly && exitProbeFailures >= 3
+      ? `当前出口连续 ${exitProbeFailures} 次探测超时，建议切换地区或重新测速`
+      : null;
   const message =
     notice ||
     exitError ||
@@ -290,7 +297,7 @@ export default function Overview({
       ? `正在核验节点 ${snapshot.scan.done} / ${snapshot.scan.total}，完成后可切换地区`
       : stale
         ? "实时推送暂时中断，统计为上次收到的结果"
-        : null);
+        : exitProbeWarning);
 
   useEffect(() => {
     if (!message && showDetails) setShowDetails(false);
@@ -491,12 +498,16 @@ export default function Overview({
             onClick={() =>
               message === snapshot.connection.routingWarning
                 ? onNavigate(routingNoticeDestination(snapshot))
-                : setShowDetails((prev) => !prev)
+                : message === exitProbeWarning
+                  ? onNavigate("nodes")
+                  : setShowDetails((prev) => !prev)
             }
           >
             {message === snapshot.connection.routingWarning
               ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "节点"}`
-              : "查看详情"}
+              : message === exitProbeWarning
+                ? "查看节点"
+                : "查看详情"}
           </button>
         </div>
       )}

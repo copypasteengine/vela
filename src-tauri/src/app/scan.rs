@@ -388,6 +388,13 @@ impl AppInner {
                 return;
             }
         }
+        self.telemetry_store.record_sample(
+            &node.id,
+            crate::telemetry_store::SampleKind::Scan,
+            result.geo.is_some(),
+            result.latency_ms,
+            result.error.as_deref(),
+        );
         let mut data = self.data.write().await;
         if let Some(current) = data.nodes.iter_mut().find(|n| n.id == node.id) {
             if let Some(geo) = result.geo {
@@ -712,6 +719,15 @@ impl AppInner {
                 (id, value)
             })
             .collect::<HashMap<_, _>>();
+        for (id, delay) in &updates {
+            self.telemetry_store.record_sample(
+                id,
+                crate::telemetry_store::SampleKind::Delay,
+                delay.is_some(),
+                *delay,
+                delay.is_none().then_some("timeout"),
+            );
+        }
         {
             let _config = self.config_apply.lock().await;
             let scan_running = self.scan.lock().await.running;

@@ -23,6 +23,7 @@ import type {
   NetworkDiagnostics,
   NodeConfig,
   NodeFilter,
+  NodeHealthBucket,
   NodeShareExport,
   NodeSpeedResult,
   NodeUnlockResult,
@@ -43,6 +44,8 @@ import type {
   RuleTestResult,
   ShortcutPreferences,
   ShortcutStatus,
+  TelemetryStorageStats,
+  TrafficHistoryReport,
   Snapshot,
   SnapshotUpdate,
   SnapshotView,
@@ -223,6 +226,19 @@ export const api = {
   testNodeUnlock: (nodeId: string) =>
     invoke<NodeUnlockResult>("test_node_unlock", { nodeId }),
   cancelNodeProbe: () => invoke<void>("cancel_node_probe"),
+  getNodeHealthTimeline: (nodeId: string, hours?: number) =>
+    invoke<NodeHealthBucket[]>("get_node_health_timeline", {
+      nodeId,
+      hours: hours ?? 24,
+    }),
+  getTrafficHistory: (days?: number) =>
+    invoke<TrafficHistoryReport>("get_traffic_history", { days: days ?? 7 }),
+  getTelemetryStorageStats: () =>
+    invoke<TelemetryStorageStats>("get_telemetry_storage_stats"),
+  setTelemetryRetentionDays: (days: number) =>
+    invoke<TelemetryStorageStats>("set_telemetry_retention_days", { days }),
+  clearTelemetryHistory: () =>
+    invoke<TelemetryStorageStats>("clear_telemetry_history"),
   probeActiveExitDelay: () =>
     invoke<ActiveExitDelayResult>("probe_active_exit_delay"),
   probeChainLatency: (request: ChainProbeRequest) =>

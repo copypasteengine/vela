@@ -145,6 +145,12 @@ impl AppInner {
         let mut state = data.clone();
         state.geoip_unavailable = !crate::geodata::path(&self.data_dir).is_file();
         state.block_unavailable_regions = false;
+        state.node_stability_scores = self
+            .telemetry_store
+            .stability_map()
+            .into_iter()
+            .filter_map(|(id, summary)| summary.score.map(|score| (id, score)))
+            .collect();
         state
     }
 
@@ -366,6 +372,7 @@ impl AppInner {
                 } else {
                     "当前为全部直连模式".into()
                 }),
+                consecutive_failures: 0,
             });
         }
         let controller = controller.ok_or_else(|| anyhow!("内核控制器尚未就绪"))?;
@@ -379,6 +386,7 @@ impl AppInner {
                 delay_ms: None,
                 checked_at: Utc::now(),
                 error: Some("尚未解析到当前默认出口节点".into()),
+                consecutive_failures: 0,
             });
         };
         let node_name = exit.node;
@@ -389,17 +397,27 @@ impl AppInner {
                 delay_ms: None,
                 checked_at: Utc::now(),
                 error: Some("当前出口处于拦截状态".into()),
+                consecutive_failures: 0,
             });
         }
-        let country_code = nodes_snapshot
-            .iter()
-            .find(|n| n.name == node_name)
+        let matched_node = nodes_snapshot.iter().find(|n| n.name == node_name);
+        let node_id = matched_node.map(|n| n.id.clone());
+        let country_code = matched_node
             .and_then(|n| n.geo.as_ref().map(|g| g.country_code.to_ascii_uppercase()));
         let checked_at = Utc::now();
         match mihomo_api::proxy_delay_with_url(&client, &controller, &node_name, &check_url, 4000)
             .await
         {
             Ok(delay_ms) => {
+                if let Some(id) = node_id.as_deref() {
+                    self.telemetry_store.record_sample(
+                        id,
+                        crate::telemetry_store::SampleKind::ExitProbe,
+                        true,
+                        Some(delay_ms),
+                        None,
+                    );
+                }
                 self.sync_runtime_node_latencies(&[(&node_name, delay_ms)]).await;
                 Ok(crate::node_probe::ActiveExitDelayResult {
                     active_node: Some(node_name),
@@ -407,15 +425,35 @@ impl AppInner {
                     delay_ms: Some(delay_ms),
                     checked_at,
                     error: None,
+                    consecutive_failures: 0,
                 })
             }
-            Err(error) => Ok(crate::node_probe::ActiveExitDelayResult {
-                active_node: Some(node_name),
-                country_code,
-                delay_ms: exit.delay_ms,
-                checked_at,
-                error: Some(format!("{error:#}")),
-            }),
+            Err(error) => {
+                let err_msg = format!("{error:#}");
+                let consecutive_failures = if let Some(id) = node_id.as_deref() {
+                    self.telemetry_store.record_sample(
+                        id,
+                        crate::telemetry_store::SampleKind::ExitProbe,
+                        false,
+                        None,
+                        Some(&err_msg),
+                    );
+                    self.telemetry_store
+                        .stability_for(id)
+                        .map(|s| s.consecutive_failures)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                Ok(crate::node_probe::ActiveExitDelayResult {
+                    active_node: Some(node_name),
+                    country_code,
+                    delay_ms: exit.delay_ms,
+                    checked_at,
+                    error: Some(err_msg),
+                    consecutive_failures,
+                })
+            }
         }
     }
 

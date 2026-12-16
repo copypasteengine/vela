@@ -58,6 +58,8 @@ pub struct StoredState {
     pub geoip_unavailable: bool,
     #[serde(skip)]
     pub block_unavailable_regions: bool,
+    #[serde(skip)]
+    pub node_stability_scores: BTreeMap<String, u8>,
 }
 
 impl Default for StoredState {
@@ -95,6 +97,7 @@ impl Default for StoredState {
             maintenance: Default::default(),
             geoip_unavailable: false,
             block_unavailable_regions: false,
+            node_stability_scores: BTreeMap::new(),
         }
     }
 }
@@ -969,6 +972,10 @@ pub struct NodeView {
     pub selected: bool,
     pub region_pinned: bool,
     pub pinned_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stability: Option<crate::telemetry_store::NodeStabilitySummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_cache: Option<crate::telemetry_store::CachedNodeProbe>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -520,6 +520,9 @@ impl AppInner {
                 let mut memory_sample: Option<(u64, Instant)> = None;
                 let mut tracker = SessionConnectionTracker::default();
                 let mut latest_totals: (u64, u64) = (0, 0);
+                let mut last_persisted_totals: (u64, u64) = (0, 0);
+                let mut saw_traffic_totals = false;
+                let mut persisted_conn_watermarks: HashMap<String, (u64, u64)> = HashMap::new();
                 let mut latest_active_count: Option<(usize, Instant)> = None;
                 let mut latest_lead: Option<LeadConnectionView> = None;
                 while let Some(event) = receiver.recv().await {
@@ -546,11 +549,39 @@ impl AppInner {
                             if inner.runtime_controller.lock_recover().as_ref() != Some(&controller) {
                                 break;
                             }
-                            if let Some((up_total, down_total)) =
+                            let (delta_up, delta_down) = if let Some((up_total, down_total)) =
                                 sample.upload_total.zip(sample.download_total)
                             {
+                                saw_traffic_totals = true;
                                 latest_totals.0 = latest_totals.0.max(up_total);
                                 latest_totals.1 = latest_totals.1.max(down_total);
+                                let du = latest_totals.0.saturating_sub(last_persisted_totals.0);
+                                let dd = latest_totals.1.saturating_sub(last_persisted_totals.1);
+                                last_persisted_totals = latest_totals;
+                                (du, dd)
+                            } else if !saw_traffic_totals
+                                && inner.telemetry_demand.load(Ordering::SeqCst) == 0
+                            {
+                                last_persisted_totals.0 =
+                                    last_persisted_totals.0.saturating_add(sample.up);
+                                last_persisted_totals.1 =
+                                    last_persisted_totals.1.saturating_add(sample.down);
+                                (sample.up, sample.down)
+                            } else {
+                                (0, 0)
+                            };
+                            if delta_up > 0 || delta_down > 0 {
+                                let day =
+                                    crate::telemetry_store::local_day_key(chrono::Local::now());
+                                inner.telemetry_store.record_traffic_delta(
+                                    &day,
+                                    "total",
+                                    "all",
+                                    "total",
+                                    delta_up,
+                                    delta_down,
+                                    0,
+                                );
                             }
                             let traffic = KernelTraffic {
                                 session_id,
@@ -628,9 +659,28 @@ impl AppInner {
                                 tracker.clear_active();
                                 continue;
                             }
-                            let mut snapshot = {
+                            let (mut snapshot, node_meta_by_name, sub_name_by_id) = {
                                 let data = inner.data.read().await;
-                                enrich_connections(raw, &data.nodes, session_id)
+                                let node_meta_by_name = data
+                                    .nodes
+                                    .iter()
+                                    .map(|node| {
+                                        (
+                                            node.name.clone(),
+                                            (node.id.clone(), node.subscription_id.clone()),
+                                        )
+                                    })
+                                    .collect::<HashMap<_, _>>();
+                                let sub_name_by_id = data
+                                    .subscriptions
+                                    .iter()
+                                    .map(|sub| (sub.id.clone(), sub.name.clone()))
+                                    .collect::<HashMap<_, _>>();
+                                (
+                                    enrich_connections(raw, &data.nodes, session_id),
+                                    node_meta_by_name,
+                                    sub_name_by_id,
+                                )
                             };
                             let current_demand = inner.telemetry_demand.load(Ordering::SeqCst);
                             if current_demand == 0 {
@@ -643,6 +693,99 @@ impl AppInner {
                             latest_totals.1 = latest_totals.1.max(snapshot.download_total);
                             snapshot.upload_total = latest_totals.0;
                             snapshot.download_total = latest_totals.1;
+                            let day = crate::telemetry_store::local_day_key(chrono::Local::now());
+                            let total_du = latest_totals.0.saturating_sub(last_persisted_totals.0);
+                            let total_dd = latest_totals.1.saturating_sub(last_persisted_totals.1);
+                            if total_du > 0 || total_dd > 0 {
+                                last_persisted_totals.0 =
+                                    last_persisted_totals.0.max(latest_totals.0);
+                                last_persisted_totals.1 =
+                                    last_persisted_totals.1.max(latest_totals.1);
+                                inner.telemetry_store.record_traffic_delta(
+                                    &day,
+                                    "total",
+                                    "all",
+                                    "total",
+                                    total_du,
+                                    total_dd,
+                                    0,
+                                );
+                            }
+                            if persisted_conn_watermarks.len() > 4096 {
+                                persisted_conn_watermarks.clear();
+                            }
+                            let mut active_ids = HashSet::with_capacity(snapshot.connections.len());
+                            for conn in &snapshot.connections {
+                                active_ids.insert(conn.id.clone());
+                                let prev = persisted_conn_watermarks.get(&conn.id).copied();
+                                let is_new = prev.is_none();
+                                let (prev_up, prev_down) = prev.unwrap_or((0, 0));
+                                let delta_up = conn.upload.saturating_sub(prev_up);
+                                let delta_down = conn.download.saturating_sub(prev_down);
+                                persisted_conn_watermarks.insert(
+                                    conn.id.clone(),
+                                    (prev_up.max(conn.upload), prev_down.max(conn.download)),
+                                );
+                                if !is_new && delta_up == 0 && delta_down == 0 {
+                                    continue;
+                                }
+                                let conn_inc = u64::from(is_new);
+                                if let Some((key, label)) = process_bucket(conn) {
+                                    inner.telemetry_store.record_traffic_delta(
+                                        &day,
+                                        "process",
+                                        &key,
+                                        &label,
+                                        delta_up,
+                                        delta_down,
+                                        conn_inc,
+                                    );
+                                }
+                                if let Some((key, label)) = host_bucket(conn) {
+                                    inner.telemetry_store.record_traffic_delta(
+                                        &day,
+                                        "host",
+                                        &key,
+                                        &label,
+                                        delta_up,
+                                        delta_down,
+                                        conn_inc,
+                                    );
+                                }
+                                if conn.exit_kind == "proxy" {
+                                    if let Some(exit_name) = conn.exit_node.as_deref() {
+                                        if let Some((node_id, sub_id)) =
+                                            node_meta_by_name.get(exit_name)
+                                        {
+                                            inner.telemetry_store.record_traffic_delta(
+                                                &day,
+                                                "node",
+                                                node_id,
+                                                exit_name,
+                                                delta_up,
+                                                delta_down,
+                                                conn_inc,
+                                            );
+                                            if let Some(sub_id) = sub_id.as_deref() {
+                                                let sub_label = sub_name_by_id
+                                                    .get(sub_id)
+                                                    .map(String::as_str)
+                                                    .unwrap_or(sub_id);
+                                                inner.telemetry_store.record_traffic_delta(
+                                                    &day,
+                                                    "subscription",
+                                                    sub_id,
+                                                    sub_label,
+                                                    delta_up,
+                                                    delta_down,
+                                                    conn_inc,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            persisted_conn_watermarks.retain(|id, _| active_ids.contains(id));
                             latest_active_count = Some((snapshot.active_count, Instant::now()));
                             latest_lead = snapshot.lead_connection.clone();
                             // Feed session tracker while Overview or Connections is visible so

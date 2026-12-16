@@ -30,6 +30,7 @@ import type {
   NetworkDiagnostics,
   NodeConfig,
   NodeFilter,
+  NodeHealthBucket,
   NodeShareExport,
   NodeSpeedResult,
   NodeUnlockResult,
@@ -66,7 +67,9 @@ import type {
   SystemProxyBypassPreferences,
   TargetRouteProbeRequest,
   TargetRouteProbeResult,
+  TelemetryStorageStats,
   ThemePreference,
+  TrafficHistoryReport,
   TrafficRankingItem,
   TunPreferences,
 } from "./types";
@@ -702,6 +705,8 @@ export function installDevPreviewBridge(): void {
     error: null,
     source: "online",
   };
+  let telemetryRetentionDays = 90;
+  let telemetryCleared = false;
 
   let syncPrefs: SyncPreferences = {
     active: "webdav",
@@ -1673,6 +1678,7 @@ export function installDevPreviewBridge(): void {
           delayMs: nextMs,
           checkedAt: nowIso(),
           error: null,
+          consecutiveFailures: 0,
         } satisfies ActiveExitDelayResult;
       }
       case "refresh_network_exit": {
@@ -1760,7 +1766,7 @@ export function installDevPreviewBridge(): void {
         const nodeId = String(args.nodeId ?? "");
         const node = nodes.find((n) => n.id === nodeId);
         await new Promise((r) => setTimeout(r, 420));
-        return {
+        const res: NodeSpeedResult = {
           nodeId,
           nodeName: node?.name ?? nodeId,
           downloadMbps: Number((285 + Math.random() * 140).toFixed(1)),
@@ -1770,14 +1776,28 @@ export function installDevPreviewBridge(): void {
           source: "Cloudflare Edge",
           cancelled: false,
           error: null,
-        } satisfies NodeSpeedResult;
+        };
+        if (node && res.downloadMbps != null) {
+          node.probeCache = {
+            ...node.probeCache,
+            speed: {
+              downloadMbps: res.downloadMbps,
+              bytesRead: res.bytesRead,
+              elapsedMs: res.elapsedMs,
+              testedAt: res.testedAt,
+              source: res.source,
+            },
+          };
+          bump(true);
+        }
+        return res;
       }
       case "test_node_unlock": {
         const nodeId = String(args.nodeId ?? "");
         const node = nodes.find((n) => n.id === nodeId);
         const region = node?.geo?.countryCode ?? "JP";
         await new Promise((r) => setTimeout(r, 380));
-        return {
+        const res: NodeUnlockResult = {
           nodeId,
           nodeName: node?.name ?? nodeId,
           checkedAt: nowIso(),
@@ -1787,9 +1807,122 @@ export function installDevPreviewBridge(): void {
             { service: "gemini", label: "Google Gemini", status: "unlocked", region, detail: "完整支持", latencyMs: 52 },
             { service: "netflix", label: "Netflix", status: region === "DE" ? "originalsOnly" : "unlocked", region, detail: region === "DE" ? "仅自制剧" : "完整非自制剧解锁", latencyMs: 88 },
             { service: "youtube", label: "YouTube Premium", status: "unlocked", region, detail: "支持无广告与后台播放", latencyMs: 49 },
-            { service: "disney", label: "Disney+", status: "unlocked", region, detail: "正常访问", latencyMs: 94 },
           ],
-        } satisfies NodeUnlockResult;
+        };
+        if (node) {
+          node.probeCache = {
+            ...node.probeCache,
+            unlock: {
+              checkedAt: res.checkedAt,
+              services: res.services,
+            },
+          };
+          bump(true);
+        }
+        return res;
+      }
+      case "get_node_health_timeline": {
+        const nodeId = String(args.nodeId ?? "");
+        const hours = Math.max(1, Math.min(168, Number(args.hours ?? 24)));
+        const node = nodes.find((n) => n.id === nodeId);
+        const baseLatency = node?.latencyMs ?? 54;
+        const now = Date.now();
+        const currentHour = Math.floor(now / 3_600_000) * 3_600_000;
+        return Array.from({ length: hours }, (_, i): NodeHealthBucket => {
+          const ts = currentHour - (hours - 1 - i) * 3_600_000;
+          const active = i % 3 === 0 || i >= hours - 4;
+          const total = active ? 2 : 0;
+          const ok = active ? (node?.probeError && i === hours - 1 ? 0 : 2) : 0;
+          return {
+            hourStart: new Date(ts).toISOString(),
+            total,
+            ok,
+            avgLatencyMs: ok > 0 ? Math.max(12, baseLatency + ((i % 5) - 2) * 4) : null,
+          };
+        });
+      }
+      case "get_traffic_history": {
+        const days = Math.max(1, Math.min(365, Number(args.days ?? 7)));
+        const today = new Date();
+        const daily = Array.from({ length: days }, (_, idx) => {
+          const d = new Date(today);
+          d.setDate(today.getDate() - (days - 1 - idx));
+          const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          if (telemetryCleared) {
+            return { day, uploadBytes: 0, downloadBytes: 0 };
+          }
+          const scale = 0.65 + ((idx * 37) % 10) * 0.08;
+          return {
+            day,
+            uploadBytes: Math.round(68_000_000 * scale),
+            downloadBytes: Math.round(540_000_000 * scale),
+          };
+        });
+        const totalUpload = daily.reduce((s, d) => s + d.uploadBytes, 0);
+        const totalDownload = daily.reduce((s, d) => s + d.downloadBytes, 0);
+        return {
+          days,
+          totalUpload,
+          totalDownload,
+          daily,
+          processes: telemetryCleared
+            ? []
+            : [
+                { key: "cursor", label: "Cursor", upload: 184_000_000, download: 1_280_000_000, total: 1_464_000_000, connectionCount: 342, activeCount: 0 },
+                { key: "chrome", label: "Google Chrome", upload: 92_000_000, download: 1_040_000_000, total: 1_132_000_000, connectionCount: 618, activeCount: 0 },
+              ],
+          hosts: telemetryCleared
+            ? []
+            : [
+                { key: "api.anthropic.com", label: "api.anthropic.com", upload: 120_000_000, download: 890_000_000, total: 1_010_000_000, connectionCount: 194, activeCount: 0 },
+                { key: "github.com", label: "github.com", upload: 64_000_000, download: 520_000_000, total: 584_000_000, connectionCount: 152, activeCount: 0 },
+              ],
+          nodes: telemetryCleared
+            ? []
+            : [
+                { key: "n-jp-01", label: "东京 IEPL · 01", upload: 210_000_000, download: 1_620_000_000, total: 1_830_000_000, connectionCount: 480, activeCount: 0 },
+                { key: "n-hk-01", label: "香港 IPLC · 01", upload: 90_000_000, download: 820_000_000, total: 910_000_000, connectionCount: 260, activeCount: 0 },
+              ],
+          subscriptions: telemetryCleared
+            ? []
+            : [
+                { key: "sub-aether-pro", label: "Aether IEPL 全球专线", upload: 300_000_000, download: 2_440_000_000, total: 2_740_000_000, connectionCount: 740, activeCount: 0 },
+              ],
+        } satisfies TrafficHistoryReport;
+      }
+      case "get_telemetry_storage_stats": {
+        return {
+          dbBytes: telemetryCleared ? 16_384 : 188_416,
+          retentionDays: telemetryRetentionDays,
+          sampleCount: telemetryCleared ? 0 : 124,
+          probeCacheCount: telemetryCleared ? 0 : nodes.filter((n) => n.probeCache).length,
+          trafficDayCount: telemetryCleared ? 0 : 14,
+        } satisfies TelemetryStorageStats;
+      }
+      case "set_telemetry_retention_days": {
+        telemetryRetentionDays = Math.max(7, Math.min(365, Number(args.days ?? 90)));
+        return {
+          dbBytes: telemetryCleared ? 16_384 : 188_416,
+          retentionDays: telemetryRetentionDays,
+          sampleCount: telemetryCleared ? 0 : 124,
+          probeCacheCount: telemetryCleared ? 0 : nodes.filter((n) => n.probeCache).length,
+          trafficDayCount: telemetryCleared ? 0 : 14,
+        } satisfies TelemetryStorageStats;
+      }
+      case "clear_telemetry_history": {
+        telemetryCleared = true;
+        for (const n of nodes) {
+          delete n.probeCache;
+          delete n.stability;
+        }
+        bump(true);
+        return {
+          dbBytes: 16_384,
+          retentionDays: telemetryRetentionDays,
+          sampleCount: 0,
+          probeCacheCount: 0,
+          trafficDayCount: 0,
+        } satisfies TelemetryStorageStats;
       }
       case "cancel_node_probe":
         return null;

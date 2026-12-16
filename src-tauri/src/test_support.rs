@@ -192,6 +192,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
     let startup_warning = None;
     let sync_settings = Default::default();
     let core_user_dir = data_dir.join("core");
+    let telemetry_store = Arc::new(crate::telemetry_store::TelemetryStore::open(&data_dir));
     let helper_token = "synthetic-helper-token-not-used".into();
     Arc::new(AppInner {
         #[cfg(test)] network_fixture: Some(crate::network_diagnostics::NetworkDiagnostics { checked_at: chrono::Utc::now(), platform: "fixture".into(), issues: vec![], outbound_interface: None, external_tun: false, port_conflict: false }),
@@ -239,6 +240,7 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         controller_monitor: std::sync::Mutex::new(None),
         telemetry_demand: AtomicU16::new(0),
         telemetry_notify: tokio::sync::Notify::new(),
+        telemetry_store,
         kernel_status: std::sync::Mutex::new(KernelStatus::default()),
         direct_exit: std::sync::Mutex::new(None),
         helper_token,
@@ -692,6 +694,36 @@ async fn browser_backend() {
                     connection.proxy_port = connection.connected.then(|| request["args"]["proxyPort"].as_u64().unwrap_or(7890) as u16);
                     connection.routing_warning =
                         request["args"]["warning"].as_str().map(str::to_owned);
+                    if connection.connected && connection_count > 0 {
+                        let day = crate::telemetry_store::local_day_key(chrono::Local::now());
+                        app.telemetry_store.record_traffic_delta(
+                            &day,
+                            "total",
+                            "all",
+                            "total",
+                            604_050,
+                            5_088_100,
+                            0,
+                        );
+                        app.telemetry_store.record_traffic_delta(
+                            &day,
+                            "process",
+                            "cursor",
+                            "Cursor",
+                            420_000,
+                            3_600_000,
+                            3,
+                        );
+                        app.telemetry_store.record_traffic_delta(
+                            &day,
+                            "host",
+                            "api.openai.com",
+                            "api.openai.com",
+                            310_000,
+                            2_400_000,
+                            2,
+                        );
+                    }
                     serde_json::Value::Null
                 }
                 "set_maintenance_preferences" => serde_json::to_value(
@@ -772,6 +804,7 @@ async fn browser_backend() {
                         delay_ms: (connected && !direct_only).then_some(58),
                         checked_at: chrono::Utc::now(),
                         error: None,
+                        consecutive_failures: 0,
                     })
                     .unwrap()
                 }
@@ -863,7 +896,7 @@ async fn browser_backend() {
                         .node(&node_id)
                         .map(|n| n.name.clone())
                         .unwrap_or_else(|| "Fixture Node".into());
-                    serde_json::to_value(crate::node_probe::NodeSpeedResult {
+                    let result = crate::node_probe::NodeSpeedResult {
                         node_id,
                         node_name,
                         download_mbps: Some(84.5),
@@ -873,8 +906,17 @@ async fn browser_backend() {
                         source: "Cloudflare 10 MB".into(),
                         cancelled: false,
                         error: None,
-                    })
-                    .unwrap()
+                    };
+                    app.telemetry_store.record_speed(&result);
+                    app.telemetry_store.record_sample(
+                        &result.node_id,
+                        crate::telemetry_store::SampleKind::Speed,
+                        true,
+                        None,
+                        None,
+                    );
+                    app.invalidate_catalogue();
+                    serde_json::to_value(result).unwrap()
                 }
                 "test_node_unlock" => {
                     let node_id = request["args"]["nodeId"].as_str().unwrap().to_string();
@@ -885,7 +927,7 @@ async fn browser_backend() {
                         .node(&node_id)
                         .map(|n| n.name.clone())
                         .unwrap_or_else(|| "Fixture Node".into());
-                    serde_json::to_value(crate::node_probe::NodeUnlockResult {
+                    let result = crate::node_probe::NodeUnlockResult {
                         node_id,
                         node_name,
                         checked_at: chrono::Utc::now(),
@@ -931,8 +973,65 @@ async fn browser_backend() {
                                 latency_ms: Some(82),
                             },
                         ],
+                    };
+                    app.telemetry_store.record_unlock(&result);
+                    app.invalidate_catalogue();
+                    serde_json::to_value(result).unwrap()
+                }
+                "get_node_health_timeline" => {
+                    let node_id = request["args"]["nodeId"].as_str().unwrap_or_default().to_string();
+                    let hours = request["args"]["hours"].as_u64().unwrap_or(24) as u32;
+                    let store = app.telemetry_store.clone();
+                    let timeline = tokio::task::spawn_blocking(move || {
+                        store.node_health_timeline(&node_id, hours)
                     })
+                    .await
                     .unwrap()
+                    .unwrap_or_default();
+                    serde_json::to_value(timeline).unwrap()
+                }
+                "get_traffic_history" => {
+                    let days = request["args"]["days"].as_u64().unwrap_or(7) as u32;
+                    let store = app.telemetry_store.clone();
+                    let report = tokio::task::spawn_blocking(move || store.traffic_history(days))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    serde_json::to_value(report).unwrap()
+                }
+                "get_telemetry_storage_stats" => {
+                    let store = app.telemetry_store.clone();
+                    let stats = tokio::task::spawn_blocking(move || store.storage_stats())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    serde_json::to_value(stats).unwrap()
+                }
+                "set_telemetry_retention_days" => {
+                    let days = request["args"]["days"].as_u64().unwrap_or(90) as u16;
+                    let store = app.telemetry_store.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        store.set_retention_days(days)?;
+                        store.storage_stats()
+                    })
+                    .await
+                    .unwrap();
+                    match res {
+                        Ok(stats) => serde_json::to_value(stats).unwrap(),
+                        Err(error) => serde_json::json!({"fixtureError": format!("{error:#}")}),
+                    }
+                }
+                "clear_telemetry_history" => {
+                    let store = app.telemetry_store.clone();
+                    let stats = tokio::task::spawn_blocking(move || {
+                        store.clear_all()?;
+                        store.storage_stats()
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    app.invalidate_catalogue();
+                    serde_json::to_value(stats).unwrap()
                 }
                 "set_log_demand" => {
                     app.set_log_demand(request["args"]["enabled"].as_bool().unwrap_or(false));

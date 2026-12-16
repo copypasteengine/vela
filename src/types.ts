@@ -48,6 +48,71 @@ export interface GeoInfo {
   checkedAt: string;
 }
 
+export type StabilityGrade = "steady" | "fluctuating" | "unstable";
+
+export interface NodeStabilitySummary {
+  sampleCount24h: number;
+  successCount24h: number;
+  uptimePct24h?: number | null;
+  uptimePct7d?: number | null;
+  p50LatencyMs?: number | null;
+  jitterMs?: number | null;
+  score?: number | null;
+  grade?: StabilityGrade | null;
+  consecutiveFailures: number;
+  lastSampleAt?: string | null;
+}
+
+export interface CachedSpeedProbe {
+  downloadMbps: number;
+  bytesRead: number;
+  elapsedMs: number;
+  testedAt: string;
+  source: string;
+}
+
+export interface CachedUnlockProbe {
+  checkedAt: string;
+  services: ServiceUnlockItem[];
+}
+
+export interface CachedNodeProbe {
+  speed?: CachedSpeedProbe | null;
+  unlock?: CachedUnlockProbe | null;
+}
+
+export interface NodeHealthBucket {
+  hourStart: string;
+  total: number;
+  ok: number;
+  avgLatencyMs?: number | null;
+}
+
+export interface DailyTrafficPoint {
+  day: string;
+  uploadBytes: number;
+  downloadBytes: number;
+}
+
+export interface TrafficHistoryReport {
+  days: number;
+  totalUpload: number;
+  totalDownload: number;
+  daily: DailyTrafficPoint[];
+  processes: TrafficRankingItem[];
+  hosts: TrafficRankingItem[];
+  nodes: TrafficRankingItem[];
+  subscriptions: TrafficRankingItem[];
+}
+
+export interface TelemetryStorageStats {
+  dbBytes: number;
+  retentionDays: number;
+  sampleCount: number;
+  probeCacheCount: number;
+  trafficDayCount: number;
+}
+
 export interface NodeView {
   available: boolean;
   id: string;
@@ -66,6 +131,8 @@ export interface NodeView {
   selected: boolean;
   regionPinned: boolean;
   pinnedRegion?: string | null;
+  stability?: NodeStabilitySummary | null;
+  probeCache?: CachedNodeProbe | null;
 }
 
 export interface NodeFilter {
@@ -604,6 +671,7 @@ export interface ActiveExitDelayResult {
   delayMs?: number | null;
   checkedAt: string;
   error?: string | null;
+  consecutiveFailures?: number;
 }
 
 export interface ChainProbeRequest {

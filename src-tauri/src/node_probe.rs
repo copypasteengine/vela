@@ -41,7 +41,7 @@ pub struct NodeSpeedResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ServiceUnlockStatus {
     Unlocked,
@@ -51,7 +51,7 @@ pub enum ServiceUnlockStatus {
     Error,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceUnlockItem {
     pub service: String,
@@ -79,6 +79,8 @@ pub struct ActiveExitDelayResult {
     pub delay_ms: Option<u32>,
     pub checked_at: DateTime<Utc>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub consecutive_failures: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -337,6 +339,19 @@ impl AppInner {
         }
         .await;
         session.finish().await;
+        if let Ok(ref res) = outcome {
+            if !res.cancelled {
+                self.telemetry_store.record_speed(res);
+                self.telemetry_store.record_sample(
+                    &res.node_id,
+                    crate::telemetry_store::SampleKind::Speed,
+                    res.error.is_none() && res.download_mbps.is_some(),
+                    None,
+                    res.error.as_deref(),
+                );
+                self.invalidate_catalogue();
+            }
+        }
         outcome
     }
 
@@ -388,6 +403,10 @@ impl AppInner {
         }
         .await;
         session.finish().await;
+        if let Ok(ref res) = outcome {
+            self.telemetry_store.record_unlock(res);
+            self.invalidate_catalogue();
+        }
         outcome
     }
 

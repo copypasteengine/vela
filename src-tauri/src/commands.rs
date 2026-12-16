@@ -551,6 +551,75 @@ pub fn cancel_node_probe(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+pub async fn get_node_health_timeline(
+    state: State<'_, AppState>,
+    node_id: String,
+    hours: Option<u32>,
+) -> CommandResult<Vec<crate::telemetry_store::NodeHealthBucket>> {
+    let store = state.inner.telemetry_store.clone();
+    let hours = hours.unwrap_or(24);
+    tokio::task::spawn_blocking(move || store.node_health_timeline(&node_id, hours))
+        .await
+        .map_err(|error| format!("读取节点健康时间线失败：{error}"))?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn get_traffic_history(
+    state: State<'_, AppState>,
+    days: Option<u32>,
+) -> CommandResult<crate::telemetry_store::TrafficHistoryReport> {
+    let store = state.inner.telemetry_store.clone();
+    let days = days.unwrap_or(7);
+    tokio::task::spawn_blocking(move || store.traffic_history(days))
+        .await
+        .map_err(|error| format!("读取历史流量统计失败：{error}"))?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn get_telemetry_storage_stats(
+    state: State<'_, AppState>,
+) -> CommandResult<crate::telemetry_store::TelemetryStorageStats> {
+    let store = state.inner.telemetry_store.clone();
+    tokio::task::spawn_blocking(move || store.storage_stats())
+        .await
+        .map_err(|error| format!("读取统计存储信息失败：{error}"))?
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_telemetry_retention_days(
+    state: State<'_, AppState>,
+    days: u16,
+) -> CommandResult<crate::telemetry_store::TelemetryStorageStats> {
+    let store = state.inner.telemetry_store.clone();
+    tokio::task::spawn_blocking(move || {
+        store.set_retention_days(days)?;
+        store.storage_stats()
+    })
+    .await
+    .map_err(|error| format!("保存统计保留天数失败：{error}"))?
+    .map_err(err)
+}
+
+#[tauri::command]
+pub async fn clear_telemetry_history(
+    state: State<'_, AppState>,
+) -> CommandResult<crate::telemetry_store::TelemetryStorageStats> {
+    let store = state.inner.telemetry_store.clone();
+    let stats = tokio::task::spawn_blocking(move || {
+        store.clear_all()?;
+        store.storage_stats()
+    })
+    .await
+    .map_err(|error| format!("清空统计历史失败：{error}"))?
+    .map_err(err)?;
+    state.inner.invalidate_catalogue();
+    Ok(stats)
+}
+
+#[tauri::command]
 pub async fn export_node_share_link(
     state: State<'_, AppState>,
     node_id: String,

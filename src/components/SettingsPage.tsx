@@ -288,6 +288,14 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
     keywords: "备份 导出 导入 快照 恢复 backup velabackup",
   },
   {
+    id: "telemetry-storage",
+    title: "本地统计与节点画像",
+    category: "数据与同步",
+    section: "data",
+    selector: ".telemetry-settings",
+    keywords: "统计 数据库 占用 保留 清空 节点画像 解锁 历史流量 sqlite",
+  },
+  {
     id: "sync",
     title: "多设备云同步（WebDAV / iCloud）",
     category: "数据与同步",

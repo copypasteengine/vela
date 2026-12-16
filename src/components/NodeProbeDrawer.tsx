@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   CheckCircle2,
   Gauge,
   Globe2,
@@ -11,12 +12,21 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  NodeHealthBucket,
   NodeSpeedResult,
   NodeUnlockResult,
   NodeView,
   ServiceUnlockStatus,
+  StabilityGrade,
 } from "../types";
-import { countryMark, countryName, cx, formatBytes, protocolLabel } from "../utils";
+import {
+  countryMark,
+  countryName,
+  cx,
+  formatBytes,
+  formatRelative,
+  protocolLabel,
+} from "../utils";
 import { Modal, ModalDismissButton, Spinner } from "./ui";
 
 const UNLOCK_LABELS: Record<ServiceUnlockStatus, string> = {
@@ -26,6 +36,39 @@ const UNLOCK_LABELS: Record<ServiceUnlockStatus, string> = {
   unknown: "状态未知",
   error: "连接失败",
 };
+
+const GRADE_LABELS: Record<StabilityGrade, string> = {
+  steady: "稳健",
+  fluctuating: "波动",
+  unstable: "不稳定",
+};
+
+function cachedSpeedToResult(node: NodeView): NodeSpeedResult | null {
+  const s = node.probeCache?.speed;
+  if (!s) return null;
+  return {
+    nodeId: node.id,
+    nodeName: node.name,
+    downloadMbps: s.downloadMbps,
+    bytesRead: s.bytesRead,
+    elapsedMs: s.elapsedMs,
+    testedAt: s.testedAt,
+    source: s.source,
+    cancelled: false,
+    error: null,
+  };
+}
+
+function cachedUnlockToResult(node: NodeView): NodeUnlockResult | null {
+  const u = node.probeCache?.unlock;
+  if (!u) return null;
+  return {
+    nodeId: node.id,
+    nodeName: node.name,
+    checkedAt: u.checkedAt,
+    services: u.services,
+  };
+}
 
 export default function NodeProbeDrawer({
   node,
@@ -37,8 +80,13 @@ export default function NodeProbeDrawer({
   const [speedBusy, setSpeedBusy] = useState(false);
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [speedResult, setSpeedResult] = useState<NodeSpeedResult | null>(null);
-  const [unlockResult, setUnlockResult] = useState<NodeUnlockResult | null>(null);
+  const [speedResult, setSpeedResult] = useState<NodeSpeedResult | null>(() =>
+    cachedSpeedToResult(node),
+  );
+  const [unlockResult, setUnlockResult] = useState<NodeUnlockResult | null>(() =>
+    cachedUnlockToResult(node),
+  );
+  const [timeline, setTimeline] = useState<NodeHealthBucket[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const cancelledRef = useRef(false);
@@ -54,6 +102,52 @@ export default function NodeProbeDrawer({
     };
   }, []);
 
+  useEffect(() => {
+    setSpeedResult(cachedSpeedToResult(node));
+    setUnlockResult(cachedUnlockToResult(node));
+    setTimeline(null);
+    let active = true;
+    void api
+      .getNodeHealthTimeline(node.id, 24)
+      .then((buckets) => {
+        if (active && mountedRef.current) setTimeline(buckets);
+      })
+      .catch(() => {
+        if (active && mountedRef.current) setTimeline([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [node.id]);
+
+  useEffect(() => {
+    const cachedSpeed = cachedSpeedToResult(node);
+    if (cachedSpeed) {
+      setSpeedResult((prev) =>
+        !prev || Date.parse(cachedSpeed.testedAt) > Date.parse(prev.testedAt)
+          ? cachedSpeed
+          : prev,
+      );
+    }
+    const cachedUnlock = cachedUnlockToResult(node);
+    if (cachedUnlock) {
+      setUnlockResult((prev) =>
+        !prev || Date.parse(cachedUnlock.checkedAt) > Date.parse(prev.checkedAt)
+          ? cachedUnlock
+          : prev,
+      );
+    }
+  }, [node]);
+
+  const refreshTimeline = () => {
+    void api
+      .getNodeHealthTimeline(node.id, 24)
+      .then((buckets) => {
+        if (mountedRef.current) setTimeline(buckets);
+      })
+      .catch(() => {});
+  };
+
   const runSpeed = async () => {
     if (running) return;
     cancelledRef.current = false;
@@ -62,7 +156,10 @@ export default function NodeProbeDrawer({
     setError(null);
     try {
       const res = await api.testNodeSpeed(node.id);
-      if (mountedRef.current) setSpeedResult(res);
+      if (mountedRef.current) {
+        setSpeedResult(res);
+        refreshTimeline();
+      }
     } catch (cause) {
       if (mountedRef.current && !cancelledRef.current) {
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -127,7 +224,10 @@ export default function NodeProbeDrawer({
     setSpeedBusy(true);
     try {
       const speed = await api.testNodeSpeed(node.id);
-      if (mountedRef.current) setSpeedResult(speed);
+      if (mountedRef.current) {
+        setSpeedResult(speed);
+        refreshTimeline();
+      }
     } catch (cause) {
       if (mountedRef.current && !cancelledRef.current) {
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -200,9 +300,72 @@ export default function NodeProbeDrawer({
         <section className="node-probe-card">
           <div className="node-probe-card-head">
             <div className="node-probe-card-title">
+              <Activity size={15} aria-hidden="true" />
+              <div>
+                <strong>近 24 小时稳定性</strong>
+                <small>
+                  {node.stability && node.stability.sampleCount24h > 0
+                    ? `可用率 ${(node.stability.uptimePct24h ?? 0).toFixed(0)}%（${node.stability.successCount24h}/${node.stability.sampleCount24h}）${
+                        node.stability.p50LatencyMs != null
+                          ? ` · P50 ${node.stability.p50LatencyMs} ms`
+                          : ""
+                      }${
+                        node.stability.jitterMs != null
+                          ? ` · 抖动 ±${node.stability.jitterMs} ms`
+                          : ""
+                      }`
+                    : "自动记录核验、测速与出口保活结果，累计 3 次样本后生成评分。"}
+                </small>
+              </div>
+            </div>
+            {node.stability?.score != null && node.stability.grade ? (
+              <span className={cx("node-stability-pill", node.stability.grade)}>
+                {GRADE_LABELS[node.stability.grade]} {node.stability.score}
+              </span>
+            ) : (
+              <span className="node-stability-pill pending">样本不足</span>
+            )}
+          </div>
+
+          {timeline && timeline.length > 0 && (
+            <div className="node-health-bars" aria-label="近 24 小时每小时健康状况">
+              {timeline.map((bucket) => {
+                const statusCls =
+                  bucket.total === 0
+                    ? "is-empty"
+                    : bucket.ok === bucket.total
+                      ? "is-ok"
+                      : bucket.ok > 0
+                        ? "is-warn"
+                        : "is-bad";
+                const hourLabel = new Date(bucket.hourStart).toLocaleTimeString("zh-CN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                });
+                const tip =
+                  bucket.total === 0
+                    ? `${hourLabel} · 无探测记录`
+                    : `${hourLabel} · 成功 ${bucket.ok}/${bucket.total}${
+                        bucket.avgLatencyMs != null ? ` · 均延迟 ${bucket.avgLatencyMs} ms` : ""
+                      }`;
+                return <span key={bucket.hourStart} className={cx("node-health-bar", statusCls)} title={tip} />;
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="node-probe-card">
+          <div className="node-probe-card-head">
+            <div className="node-probe-card-title">
               <Gauge size={15} aria-hidden="true" />
               <div>
-                <strong>下载带宽测速</strong>
+                <strong>
+                  下载带宽测速
+                  {speedResult && (
+                    <span className="node-probe-age"> · 测于 {formatRelative(speedResult.testedAt)}</span>
+                  )}
+                </strong>
                 <small>单次上限 10 MB / 最长 8 秒（Cloudflare 测试源），支持随时取消。</small>
               </div>
             </div>
@@ -248,7 +411,12 @@ export default function NodeProbeDrawer({
             <div className="node-probe-card-title">
               <Globe2 size={15} aria-hidden="true" />
               <div>
-                <strong>AI 与流媒体解锁探测</strong>
+                <strong>
+                  AI 与流媒体解锁探测
+                  {unlockResult && (
+                    <span className="node-probe-age"> · 测于 {formatRelative(unlockResult.checkedAt)}</span>
+                  )}
+                </strong>
                 <small>并发探测 ChatGPT、Claude、Gemini、Netflix 与 YouTube（单项 6 秒超时）。</small>
               </div>
             </div>

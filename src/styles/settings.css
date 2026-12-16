@@ -2704,3 +2704,49 @@
   color: var(--text-soft);
   word-break: break-all;
 }
+
+.telemetry-stats-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.telemetry-stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 84px;
+}
+
+.telemetry-stat-item span {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+}
+
+.telemetry-stat-item strong {
+  font-family: var(--mono);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.telemetry-retention-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.telemetry-retention-control span {
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.telemetry-retention-control .ui-select {
+  width: 96px;
+}

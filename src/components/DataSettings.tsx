@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
+  BarChart3,
   Check,
   Cloud,
   Download,
@@ -22,6 +23,7 @@ import type {
   SyncPreferences,
   SyncProvider,
   SyncStatus,
+  TelemetryStorageStats,
 } from "../types";
 import { cx, dateTimeSeconds, formatBytes, formatRelative } from "../utils";
 import { ConfirmDialog, GlidingGroup, Modal, Select, SpatialDrillDown, Spinner, Switch } from "./ui";
@@ -109,6 +111,9 @@ export default function DataSettings({
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [syncSaved, markSyncSaved] = useTransientSaved();
+  const [telemetryStats, setTelemetryStats] = useState<TelemetryStorageStats | null>(null);
+  const [confirmClearTelemetry, setConfirmClearTelemetry] = useState(false);
+  const [telemetrySaved, markTelemetrySaved] = useTransientSaved();
 
   useEffect(() => {
     let active = true;
@@ -142,6 +147,19 @@ export default function DataSettings({
       void stop.then((fn) => fn()).catch(() => {});
     };
   }, [supportsIcloud, updateStatus]);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .getTelemetryStorageStats()
+      .then((stats) => {
+        if (active) setTelemetryStats(stats);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const perform = async (name: string, action: () => Promise<void>) => {
     if (operationRef.current) return;
@@ -273,6 +291,77 @@ export default function DataSettings({
         <p className="settings-explanation">
           支持 <code>.velabackup</code> 与旧 <code>.prbackup</code>，不含本机凭据与缓存。
         </p>
+      </section>
+
+      <section className="setting-section telemetry-settings">
+        <div className="settings-card-head">
+          <span className="settings-card-icon" aria-hidden="true">
+            <BarChart3 size={15} />
+          </span>
+          <div>
+            <h2>本地统计与节点画像</h2>
+            <p>仅保存在本机 SQLite 数据库中，不进入备份文件或云端同步。</p>
+          </div>
+          <div className="settings-head-right">
+            <SavedIndicator saved={telemetrySaved} />
+            <button
+              type="button"
+              className="button subtle tiny destructive"
+              disabled={
+                blocked ||
+                operation === "clear-telemetry" ||
+                !telemetryStats ||
+                (telemetryStats.sampleCount === 0 &&
+                  telemetryStats.probeCacheCount === 0 &&
+                  telemetryStats.trafficDayCount === 0)
+              }
+              onClick={() => setConfirmClearTelemetry(true)}
+            >
+              清空统计历史
+            </button>
+          </div>
+        </div>
+        <div className="telemetry-stats-row">
+          <div className="telemetry-stat-item">
+            <span>数据库占用</span>
+            <strong>{telemetryStats ? formatBytes(telemetryStats.dbBytes) : "—"}</strong>
+          </div>
+          <div className="telemetry-stat-item">
+            <span>稳定度样本</span>
+            <strong>{telemetryStats ? `${telemetryStats.sampleCount} 条` : "—"}</strong>
+          </div>
+          <div className="telemetry-stat-item">
+            <span>已缓存节点画像</span>
+            <strong>{telemetryStats ? `${telemetryStats.probeCacheCount} 个` : "—"}</strong>
+          </div>
+          <div className="telemetry-stat-item">
+            <span>历史流量天数</span>
+            <strong>{telemetryStats ? `${telemetryStats.trafficDayCount} 天` : "—"}</strong>
+          </div>
+          <div className="telemetry-retention-control">
+            <span>流量保留天数</span>
+            <Select
+              ariaLabel="流量统计保留天数"
+              value={String(telemetryStats?.retentionDays ?? 90)}
+              disabled={blocked || !telemetryStats}
+              onChange={(value) => {
+                const days = Number(value);
+                void perform("telemetry-retention", async () => {
+                  const next = await api.setTelemetryRetentionDays(days);
+                  setTelemetryStats(next);
+                  markTelemetrySaved();
+                });
+              }}
+              options={[
+                { value: "7", label: "7 天" },
+                { value: "30", label: "30 天" },
+                { value: "90", label: "90 天" },
+                { value: "180", label: "180 天" },
+                { value: "365", label: "365 天" },
+              ]}
+            />
+          </div>
+        </div>
       </section>
 
       <section className="setting-section sync-settings">
@@ -1029,6 +1118,27 @@ export default function DataSettings({
             setConfirmLocal(false);
             await sync("local");
           }}
+        />
+      )}
+
+      {confirmClearTelemetry && (
+        <ConfirmDialog
+          title="清空本地统计历史？"
+          description="将清除本机保存的节点稳定度样本、历史测速/解锁缓存以及每日流量统计；不会影响订阅、节点、规则或备份。"
+          confirmLabel="确认清空"
+          busy={blocked}
+          error={error}
+          onClose={() => {
+            if (!operation) setConfirmClearTelemetry(false);
+          }}
+          onConfirm={() =>
+            perform("clear-telemetry", async () => {
+              const next = await api.clearTelemetryHistory();
+              setTelemetryStats(next);
+              setConfirmClearTelemetry(false);
+              onToast("本地统计历史已清空");
+            })
+          }
         />
       )}
     </>

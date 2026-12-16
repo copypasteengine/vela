@@ -52,6 +52,7 @@ mod sync_credentials;
 mod sync_util;
 mod system_proxy;
 mod telemetry;
+pub mod telemetry_store;
 #[cfg(any(test, feature = "tray-smoke"))]
 mod test_support;
 mod theme;
@@ -309,6 +310,11 @@ pub fn run() {
             commands::test_node_speed,
             commands::test_node_unlock,
             commands::cancel_node_probe,
+            commands::get_node_health_timeline,
+            commands::get_traffic_history,
+            commands::get_telemetry_storage_stats,
+            commands::set_telemetry_retention_days,
+            commands::clear_telemetry_history,
             commands::probe_active_exit_delay,
             commands::probe_chain_latency,
             commands::probe_chain_candidates,
@@ -368,6 +374,12 @@ pub fn run() {
                         let _config = inner.config_apply.lock().await;
                         let _ = inner.disconnect_locked().await;
                     }
+                    let store = inner.telemetry_store.clone();
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        tokio::task::spawn_blocking(move || store.shutdown()),
+                    )
+                    .await;
                     inner.exit_ready.store(true, Ordering::SeqCst);
                     app.exit(code.unwrap_or(0));
                 });

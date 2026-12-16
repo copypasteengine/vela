@@ -19,6 +19,15 @@ pub struct ExitSelection {
     pub nodes: Vec<ManagedNode>,
 }
 
+fn stability_rank_bucket(score: Option<u8>) -> u8 {
+    match score {
+        Some(s) if s >= 85 => 0,
+        None => 1,
+        Some(s) if s >= 60 => 2,
+        Some(_) => 3,
+    }
+}
+
 pub fn nodes_for_auto(state: &StoredState) -> Vec<ManagedNode> {
     // The unrestricted default route uses core connectivity checks. Geography
     // lookup failures must not exclude a working node from this pool.
@@ -28,9 +37,19 @@ pub fn nodes_for_auto(state: &StoredState) -> Vec<ManagedNode> {
         .filter(|n| state.node_available(n))
         .cloned()
         .collect::<Vec<_>>();
+    let is_fallback = state.routing_strategy.strategy == AutoSelectStrategy::Fallback;
     nodes.sort_by_key(|n| {
+        let score = state.node_stability_scores.get(&n.id).copied();
+        let bucket = stability_rank_bucket(score);
+        let score_tie = if is_fallback {
+            std::cmp::Reverse(score.unwrap_or(0))
+        } else {
+            std::cmp::Reverse(0)
+        };
         (
             n.probe_error.is_some(),
+            bucket,
+            score_tie,
             n.latency_ms.unwrap_or(u32::MAX),
             n.name.clone(),
         )
@@ -52,15 +71,27 @@ pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
         .cloned()
         .collect::<Vec<_>>();
     let now = chrono::Utc::now();
+    let is_fallback = state.routing_strategy.strategy == AutoSelectStrategy::Fallback;
     nodes.sort_by(|left, right| {
+        let left_score = state.node_stability_scores.get(&left.id).copied();
+        let right_score = state.node_stability_scores.get(&right.id).copied();
+        let left_bucket = stability_rank_bucket(left_score);
+        let right_bucket = stability_rank_bucket(right_score);
+        let score_tie = if is_fallback {
+            right_score.unwrap_or(0).cmp(&left_score.unwrap_or(0))
+        } else {
+            std::cmp::Ordering::Equal
+        };
         let freshness = |node: &ManagedNode| {
             node.checked_at
                 .or_else(|| node.geo.as_ref().map(|g| g.checked_at))
                 .map(|at| (now - at).num_minutes().max(0) / 15)
                 .unwrap_or(i64::MAX)
         };
-        freshness(left)
-            .cmp(&freshness(right))
+        left_bucket
+            .cmp(&right_bucket)
+            .then_with(|| score_tie)
+            .then_with(|| freshness(left).cmp(&freshness(right)))
             .then_with(|| {
                 left.latency_ms
                     .unwrap_or(u32::MAX)
@@ -1750,5 +1781,28 @@ mod tests {
             .normalized()
             .is_err()
         );
+    }
+
+    #[test]
+    fn fallback_and_pools_prioritize_steady_nodes_over_unstable_low_latency_nodes() {
+        let mut state = state_with_nodes();
+        state.selected_region = Some("US".into());
+        state.default_exit_mode = DefaultExitMode::Region;
+        state.routing_strategy.strategy = AutoSelectStrategy::Fallback;
+        // us2 ("Los Angeles", 20ms) is unstable (40); us1 ("Seattle", 90ms) is unscored; us3 ("New York", 120ms) is steady (95).
+        state.node_stability_scores.insert("us2".into(), 40);
+        state.node_stability_scores.insert("us3".into(), 95);
+
+        let region_ordered = nodes_for_region(&state, "US");
+        let region_ids: Vec<&str> = region_ordered.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(region_ids, vec!["us3", "us1", "us2"]);
+
+        let auto_ordered = nodes_for_auto(&state);
+        assert_eq!(auto_ordered[0].id, "us3");
+
+        let built = build_runtime_config(&state, 7890, false, Path::new(".")).unwrap();
+        let doc: Value = serde_yaml::from_str(&built.yaml).unwrap();
+        let proxies = group_proxies(&doc, "PIN-CURRENT");
+        assert_eq!(proxies, vec!["New York", "Seattle", "Los Angeles"]);
     }
 }

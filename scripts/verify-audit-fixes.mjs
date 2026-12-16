@@ -1204,9 +1204,33 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await evaluate(`document.querySelector('[aria-label^="测速与解锁 "]').click()`);
   await until(`document.querySelector('[role="dialog"]')?.textContent.includes('节点带宽测速与解锁检测')`);
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.includes('一键全部检测')).click()`);
-  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('84.5') && document.querySelector('[role="dialog"]')?.textContent.includes('ChatGPT') && document.querySelector('[role="dialog"]')?.textContent.includes('Netflix')`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('84.5') && document.querySelector('[role="dialog"]')?.textContent.includes('ChatGPT') && document.querySelector('[role="dialog"]')?.textContent.includes('Netflix') && document.querySelectorAll('.node-health-bar').length === 24`);
   await pause(250);
   await writeFile(join(evidenceDir, 'phase3-node-probe.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '关闭').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await until(`document.querySelector('.node-probe-chip')?.textContent.includes('84.5 Mbps') && document.querySelector('.node-unlock-chip')?.textContent.includes('ChatGPT')`);
+  // Verify unlock filter & stability sort controls work on NodesPage.
+  await until(`document.querySelector('[aria-label="按解锁服务筛选"]')`);
+  await evaluate(`document.querySelector('[aria-label="按解锁服务筛选"]').click()`);
+  await until(`document.querySelector('.ui-select-option')`);
+  await evaluate(`[...document.querySelectorAll('.ui-select-option')].find(el => el.textContent.trim() === 'ChatGPT').click()`);
+  await until(`document.querySelector('.node-filter-count')?.textContent.includes('1 /')`);
+  await evaluate(`document.querySelector('[aria-label="按解锁服务筛选"]').click()`);
+  await until(`document.querySelector('.ui-select-option')`);
+  await evaluate(`[...document.querySelectorAll('.ui-select-option')].find(el => el.textContent.trim() === '全部解锁').click()`);
+  await until(`!document.querySelector('.node-filter-count')`);
+  await evaluate(`document.querySelector('[aria-label="节点排序"]').click()`);
+  await until(`document.querySelector('.ui-select-option')`);
+  await evaluate(`[...document.querySelectorAll('.ui-select-option')].find(el => el.textContent.trim() === '稳定优先').click()`);
+  await until(`document.querySelector('[aria-label="节点排序"]')?.textContent.includes('稳定优先')`);
+  await evaluate(`document.querySelector('[aria-label="节点排序"]').click()`);
+  await until(`document.querySelector('.ui-select-option')`);
+  await evaluate(`[...document.querySelectorAll('.ui-select-option')].find(el => el.textContent.trim() === '延迟优先').click()`);
+  await until(`document.querySelector('[aria-label="节点排序"]')?.textContent.includes('延迟优先')`);
+  // Reopen drawer to confirm persisted speed/unlock hydrate immediately without re-running.
+  await evaluate(`document.querySelector('[aria-label^="测速与解锁 "]').click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('84.5') && document.querySelector('[role="dialog"]')?.textContent.includes('ChatGPT')`);
   await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '关闭').click()`);
   await until(`!document.querySelector('[role="dialog"]')`);
 
@@ -1237,6 +1261,11 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await writeFile(join(evidenceDir, 'phase3-connections-ranking-dark.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   await evaluate(`[...document.querySelectorAll('[aria-label="流量排行维度"] button')].find(el => el.textContent.includes('按域名')).click()`);
   await until(`document.querySelector('.connections-page')?.textContent.includes('api.openai.com')`);
+  await evaluate(`[...document.querySelectorAll('.conn-range-glide button')].find(el => el.textContent.includes('近 7 天')).click()`);
+  await until(`document.querySelector('.conn-history-summary')?.textContent.includes('近 7 天累计流量') && document.querySelectorAll('.conn-daily-bar').length === 7`);
+  await until(`document.querySelector('.connections-page')?.textContent.includes('api.openai.com')`);
+  await evaluate(`[...document.querySelectorAll('.conn-range-glide button')].find(el => el.textContent.includes('本次会话')).click()`);
+  await until(`!document.querySelector('.conn-history-summary')`);
   console.log('PASS: Phase 1–3 enhancements verified E2E (auto-connect, bypass, fallback strategy, LAN onboarding QR, rule presets + dedup, DST-PORT matching, batch toggle, on-demand speedtest & unlock probe, node share QR, closed connections & traffic rankings)');
 
   // --- W1–W7 fixes & smart probing E2E verification + before/after visual captures ---
@@ -1315,6 +1344,15 @@ rules: ['RULE-SET,sites,DIRECT']`;
   assert.equal(await evaluate(`[...document.querySelectorAll('.connections-page button')].some(el => el.textContent.trim() === '批量')`), false, 'batch button must be hidden on ranking tab');
 
   await invoke('fixture_connection', { connected: false, count: 0 });
+  // Verify offline historical traffic access from standby view & return to standby.
+  await navigate('连接');
+  await until(`document.querySelector('.conn-standby-stage')`);
+  await evaluate(`[...document.querySelectorAll('.conn-standby-stage button')].find(el => el.textContent.includes('查看历史流量')).click()`);
+  await until(`document.querySelector('.conn-history-summary') && [...document.querySelectorAll('[aria-label="流量排行维度"] button')].some(el => el.textContent.includes('按节点')) && [...document.querySelectorAll('[aria-label="流量排行维度"] button')].some(el => el.textContent.includes('按订阅'))`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'connections-history-offline.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('.connections-page button')].find(el => el.textContent.includes('返回待命')).click()`);
+  await until(`document.querySelector('.conn-standby-stage')`);
 
   // 2) Item B (disconnected so rule mutation commits cleanly without live mihomo core):
   // Subscription rules can be dragged, pinned to #01 above local rules, and moved up/down
@@ -1355,6 +1393,26 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await pause(250);
   await writeFile(join(evidenceDir, 'fix-rules-unified-order-light.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
   console.log('PASS: W1–W7 + Item A/B verified E2E (overview live activeCount/whisper/totals + active exit delay keepalive, nodes region filter solid contrast + elevated map framing, chain pair & candidate latency probing, rule modal all match types by default + target URL route speed comparison, clean connection cards without bottom progress bar, unified local & subscription rule ordering)');
+
+  // Telemetry storage governance E2E (retention setting & clear history)
+  await navigate('设置');
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('数据与同步')).click()`);
+  await until(`document.querySelector('.telemetry-settings')?.textContent.includes('本地统计与节点画像') && document.querySelector('.telemetry-settings')?.textContent.includes('1 个')`);
+  await evaluate(`document.querySelector('[aria-label="流量统计保留天数"]').click()`);
+  await until(`document.querySelector('.ui-select-option')`);
+  await evaluate(`[...document.querySelectorAll('.ui-select-option')].find(el => el.textContent.trim() === '30 天').click()`);
+  await until(`document.querySelector('[aria-label="流量统计保留天数"]')?.textContent.includes('30 天')`);
+  await pause(250);
+  await writeFile(join(evidenceDir, 'telemetry-settings-light.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('.telemetry-settings button')].find(el => el.textContent.includes('清空统计历史')).click()`);
+  await until(`document.querySelector('[role="dialog"]')?.textContent.includes('清空本地统计历史')`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(el => el.textContent.trim() === '确认清空').click()`);
+  await until(`!document.querySelector('[role="dialog"]') && document.querySelector('.telemetry-settings')?.textContent.includes('0 条') && document.querySelector('.telemetry-settings')?.textContent.includes('0 个')`);
+  assert.equal(await evaluate(`[...document.querySelectorAll('.telemetry-settings button')].find(el => el.textContent.includes('清空统计历史'))?.disabled`), true);
+  await navigate('节点');
+  await until(`document.querySelector('.nodes-page') && !document.querySelector('.node-probe-chip') && !document.querySelector('.node-unlock-chip')`);
+  console.log('PASS: Long-term SQLite telemetry persistence, node profile cache/health bars, historical traffic ledger, and data retention/cleanup verified E2E');
 
   assert.equal(errors.length, 0, JSON.stringify(errors));
   await invoke("fixture_shutdown");
