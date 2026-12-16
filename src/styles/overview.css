@@ -483,60 +483,6 @@
   flex: 1 1 auto;
 }
 
-/* Dedicated live-attribution ticker: process · host shrink first, while the
-   arrow and exit route stay intact. Full text remains available via title. */
-.hz0-live-whisper {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  padding: 2px 5px;
-  margin: -2px -5px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  overflow: hidden;
-  font-family: var(--mono);
-  font-size: var(--fs-meta);
-  line-height: 16px;
-  color: var(--text-muted);
-  cursor: pointer;
-  text-align: left;
-  transition: color 140ms ease, background-color 140ms ease;
-}
-
-.hz0-live-context {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-muted);
-}
-
-.hz0-live-route {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: 6px;
-  white-space: nowrap;
-  color: var(--text-soft);
-}
-
-.hz0-live-arrow {
-  color: var(--accent);
-}
-
-.hz0-live-whisper:hover {
-  color: var(--text);
-  background: var(--bg-hover);
-}
-
-.hz0-live-whisper:hover .hz0-live-context {
-  color: var(--text);
-}
-
 /* Compact Zero-Bounce Curve | Spectrum Segmented Pill */
 .hz0-chart-switch {
   position: relative;

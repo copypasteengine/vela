@@ -422,31 +422,6 @@ export default function Overview({
         : `已连接${uptime ? ` · ${uptime}` : ""}`
       : `待命 · 本机直连 · ${modeText}`;
 
-  const firstConn =
-    connected && live.connections
-      ? (live.connections.leadConnection ??
-        live.connections.connections?.[0] ??
-        null)
-      : null;
-  const formatWhisperExit = (conn: NonNullable<typeof firstConn>) => {
-    const raw = conn.exitNode?.trim();
-    if (raw) {
-      if (raw.toUpperCase() === "DIRECT") return "直连";
-      if (raw.toUpperCase() === "REJECT") return "拒绝";
-      return raw;
-    }
-    return conn.countryCode ? countryName(conn.countryCode) : "直连";
-  };
-  const liveWhisper = liveLabel
-    ? liveLabel
-    : firstConn
-      ? `${firstConn.process ? `${firstConn.process} · ` : ""}${firstConn.host} → ${formatWhisperExit(firstConn)}`
-      : connected
-        ? snapshot.directOnly
-          ? "全部流量直连"
-          : `${snapshot.nodes.filter((n) => n.available).length} 节点就绪`
-        : null;
-
   const activeConnCount =
     connected && live.connections
       ? (live.connections.activeCount ?? live.connections.connections.length)
@@ -669,7 +644,7 @@ export default function Overview({
             }
             activeConnCount={activeConnCount}
             memoryBytes={memory}
-            liveWhisper={liveWhisper}
+            liveStatus={liveLabel}
             onOpenConnections={() => onNavigate("connections")}
           />
         </div>

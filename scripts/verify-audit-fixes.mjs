@@ -1240,11 +1240,11 @@ rules: ['RULE-SET,sites,DIRECT']`;
   console.log('PASS: Phase 1–3 enhancements verified E2E (auto-connect, bypass, fallback strategy, LAN onboarding QR, rule presets + dedup, DST-PORT matching, batch toggle, on-demand speedtest & unlock probe, node share QR, closed connections & traffic rankings)');
 
   // --- W1–W7 fixes & smart probing E2E verification + before/after visual captures ---
-  // W1 + W7: Overview live connection count, lead whisper, precise totals, and active exit delay
+  // W1 + W7: Overview live connection count, precise totals, and active exit delay
   await invoke('fixture_connection', { connected: true, count: 8 });
   await invoke('fixture_traffic', { count: 16 });
   await navigate('概览');
-  await until(`document.querySelector('[aria-label="网络统计"]')?.textContent.includes('8') && document.querySelector('.hz0-live-whisper')?.textContent.includes('api.openai.com')`);
+  await until(`document.querySelector('[aria-label="网络统计"]')?.textContent.includes('8') && !document.querySelector('.hz0-live-whisper')`);
   await until(`document.querySelector('.overview-exit-delay-btn')?.textContent.includes('58 ms')`);
   await until(`document.querySelector('.hz2-dock-exit-ms')?.textContent.includes('58 ms')`);
   await pause(300);
