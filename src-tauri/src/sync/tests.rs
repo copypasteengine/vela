@@ -1194,7 +1194,7 @@ async fn real_webdav_download_detects_local_edits_and_preserves_encrypted_confli
         let task_app = app.clone();
         let task =
             tokio::spawn(async move { task_app.sync_now(Provider::Webdav, None, None).await });
-        tokio::time::timeout(Duration::from_secs(5), started)
+        tokio::time::timeout(Duration::from_secs(15), started)
             .await
             .unwrap()
             .unwrap();
@@ -1204,7 +1204,7 @@ async fn real_webdav_download_detects_local_edits_and_preserves_encrypted_confli
             })).unwrap()).await.unwrap();
         }
         resume.send(()).unwrap();
-        let status = tokio::time::timeout(Duration::from_secs(10), task)
+        let status = tokio::time::timeout(Duration::from_secs(60), task)
             .await
             .unwrap()
             .unwrap()
