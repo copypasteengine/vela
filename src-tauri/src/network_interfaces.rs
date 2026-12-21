@@ -463,6 +463,21 @@ async fn collect_os_facts(own_tun_interfaces: &[String]) -> OsRouteFacts {
     }
     defaults.sort_by_key(|(dev, metric)| (is_virtual_interface_name(dev), *metric, dev.clone()));
     facts.default_interface = defaults.into_iter().map(|(dev, _)| dev).next();
+    if let Ok(flags) = tokio::task::spawn_blocking(|| {
+        let mut map = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir("/sys/class/net") {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    map.insert(name.to_owned(), entry.path().join("device").exists());
+                }
+            }
+        }
+        map
+    })
+    .await
+    {
+        facts.physical_flags = flags;
+    }
     facts
 }
 
@@ -529,15 +544,7 @@ fn assemble_interfaces(
             let is_physical = if let Some(&flag) = os_facts.physical_flags.get(&name) {
                 flag && !virtual_by_name
             } else {
-                #[cfg(target_os = "linux")]
-                {
-                    !virtual_by_name
-                        && std::path::Path::new(&format!("/sys/class/net/{name}/device")).exists()
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    !virtual_by_name
-                }
+                !virtual_by_name
             };
             let is_virtual = !is_physical;
             let has_gateway = os_facts.gateway_interfaces.contains(&name);
