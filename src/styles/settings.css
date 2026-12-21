@@ -2837,3 +2837,26 @@
   gap: 6px;
   margin-top: 8px;
 }
+
+.about-meta-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.about-version-tag {
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  color: var(--text);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--hz-control-bg);
+}
+
+.about-data-dir {
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+}

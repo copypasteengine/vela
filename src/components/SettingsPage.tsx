@@ -31,6 +31,7 @@ import {
   FolderOpen,
   Globe2,
   HardDrive,
+  Info,
   Layers,
   LogOut,
   Monitor,
@@ -159,6 +160,14 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
     section: "general",
     selector: ".shortcut-settings",
     keywords: "全局 快捷键 热键 组合键 shortcut",
+  },
+  {
+    id: "about",
+    title: "关于 Vela",
+    category: "通用",
+    section: "general",
+    selector: '[data-setting-card="about"]',
+    keywords: "关于 版本 版本号 version about 平台 platform 数据目录",
   },
   {
     id: "lan-port",
@@ -693,6 +702,29 @@ export default function SettingsPage({
   const coreVersionSummary = coreVerShort
     ? `Mihomo ${coreVerShort}${coreArchMatch ? ` · ${coreArchMatch}` : ""}`
     : core.version;
+  const appVersionLabel = snapshot.version.startsWith("v")
+    ? snapshot.version
+    : `v${snapshot.version}`;
+  const platformLabel =
+    snapshot.platform === "macos"
+      ? "macOS"
+      : snapshot.platform === "windows"
+        ? "Windows"
+        : snapshot.platform === "linux"
+          ? "Linux"
+          : snapshot.platform;
+  const versionCopyText = coreVerShort
+    ? `Vela ${appVersionLabel} (${platformLabel}) · Mihomo ${coreVerShort}`
+    : `Vela ${appVersionLabel} (${platformLabel})`;
+
+  const copyVersionInfo = async () => {
+    try {
+      await navigator.clipboard.writeText(versionCopyText);
+      onToast("版本信息已复制", "success");
+    } catch {
+      onToast("复制失败", "error");
+    }
+  };
 
   return (
     <div ref={pageRef} className="page settings-page" data-highlight={highlightedId || undefined}>
@@ -995,6 +1027,60 @@ export default function SettingsPage({
               </section>
 
               {activeSection === "general" && <ShortcutSettings platform={snapshot.platform} />}
+
+              {activeSection === "general" && (
+                <section className="setting-section about-settings" data-setting-card="about">
+                  <div className="settings-card-head">
+                    <span className="settings-card-icon" aria-hidden="true">
+                      <Info size={15} />
+                    </span>
+                    <div>
+                      <h3>关于 Vela</h3>
+                      <p>客户端版本与本机运行环境信息。</p>
+                    </div>
+                  </div>
+                  <div className="settings-item-row">
+                    <div>
+                      <span>当前版本</span>
+                      <small className="about-meta-line">
+                        <code className="about-version-tag">Vela {appVersionLabel}</code>
+                        <span>
+                          {platformLabel}
+                          {coreVerShort ? ` · Mihomo ${coreVerShort}` : ""}
+                        </span>
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="button ghost small"
+                      onClick={() => void copyVersionInfo()}
+                      aria-label={`复制版本信息 Vela ${appVersionLabel}`}
+                    >
+                      <Copy size={13.5} aria-hidden="true" />
+                      复制版本
+                    </button>
+                  </div>
+                  {snapshot.dataDir && (
+                    <div className="settings-item-row">
+                      <div>
+                        <span>数据目录</span>
+                        <small className="mono about-data-dir" title={snapshot.dataDir}>
+                          {snapshot.dataDir}
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="button ghost small"
+                        onClick={() => void copyDataDir()}
+                        aria-label="复制数据目录路径"
+                      >
+                        <Copy size={13.5} aria-hidden="true" />
+                        复制路径
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
 
               <section className="setting-section lan-card" hidden={activeSection !== "proxy"} data-setting-card="lan-port">
                 <div className="settings-card-head">

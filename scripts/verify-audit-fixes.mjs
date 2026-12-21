@@ -925,6 +925,14 @@ try {
   await until(`window.shortcutPreferencesFixture.show === ''`);
   assert.equal(await evaluate(`document.querySelectorAll('.shortcut-settings input').length`), 3);
   assert.equal(await evaluate(`document.querySelectorAll('.shortcut-settings [role="combobox"]').length`), 0);
+  const expectedAppVer = (await invoke('get_snapshot')).version;
+  const expectedAppVerLabel = expectedAppVer.startsWith('v') ? expectedAppVer : `v${expectedAppVer}`;
+  await until(`document.querySelector('[data-setting-card="about"]')?.textContent.includes(${JSON.stringify(`Vela ${expectedAppVerLabel}`)})`);
+  await evaluate(`document.querySelector('[data-setting-card="about"] [aria-label^="复制版本信息"]').click()`);
+  assert((await evaluate('window.lastCopiedText')).includes(`Vela ${expectedAppVerLabel}`), 'about copy button copies app version');
+  await fill('搜索设置', '版本');
+  await until(`document.querySelector('.settings-search-popover')?.textContent.includes('关于 Vela')`);
+  await fill('搜索设置', '');
 
   await evaluate(`[...document.querySelectorAll('.hz4-dock-nav-btn')].find(el => el.textContent.includes('订阅')).click()`);
   await until(`document.querySelector('[aria-label="手动添加节点"]')`);
