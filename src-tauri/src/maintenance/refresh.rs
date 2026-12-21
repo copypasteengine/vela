@@ -435,7 +435,8 @@ impl AppInner {
             let data = self.data.read().await;
             let mut queue = self.verification_queue.lock().await;
             for node in data.nodes.iter().filter(|n| {
-                data.node_available(n)
+                n.needs_geo_verification()
+                    && data.node_available(n)
                     && (n
                         .subscription_id
                         .as_deref()

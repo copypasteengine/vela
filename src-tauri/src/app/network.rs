@@ -9,7 +9,10 @@ pub(super) async fn fingerprint() -> Result<Vec<String>> {
         let mut collected = if_addrs::get_if_addrs()?
             .into_iter()
             .filter(|interface| !interface.is_loopback())
-            .map(|interface| format!("{}:{}", interface.name, interface.ip()))
+            .map(|interface| {
+                let state = if interface.is_oper_up() { "up" } else { "down" };
+                format!("{}:{}:{state}", interface.name, interface.ip())
+            })
             .collect::<Vec<_>>();
         for (bind, target) in [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")] {
             if let Ok(socket) = UdpSocket::bind(bind) {
@@ -136,6 +139,37 @@ impl AppInner {
             inner.network_diagnostics().await?.ensure_connect_safe()?;
             inner.invalidate_lan_ipv4_cache();
             inner.ensure_connect_current(expected_revision)?;
+            let pinned_missing = {
+                let (pinned, fake_ip_net) = {
+                    let data = inner.data.read().await;
+                    (
+                        data.default_outbound_interface.clone(),
+                        data.dns.effective_fake_ip_net(),
+                    )
+                };
+                if let Some(iface) = pinned {
+                    let own_tun = inner.own_tun_interface_names().await;
+                    let active = tokio::task::spawn_blocking(move || {
+                        crate::network_interfaces::active_interface_names(
+                            &own_tun,
+                            Some(fake_ip_net),
+                        )
+                    })
+                    .await
+                    .unwrap_or_default();
+                    (!active.contains(&iface)).then_some(iface)
+                } else {
+                    None
+                }
+            };
+            if let Some(iface) = pinned_missing {
+                inner.connection.lock().await.warning = Some(format!(
+                    "网络变化：默认出站网卡「{iface}」当前不在线，等待恢复连接或在设置中切换网卡"
+                ));
+                inner.record_network_event(reason);
+                inner.refresh_routing_warning().await;
+                return Ok(Recovery::Refreshed);
+            }
             inner.connection.lock().await.warning = Some(format!("网络恢复：{reason}"));
             inner.record_network_event(reason);
             let refreshed = inner.refresh_network_runtime(expected_revision).await;
@@ -143,6 +177,7 @@ impl AppInner {
             if refreshed.is_ok() {
                 inner.connection.lock().await.warning =
                     Some("网络变化后已重新加载配置并通过本地转发检查，正在核验实际出口".into());
+                inner.refresh_routing_warning().await;
                 inner.trigger_exit_check();
                 return Ok(Recovery::Refreshed);
             }

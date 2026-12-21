@@ -768,6 +768,7 @@ mod tests {
                 kind: crate::models::TargetKind::Direct,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });

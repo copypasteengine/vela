@@ -41,18 +41,22 @@ impl AppInner {
                     let existing = data
                         .nodes
                         .iter()
-                        .filter(|node| requested.contains(&node.id) && data.node_available(node))
+                        .filter(|node| {
+                            requested.contains(&node.id)
+                                && node.needs_geo_verification()
+                                && data.node_available(node)
+                        })
                         .map(|node| node.id.clone())
                         .collect::<Vec<_>>();
                     if existing.is_empty() {
-                        bail!("没有找到要核验的节点");
+                        bail!("没有找到需要核验的代理节点");
                     }
                     existing
                 }
                 None => data
                     .nodes
                     .iter()
-                    .filter(|node| data.node_available(node))
+                    .filter(|node| node.needs_geo_verification() && data.node_available(node))
                     .map(|node| node.id.clone())
                     .collect(),
             }
@@ -254,13 +258,17 @@ impl AppInner {
             network = self.network_diagnostics() => network?,
         };
         network.ensure_probe_safe()?;
+        let probe_iface = state
+            .default_outbound_interface
+            .clone()
+            .or_else(|| network.outbound_interface.clone());
         let config = build_probe_config_with_interface(
             &state,
             ports.proxy_port,
             ports.controller_port,
             &ports.secret,
             &self.runtime_dir,
-            network.outbound_interface.as_deref(),
+            probe_iface.as_deref(),
         )?;
         let live_routes = if !state.direct_only && self.connection.lock().await.connected {
             self.runtime_probe_routes.lock_recover().clone()
@@ -466,7 +474,13 @@ impl AppInner {
                 for connection in response
                     .connections
                     .iter()
-                    .filter(|c| c.chains.iter().any(|name| names.contains(name)))
+                    .filter(|c| {
+                        c.chains.iter().any(|name| {
+                            names.contains(name)
+                                || crate::config::unwrap_runtime_proxy_node_id(name)
+                                    .is_some_and(|node_id| ids.iter().any(|id| id == node_id))
+                        })
+                    })
                     .filter(|c| restricted_connection(&c.chains, mode))
                 {
                     mihomo_api::close_connection(&client, &controller, &connection.id).await?;
@@ -508,8 +522,37 @@ impl AppInner {
             }
         };
         let paused = data.rule_pause_reasons();
+        let needs_iface_check = data.default_outbound_interface.is_some()
+            || data.nodes.iter().any(|n| n.is_direct())
+            || data
+                .rules
+                .iter()
+                .any(|rule| rule.outbound_interface_trimmed().is_some());
+        let active_interfaces = if needs_iface_check {
+            let own_tun = self.own_tun_interface_names().await;
+            let fake_ip_net = data.dns.effective_fake_ip_net();
+            tokio::task::spawn_blocking(move || {
+                crate::network_interfaces::active_interface_names(&own_tun, Some(fake_ip_net))
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
         let mut connection = self.connection.lock().await;
-        connection.routing_warning = if !connection.connected || data.direct_only {
+        if !connection.connected {
+            connection.routing_warning = None;
+            return;
+        }
+        if let Some(iface) = data.default_outbound_interface.as_deref() {
+            if !active_interfaces.contains(iface) {
+                connection.routing_warning = Some(format!(
+                    "默认出站网卡「{iface}」当前未检测到在线状态，流量暂不可用；接入网卡后将自动恢复，或在设置中切换网卡。"
+                ));
+                return;
+            }
+        }
+        connection.routing_warning = if data.direct_only {
             None
         } else if data.default_exit_mode == DefaultExitMode::Auto
             && crate::config::nodes_for_auto(&data).is_empty()
@@ -531,29 +574,59 @@ impl AppInner {
                 },
             )
         } else {
-            let blocked = data
-                .rules
-                .iter()
-                .filter(|rule| {
-                    !paused.contains_key(&rule.id)
-                        && !data.global_proxy
-                        && match rule.target.kind {
-                            TargetKind::Region => {
-                                rule.target.value.as_deref().is_some_and(&region_blocked)
-                            }
-                            TargetKind::Node => rule.target.value.as_deref().is_some_and(|id| {
-                                data.node(id).is_none_or(|n| {
-                                    !data.node_available(n)
-                                        || n.probe_error.is_some()
-                                        || n.geo.is_none()
-                                })
-                            }),
-                            _ => false,
+            let mut blocked = 0usize;
+            let mut offline_ifaces = std::collections::BTreeSet::new();
+            let mut offline_nic_rules = 0usize;
+            for rule in data.rules.iter().filter(|rule| {
+                !paused.contains_key(&rule.id) && !data.global_proxy
+            }) {
+                let mut rule_blocked = false;
+                let mut node_direct_iface: Option<&str> = None;
+                match rule.target.kind {
+                    TargetKind::Region => {
+                        if rule.target.value.as_deref().is_some_and(&region_blocked) {
+                            blocked += 1;
+                            rule_blocked = true;
                         }
-                })
-                .count();
-            (blocked > 0)
-                .then(|| format!("{blocked} 条规则暂无可用节点，相关请求已阻断。可在规则页查看。"))
+                    }
+                    TargetKind::Node => {
+                        let Some(node) = rule.target.value.as_deref().and_then(|id| data.node(id)) else {
+                            blocked += 1;
+                            continue;
+                        };
+                        if !data.node_available(node) {
+                            blocked += 1;
+                            rule_blocked = true;
+                        } else if node.is_direct() {
+                            node_direct_iface = data.effective_node_interface(node);
+                        } else if node.probe_error.is_some() || node.geo.is_none() {
+                            blocked += 1;
+                            rule_blocked = true;
+                        }
+                    }
+                    _ => {}
+                }
+                if !rule_blocked {
+                    if let Some(iface) = rule.outbound_interface_trimmed().or(node_direct_iface) {
+                        if !active_interfaces.contains(iface) {
+                            offline_nic_rules += 1;
+                            offline_ifaces.insert(iface.to_string());
+                        }
+                    }
+                }
+            }
+            if blocked > 0 {
+                Some(format!(
+                    "{blocked} 条规则暂无可用节点，相关请求已阻断。可在规则页查看。"
+                ))
+            } else if offline_nic_rules > 0 {
+                let list = offline_ifaces.into_iter().collect::<Vec<_>>().join("、");
+                Some(format!(
+                    "{offline_nic_rules} 条规则绑定的出站网卡（{list}）当前未检测到在线状态，可在规则页或节点页调整网卡绑定。"
+                ))
+            } else {
+                None
+            }
         };
     }
 
@@ -587,7 +660,7 @@ impl AppInner {
         let targets = state
             .nodes
             .iter()
-            .filter(|node| state.node_available(node))
+            .filter(|node| state.node_available(node) && node.needs_geo_verification())
             .filter(|node| wanted.as_ref().is_none_or(|ids| ids.contains(&node.id)))
             .cloned()
             .collect::<Vec<_>>();
@@ -629,13 +702,17 @@ impl AppInner {
             probe_state.nodes = crate::nodes::probe_nodes(&probe_state, &requested)?;
             let network = self.network_diagnostics().await?;
             network.ensure_probe_safe()?;
+            let probe_iface = probe_state
+                .default_outbound_interface
+                .clone()
+                .or_else(|| network.outbound_interface.clone());
             let config = build_probe_config_with_interface(
                 &probe_state,
                 ports.proxy_port,
                 ports.controller_port,
                 &ports.secret,
                 &self.runtime_dir,
-                network.outbound_interface.as_deref(),
+                probe_iface.as_deref(),
             )?;
             let ctrl = ControllerInfo {
                 port: ports.controller_port,
@@ -808,7 +885,10 @@ pub(super) fn reconcile_scan_results(data: &mut StoredState) {
     }
     let mut fastest: BTreeMap<String, u32> = BTreeMap::new();
     for node in &data.nodes {
-        if !data.node_available(node) || node.probe_error.is_some() {
+        if !node.needs_geo_verification()
+            || !data.node_available(node)
+            || node.probe_error.is_some()
+        {
             continue;
         }
         let Some(geo) = node.geo.as_ref() else {

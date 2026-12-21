@@ -3282,5 +3282,24 @@ export const PROTOCOL_FIELDS: Record<string, { label: string; fields: NodeField[
         "help": "引用现有节点名称，不能形成循环"
       }
     ]
+  },
+  "direct": {
+    "label": "指定网卡直连",
+    "fields": [
+      {
+        "path": "name",
+        "label": "节点名称",
+        "type": "text",
+        "group": "基本信息",
+        "help": "用于在规则或 DNS 解析中识别该直连出口，例如：有线网卡直连"
+      },
+      {
+        "path": "interface-name",
+        "label": "出站网卡",
+        "type": "text",
+        "group": "基本信息",
+        "help": "流量将不经过代理服务器，直接从选定的本地网卡发出（需要连接物理或可用路由网卡）"
+      }
+    ]
   }
 };

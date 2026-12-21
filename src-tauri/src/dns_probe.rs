@@ -342,6 +342,10 @@ pub async fn test_record(
     }
     let policy = preferences.policy_for(&domain);
     let matched_rule = policy.map(|(rule, _)| rule.to_owned());
+    let has_bound_outbound = matched_rule
+        .as_deref()
+        .and_then(|rule| preferences.policy_outbound_for(rule))
+        .is_some();
     let servers: Vec<(String, String)> = if let Some((_, servers)) = policy {
         servers
             .iter()
@@ -409,7 +413,14 @@ pub async fn test_record(
             .unwrap_or_else(|_| Err(anyhow::anyhow!("DNS 测试超时（12 秒）")));
             let (addresses, error) = match result {
                 Ok(ips) => (ips.iter().map(ToString::to_string).collect(), None),
-                Err(e) => (vec![], Some(e.to_string())),
+                Err(e) => (
+                    vec![],
+                    Some(if has_bound_outbound {
+                        format!("{e}（当前测试经由系统默认路由直连探测，未经过绑定的直连网卡出口）")
+                    } else {
+                        e.to_string()
+                    }),
+                ),
             };
             (
                 index,
@@ -641,12 +652,13 @@ mod tests {
                     );
                 }
                 let ordinary = udp(listen, "public.example", 1).await?;
+                let fake_net = data.dns.effective_fake_ip_net();
                 ensure!(
                     ordinary.len() == 1
                         && if probe {
                             ordinary[0] == "192.0.2.20".parse::<IpAddr>()?
                         } else {
-                            ordinary[0].to_string().starts_with("198.18.")
+                            matches!(ordinary[0], IpAddr::V4(v4) if fake_net.contains(&v4))
                         },
                     "ordinary domain must retain its DNS mode"
                 );
@@ -842,5 +854,599 @@ mod tests {
         });
         assert_eq!(udp(address, DOMAIN, 1).await.unwrap().len(), 1);
         fixture.await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Mihomo"]
+    async fn real_core_routes_multi_nic_direct_node_fakeip_dns_outbound_and_live_connections() {
+        use crate::{
+            core::{ProbeCore, ProbePorts},
+            mihomo_api::{self, ControllerInfo},
+            models::{ManagedNode, MatchType, RouteRule, RuleTarget, TargetKind},
+            network_interfaces,
+            telemetry,
+            test_support::{self, TestDir},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let custom_fake_net: ipnet::Ipv4Net = "198.19.0.0/16".parse().unwrap();
+        let ifaces = network_interfaces::list_network_interfaces(&[], Some(custom_fake_net))
+            .await
+            .unwrap();
+        let physical = ifaces
+            .iter()
+            .find(|i| i.is_default && !i.ipv4.is_empty())
+            .or_else(|| ifaces.iter().find(|i| i.is_physical && !i.ipv4.is_empty()))
+            .or_else(|| ifaces.iter().find(|i| i.usable && !i.ipv4.is_empty()))
+            .expect("host must have at least one active IPv4 physical interface");
+        let lan_ip: std::net::Ipv4Addr = physical.ipv4[0].parse().unwrap();
+        let iface_name = physical.name.clone();
+
+        // Bind a real HTTP echo server on the physical NIC's IPv4 so Mihomo dials it via `interface-name: <iface_name>`.
+        let http_listener = tokio::net::TcpListener::bind((lan_ip, 0)).await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _peer)) = http_listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /hold ") {
+                        tokio::time::sleep(Duration::from_millis(900)).await;
+                    }
+                    let _ = stream
+                        .write_all(&crate::test_support::http_response(
+                            "200 OK",
+                            "Content-Type: text/plain\r\nConnection: close\r\n",
+                            b"via-direct-nic",
+                        ))
+                        .await;
+                });
+            }
+        });
+
+        // Bind a real UDP DNS server on the physical NIC's IPv4 for `+.corp.example` (bound to DNS-OUT-1).
+        let bound_dns_socket = tokio::net::UdpSocket::bind((lan_ip, 0)).await.unwrap();
+        let bound_dns_addr = bound_dns_socket.local_addr().unwrap();
+        let bound_dns_hits = Arc::new(AtomicUsize::new(0));
+        let bound_dns_hits_clone = Arc::clone(&bound_dns_hits);
+        let bound_dns_task = tokio::spawn(async move {
+            let mut bytes = [0u8; 512];
+            loop {
+                let Ok((n, peer)) = bound_dns_socket.recv_from(&mut bytes).await else {
+                    break;
+                };
+                bound_dns_hits_clone.fetch_add(1, Ordering::SeqCst);
+                let mut answer = bytes[..n].to_vec();
+                answer[2] = 0x81;
+                answer[3] = 0x80;
+                answer[7] = 1;
+                answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+                answer.extend_from_slice(&lan_ip.octets());
+                let _ = bound_dns_socket.send_to(&answer, peer).await;
+            }
+        });
+
+        let plain_dns = DnsFixture::new(33).await;
+        let default_dns = DnsFixture::new(44).await;
+
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.direct_only = false;
+        data.global_proxy = false;
+        data.dns_enhanced = true;
+        data.default_outbound_interface = Some(iface_name.clone());
+        data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({
+            "ip": "203.0.113.10",
+            "countryCode": "US",
+            "country": "US",
+            "source": "fixture",
+            "checkedAt": chrono::Utc::now()
+        })).unwrap());
+        data.selected_region = Some("US".into());
+        data.nodes.push(ManagedNode {
+            id: "direct-nic-1".into(),
+            name: "LAN Direct NIC".into(),
+            protocol: "direct".into(),
+            server: String::new(),
+            port: 0,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str(&format!(
+                "name: \"LAN Direct NIC\"\ntype: direct\ninterface-name: \"{iface_name}\""
+            ))
+            .unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        });
+        data.rules = vec![RouteRule {
+            id: "r-corp".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "corp.example".into(),
+            target: RuleTarget {
+                kind: TargetKind::Node,
+                value: Some("direct-nic-1".into()),
+            },
+            outbound_interface: None,
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        }];
+        data.dns.fake_ip_range = Some("198.19.0.1/16".into());
+        data.dns
+            .policies
+            .insert("+.corp.example".into(), vec![bound_dns_addr.to_string()]);
+        data.dns
+            .policy_outbounds
+            .insert("+.corp.example".into(), "direct-nic-1".into());
+        data.dns
+            .policies
+            .insert("+.plain.example".into(), vec![plain_dns.address.to_string()]);
+
+        let app = test_support::app(dir.path(), data.clone());
+        let ports = ProbePorts::allocate().unwrap();
+        let proxy_port = ports.proxy_port;
+        let controller = ControllerInfo {
+            port: ports.controller_port,
+            secret: ports.secret.clone(),
+        };
+        let exit_port = loop {
+            let candidate = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+            if candidate != ports.controller_port {
+                break candidate;
+            }
+        };
+        let built = crate::config::build_runtime_config_with_controller(
+            &data,
+            ports.proxy_port,
+            false,
+            ports.controller_port,
+            &ports.secret,
+            exit_port,
+            dir.path(),
+        )
+        .unwrap();
+
+        let reserve = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dns_listen = reserve.local_addr().unwrap();
+        let mut yaml_doc: serde_yaml::Value = serde_yaml::from_str(&built.yaml).unwrap();
+        yaml_doc["dns"]["listen"] = dns_listen.to_string().into();
+        yaml_doc["dns"]["nameserver"] =
+            serde_yaml::to_value(vec![default_dns.address.to_string()]).unwrap();
+        yaml_doc["dns"]["proxy-server-nameserver"] = yaml_doc["dns"]["nameserver"].clone();
+        drop(reserve);
+
+        let process = ProbeCore::start(
+            &app.core_path().unwrap(),
+            dir.path(),
+            &serde_yaml::to_string(&yaml_doc).unwrap(),
+            ports,
+        )
+        .await
+        .unwrap();
+
+        let result: Result<()> = async {
+            // 1. Ordinary domain gets Fake-IP inside 198.19.0.0/16 (NOT 198.18.0.0/16).
+            let ordinary = udp(dns_listen, "public.example", 1).await?;
+            ensure!(
+                ordinary.len() == 1
+                    && matches!(ordinary[0], IpAddr::V4(v4) if custom_fake_net.contains(&v4)),
+                "expected 198.19.0.0/16 fake-ip for public.example, got {ordinary:?}"
+            );
+
+            // 2. Domain with bound DNS outbound stays in Fake-IP (198.19.0.0/16), while unbound policy returns real IP.
+            let corp_dns = udp(dns_listen, "app.corp.example", 1).await?;
+            ensure!(
+                corp_dns.len() == 1
+                    && matches!(corp_dns[0], IpAddr::V4(v4) if custom_fake_net.contains(&v4)),
+                "bound policy domain must stay in 198.19.0.0/16 fake-ip, got {corp_dns:?}"
+            );
+            let plain_res = udp(dns_listen, "app.plain.example", 1).await?;
+            ensure!(
+                plain_res == ["192.0.2.33".parse::<IpAddr>()?],
+                "unbound policy domain must return real IP, got {plain_res:?}"
+            );
+
+            // 3. Flush Fake-IP cache via live controller REST API.
+            let ctrl_client = mihomo_api::client()?;
+            mihomo_api::flush_fakeip_cache(&ctrl_client, &controller).await?;
+
+            // 4. Verify DNS-OUT-1 proxy group exists and selects our `type: direct` node.
+            let paths = mihomo_api::proxy_paths(
+                &ctrl_client,
+                &controller,
+                vec!["DNS-OUT-1".into(), "NODE-r-corp".into()],
+            )
+            .await?;
+            let dns_out_now = paths.proxies.get("DNS-OUT-1").and_then(|p| p.now.as_deref());
+            ensure!(
+                dns_out_now == Some("LAN Direct NIC"),
+                "expected DNS-OUT-1 -> LAN Direct NIC, got {dns_out_now:?}"
+            );
+
+            // 5. Real HTTP request via mixed-port to app.corp.example:<http_port>:
+            //    Resolves via 192.168.5.122:<bound_dns_port>#DNS-OUT-1 and routes via NODE-r-corp -> LAN Direct NIC (`en0`)!
+            let proxy_client = reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all(format!(
+                    "http://127.0.0.1:{proxy_port}"
+                ))?)
+                .timeout(Duration::from_secs(6))
+                .build()?;
+            let body = proxy_client
+                .get(format!("http://app.corp.example:{http_port}/ping"))
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            ensure!(body == "via-direct-nic", "unexpected echo body: {body}");
+            ensure!(
+                bound_dns_hits.load(Ordering::SeqCst) > 0,
+                "bound DNS server on physical NIC never received a query via #DNS-OUT-1!"
+            );
+
+            // 6. Hold a live request open and verify real Mihomo `/connections` -> Vela telemetry attribution!
+            let hold_client = proxy_client.clone();
+            let hold_url = format!("http://app.corp.example:{http_port}/hold");
+            let hold_task = tokio::spawn(async move { hold_client.get(hold_url).send().await });
+            let mut matched_conn = None;
+            for _ in 0..25 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let raw = mihomo_api::connections(&ctrl_client, &controller).await?;
+                let enriched = telemetry::enrich_connections_with_context(
+                    raw,
+                    &data,
+                    Some(&iface_name),
+                    false,
+                    chrono::Utc::now(),
+                );
+                if let Some(conn) = enriched
+                    .connections
+                    .into_iter()
+                    .find(|c| c.host.eq_ignore_ascii_case("app.corp.example"))
+                {
+                    matched_conn = Some(conn);
+                    break;
+                }
+            }
+            let hold_resp = hold_task.await??.error_for_status()?.text().await?;
+            ensure!(hold_resp == "via-direct-nic");
+            let conn = matched_conn.ok_or_else(|| anyhow::anyhow!("did not observe live app.corp.example connection in /connections"))?;
+            ensure!(conn.exit_kind == "direct", "expected exit_kind=direct, got {:?}", conn.exit_kind);
+            ensure!(
+                conn.exit_node.as_deref() == Some("LAN Direct NIC"),
+                "expected exit_node=LAN Direct NIC, got {:?}",
+                conn.exit_node
+            );
+            ensure!(
+                conn.outbound_interface.as_deref() == Some(iface_name.as_str()),
+                "expected outbound_interface={iface_name}, got {:?}",
+                conn.outbound_interface
+            );
+            ensure!(
+                conn.outbound_interface_source.as_deref() == Some("node"),
+                "expected outbound_interface_source=node, got {:?}",
+                conn.outbound_interface_source
+            );
+
+            Ok(())
+        }
+        .await;
+
+        process.stop().await;
+        http_task.abort();
+        bound_dns_task.abort();
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the prepared Mihomo core and a real active host NIC"]
+    async fn real_core_routes_orthogonal_rule_outbound_interface_for_direct_and_proxy_rules() {
+        use crate::{
+            core::{ProbeCore, ProbePorts},
+            mihomo_api::{self, ControllerInfo},
+            models::{ManagedNode, MatchType, RouteRule, RuleTarget, TargetKind},
+            network_interfaces, telemetry,
+            test_support::{self, TestDir},
+        };
+        use std::net::{IpAddr, SocketAddr};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let ifaces = network_interfaces::list_network_interfaces(&[], None)
+            .await
+            .unwrap();
+        let real_nic = ifaces
+            .iter()
+            .find(|i| i.usable && i.is_physical && !i.ipv4.is_empty())
+            .or_else(|| ifaces.iter().find(|i| i.usable && !i.ipv4.is_empty()))
+            .expect("host must have an active IPv4 NIC");
+        let iface_name = real_nic.name.clone();
+        let lan_ip: std::net::Ipv4Addr = real_nic.ipv4[0].parse().unwrap();
+
+        // Real HTTP target server bound on the physical NIC IP (serves direct-nic rule).
+        let http_listener = tokio::net::TcpListener::bind(SocketAddr::from((lan_ip, 0)))
+            .await
+            .unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = http_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /hold ") {
+                        tokio::time::sleep(Duration::from_millis(750)).await;
+                    }
+                    let body = b"orthogonal-direct-nic";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(body).await;
+                });
+            }
+        });
+
+        // Real HTTP proxy fixture bound on the physical NIC IP (acts as JP proxy dialed through rule NIC).
+        let proxy_listener = tokio::net::TcpListener::bind(SocketAddr::from((lan_ip, 0)))
+            .await
+            .unwrap();
+        let jp_proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = proxy_listener.accept().await {
+                tokio::spawn(async move {
+                    loop {
+                        let mut header = Vec::new();
+                        while !header.ends_with(b"\r\n\r\n") {
+                            let Ok(byte) = stream.read_u8().await else {
+                                return;
+                            };
+                            header.push(byte);
+                            if header.len() > 16384 {
+                                return;
+                            }
+                        }
+                        if header.starts_with(b"CONNECT ") {
+                            if stream
+                                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            continue;
+                        }
+                        let req = String::from_utf8_lossy(&header);
+                        if req.contains("/hold") {
+                            tokio::time::sleep(Duration::from_millis(750)).await;
+                        }
+                        let body = b"orthogonal-jp-proxy-nic";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.write_all(body).await;
+                        return;
+                    }
+                });
+            }
+        });
+
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.direct_only = false;
+        data.global_proxy = false;
+        data.dns_enhanced = true;
+        data.default_outbound_interface = None;
+        data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({
+            "ip": "203.0.113.10", "countryCode": "US", "country": "US",
+            "source": "fixture", "checkedAt": chrono::Utc::now()
+        })).unwrap());
+        data.selected_region = Some("US".into());
+        data.nodes.push(ManagedNode {
+            id: "jp-lan".into(),
+            name: "JP LAN Proxy".into(),
+            protocol: "http".into(),
+            server: lan_ip.to_string(),
+            port: jp_proxy_port,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str(&format!(
+                "name: \"JP LAN Proxy\"\ntype: http\nserver: \"{lan_ip}\"\nport: {jp_proxy_port}"
+            ))
+            .unwrap(),
+            geo: Some(serde_json::from_value(serde_json::json!({
+                "ip": "203.0.113.81", "countryCode": "JP", "country": "Japan",
+                "source": "fixture", "checkedAt": chrono::Utc::now()
+            })).unwrap()),
+            latency_ms: Some(15),
+            checked_at: Some(chrono::Utc::now()),
+            probe_error: None,
+        });
+        data.dns
+            .hosts
+            .insert("app.direct-nic.example".into(), vec![lan_ip.to_string()]);
+        data.rules = vec![
+            RouteRule {
+                id: "r-direct-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "direct-nic.example".into(),
+                target: RuleTarget {
+                    kind: TargetKind::Direct,
+                    value: None,
+                },
+                outbound_interface: Some(iface_name.clone()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-proxy-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "proxy-nic.example".into(),
+                target: RuleTarget::region("JP"),
+                outbound_interface: Some(iface_name.clone()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+
+        let app = test_support::app(dir.path(), data.clone());
+        let ports = ProbePorts::allocate().unwrap();
+        let proxy_port = ports.proxy_port;
+        let controller = ControllerInfo {
+            port: ports.controller_port,
+            secret: ports.secret.clone(),
+        };
+        let exit_port = loop {
+            let candidate = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+            if candidate != ports.controller_port {
+                break candidate;
+            }
+        };
+        let built = crate::config::build_runtime_config_with_controller(
+            &data,
+            ports.proxy_port,
+            false,
+            ports.controller_port,
+            &ports.secret,
+            exit_port,
+            dir.path(),
+        )
+        .unwrap();
+
+        let process = ProbeCore::start(
+            &app.core_path().unwrap(),
+            dir.path(),
+            &built.yaml,
+            ports,
+        )
+        .await
+        .unwrap();
+
+        let result: Result<()> = async {
+            let ctrl_client = mihomo_api::client()?;
+            let proxy_client = reqwest::Client::builder()
+                .no_proxy()
+                .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{proxy_port}"))?)
+                .timeout(Duration::from_secs(6))
+                .build()?;
+
+            // 1. Direct + Rule NIC routes directly to physical NIC server and attributes source="rule".
+            let hold_direct_client = proxy_client.clone();
+            let hold_direct_url = format!("http://app.direct-nic.example:{http_port}/hold");
+            let hold_direct = tokio::spawn(async move { hold_direct_client.get(hold_direct_url).send().await });
+            let mut direct_conn = None;
+            for _ in 0..25 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let raw = mihomo_api::connections(&ctrl_client, &controller).await?;
+                let enriched = telemetry::enrich_connections_with_context(
+                    raw,
+                    &data,
+                    Some(&iface_name),
+                    false,
+                    chrono::Utc::now(),
+                );
+                if let Some(conn) = enriched
+                    .connections
+                    .into_iter()
+                    .find(|c| c.host.eq_ignore_ascii_case("app.direct-nic.example"))
+                {
+                    direct_conn = Some(conn);
+                    break;
+                }
+            }
+            let direct_body = hold_direct.await??.error_for_status()?.text().await?;
+            ensure!(direct_body == "orthogonal-direct-nic", "unexpected body: {direct_body}");
+            let direct_conn = direct_conn.ok_or_else(|| anyhow::anyhow!("did not observe app.direct-nic.example in /connections"))?;
+            ensure!(direct_conn.exit_kind == "direct", "got {:?}", direct_conn.exit_kind);
+            ensure!(direct_conn.exit_node.as_deref() == Some("DIRECT"), "got {:?}", direct_conn.exit_node);
+            ensure!(direct_conn.outbound_interface.as_deref() == Some(iface_name.as_str()));
+            ensure!(direct_conn.outbound_interface_source.as_deref() == Some("rule"), "got {:?}", direct_conn.outbound_interface_source);
+
+            // 2. Region JP + Rule NIC routes through cloned JP proxy bound to physical NIC and unwraps telemetry + strategy_exits!
+            let hold_proxy_client = proxy_client.clone();
+            let hold_proxy_url = format!("http://api.proxy-nic.example:80/hold");
+            let hold_proxy = tokio::spawn(async move { hold_proxy_client.get(hold_proxy_url).send().await });
+            let mut proxy_conn = None;
+            for _ in 0..25 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let raw = mihomo_api::connections(&ctrl_client, &controller).await?;
+                let enriched = telemetry::enrich_connections_with_context(
+                    raw,
+                    &data,
+                    Some(&iface_name),
+                    false,
+                    chrono::Utc::now(),
+                );
+                if let Some(conn) = enriched
+                    .connections
+                    .into_iter()
+                    .find(|c| c.host.eq_ignore_ascii_case("api.proxy-nic.example"))
+                {
+                    proxy_conn = Some(conn);
+                    break;
+                }
+            }
+            let proxy_body = hold_proxy.await??.error_for_status()?.text().await?;
+            ensure!(proxy_body == "orthogonal-jp-proxy-nic", "unexpected body: {proxy_body}");
+            let proxy_conn = proxy_conn.ok_or_else(|| anyhow::anyhow!("did not observe api.proxy-nic.example in /connections"))?;
+            ensure!(proxy_conn.exit_kind == "proxy", "got {:?}", proxy_conn.exit_kind);
+            ensure!(proxy_conn.exit_node.as_deref() == Some("JP LAN Proxy"), "got {:?}", proxy_conn.exit_node);
+            ensure!(proxy_conn.country_code.as_deref() == Some("JP"), "got {:?}", proxy_conn.country_code);
+            ensure!(proxy_conn.outbound_interface.as_deref() == Some(iface_name.as_str()));
+            ensure!(proxy_conn.outbound_interface_source.as_deref() == Some("rule"), "got {:?}", proxy_conn.outbound_interface_source);
+
+            // 3. Verify strategy_exits unwraps synthetic proxy names back to real ManagedNode names.
+            {
+                let mut conn_state = app.connection.lock().await;
+                conn_state.connected = true;
+            }
+            *app.runtime_controller.lock().unwrap() = Some(controller.clone());
+            let exits = app
+                .strategy_exits(Some(vec!["r-direct-nic".into(), "r-proxy-nic".into()]))
+                .await?;
+            let jp_exit = exits
+                .rules
+                .iter()
+                .find(|r| r.rule_id.as_deref() == Some("r-proxy-nic"))
+                .expect("r-proxy-nic exit");
+            ensure!(
+                jp_exit.active_node.as_deref() == Some("JP LAN Proxy"),
+                "strategy_exits must unwrap synthetic proxy name, got {:?}",
+                jp_exit.active_node
+            );
+            ensure!(jp_exit.country_code.as_deref() == Some("JP"));
+            ensure!(jp_exit.error.is_none(), "unexpected error: {:?}", jp_exit.error);
+
+            let dir_exit = exits
+                .rules
+                .iter()
+                .find(|r| r.rule_id.as_deref() == Some("r-direct-nic"))
+                .expect("r-direct-nic exit");
+            ensure!(dir_exit.error.is_none(), "unexpected error: {:?}", dir_exit.error);
+
+            // Silence unused import warning for IpAddr if needed.
+            let _ = IpAddr::V4(lan_ip);
+            Ok(())
+        }
+        .await;
+
+        process.stop().await;
+        http_task.abort();
+        proxy_task.abort();
+        result.unwrap();
     }
 }

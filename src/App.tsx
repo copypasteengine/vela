@@ -59,7 +59,7 @@ import {
   loadPreferredTerminalShell,
 } from "./terminalProxy";
 import type { ConnectionMode, RoutingPolicy, ThemePreference } from "./types";
-import { cx } from "./utils";
+import { cx, isDirectNode } from "./utils";
 
 const LINUX_RESIZE_EDGES: Array<{
   edge:
@@ -485,7 +485,9 @@ function AppContent() {
     : snapshot.globalProxy
       ? "global"
       : "split";
-  const hasAvailableNodes = snapshot.nodes.some((node) => node.available);
+  const hasAvailableNodes = snapshot.nodes.some(
+    (node) => node.available && !isDirectNode(node),
+  );
   const testingDelays = controller.busy === "delay-test";
   const scanning = snapshot.scan.running;
   const themeOrder: ThemePreference[] = ["system", "light", "dark"];
@@ -953,6 +955,9 @@ function AppContent() {
                     onCheckHelper={controller.checkHelper}
                     onSetAllowLan={controller.setAllowLan}
                     onSetDnsEnhanced={controller.setDnsEnhanced}
+                    onSetDefaultOutboundInterface={
+                      controller.setDefaultOutboundInterface
+                    }
                     onSetIpv6Enabled={controller.setIpv6Enabled}
                     onSetTheme={controller.setTheme}
                     onCheckCoreUpdate={controller.checkCoreUpdate}

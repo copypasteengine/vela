@@ -1110,7 +1110,9 @@ pub fn export_node_share_link(node: &crate::models::ManagedNode) -> Result<NodeS
         "wireguard" => export_wireguard(map, &node.name, &node.server, node.port),
         _ => None,
     };
-    let note = if link.is_none() {
+    let note = if protocol == "direct" {
+        Some("直连网卡节点绑定本机接口，无通用分享链接，可复制下方完整 YAML 导入或查看。".into())
+    } else if link.is_none() {
         Some(format!(
             "{} 协议暂不生成单条分享链接，可复制下方完整 Mihomo YAML 导入。",
             node.protocol

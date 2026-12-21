@@ -519,6 +519,7 @@ fn domain_suffix_validation_accepts_single_label_tlds_and_rejects_malformed() {
                 kind: TargetKind::Direct,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             no_resolve: None,
             subscription_id: None,

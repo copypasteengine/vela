@@ -115,6 +115,38 @@ impl AppInner {
             .connect_stage(revision, self.network_diagnostics())
             .await?;
         network.ensure_connect_safe()?;
+        let needs_iface_validation = state.default_outbound_interface.is_some()
+            || state
+                .rules
+                .iter()
+                .any(|rule| rule.enabled && rule.outbound_interface_trimmed().is_some())
+            || state
+                .nodes
+                .iter()
+                .any(|node| node.is_direct() && state.node_available(node))
+            || state.dns.fake_ip_range.is_some();
+        if needs_iface_validation {
+            let own_tun = self.own_tun_interface_names().await;
+            let state_clone = state.clone();
+            let own_tun_clone = own_tun.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::tun::validate_network_invariants(&state_clone, &own_tun_clone)
+            })
+            .await
+            .map_err(|error| anyhow!("校验网络配置失败：{error}"))??;
+            if let Some(iface) = state.default_outbound_interface.as_deref() {
+                let fake_ip_net = state.dns.effective_fake_ip_net();
+                let active = tokio::task::spawn_blocking(move || {
+                    crate::network_interfaces::active_interface_names(&own_tun, Some(fake_ip_net))
+                })
+                .await
+                .map_err(|error| anyhow!("检查本地网卡状态失败：{error}"))?;
+                anyhow::ensure!(
+                    active.contains(iface),
+                    "指定的默认出站网卡「{iface}」当前不在线或不存在，请检查网卡连接或在设置中切换为跟随系统"
+                );
+            }
+        }
         let proxy_port = crate::core::runtime_proxy_port(state.allow_lan, state.proxy_port)?;
         if !enable_tun {
             self.prepare_geo_runtime(&state, false).await?;
@@ -264,6 +296,7 @@ impl AppInner {
             .unwrap_or_else(Utc::now);
         self.start_controller_monitor(controller, session_id);
         let fallback_direct = state.fallback == DefaultFallback::Direct && !state.global_proxy;
+        self.refresh_routing_warning().await;
         self.trigger_exit_check();
         Ok(Some(if state.direct_only {
             if enable_tun {

@@ -230,6 +230,7 @@ mod tests {
                         kind: preset.default_target_kind,
                         value: None,
                     },
+                    outbound_interface: None,
                     enabled: true,
                     no_resolve: item.match_type.supports_resolution().then_some(item.no_resolve),
                     subscription_id: None,

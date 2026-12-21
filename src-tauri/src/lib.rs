@@ -27,6 +27,7 @@ mod models;
 mod mrs;
 mod network_diagnostics;
 mod network_events;
+mod network_interfaces;
 #[cfg(test)]
 mod network_preferences_tests;
 mod node_files;
@@ -295,6 +296,8 @@ pub fn run() {
             commands::set_tun_preferences,
             commands::test_dns,
             commands::set_ipv6_enabled,
+            commands::set_default_outbound_interface,
+            commands::list_network_interfaces,
             commands::set_theme,
             commands::check_core_update,
             commands::install_core_update,

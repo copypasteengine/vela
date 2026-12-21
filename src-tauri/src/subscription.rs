@@ -43,10 +43,30 @@ pub struct ParsedProxy {
 
 impl ParsedProxy {
     pub fn fingerprint(&self) -> String {
+        if self.protocol.eq_ignore_ascii_case("direct") {
+            let iface = self
+                .proxy["interface-name"]
+                .as_str()
+                .unwrap_or_default()
+                .trim();
+            return format!("direct|{}|{}", iface, self.name);
+        }
         format!(
             "{}|{}|{}|{}",
             self.protocol, self.server, self.port, self.name
         )
+    }
+
+    pub fn fallback_label(&self) -> &str {
+        if !self.server.is_empty() {
+            &self.server
+        } else {
+            self.proxy["interface-name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&self.protocol)
+        }
     }
 }
 

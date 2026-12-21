@@ -30,6 +30,7 @@ import {
   cx,
   countryMark,
   formatRelative,
+  isDirectNode,
   latencyLabel,
   latencyTone,
   locationLine,
@@ -153,14 +154,14 @@ export default function NodesPage({
   const { foregroundScan, routingBusy: controlsDisabled, backgroundScan } =
     interactionState(snapshot, busy);
   const availableNodeCount = useMemo(
-    () => snapshot.nodes.filter((node) => node.available).length,
+    () => snapshot.nodes.filter((node) => node.available && !isDirectNode(node)).length,
     [snapshot.nodes],
   );
   const hasAvailableNodes = availableNodeCount > 0;
   const attentionNodeIds = useMemo(
     () =>
       snapshot.nodes
-        .filter((node) => node.available && (Boolean(node.probeError) || !node.geo))
+        .filter((node) => !isDirectNode(node) && node.available && (Boolean(node.probeError) || !node.geo))
         .map((node) => node.id),
     [snapshot.nodes],
   );
@@ -192,7 +193,8 @@ export default function NodesPage({
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     return snapshot.nodes.filter((node) => {
-      if (filter === "unscanned" && node.geo) return false;
+      const direct = isDirectNode(node);
+      if (filter === "unscanned" && (direct || node.geo)) return false;
       if (
         filter !== "all" &&
         filter !== "unscanned" &&
@@ -200,20 +202,31 @@ export default function NodesPage({
       ) {
         return false;
       }
-      if (statusFilter === "healthy" && (!node.available || !node.geo || Boolean(node.probeError))) {
+      if (
+        statusFilter === "healthy" &&
+        (!node.available ||
+          (direct ? node.interfaceOnline === false : !node.geo || Boolean(node.probeError)))
+      ) {
         return false;
       }
-      if (statusFilter === "failed" && !node.probeError) return false;
-      if (statusFilter === "unscanned" && (Boolean(node.geo) || Boolean(node.probeError))) {
+      if (
+        statusFilter === "failed" &&
+        !node.probeError &&
+        !(direct && node.interfaceOnline === false)
+      ) {
+        return false;
+      }
+      if (statusFilter === "unscanned" && (direct || Boolean(node.geo) || Boolean(node.probeError))) {
         return false;
       }
       if (statusFilter === "pinned" && !node.regionPinned) return false;
       if (statusFilter === "chain" && !node.dialerProxy) return false;
       if (
         unlockFilter !== "all" &&
-        !node.probeCache?.unlock?.services.some(
-          (item) => item.service === unlockFilter && item.status === "unlocked",
-        )
+        (direct ||
+          !node.probeCache?.unlock?.services.some(
+            (item) => item.service === unlockFilter && item.status === "unlocked",
+          ))
       ) {
         return false;
       }
@@ -225,6 +238,7 @@ export default function NodesPage({
       return [
         node.name,
         node.server,
+        node.interfaceName,
         node.geo?.ip,
         node.geo?.city,
         node.geo?.country,
@@ -247,7 +261,7 @@ export default function NodesPage({
 
   const bestLatency = regions.find((r) => r.bestLatencyMs != null)?.bestLatencyMs ?? null;
   const unscannedCount = useMemo(
-    () => snapshot.nodes.filter((node) => !node.geo).length,
+    () => snapshot.nodes.filter((node) => !isDirectNode(node) && !node.geo).length,
     [snapshot.nodes],
   );
   const displayedNodes = useMemo(() => {
@@ -289,11 +303,11 @@ export default function NodesPage({
   const activeRegionNodes = useMemo(() => {
     if (filter === "all") return [] as NodeView[];
     return snapshot.nodes.filter((node) =>
-      filter === "unscanned" ? !node.geo : node.geo?.countryCode === filter,
+      filter === "unscanned" ? !isDirectNode(node) && !node.geo : node.geo?.countryCode === filter,
     );
   }, [filter, snapshot.nodes]);
   const activeRegionAvailableIds = useMemo(
-    () => activeRegionNodes.filter((node) => node.available).map((node) => node.id),
+    () => activeRegionNodes.filter((node) => node.available && !isDirectNode(node)).map((node) => node.id),
     [activeRegionNodes],
   );
   const activeLabel =
@@ -411,7 +425,7 @@ export default function NodesPage({
             <button
               className="button subtle"
               type="button"
-              disabled={controlsDisabled || snapshot.nodes.filter((node) => node.available).length < 2}
+              disabled={controlsDisabled || availableNodeCount < 2}
               onClick={() => setChainDialog({})}
             >
               <Link2 size={16} aria-hidden="true" />
@@ -445,7 +459,7 @@ export default function NodesPage({
                 className="button subtle"
                 type="button"
                 onClick={onScan}
-                disabled={controlsDisabled || !snapshot.nodes.some((node) => node.available)}
+                disabled={controlsDisabled || !hasAvailableNodes}
                 title="核验全部节点"
                 aria-label="核验全部节点"
               >
@@ -684,6 +698,7 @@ export default function NodesPage({
                     if (
                       targetNode &&
                       !controlsDisabled &&
+                      !isDirectNode(targetNode) &&
                       targetNode.available &&
                       targetNode.geo &&
                       !targetNode.probeError &&
@@ -814,12 +829,17 @@ function NodeCard({
       onToast?.("复制失败", "error");
     }
   };
+  const isDirect = isDirectNode(node);
   const pinRegion = node.pinnedRegion || regionCode;
   const pinningRegion =
     busy === `pin:${pinRegion}:${node.regionPinned ? "auto" : node.id}`;
-  const networkMeta = node.geo?.asn
-    ? `AS${node.geo.asn}${node.geo.organization ? ` · ${node.geo.organization}` : ""}`
-    : `${node.server}:${node.port}`;
+  const networkMeta = isDirect
+    ? node.interfaceName
+      ? `出站网卡：${node.interfaceName}${node.interfaceOverridden ? "（本机覆盖）" : ""}`
+      : "未指定网卡"
+    : node.geo?.asn
+      ? `AS${node.geo.asn}${node.geo.organization ? ` · ${node.geo.organization}` : ""}`
+      : `${node.server}:${node.port}`;
   const bars = latencyBars(node.latencyMs, Boolean(node.probeError));
   const tone = latencyTone(node.probeError ? null : node.latencyMs);
   const stability = node.stability;
@@ -832,9 +852,10 @@ function NodeCard({
         .filter(Boolean)
         .join(" · ")
     : undefined;
-  const cachedSpeed = node.probeCache?.speed ?? null;
-  const unlockedServices =
-    node.probeCache?.unlock?.services.filter((item) => item.status === "unlocked") ?? [];
+  const cachedSpeed = isDirect ? null : (node.probeCache?.speed ?? null);
+  const unlockedServices = isDirect
+    ? []
+    : (node.probeCache?.unlock?.services.filter((item) => item.status === "unlocked") ?? []);
 
   return (
     <motion.article
@@ -850,22 +871,31 @@ function NodeCard({
       data-row-id={node.id}
       tabIndex={rowIndex === 0 ? 0 : -1}
       onFocus={() => {
-        if (regionCode !== "unscanned") onHoverRegion?.(regionCode);
+        if (!isDirect && regionCode !== "unscanned") onHoverRegion?.(regionCode);
       }}
       onMouseEnter={() => {
-        if (regionCode !== "unscanned") onHoverRegion?.(regionCode);
+        if (!isDirect && regionCode !== "unscanned") onHoverRegion?.(regionCode);
       }}
       onMouseLeave={() => onHoverRegion?.(null)}
     >
       <div className="node-pass-main">
         <div className="node-name-row">
           {showRegionMark && (
-            <span className="node-region-pill" title={regionCode === "unscanned" ? "等待识别" : countryName(regionCode)}>
-              {regionCode === "unscanned" ? "··" : countryMark(regionCode)}
+            <span
+              className="node-region-pill"
+              title={
+                isDirect
+                  ? "指定网卡直连"
+                  : regionCode === "unscanned"
+                    ? "等待识别"
+                    : countryName(regionCode)
+              }
+            >
+              {isDirect ? "NIC" : regionCode === "unscanned" ? "··" : countryMark(regionCode)}
             </span>
           )}
           <strong title={node.name}>{node.name}</strong>
-          {stability?.score != null && stability.grade && (
+          {!isDirect && stability?.score != null && stability.grade && (
             <span
               className={cx("node-stability-pill", stability.grade)}
               title={stabilityTitle}
@@ -873,12 +903,23 @@ function NodeCard({
               {GRADE_LABELS[stability.grade]} {stability.score}
             </span>
           )}
+          {isDirect && node.interfaceOnline === false && (
+            <em className="node-status-tag">网卡离线</em>
+          )}
           {node.selected && <em className="node-status-tag current">当前出口</em>}
           {node.regionPinned && !node.selected && <em className="node-status-tag pinned">已固定</em>}
         </div>
         <div className="node-pass-telemetry">
           <span className="node-pass-loc" title={node.geo ? locationLine(node) : undefined}>
-            {node.geo ? `${locationLine(node)}${node.probeError ? " · 历史" : ""}` : node.probeError ? "核验失败" : "等待检测"}
+            {isDirect
+              ? node.interfaceOnline === false
+                ? "网卡未在线"
+                : "直连出口"
+              : node.geo
+                ? `${locationLine(node)}${node.probeError ? " · 历史" : ""}`
+                : node.probeError
+                  ? "核验失败"
+                  : "等待检测"}
           </span>
           <span className="node-pass-sep" aria-hidden="true">·</span>
           <span
@@ -889,10 +930,17 @@ function NodeCard({
             {!node.available ? " · 来源已停用" : ""}
           </span>
           <span className="node-pass-sep" aria-hidden="true">·</span>
-          <span className="node-asn" title={node.geo?.organization || `${node.server}:${node.port}`}>
+          <span
+            className="node-asn"
+            title={
+              isDirect
+                ? node.interfaceName || undefined
+                : node.geo?.organization || `${node.server}:${node.port}`
+            }
+          >
             {networkMeta}
           </span>
-          {exitIp && (
+          {!isDirect && exitIp && (
             <button
               type="button"
               className="node-pass-ip-btn"
@@ -936,25 +984,35 @@ function NodeCard({
               {unlockedServices.length > 3 ? ` +${unlockedServices.length - 3}` : ""}
             </button>
           )}
-          {(!node.geo || node.probeError) && (
-            <span className={cx("node-probe-note", node.probeError && "node-probe-error")} title={node.probeError || undefined}>
-              {node.probeError || "尚未核验真实归属地"}
-            </span>
+          {isDirect ? (
+            node.interfaceOnline === false && (
+              <span className="node-probe-note node-probe-error">
+                当前设备未检测到该网卡在线，可编辑更换本地网卡
+              </span>
+            )
+          ) : (
+            (!node.geo || node.probeError) && (
+              <span className={cx("node-probe-note", node.probeError && "node-probe-error")} title={node.probeError || undefined}>
+                {node.probeError || "尚未核验真实归属地"}
+              </span>
+            )
           )}
         </div>
       </div>
 
         <div className="node-mode">
-          <button
-            type="button"
-            className="node-icon-action"
-            disabled={disabled || !node.available}
-            onClick={onProbe}
-            title="按需测速与解锁检测"
-            aria-label={`测速与解锁 ${node.name}`}
-          >
-            <Zap size={13} aria-hidden="true" />
-          </button>
+          {!isDirect && (
+            <button
+              type="button"
+              className="node-icon-action"
+              disabled={disabled || !node.available}
+              onClick={onProbe}
+              title="按需测速与解锁检测"
+              aria-label={`测速与解锁 ${node.name}`}
+            >
+              <Zap size={13} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className="node-icon-action"
@@ -976,33 +1034,37 @@ function NodeCard({
               <Pencil size={13} />
             </button>
           )}
-          <button
-            type="button"
-            className="node-icon-action"
-            disabled={disabled || !node.available}
-            onClick={() => onVerifyNodes([node.id])}
-            title="核验此节点"
-            aria-label={`核验节点 ${node.name}`}
-          >
-            {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
-          </button>
-          <button
-            type="button"
-            className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}
-            disabled={disabled || !node.available || !canCreateChain}
-            onClick={onChain}
-            title={
-              !canCreateChain
-                ? "至少需要 2 个可用节点才能创建链式代理"
-                : node.manual && node.dialerProxy
-                  ? "编辑链式代理"
-                  : "创建链式代理"
-            }
-            aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}
-          >
-            <Link2 size={14} aria-hidden="true" />
-          </button>
-          {node.available && node.geo && !node.probeError && (
+          {!isDirect && (
+            <>
+              <button
+                type="button"
+                className="node-icon-action"
+                disabled={disabled || !node.available}
+                onClick={() => onVerifyNodes([node.id])}
+                title="核验此节点"
+                aria-label={`核验节点 ${node.name}`}
+              >
+                {verifying ? <Spinner size={13} /> : <RefreshCw size={13} />}
+              </button>
+              <button
+                type="button"
+                className={cx("node-icon-action", Boolean(node.dialerProxy) && "active")}
+                disabled={disabled || !node.available || !canCreateChain}
+                onClick={onChain}
+                title={
+                  !canCreateChain
+                    ? "至少需要 2 个可用节点才能创建链式代理"
+                    : node.manual && node.dialerProxy
+                      ? "编辑链式代理"
+                      : "创建链式代理"
+                }
+                aria-label={`${node.manual && node.dialerProxy ? "编辑链路" : "创建链路"} ${node.name}`}
+              >
+                <Link2 size={14} aria-hidden="true" />
+              </button>
+            </>
+          )}
+          {!isDirect && node.available && node.geo && !node.probeError && (
             <button
               type="button"
               className={cx("node-icon-action", node.selected && "active")}
@@ -1014,7 +1076,7 @@ function NodeCard({
               <ArrowRightCircle size={14} aria-hidden="true" />
             </button>
           )}
-          {(regionCode !== "unscanned" || node.regionPinned) && (
+          {!isDirect && (regionCode !== "unscanned" || node.regionPinned) && (
             <button
               type="button"
               className={cx("node-icon-action", node.regionPinned && "active")}
@@ -1044,14 +1106,20 @@ function NodeCard({
             </button>
           )}
         </div>
-        <div className={cx("node-pass-delay", tone)}>
-          <span className="node-signal-bars" aria-hidden="true">
-            {[1, 2, 3, 4].map((lv) => (
-              <i key={lv} className={lv <= bars ? "lit" : undefined} />
-            ))}
-          </span>
-          <strong>{node.probeError ? "异常" : latencyLabel(node.latencyMs)}</strong>
-        </div>
+        {isDirect ? (
+          <div className="node-pass-delay muted">
+            <strong>{node.interfaceOnline === false ? "离线" : "直连"}</strong>
+          </div>
+        ) : (
+          <div className={cx("node-pass-delay", tone)}>
+            <span className="node-signal-bars" aria-hidden="true">
+              {[1, 2, 3, 4].map((lv) => (
+                <i key={lv} className={lv <= bars ? "lit" : undefined} />
+              ))}
+            </span>
+            <strong>{node.probeError ? "异常" : latencyLabel(node.latencyMs)}</strong>
+          </div>
+        )}
     </motion.article>
   );
 }

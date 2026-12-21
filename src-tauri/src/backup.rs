@@ -108,6 +108,8 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         config.dns = defaults.dns;
         config.tun = defaults.tun;
         config.ipv6_enabled = defaults.ipv6_enabled;
+        config.default_outbound_interface = None;
+        config.direct_interface_overrides.clear();
         config.close_connections_on_switch = false;
         config.silent_start = defaults.silent_start;
         config.auto_connect = defaults.auto_connect;
@@ -379,9 +381,26 @@ pub fn encrypt_plain(archive: &Archive) -> Result<Vec<u8>> {
     ensure!(bytes.len() <= MAX_ARCHIVE / 2, "配置包超过 12 MB");
     Ok(bytes)
 }
+fn validate_backup_interface(iface: &str, label: &str) -> Result<()> {
+    let trimmed = iface.trim();
+    ensure!(
+        !trimmed.is_empty() && trimmed.len() <= 128 && !iface.chars().any(char::is_control),
+        "{label}名称无效"
+    );
+    ensure!(
+        !crate::network_interfaces::is_own_tun_interface(trimmed, &[]),
+        "{label}不能指向应用自身的 TUN 接口"
+    );
+    Ok(())
+}
+
 pub fn validate_archive(archive: &Archive) -> Result<()> {
     archive.config.dns.validate()?;
-    archive.config.tun.clone().normalized()?;
+    archive
+        .config
+        .tun
+        .clone()
+        .normalized_with_fake_ip(archive.config.dns.effective_fake_ip_net())?;
     archive.config.system_proxy_bypass.clone().normalized()?;
     archive
         .config
@@ -433,13 +452,35 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
             "节点来源标记不一致"
         );
         let proxy = &node.proxy;
-        ensure!(
-            proxy["name"].as_str() == Some(node.name.as_str())
-                && proxy["type"].as_str() == Some(node.protocol.as_str())
-                && proxy["server"].as_str() == Some(node.server.as_str())
-                && proxy["port"].as_u64() == Some(node.port as u64),
-            "节点摘要与实际连接参数不一致"
-        );
+        if node.is_direct() {
+            ensure!(
+                proxy["name"].as_str() == Some(node.name.as_str())
+                    && proxy["type"].as_str() == Some(node.protocol.as_str())
+                    && node.server.is_empty()
+                    && node.port == 0
+                    && proxy["server"].is_null()
+                    && proxy["port"].is_null(),
+                "直连节点摘要与实际参数不一致"
+            );
+            let iface = proxy["interface-name"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("直连节点缺少出站网卡名称"))?;
+            validate_backup_interface(iface, "直连节点出站网卡")?;
+            ensure!(
+                proxy["dialer-proxy"]
+                    .as_str()
+                    .is_none_or(|dialer| dialer.trim().is_empty()),
+                "直连节点不能设置前置代理"
+            );
+        } else {
+            ensure!(
+                proxy["name"].as_str() == Some(node.name.as_str())
+                    && proxy["type"].as_str() == Some(node.protocol.as_str())
+                    && proxy["server"].as_str() == Some(node.server.as_str())
+                    && proxy["port"].as_u64() == Some(node.port as u64),
+                "节点摘要与实际连接参数不一致"
+            );
+        }
         if node.subscription_id.is_some() && crate::node_files::contains_reference(proxy) {
             bail!("备份中的订阅节点不能引用本机文件：{}", node.name);
         }
@@ -459,12 +500,34 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
                 .is_none_or(|s| source_ids.contains(s)),
             "节点引用了不存在的订阅"
         );
-        ensure!(
-            node.port != 0 && !node.server.is_empty(),
-            "节点服务器或端口无效"
-        );
+        if !node.is_direct() {
+            ensure!(
+                node.port != 0 && !node.server.is_empty(),
+                "节点服务器或端口无效"
+            );
+        }
     }
     crate::nodes::validate_dependencies(&archive.config.nodes)?;
+    for (domain, node_id) in &archive.config.dns.policy_outbounds {
+        let node = archive
+            .config
+            .node(node_id)
+            .ok_or_else(|| anyhow::anyhow!("DNS 查询出口（{domain}）引用了不存在的节点"))?;
+        ensure!(
+            node.is_direct(),
+            "DNS 查询出口（{domain}）仅支持绑定直连网卡节点"
+        );
+    }
+    if let Some(iface) = archive.config.default_outbound_interface.as_deref() {
+        validate_backup_interface(iface, "默认出站网卡")?;
+    }
+    for (node_id, iface) in &archive.config.direct_interface_overrides {
+        validate_backup_interface(iface, "直连节点本地网卡覆写")?;
+        ensure!(
+            archive.config.node(node_id).is_some_and(|n| n.is_direct()),
+            "网卡覆写引用了不存在的直连节点"
+        );
+    }
     let mut rules = HashSet::new();
     for rule in &archive.config.rules {
         rule.validate().map_err(anyhow::Error::msg)?;
@@ -623,6 +686,8 @@ impl AppInner {
         let mut candidate = archive.config.clone();
         if !archive.device_preferences {
             candidate.connection_mode = data.connection_mode;
+            candidate.default_outbound_interface = data.default_outbound_interface.clone();
+            candidate.direct_interface_overrides = data.direct_interface_overrides.clone();
         }
         for node in &mut candidate.nodes {
             crate::node_files::visit_all(&mut node.proxy, &mut |text| {
@@ -640,6 +705,36 @@ impl AppInner {
         capacity.validate(candidate.connection_mode)?;
         let mut warnings = archive.warnings.clone();
         warnings.extend(capacity.warnings);
+        let active_ifaces = crate::network_interfaces::active_interface_names(
+            &[],
+            Some(candidate.dns.effective_fake_ip_net()),
+        );
+        if !active_ifaces.is_empty() {
+            for node in candidate.nodes.iter().filter(|n| n.is_direct()) {
+                if let Some(iface) = candidate.effective_node_interface(node) {
+                    if !active_ifaces.contains(iface) {
+                        warnings.push(format!(
+                            "直连节点「{}」绑定的网卡「{iface}」当前在本机未检测到，恢复后请在节点页调整网卡绑定。",
+                            node.name
+                        ));
+                    }
+                }
+            }
+            let mut missing_rule_ifaces = std::collections::BTreeSet::new();
+            for rule in candidate.rules.iter().filter(|r| r.enabled) {
+                if let Some(iface) = rule.outbound_interface_trimmed() {
+                    if !active_ifaces.contains(iface) {
+                        missing_rule_ifaces.insert(iface.to_string());
+                    }
+                }
+            }
+            if !missing_rule_ifaces.is_empty() {
+                let list = missing_rule_ifaces.into_iter().collect::<Vec<_>>().join("、");
+                warnings.push(format!(
+                    "部分规则指定的出站网卡（{list}）当前在本机未检测到，恢复后请在规则页调整网卡绑定。"
+                ));
+            }
+        }
         warnings.push(format!(
             "完整备份 {:.2} / 12 MiB；当前 TUN 请求 {} / 8 MiB",
             capacity.backup_bytes as f64 / 1048576.0,
@@ -703,6 +798,8 @@ impl AppInner {
             next.dns = old.dns.clone();
             next.tun = old.tun.clone();
             next.ipv6_enabled = old.ipv6_enabled;
+            next.default_outbound_interface = old.default_outbound_interface.clone();
+            next.direct_interface_overrides = old.direct_interface_overrides.clone();
             next.close_connections_on_switch = old.close_connections_on_switch;
             next.silent_start = old.silent_start;
             next.auto_connect = old.auto_connect;
@@ -732,7 +829,10 @@ impl AppInner {
         if !next.nodes.is_empty() {
             self.validate_complete_nodes(&next.nodes).await?;
         }
+        let prior_dns_outbounds = next.dns.policy_outbounds.len();
         next.normalize();
+        let dropped_dns_outbounds = prior_dns_outbounds.saturating_sub(next.dns.policy_outbounds.len());
+        crate::tun::validate_network_invariants(&next, &[])?;
         self.check_capacity(&next).await?;
         if self.connection.lock().await.connected {
             self.disconnect_locked().await?;
@@ -751,14 +851,26 @@ impl AppInner {
             self.report_restore_sync_error(error).await;
         }
         drop(_guard);
-        if !self.data.read().await.nodes.is_empty() {
+        if self
+            .data
+            .read()
+            .await
+            .nodes
+            .iter()
+            .any(|node| node.needs_geo_verification())
+        {
             let _ = self.start_scan(None).await;
         }
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(format!(
-                "已恢复{}，原配置已保留快照{}",
+                "已恢复{}，原配置已保留快照{}{}",
                 pending.source,
+                if dropped_dns_outbounds > 0 {
+                    format!("；已自动清除 {dropped_dns_outbounds} 条失效的本机 DNS 出口绑定")
+                } else {
+                    String::new()
+                },
                 sync_warning
                     .map(|e| format!("；同步记录保存失败，请重新同步：{e}"))
                     .unwrap_or_default()
@@ -1167,5 +1279,125 @@ mod audit_additional {
             restored.system_proxy_bypass.custom_entries,
             vec!["*.corp.internal"]
         );
+    }
+
+    #[tokio::test]
+    async fn direct_node_and_default_interface_backup_and_restore_preview() {
+        let dir = crate::test_support::TestDir::new();
+        let mut local = crate::test_support::config();
+        local.default_outbound_interface = Some("en0".into());
+        local.direct_interface_overrides.insert("n1".into(), "en1".into());
+        let app = crate::test_support::app(dir.path(), local);
+
+        assert!(portable_config(&*app.data.read().await, false)
+            .default_outbound_interface
+            .is_none());
+        assert!(portable_config(&*app.data.read().await, false)
+            .direct_interface_overrides
+            .is_empty());
+        assert_eq!(
+            portable_config(&*app.data.read().await, true)
+                .default_outbound_interface
+                .as_deref(),
+            Some("en0")
+        );
+
+        let mut remote = crate::test_support::config();
+        remote.nodes.clear();
+        remote.nodes.push(crate::models::ManagedNode {
+            id: "direct-lan".into(),
+            name: "LAN Direct".into(),
+            protocol: "direct".into(),
+            server: String::new(),
+            port: 0,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str(
+                "name: LAN Direct\ntype: direct\ninterface-name: missing-nic-xyz-999",
+            )
+            .unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        });
+        let arc = archive(&remote, false, false, vec![], dir.path()).unwrap();
+        let preview = app.stage_restore(arc, "direct-backup".into()).await.unwrap();
+        assert!(
+            preview
+                .warnings
+                .iter()
+                .any(|w| w.contains("missing-nic-xyz-999")),
+            "expected missing NIC warning, got {:?}",
+            preview.warnings
+        );
+        app.apply_restore(preview.token).await.unwrap();
+        let restored = app.data.read().await;
+        assert_eq!(
+            restored.default_outbound_interface.as_deref(),
+            Some("en0"),
+            "device-local default outbound interface must survive non-device restore"
+        );
+        assert!(restored.nodes.iter().any(|n| n.id == "direct-lan"));
+    }
+
+    #[test]
+    fn validate_archive_rejects_own_tun_and_control_chars_in_nic_fields() {
+        let dir = crate::test_support::TestDir::new();
+        let direct_node = crate::models::ManagedNode {
+            id: "direct-1".into(),
+            name: "LAN Direct".into(),
+            protocol: "direct".into(),
+            server: String::new(),
+            port: 0,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str("name: LAN Direct\ntype: direct\ninterface-name: en5")
+                .unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        };
+
+        // 1. default_outbound_interface own-TUN & control char
+        let mut cfg = crate::test_support::config();
+        let mut arc = archive(&cfg, false, false, vec![], dir.path()).unwrap();
+        arc.config.default_outbound_interface = Some("vela0".into());
+        assert!(validate_archive(&arc).is_err());
+
+        arc.config.default_outbound_interface = Some("en0\n".into());
+        assert!(validate_archive(&arc).is_err());
+
+        // 2. direct_interface_overrides own-TUN & control char
+        cfg.nodes.push(direct_node.clone());
+        let mut arc = archive(&cfg, false, false, vec![], dir.path()).unwrap();
+        arc.config
+            .direct_interface_overrides
+            .insert("direct-1".into(), "vela0".into());
+        assert!(validate_archive(&arc).is_err());
+
+        arc.config
+            .direct_interface_overrides
+            .insert("direct-1".into(), "en5\t".into());
+        assert!(validate_archive(&arc).is_err());
+
+        // 3. direct node interface-name own-TUN & control char
+        let mut cfg = crate::test_support::config();
+        let mut bad_direct = direct_node.clone();
+        bad_direct.proxy =
+            serde_yaml::from_str("name: LAN Direct\ntype: direct\ninterface-name: vela0").unwrap();
+        cfg.nodes.push(bad_direct);
+        let arc = archive(&cfg, false, false, vec![], dir.path()).unwrap();
+        assert!(validate_archive(&arc).is_err());
+
+        let mut cfg = crate::test_support::config();
+        let mut bad_direct = direct_node;
+        bad_direct.proxy =
+            serde_yaml::from_str("name: LAN Direct\ntype: direct\ninterface-name: \"en5\\n\"")
+                .unwrap();
+        cfg.nodes.push(bad_direct);
+        let arc = archive(&cfg, false, false, vec![], dir.path()).unwrap();
+        assert!(validate_archive(&arc).is_err());
     }
 }

@@ -21,6 +21,7 @@ import type {
   MaintenancePreferences,
   ManualNodeInput,
   NetworkDiagnostics,
+  NetworkInterfaceView,
   NodeConfig,
   NodeFilter,
   NodeHealthBucket,
@@ -180,6 +181,10 @@ export const api = {
   setProxyPort: (port: number) => invoke<ActionResult>("set_proxy_port", { port }),
   setDnsEnhanced: (enabled: boolean) =>
     invoke<ActionResult>("set_dns_enhanced", { enabled }),
+  listNetworkInterfaces: (refresh = false) =>
+    invoke<NetworkInterfaceView[]>("list_network_interfaces", { refresh }),
+  setDefaultOutboundInterface: (interfaceName: string | null) =>
+    invoke<ActionResult>("set_default_outbound_interface", { interfaceName }),
   setIpv6Enabled: (enabled: boolean) =>
     invoke<ActionResult>("set_ipv6_enabled", { enabled }),
   setTheme: (theme: ThemePreference) =>
@@ -215,8 +220,16 @@ export const api = {
   batchUpdateRules: (input: RuleBatchInput) =>
     invoke<ActionResult>("batch_update_rules", { input }),
   listRulePresets: () => invoke<RulePresetView[]>("list_rule_presets"),
-  applyRulePreset: (presetId: string, target?: RuleTarget | null) =>
-    invoke<ActionResult>("apply_rule_preset", { presetId, target: target ?? null }),
+  applyRulePreset: (
+    presetId: string,
+    target?: RuleTarget | null,
+    outboundInterface?: string | null,
+  ) =>
+    invoke<ActionResult>("apply_rule_preset", {
+      presetId,
+      target: target ?? null,
+      outboundInterface: outboundInterface ?? null,
+    }),
   startScan: (nodeIds?: string[]) =>
     invoke<Snapshot>("start_scan", { nodeIds: nodeIds ?? null }),
   testNodeDelays: (nodeIds?: string[]) =>

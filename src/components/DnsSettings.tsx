@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
 import { Compass, Globe, Server, ShieldOff } from "lucide-react";
 import { api } from "../api";
-import type { ActionResult, DnsPreferences, DnsTestResult } from "../types";
+import type {
+  ActionResult,
+  DnsPreferences,
+  DnsTestResult,
+  NodeView,
+} from "../types";
 import { Select, Spinner } from "./ui";
 import {
   DomainEntry,
@@ -21,21 +26,27 @@ const defaults: DnsPreferences = {
   ],
 };
 
-type Mapping = { domain: string; addresses: string[] };
+type Mapping = { domain: string; addresses: string[]; outboundNodeId?: string };
 type Section = "service" | "policies" | "hosts" | "exceptions";
 
 const draftOf = (p: DnsPreferences) => ({
   bootstrap: p.bootstrap,
   upstreams: p.upstreams,
-  policies: Object.entries(p.policies || {}).map(([domain, addresses]) => ({
-    domain,
-    addresses,
-  })),
+  policies: Object.entries(p.policies || {}).map(([domain, addresses]) => {
+    const outboundNodeId =
+      p.policyOutbounds?.[domain] ?? p.policyOutbounds?.[normalizedDomain(domain)];
+    return {
+      domain,
+      addresses,
+      ...(outboundNodeId ? { outboundNodeId } : {}),
+    };
+  }),
   hosts: Object.entries(p.hosts || {}).map(([domain, addresses]) => ({
     domain,
     addresses,
   })),
   exceptions: p.fakeIpFilter || [],
+  fakeIpRange: p.fakeIpRange || "",
 });
 
 const defaultService = (p: { bootstrap: string[]; upstreams: string[] }) =>
@@ -51,10 +62,18 @@ const scopedPreferences = (
     : {
         ...defaults,
         ...(section === "policies"
-          ? { policies: p.policies }
+          ? {
+              policies: p.policies,
+              ...(p.policyOutbounds && Object.keys(p.policyOutbounds).length
+                ? { policyOutbounds: p.policyOutbounds }
+                : {}),
+            }
           : section === "hosts"
             ? { hosts: p.hosts }
-            : { fakeIpFilter: p.fakeIpFilter }),
+            : {
+                fakeIpFilter: p.fakeIpFilter,
+                ...(p.fakeIpRange ? { fakeIpRange: p.fakeIpRange } : {}),
+              }),
       };
 
 const sections: Record<Section, { title: string; description: string }> = {
@@ -105,6 +124,29 @@ function validResolver(value: string): boolean {
   );
 }
 
+function canonicalizeFakeIpRange(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return "";
+  const parts = value.split("/");
+  if (parts.length !== 2) return null;
+  const octets = parts[0].split(".");
+  if (octets.length !== 4) return null;
+  let ipInt = 0;
+  for (const part of octets) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const num = Number(part);
+    if (!Number.isInteger(num) || num < 0 || num > 255) return null;
+    ipInt = ((ipInt << 8) | num) >>> 0;
+  }
+  if (!/^\d{1,2}$/.test(parts[1])) return null;
+  const prefix = Number(parts[1]);
+  if (!Number.isInteger(prefix) || prefix < 8 || prefix > 24) return null;
+  const mask = (0xffffffff << (32 - prefix)) >>> 0;
+  const firstHost = ((ipInt & mask) + 1) >>> 0;
+  const canonical = `${(firstHost >>> 24) & 255}.${(firstHost >>> 16) & 255}.${(firstHost >>> 8) & 255}.${firstHost & 255}/${prefix}`;
+  return canonical === "198.18.0.1/16" ? "" : canonical;
+}
+
 const normalizedDomain = (value: string) => {
   const prefix = value.startsWith("+.")
     ? "+."
@@ -116,7 +158,8 @@ const normalizedDomain = (value: string) => {
 
 const hasPolicyContent = (row: Mapping) =>
   Boolean(website(row.domain.replace(/^[+*]\./, ""))) ||
-  row.addresses.some((a) => a !== "system" && a.trim() !== "");
+  row.addresses.some((a) => a !== "system" && a.trim() !== "") ||
+  Boolean(row.outboundNodeId);
 
 const hasHostContent = (row: Mapping) =>
   Boolean(website(row.domain)) || row.addresses.some((a) => a.trim() !== "");
@@ -129,6 +172,8 @@ export default function DnsSettings({
   preferences,
   enhanced,
   busy,
+  tunConnected = false,
+  directNodes = [],
   onAction,
   hidden,
 }: {
@@ -137,6 +182,8 @@ export default function DnsSettings({
   preferences: DnsPreferences;
   enhanced: boolean;
   busy: boolean;
+  tunConnected?: boolean;
+  directNodes?: NodeView[];
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
 }) {
   const currentConfiguration = JSON.stringify(preferences);
@@ -145,6 +192,10 @@ export default function DnsSettings({
     draftOf(scopedPreferences(preferences, section)),
   );
   const [customService, setCustomService] = useState(!defaultService(preferences));
+  const [customFakeIp, setCustomFakeIp] = useState(() => {
+    const r = (preferences.fakeIpRange || "").trim();
+    return Boolean(r && r !== "198.19.0.1/16");
+  });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [testDomain, setTestDomain] = useState("example.com");
@@ -165,7 +216,12 @@ export default function DnsSettings({
   const localEditSeqRef = useRef(0);
   const dispatchedSeqRef = useRef(0);
   const inFlightCommitRef = useRef(false);
-  const pendingCommitRef = useRef<{ draft: typeof draft; forceDefaults: boolean } | null>(null);
+  const pendingCommitRef = useRef<{
+    draft: typeof draft;
+    forceDefaults: boolean;
+    commitFakeIp: boolean;
+  } | null>(null);
+  const lastSavedFakeIpRef = useRef(preferences.fakeIpRange || "");
 
   const blocked = busy || working !== null;
 
@@ -215,10 +271,17 @@ export default function DnsSettings({
       const trailingBlanks = isEcho
         ? current.exceptions.filter((v) => !hasExceptionContent(v))
         : [];
+      const nextFake = next.fakeIpRange || "";
+      const fakeChanged = nextFake !== lastSavedFakeIpRef.current;
+      lastSavedFakeIpRef.current = nextFake;
       setDraft((prev) => ({
         ...prev,
         exceptions: [...next.exceptions, ...trailingBlanks],
+        fakeIpRange: isEcho && !fakeChanged ? prev.fakeIpRange : nextFake,
       }));
+      if (!isEcho || fakeChanged) {
+        setCustomFakeIp(Boolean(nextFake && nextFake !== "198.19.0.1/16"));
+      }
     }
     setErrors({});
     setError(null);
@@ -244,7 +307,11 @@ export default function DnsSettings({
   };
 
   const parseForCommit = useCallback(
-    (sourceDraft: typeof draft, pruneEmptySlots: boolean): DnsPreferences | null => {
+    (
+      sourceDraft: typeof draft,
+      pruneEmptySlots: boolean,
+      commitFakeIp = false,
+    ): DnsPreferences | null => {
       const nextErrors: Record<string, string> = {};
       const currentPrefs = preferencesRef.current;
 
@@ -302,6 +369,7 @@ export default function DnsSettings({
 
       const mappings = (rows: Mapping[], kind: "policies" | "hosts") => {
         const result: Record<string, string[]> = Object.create(null);
+        const outbounds: Record<string, string> = Object.create(null);
         rows.forEach((row, index) => {
           const active =
             kind === "policies" ? hasPolicyContent(row) : hasHostContent(row);
@@ -313,7 +381,7 @@ export default function DnsSettings({
           } else if (Object.hasOwn(result, key)) {
             nextErrors[path] = "这个网站已添加，请在原条目中修改。";
           }
-          result[key] = checkAddresses(
+          const checkedAddresses = checkAddresses(
             row.addresses,
             `${path}-addresses`,
             kind === "hosts" ? validIp : validResolver,
@@ -321,18 +389,31 @@ export default function DnsSettings({
               ? "请填写设备的 IP 地址，例如 192.168.1.10。"
               : "请填写所需的 DNS 地址，或选择跟随系统。支持 IP、IP:端口及 HTTPS 地址。",
           );
+          result[key] = checkedAddresses;
+          if (
+            kind === "policies" &&
+            row.outboundNodeId?.trim() &&
+            !checkedAddresses.includes("system")
+          ) {
+            outbounds[key] = row.outboundNodeId.trim();
+          }
         });
-        return result;
+        return { result, outbounds };
       };
 
-      const policies =
+      const mappedPolicies =
         section === "policies"
           ? mappings(sourceDraft.policies, "policies")
-          : currentPrefs.policies || {};
+          : {
+              result: currentPrefs.policies || {},
+              outbounds: currentPrefs.policyOutbounds || {},
+            };
+      const policies = mappedPolicies.result;
+      const policyOutbounds = mappedPolicies.outbounds;
 
       const hosts =
         section === "hosts"
-          ? mappings(sourceDraft.hosts, "hosts")
+          ? mappings(sourceDraft.hosts, "hosts").result
           : currentPrefs.hosts || {};
 
       const fakeIpFilter =
@@ -351,24 +432,56 @@ export default function DnsSettings({
             )
           : currentPrefs.fakeIpFilter || [];
 
+      let fakeIpRange: string | undefined;
+      if (section === "exceptions" && commitFakeIp) {
+        const canonical = canonicalizeFakeIpRange(sourceDraft.fakeIpRange);
+        if (canonical === null) {
+          nextErrors["fakeIpRange"] =
+            "请填写合法的 IPv4 CIDR 网段，前缀长度需在 /8 到 /24 之间（如 198.19.0.1/16）。";
+        } else if (canonical) {
+          fakeIpRange = canonical;
+        }
+      } else {
+        const preserved = (currentPrefs.fakeIpRange || "").trim();
+        fakeIpRange =
+          preserved && preserved !== "198.18.0.1/16" ? preserved : undefined;
+      }
+
       setErrors(nextErrors);
       setError(null);
       if (Object.keys(nextErrors).length) return null;
-      return { bootstrap, upstreams, policies, hosts, fakeIpFilter };
+      return {
+        bootstrap,
+        upstreams,
+        policies,
+        ...(Object.keys(policyOutbounds).length ? { policyOutbounds } : {}),
+        hosts,
+        fakeIpFilter,
+        ...(fakeIpRange ? { fakeIpRange } : {}),
+      };
     },
     [section],
   );
 
   const commitDraft = useCallback(
-    async (candidateDraft: typeof draft, forceDefaults = false) => {
+    async (
+      candidateDraft: typeof draft,
+      forceDefaults = false,
+      commitFakeIp = false,
+    ) => {
       if (inFlightCommitRef.current || blocked) {
-        pendingCommitRef.current = { draft: candidateDraft, forceDefaults };
+        pendingCommitRef.current = {
+          draft: candidateDraft,
+          forceDefaults,
+          commitFakeIp,
+        };
         return false;
       }
       pendingCommitRef.current = null;
       inFlightCommitRef.current = true;
       let currentDraft = candidateDraft;
       let currentForceDefaults = forceDefaults;
+      let currentCommitFakeIp = commitFakeIp;
       let lastOk = false;
       let requeuedForExternalBusy = false;
       setWorking("save");
@@ -380,7 +493,7 @@ export default function DnsSettings({
                 bootstrap: defaults.bootstrap,
                 upstreams: defaults.upstreams,
               }
-            : parseForCommit(currentDraft, true);
+            : parseForCommit(currentDraft, true, currentCommitFakeIp);
           if (!next) {
             lastOk = false;
           } else {
@@ -388,15 +501,34 @@ export default function DnsSettings({
             if (candidateKey === lastSavedKeyRef.current) {
               dispatchedSeqRef.current = localEditSeqRef.current;
               ownCommitPendingRef.current = false;
+              if (section === "exceptions" && currentCommitFakeIp) {
+                const normalizedFake = next.fakeIpRange || "";
+                lastSavedFakeIpRef.current = normalizedFake;
+                setDraft((prev) => {
+                  const updated = { ...prev, fakeIpRange: normalizedFake };
+                  draftRef.current = updated;
+                  return updated;
+                });
+                setCustomFakeIp(
+                  Boolean(normalizedFake && normalizedFake !== "198.19.0.1/16"),
+                );
+              }
               lastOk = true;
             } else {
               const prevDispatched = dispatchedSeqRef.current;
               dispatchedSeqRef.current = localEditSeqRef.current;
               ownCommitPendingRef.current = true;
               let thrown = false;
+              let returnedScopedKey: string | null = null;
+              let returnedFakeRange = "";
               const ok = await onAction(`dns-${section}`, async () => {
                 try {
-                  return await api.setDnsPreferences(next);
+                  const res = await api.setDnsPreferences(next);
+                  returnedScopedKey = JSON.stringify(
+                    draftOf(scopedPreferences(res.snapshot.dns, section)),
+                  );
+                  returnedFakeRange = res.snapshot.dns.fakeIpRange || "";
+                  return res;
                 } catch (cause) {
                   thrown = true;
                   setError(String(cause));
@@ -406,17 +538,35 @@ export default function DnsSettings({
                 }
               });
               if (ok) {
-                lastSavedKeyRef.current = candidateKey;
-                // Leave ownCommitPendingRef armed for the preferences echo;
-                // the sync effect owns clearing it. An rAF clear can race the
-                // echo on slower machines and discard a newly added blank row.
+                const prevSavedKey = lastSavedKeyRef.current;
+                const finalKey = returnedScopedKey ?? candidateKey;
+                lastSavedKeyRef.current = finalKey;
+                if (finalKey === prevSavedKey) {
+                  ownCommitPendingRef.current = false;
+                  if (section === "exceptions" && currentCommitFakeIp) {
+                    lastSavedFakeIpRef.current = returnedFakeRange;
+                    setDraft((prev) => {
+                      const updated = { ...prev, fakeIpRange: returnedFakeRange };
+                      draftRef.current = updated;
+                      return updated;
+                    });
+                    setCustomFakeIp(
+                      Boolean(
+                        returnedFakeRange && returnedFakeRange !== "198.19.0.1/16",
+                      ),
+                    );
+                  }
+                }
                 markSaved();
               } else {
                 ownCommitPendingRef.current = false;
                 dispatchedSeqRef.current = prevDispatched;
                 if (!thrown) {
-                  // Sibling action held the single controller lock; retry when idle.
-                  pendingCommitRef.current = { draft: draftRef.current, forceDefaults: currentForceDefaults };
+                  pendingCommitRef.current = {
+                    draft: draftRef.current,
+                    forceDefaults: currentForceDefaults,
+                    commitFakeIp: currentCommitFakeIp,
+                  };
                   requeuedForExternalBusy = true;
                 } else {
                   requestAnimationFrame(() => errorRef.current?.focus());
@@ -432,6 +582,7 @@ export default function DnsSettings({
           pendingCommitRef.current = null;
           currentDraft = pending.forceDefaults ? pending.draft : draftRef.current;
           currentForceDefaults = pending.forceDefaults;
+          currentCommitFakeIp = pending.commitFakeIp;
         }
         return lastOk;
       } finally {
@@ -446,7 +597,11 @@ export default function DnsSettings({
     if (!blocked && !inFlightCommitRef.current && pendingCommitRef.current) {
       const pending = pendingCommitRef.current;
       pendingCommitRef.current = null;
-      void commitDraft(pending.forceDefaults ? pending.draft : draftRef.current, pending.forceDefaults);
+      void commitDraft(
+        pending.forceDefaults ? pending.draft : draftRef.current,
+        pending.forceDefaults,
+        pending.commitFakeIp,
+      );
     }
   }, [blocked, commitDraft]);
 
@@ -829,6 +984,7 @@ export default function DnsSettings({
                       const nextAddresses = v === "system" ? ["system"] : [""];
                       const nextDraft = updateMapping("policies", i, {
                         addresses: nextAddresses,
+                        ...(v === "system" ? { outboundNodeId: undefined } : {}),
                       });
                       if (
                         v === "system" &&
@@ -839,19 +995,61 @@ export default function DnsSettings({
                     }}
                   />
                 </div>
-                {!(row.addresses.length === 1 && row.addresses[0] === "system") &&
-                  list(
-                    `网站 ${i + 1} 的 DNS 地址`,
-                    row.addresses,
-                    `policies-${i}-addresses`,
-                    (addresses) => updateMapping("policies", i, { addresses }),
-                    "例如 192.168.1.53",
-                    undefined,
-                    (addresses) => {
-                      const nextDraft = updateMapping("policies", i, { addresses });
-                      void commitDraft(nextDraft);
-                    },
-                  )}
+                {!(row.addresses.length === 1 && row.addresses[0] === "system") && (
+                  <>
+                    {list(
+                      `网站 ${i + 1} 的 DNS 地址`,
+                      row.addresses,
+                      `policies-${i}-addresses`,
+                      (addresses) => updateMapping("policies", i, { addresses }),
+                      "例如 192.168.1.53",
+                      undefined,
+                      (addresses) => {
+                        const nextDraft = updateMapping("policies", i, { addresses });
+                        void commitDraft(nextDraft);
+                      },
+                    )}
+                    {(directNodes.length > 0 || Boolean(row.outboundNodeId)) && (
+                      <div className="field">
+                        <span>查询出口（可选）</span>
+                        <Select
+                          ariaLabel={`网站 ${i + 1} 查询出口`}
+                          value={row.outboundNodeId || ""}
+                          disabled={working === "test"}
+                          options={[
+                            { value: "", label: "默认出口" },
+                            ...directNodes.map((n) => ({
+                              value: n.id,
+                              label: `${n.name}${n.interfaceName ? ` (${n.interfaceName})` : ""}${n.interfaceOnline === false ? " · 离线" : ""}`,
+                            })),
+                            ...(row.outboundNodeId &&
+                            !directNodes.some((n) => n.id === row.outboundNodeId)
+                              ? [
+                                  {
+                                    value: row.outboundNodeId,
+                                    label: "已选直连节点（当前不可用或已删除）",
+                                  },
+                                ]
+                              : []),
+                          ]}
+                          onChange={(outboundNodeId) => {
+                            const nextDraft = updateMapping("policies", i, {
+                              outboundNodeId: outboundNodeId || undefined,
+                            });
+                            if (
+                              website(row.domain.replace(/^[+*]\./, "")) &&
+                              row.addresses.some(
+                                (a) => a.trim() !== "" && validResolver(a.trim()),
+                              )
+                            ) {
+                              void commitDraft(nextDraft);
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             ))
           )}
@@ -945,6 +1143,84 @@ export default function DnsSettings({
                 />
               </div>
             ))
+          )}
+          <div className="settings-item-row">
+            <div>
+              <span>智能 DNS 虚拟地址段</span>
+              <small>
+                {tunConnected
+                  ? "当前处于 TUN 连接状态，请先断开连接后再修改。"
+                  : "当本机其他网络占用了 198.18.0.0/16 时，可切换为 198.19.0.1/16 或其他保留网段。"}
+              </small>
+            </div>
+            <div className="settings-row-select">
+              <Select
+                ariaLabel="智能 DNS 虚拟地址段"
+                disabled={tunConnected || working === "test"}
+                value={
+                  customFakeIp
+                    ? "__custom__"
+                    : draft.fakeIpRange === "198.19.0.1/16"
+                      ? "198.19.0.1/16"
+                      : ""
+                }
+                options={[
+                  { value: "", label: "默认 (198.18.0.1/16)" },
+                  { value: "198.19.0.1/16", label: "备用网段 (198.19.0.1/16)" },
+                  { value: "__custom__", label: "自定义 IPv4 网段…" },
+                ]}
+                onChange={(next) => {
+                  if (next === "__custom__") {
+                    setCustomFakeIp(true);
+                    return;
+                  }
+                  setCustomFakeIp(false);
+                  const nextDraft = { ...draftRef.current, fakeIpRange: next };
+                  change({ fakeIpRange: next });
+                  void commitDraft(nextDraft, false, true);
+                }}
+              />
+            </div>
+          </div>
+          {customFakeIp && (
+            <div className="dns-fakeip-custom">
+              <div className="dns-fakeip-custom-row">
+                <input
+                  type="text"
+                  aria-label="自定义虚拟地址段"
+                  aria-invalid={Boolean(errors["fakeIpRange"])}
+                  disabled={tunConnected || working === "test"}
+                  value={draft.fakeIpRange}
+                  placeholder="例如 198.19.0.1/16"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => change({ fakeIpRange: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.nativeEvent.isComposing &&
+                      e.keyCode !== 229
+                    ) {
+                      e.preventDefault();
+                      void commitDraft(draftRef.current, false, true);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="button subtle tiny"
+                  disabled={blocked || tunConnected}
+                  onClick={() => void commitDraft(draftRef.current, false, true)}
+                >
+                  应用
+                </button>
+              </div>
+              {errors["fakeIpRange"] && (
+                <p role="alert" className="field-error">
+                  {errors["fakeIpRange"]}
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

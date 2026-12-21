@@ -51,10 +51,20 @@ impl AppInner {
                     .and_then(|id| source_names.get(id))
                     .copied()
                     .unwrap_or_default();
+                let target_node_info = (rule.target.kind == TargetKind::Node)
+                    .then(|| rule.target.value.as_deref().and_then(|id| data.node(id)))
+                    .flatten()
+                    .map(|node| {
+                        let iface = data.effective_node_interface(node).unwrap_or_default();
+                        format!("{} {iface}", node.name)
+                    })
+                    .unwrap_or_default();
                 [
                     rule.value.as_str(),
                     rule.match_type.clash_name(),
                     rule.target.value.as_deref().unwrap_or_default(),
+                    rule.outbound_interface.as_deref().unwrap_or_default(),
+                    target_node_info.as_str(),
                     source_name,
                 ]
                 .join(" ")
@@ -102,11 +112,27 @@ impl AppInner {
         input: RuleInput,
     ) -> Result<ActionResult> {
         let id = rule_id.unwrap_or_else(|| format!("rule-{}", Uuid::new_v4().simple()));
+        let outbound_interface = if input.target.kind == TargetKind::Reject {
+            None
+        } else {
+            input
+                .outbound_interface
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(iface) = outbound_interface.as_deref() {
+            let own_tun = self.own_tun_interface_names().await;
+            anyhow::ensure!(
+                !crate::network_interfaces::is_own_tun_interface(iface, &own_tun),
+                "规则出站网卡不能指向应用自身的 TUN 接口"
+            );
+        }
         let mut rule = RouteRule {
             id: id.clone(),
             match_type: input.match_type,
             value: normalize_rule_value(input.match_type, &input.value),
             target: input.target,
+            outbound_interface,
             enabled: input.enabled.unwrap_or(true),
             no_resolve: input.no_resolve,
             subscription_id: None,
@@ -153,6 +179,7 @@ impl AppInner {
                         && existing.value == rule.value
                         && existing.target.kind == rule.target.kind
                         && existing.target.value == rule.target.value
+                        && existing.outbound_interface_trimmed() == rule.outbound_interface_trimmed()
                         && (input.no_resolve.is_none()
                             || existing.no_resolve() == rule.no_resolve());
                     if !unchanged {
@@ -277,8 +304,26 @@ impl AppInner {
         &self,
         input: crate::rule_matcher::RuleTestInput,
     ) -> Result<crate::rule_matcher::RuleTestResult> {
-        let data = self.data.read().await;
-        crate::rule_matcher::evaluate(&data, &self.data_dir, input)
+        let data = self.data.read().await.clone();
+        let own_tun = self.own_tun_interface_names().await;
+        let interfaces = self.list_network_interfaces(false).await.ok();
+        let os_outbound = interfaces
+            .as_ref()
+            .and_then(|list| list.iter().find(|i| i.is_default).map(|i| i.name.clone()))
+            .or_else(|| self.cached_os_outbound_interface());
+        let fake_ip_net = data.dns.effective_fake_ip_net();
+        let active = tokio::task::spawn_blocking(move || {
+            crate::network_interfaces::active_interface_names(&own_tun, Some(fake_ip_net))
+        })
+        .await
+        .ok();
+        crate::rule_matcher::evaluate_with_interface(
+            &data,
+            &self.data_dir,
+            input,
+            os_outbound.as_deref(),
+            active.as_ref(),
+        )
     }
 
     pub async fn batch_update_rules(
@@ -323,7 +368,31 @@ impl AppInner {
             _ => None,
         };
 
+        let normalized_outbound_interface = match &input.action {
+            RuleBatchAction::SetOutboundInterface { outbound_interface } => {
+                let cleaned = outbound_interface
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned);
+                if let Some(iface) = cleaned.as_deref() {
+                    anyhow::ensure!(
+                        iface.len() <= 128 && !iface.chars().any(char::is_control),
+                        "出站网卡名称无效"
+                    );
+                    let own_tun = self.own_tun_interface_names().await;
+                    anyhow::ensure!(
+                        !crate::network_interfaces::is_own_tun_interface(iface, &own_tun),
+                        "规则出站网卡不能指向应用自身的 TUN 接口"
+                    );
+                }
+                Some(cleaned)
+            }
+            _ => None,
+        };
+
         let mut affected = 0usize;
+        let mut skipped_reject = 0usize;
         self.transact_routing_data(|data| {
             if let Some(target) = &normalized_target {
                 if target.kind == TargetKind::Node {
@@ -362,8 +431,27 @@ impl AppInner {
                     for rule in &mut data.rules {
                         if id_set.contains(rule.id.as_str()) {
                             rule.target = target.clone();
+                            if target.kind == TargetKind::Reject {
+                                rule.outbound_interface = None;
+                            }
                             affected += 1;
                         }
+                    }
+                }
+                RuleBatchAction::SetOutboundInterface { .. } => {
+                    let iface = normalized_outbound_interface.clone().unwrap();
+                    for rule in &mut data.rules {
+                        if id_set.contains(rule.id.as_str()) {
+                            if iface.is_some() && rule.target.kind == TargetKind::Reject {
+                                skipped_reject += 1;
+                                continue;
+                            }
+                            rule.outbound_interface = iface.clone();
+                            affected += 1;
+                        }
+                    }
+                    if affected == 0 && skipped_reject > 0 {
+                        bail!("拒绝规则不支持指定出站网卡");
                     }
                 }
                 RuleBatchAction::Delete => {
@@ -376,15 +464,27 @@ impl AppInner {
         })
         .await?;
 
-        let verb = match input.action {
-            RuleBatchAction::Enable => "已批量启用",
-            RuleBatchAction::Disable => "已批量停用",
-            RuleBatchAction::SetTarget { .. } => "已批量更新目标",
-            RuleBatchAction::Delete => "已批量删除",
+        let message = match &input.action {
+            RuleBatchAction::Enable => format!("已批量启用 {affected} 条本地规则"),
+            RuleBatchAction::Disable => format!("已批量停用 {affected} 条本地规则"),
+            RuleBatchAction::SetTarget { .. } => format!("已批量更新目标 {affected} 条本地规则"),
+            RuleBatchAction::SetOutboundInterface { .. } => {
+                let base = if normalized_outbound_interface.as_ref().is_some_and(Option::is_some) {
+                    format!("已为 {affected} 条本地规则绑定出站网卡")
+                } else {
+                    format!("已将 {affected} 条本地规则重置为跟随默认出站网卡")
+                };
+                if skipped_reject > 0 {
+                    format!("{base}（跳过 {skipped_reject} 条拒绝规则）")
+                } else {
+                    base
+                }
+            }
+            RuleBatchAction::Delete => format!("已批量删除 {affected} 条本地规则"),
         };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
-            message: Some(format!("{verb} {affected} 条本地规则")),
+            message: Some(message),
         })
     }
 
@@ -397,6 +497,7 @@ impl AppInner {
         self: &Arc<Self>,
         preset_id: String,
         target: Option<RuleTarget>,
+        outbound_interface: Option<String>,
     ) -> Result<ActionResult> {
         let preset = crate::rule_presets::find_preset(preset_id.trim())
             .ok_or_else(|| anyhow!("未找到指定的场景规则包"))?;
@@ -411,6 +512,24 @@ impl AppInner {
                 value: None,
             }
         };
+        let resolved_outbound_interface = if resolved_target.kind == TargetKind::Reject {
+            None
+        } else {
+            outbound_interface
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(iface) = resolved_outbound_interface.as_deref() {
+            anyhow::ensure!(
+                iface.len() <= 128 && !iface.chars().any(char::is_control),
+                "出站网卡名称无效"
+            );
+            let own_tun = self.own_tun_interface_names().await;
+            anyhow::ensure!(
+                !crate::network_interfaces::is_own_tun_interface(iface, &own_tun),
+                "规则出站网卡不能指向应用自身的 TUN 接口"
+            );
+        }
         if resolved_target.kind == TargetKind::Region {
             let code = resolved_target
                 .value
@@ -500,6 +619,7 @@ impl AppInner {
                     match_type: item.match_type,
                     value: normalize_rule_value(item.match_type, item.value),
                     target: resolved_target.clone(),
+                    outbound_interface: resolved_outbound_interface.clone(),
                     enabled: true,
                     no_resolve,
                     subscription_id: None,
@@ -595,6 +715,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "a.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: None,
@@ -604,6 +725,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "b.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: None,
@@ -613,6 +735,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "sub.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: Some("sub-src".into()),
@@ -628,6 +751,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "before-local-2.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: Some(true),
                 no_resolve: None,
             },
@@ -643,6 +767,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "before-sub.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: Some(true),
                 no_resolve: None,
             },
@@ -658,6 +783,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "first.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: Some(true),
                 no_resolve: None,
             },
@@ -696,6 +822,7 @@ mod tests {
                         kind: TargetKind::Direct,
                         value: None,
                     },
+                    outbound_interface: None,
                     enabled: true,
                     subscription_id: None,
                 })
@@ -745,6 +872,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "one.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: None,
@@ -754,6 +882,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "two.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: None,
@@ -763,6 +892,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "sub1.example".into(),
                 target: RuleTarget { kind: TargetKind::Reject, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: Some("sub-src".into()),
@@ -772,6 +902,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "sub2.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: Some("sub-src".into()),
@@ -826,6 +957,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "sub1.example".into(),
                 target: RuleTarget { kind: TargetKind::Reject, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: Some("sub-src".into()),
@@ -835,6 +967,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "sub3.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: Some("sub-src".into()),
@@ -877,6 +1010,7 @@ mod tests {
                 match_type: MatchType::DstPort,
                 value: "443".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: None,
@@ -886,6 +1020,7 @@ mod tests {
                 match_type: MatchType::Network,
                 value: "udp".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: None,
@@ -895,6 +1030,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "sub.example".into(),
                 target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
                 enabled: true,
                 no_resolve: None,
                 subscription_id: Some("sub-src".into()),
@@ -955,6 +1091,7 @@ mod tests {
             match_type: MatchType::DomainSuffix,
             value: "openai.com".into(),
             target: RuleTarget::region("SG"),
+            outbound_interface: None,
             enabled: true,
             no_resolve: None,
             subscription_id: None,
@@ -967,7 +1104,7 @@ mod tests {
         assert_eq!(ai.new_count, ai.total_count - 1);
 
         let res = app
-            .apply_rule_preset("ai-services".into(), Some(RuleTarget::region("us")))
+            .apply_rule_preset("ai-services".into(), Some(RuleTarget::region("us")), None)
             .await
             .unwrap();
         assert!(res.message.as_deref().unwrap_or_default().contains("跳过 1"));
@@ -984,11 +1121,136 @@ mod tests {
 
         // Re-applying is a clean no-op
         let again = app
-            .apply_rule_preset("ai-services".into(), Some(RuleTarget::region("us")))
+            .apply_rule_preset("ai-services".into(), Some(RuleTarget::region("us")), None)
             .await
             .unwrap();
         assert!(again.message.as_deref().unwrap_or_default().contains("均已存在"));
         assert_eq!(app.data.read().await.rules.len(), ai.total_count);
+    }
+
+    #[tokio::test]
+    async fn save_rule_batch_update_and_preset_handle_orthogonal_outbound_interface() {
+        use crate::models::{RuleBatchAction, RuleBatchInput};
+        let dir = TestDir::new();
+        let data = test_support::config();
+        let app = test_support::app(dir.path(), data);
+
+        // Saving with own TUN interface must be rejected
+        assert!(
+            app.save_rule(
+                None,
+                RuleInput {
+                    insert_first: false,
+                    before_rule_id: None,
+                    match_type: MatchType::DomainSuffix,
+                    value: "bad-tun.example".into(),
+                    target: RuleTarget { kind: TargetKind::Direct, value: None },
+                    outbound_interface: Some("vela0".into()),
+                    enabled: Some(true),
+                    no_resolve: None,
+                },
+            )
+            .await
+            .is_err()
+        );
+
+        // Save direct + en5 rule and reject + en5 (reject clears outbound_interface)
+        app.save_rule(
+            Some("r1".into()),
+            RuleInput {
+                insert_first: false,
+                before_rule_id: None,
+                match_type: MatchType::DomainSuffix,
+                value: "work.example".into(),
+                target: RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: Some(" en5 ".into()),
+                enabled: Some(true),
+                no_resolve: None,
+            },
+        )
+        .await
+        .unwrap();
+        app.save_rule(
+            Some("r2".into()),
+            RuleInput {
+                insert_first: false,
+                before_rule_id: None,
+                match_type: MatchType::DomainSuffix,
+                value: "ads.example".into(),
+                target: RuleTarget { kind: TargetKind::Reject, value: None },
+                outbound_interface: Some("en5".into()),
+                enabled: Some(true),
+                no_resolve: None,
+            },
+        )
+        .await
+        .unwrap();
+        {
+            let guard = app.data.read().await;
+            assert_eq!(guard.rules[0].outbound_interface.as_deref(), Some("en5"));
+            assert_eq!(guard.rules[1].outbound_interface, None);
+        }
+
+        // Search by outbound interface name matches r1
+        let page = app
+            .rules(crate::models::RuleQuery {
+                query: "en5".into(),
+                source: crate::models::RuleSourceFilter::All,
+                enabled: None,
+                match_type: None,
+                offset: 0,
+                limit: 20,
+            })
+            .await;
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].rule.id, "r1");
+
+        // Batch SetTarget preserves outbound_interface on non-reject and clears on reject
+        app.batch_update_rules(RuleBatchInput {
+            rule_ids: vec!["r1".into()],
+            action: RuleBatchAction::SetTarget {
+                target: RuleTarget::region("US"),
+            },
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            app.data.read().await.rules[0].outbound_interface.as_deref(),
+            Some("en5")
+        );
+
+        // Batch SetOutboundInterface updates non-reject and skips reject
+        let batch_res = app
+            .batch_update_rules(RuleBatchInput {
+                rule_ids: vec!["r1".into(), "r2".into()],
+                action: RuleBatchAction::SetOutboundInterface {
+                    outbound_interface: Some("en7".into()),
+                },
+            })
+            .await
+            .unwrap();
+        assert!(batch_res.message.as_deref().unwrap_or_default().contains("跳过 1"));
+        {
+            let guard = app.data.read().await;
+            assert_eq!(guard.rules[0].outbound_interface.as_deref(), Some("en7"));
+            assert_eq!(guard.rules[1].outbound_interface, None);
+        }
+
+        // Preset with orthogonal outbound_interface
+        app.apply_rule_preset(
+            "private-lan".into(),
+            None,
+            Some("en8".into()),
+        )
+        .await
+        .unwrap();
+        assert!(app
+            .data
+            .read()
+            .await
+            .rules
+            .iter()
+            .any(|r| r.value == "10.0.0.0/8" && r.outbound_interface.as_deref() == Some("en8")));
     }
 }
 

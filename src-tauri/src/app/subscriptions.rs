@@ -204,6 +204,17 @@ impl AppInner {
             self.subscription_job.phase("校验节点与前置代理");
         }
         self.validate_imported_nodes(&nodes).await?;
+        if nodes.iter().any(|node| node.is_direct()) {
+            let own_tun = self.own_tun_interface_names().await;
+            for node in nodes.iter().filter(|node| node.is_direct()) {
+                if let Some(iface) = node.proxy_interface_name() {
+                    anyhow::ensure!(
+                        !crate::network_interfaces::is_own_tun_interface(iface, &own_tun),
+                        "直连节点不能绑定应用自身的 TUN 接口"
+                    );
+                }
+            }
+        }
         if preview_only {
             let current = self.data.read().await.clone();
             let baseline = serde_json::to_vec(&current)?;
@@ -251,7 +262,11 @@ impl AppInner {
             .await;
             return Ok(None);
         }
-        let node_ids = nodes.iter().map(|node| node.id.clone()).collect::<Vec<_>>();
+        let node_ids = nodes
+            .iter()
+            .filter(|node| node.needs_geo_verification())
+            .map(|node| node.id.clone())
+            .collect::<Vec<_>>();
         self.transact_routing_data(|data| {
             if source.url.as_deref().is_some_and(|url| {
                 data.subscriptions
@@ -324,6 +339,11 @@ impl AppInner {
                 };
                 !removed_ids.iter().any(|id| id == node_id)
             });
+            data.direct_interface_overrides
+                .retain(|id, _| !removed_ids.iter().any(|removed| removed == id));
+            data.dns
+                .policy_outbounds
+                .retain(|_, node_id| !removed_ids.iter().any(|removed| removed == node_id));
             Ok(())
         })
         .await?;
@@ -342,9 +362,18 @@ impl AppInner {
         self.transact_routing_data(|data| {
             data.subscriptions.iter_mut().find(|s| s.id == id).ok_or_else(|| anyhow!("订阅不存在"))?.enabled = enabled;
             if !enabled && pause_proxy { data.direct_only = true; data.global_proxy = false; }
+            if !enabled {
+                for (domain, node_id) in &data.dns.policy_outbounds {
+                    if data.node(node_id).is_some_and(|n| !data.node_available(n)) {
+                        bail!("域名专用 DNS（{domain}）绑定了此订阅中的直连节点，请先在 DNS 设置中解绑后再停用");
+                    }
+                }
+            }
             if !enabled && !data.direct_only {
                 for (code, node_id) in &data.region_pins {
-                    if data.node(node_id).is_some_and(|n| !data.node_available(n)) { bail!("{code} 的固定节点来自此订阅；请解除固定、更换节点，或选择切换直连后停用"); }
+                    if data.node(node_id).is_some_and(|n| !data.node_available(n)) {
+                        bail!("{code} 的固定节点来自此订阅；请解除固定、更换节点，或选择切换直连后停用");
+                    }
                 }
             }
             Ok(())
@@ -488,12 +517,20 @@ impl AppInner {
     }
 
     pub async fn get_node_config(&self, id: String) -> Result<serde_yaml::Value> {
-        self.data
-            .read()
-            .await
-            .node(&id)
-            .map(|n| n.proxy.clone())
-            .ok_or_else(|| anyhow!("节点不存在"))
+        let data = self.data.read().await;
+        let node = data.node(&id).ok_or_else(|| anyhow!("节点不存在"))?;
+        let mut proxy = node.proxy.clone();
+        if node.is_direct() {
+            if let (Some(mapping), Some(iface)) =
+                (proxy.as_mapping_mut(), data.effective_node_interface(node))
+            {
+                mapping.insert(
+                    serde_yaml::Value::String("interface-name".into()),
+                    serde_yaml::Value::String(iface.to_string()),
+                );
+            }
+        }
+        Ok(proxy)
     }
     pub async fn save_node_config(
         self: &Arc<Self>,
@@ -530,6 +567,16 @@ impl AppInner {
         self.validate_imported_nodes(std::slice::from_ref(&node))
             .await?;
         let editing = id.is_some();
+        let is_direct_node = node.is_direct();
+        if is_direct_node {
+            let own_tun = self.own_tun_interface_names().await;
+            if let Some(iface) = node.proxy_interface_name() {
+                anyhow::ensure!(
+                    !crate::network_interfaces::is_own_tun_interface(iface, &own_tun),
+                    "直连节点不能绑定应用自身的 TUN 接口"
+                );
+            }
+        }
         let connected = self.connection.lock().await.connected;
         self.transact_routing_data(|data| {
             if let Some(id) = id {
@@ -546,6 +593,7 @@ impl AppInner {
                     node.checked_at = old.checked_at;
                     node.probe_error = old.probe_error.clone();
                 } else if connected
+                    && !node.is_direct()
                     && (data.region_pins.values().any(|v| v == &id)
                         || data.rules.iter().any(|r| {
                             !paused.contains_key(&r.id)
@@ -555,6 +603,19 @@ impl AppInner {
                 {
                     bail!("此节点正在被固定出口或规则使用，请先断开连接再修改连接参数");
                 }
+                if old.is_direct() && !node.is_direct() {
+                    if let Some((domain, _)) = data
+                        .dns
+                        .policy_outbounds
+                        .iter()
+                        .find(|(_, target_id)| **target_id == id)
+                    {
+                        bail!("此节点正在被域名专用 DNS（{domain}）用作直连出口，不能修改为其他协议");
+                    }
+                    data.direct_interface_overrides.remove(&id);
+                } else if node.is_direct() {
+                    data.direct_interface_overrides.remove(&id);
+                }
                 node.id = id.clone();
                 *data.nodes.iter_mut().find(|n| n.id == id).unwrap() = node.clone();
             } else {
@@ -563,6 +624,16 @@ impl AppInner {
             Ok(())
         })
         .await?;
+        if is_direct_node {
+            return Ok(ActionResult {
+                snapshot: self.snapshot().await,
+                message: Some(if editing {
+                    "直连节点已保存，无需地区核验".into()
+                } else {
+                    "直连节点已添加，无需地区核验".into()
+                }),
+            });
+        }
         // The node is already committed and persisted. A network safety check
         // can still refuse an immediate probe; report that instead of making
         // the UI believe saving failed and inviting a duplicate add.
@@ -621,7 +692,22 @@ impl AppInner {
             bail!("没有添加任何节点");
         }
         self.validate_imported_nodes(&nodes).await?;
-        let node_ids = nodes.iter().map(|node| node.id.clone()).collect();
+        if nodes.iter().any(|node| node.is_direct()) {
+            let own_tun = self.own_tun_interface_names().await;
+            for node in nodes.iter().filter(|node| node.is_direct()) {
+                if let Some(iface) = node.proxy_interface_name() {
+                    anyhow::ensure!(
+                        !crate::network_interfaces::is_own_tun_interface(iface, &own_tun),
+                        "直连节点不能绑定应用自身的 TUN 接口"
+                    );
+                }
+            }
+        }
+        let scan_ids: Vec<String> = nodes
+            .iter()
+            .filter(|node| node.needs_geo_verification())
+            .map(|node| node.id.clone())
+            .collect();
         self.transact_routing_data(|data| {
             for node in &nodes {
                 if data.nodes.iter().any(|existing| existing.name == node.name) {
@@ -633,9 +719,13 @@ impl AppInner {
             Ok(())
         })
         .await?;
-        let message = match self.start_scan(Some(node_ids)).await {
-            Ok(()) => format!("已添加 {added} 个节点，正在检测真实出口"),
-            Err(error) => format!("已添加 {added} 个节点；暂未开始核验：{error}"),
+        let message = if scan_ids.is_empty() {
+            format!("已添加 {added} 个直连节点，无需地区核验")
+        } else {
+            match self.start_scan(Some(scan_ids)).await {
+                Ok(()) => format!("已添加 {added} 个节点，正在检测真实出口"),
+                Err(error) => format!("已添加 {added} 个节点；暂未开始核验：{error}"),
+            }
         };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
@@ -645,6 +735,8 @@ impl AppInner {
 
     pub async fn delete_manual_node(self: &Arc<Self>, node_id: String) -> Result<ActionResult> {
         self.prepare_user_edit().await?;
+        let mut removed_rules = 0usize;
+        let mut removed_dns_outbounds = 0usize;
         self.transact_routing_data(|data| {
             let node = data
                 .node(&node_id)
@@ -653,17 +745,37 @@ impl AppInner {
             if !node.manual {
                 bail!("订阅节点请在订阅管理中删除或刷新");
             }
+            let before_rules = data.rules.len();
+            let before_dns = data.dns.policy_outbounds.len();
             data.nodes.retain(|node| node.id != node_id);
+            data.direct_interface_overrides.remove(&node_id);
             data.rules.retain(|rule| {
                 rule.target.kind != TargetKind::Node
                     || rule.target.value.as_deref() != Some(node_id.as_str())
             });
+            data.dns
+                .policy_outbounds
+                .retain(|_, target_id| target_id != &node_id);
+            removed_rules = before_rules.saturating_sub(data.rules.len());
+            removed_dns_outbounds = before_dns.saturating_sub(data.dns.policy_outbounds.len());
             Ok(())
         })
         .await?;
+        let mut details = Vec::new();
+        if removed_rules > 0 {
+            details.push(format!("已移除 {removed_rules} 条关联规则"));
+        }
+        if removed_dns_outbounds > 0 {
+            details.push(format!("已重置 {removed_dns_outbounds} 条 DNS 查询出口"));
+        }
+        let message = if details.is_empty() {
+            "节点已删除".into()
+        } else {
+            format!("节点已删除（{}）", details.join("，"))
+        };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
-            message: Some("节点已删除".into()),
+            message: Some(message),
         })
     }
 
@@ -775,6 +887,7 @@ pub(crate) fn build_imported_rules(
             match_type: parsed_rule.match_type,
             value: parsed_rule.value.clone(),
             target: parsed_rule.target.clone(),
+            outbound_interface: None,
             no_resolve: Some(parsed_rule.no_resolve),
             subscription_id: Some(subscription_id.to_string()),
         };
@@ -854,6 +967,7 @@ mod merge_order_tests {
             match_type: MatchType::Domain,
             value: format!("{id}.example"),
             target: RuleTarget { kind: TargetKind::Direct, value: None },
+            outbound_interface: None,
             enabled: true,
             no_resolve: None,
             subscription_id: source.map(String::from),
@@ -888,5 +1002,30 @@ mod merge_order_tests {
         let refreshed = ["x", "y"].into_iter().map(|id| rule(id, Some("s"))).collect();
         let merged = merge_refreshed_subscription_rules(&existing, "s", refreshed);
         assert_eq!(ids(&merged), vec!["l1", "x", "y", "l2"]);
+    }
+
+    #[tokio::test]
+    async fn import_manual_nodes_rejects_own_tun_direct_interface() {
+        let dir = crate::test_support::TestDir::new();
+        let app = crate::test_support::app(dir.path(), crate::test_support::config());
+        let err = app
+            .add_manual_node(crate::models::ManualNodeInput {
+                name: Some("Loop TUN".into()),
+                protocol: crate::models::ManualProtocol::Direct,
+                server: String::new(),
+                port: 0,
+                interface_name: Some("vela0".into()),
+                password: None,
+                uuid: None,
+                cipher: None,
+                sni: None,
+                tls: None,
+                network: None,
+                host: None,
+                path: None,
+            })
+            .await
+            .expect_err("own TUN interface must be rejected on manual direct import");
+        assert!(err.to_string().contains("TUN 接口"), "err={err}");
     }
 }

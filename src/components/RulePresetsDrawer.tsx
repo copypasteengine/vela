@@ -1,28 +1,33 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Sparkles, TriangleAlert } from "lucide-react";
 import { api } from "../api";
 import type {
   ActionErrorHandler,
+  NetworkInterfaceView,
   RulePresetView,
   RuleTarget,
   Snapshot,
   TargetKind,
 } from "../types";
-import { countryMark, countryName, cx, matchTypeLabels } from "../utils";
+import { countryMark, countryName, cx, isDirectNode, matchTypeLabels } from "../utils";
+import InterfacePicker from "./InterfacePicker";
 import { Modal, ModalDismissButton, Select, Spinner } from "./ui";
 
 export default function RulePresetsDrawer({
   snapshot,
+  interfaces,
   busy,
   onClose,
   onApply,
 }: {
   snapshot: Snapshot;
+  interfaces?: NetworkInterfaceView[];
   busy: boolean;
   onClose: () => void;
   onApply: (
     presetId: string,
     target?: RuleTarget | null,
+    outboundInterface?: string | null,
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
 }) {
@@ -31,9 +36,45 @@ export default function RulePresetsDrawer({
   const [error, setError] = useState<string | null>(null);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [targets, setTargets] = useState<Record<string, { kind: TargetKind; region: string }>>({});
+  const [fetchedInterfaces, setFetchedInterfaces] = useState<
+    NetworkInterfaceView[] | null
+  >(null);
+  useEffect(() => {
+    if (interfaces !== undefined) return;
+    let active = true;
+    void api
+      .listNetworkInterfaces(false)
+      .then((list) => {
+        if (active) setFetchedInterfaces(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [interfaces]);
+  const resolvedInterfaces = interfaces ?? fetchedInterfaces ?? undefined;
+  const selectableNodes = useMemo(
+    () =>
+      snapshot.nodes.filter(
+        (node) => node.available && (isDirectNode(node) || Boolean(node.geo)),
+      ),
+    [snapshot.nodes],
+  );
+  const [targets, setTargets] = useState<
+    Record<
+      string,
+      {
+        kind: TargetKind;
+        region: string;
+        nodeId: string;
+        outboundInterface: string;
+      }
+    >
+  >({});
   const defaultRegionRef = useRef(snapshot.selectedRegion || snapshot.regions[0]?.code || "");
   defaultRegionRef.current = snapshot.selectedRegion || snapshot.regions[0]?.code || "";
+  const defaultNodeRef = useRef(selectableNodes[0]?.id || "");
+  defaultNodeRef.current = selectableNodes[0]?.id || "";
 
   const loadPresets = useCallback(async () => {
     setLoading(true);
@@ -47,6 +88,8 @@ export default function RulePresetsDrawer({
             updated[item.id] = {
               kind: item.defaultTarget.kind,
               region: defaultRegionRef.current,
+              nodeId: defaultNodeRef.current,
+              outboundInterface: "",
             };
           }
         }
@@ -68,11 +111,16 @@ export default function RulePresetsDrawer({
     if (busy || applyingId) return;
     setError(null);
     let target: RuleTarget | null = null;
+    const choice = targets[preset.id] ?? {
+      kind: preset.defaultTarget.kind,
+      region: defaultRegionRef.current,
+      nodeId: defaultNodeRef.current,
+      outboundInterface: "",
+    };
+    const effectiveKind = preset.targetConfigurable
+      ? choice.kind
+      : preset.defaultTarget.kind;
     if (preset.targetConfigurable) {
-      const choice = targets[preset.id] ?? {
-        kind: preset.defaultTarget.kind,
-        region: defaultRegionRef.current,
-      };
       if (choice.kind === "region") {
         const validRegion = snapshot.regions.some((r) => r.code === choice.region)
           ? choice.region
@@ -82,13 +130,26 @@ export default function RulePresetsDrawer({
           return;
         }
         target = { kind: "region", value: validRegion };
+      } else if (choice.kind === "node") {
+        const validNode = selectableNodes.some((n) => n.id === choice.nodeId)
+          ? choice.nodeId
+          : selectableNodes[0]?.id || "";
+        if (!validNode) {
+          setError("没有可用的目标节点，请先添加直连网卡节点或完成代理节点核验");
+          return;
+        }
+        target = { kind: "node", value: validNode };
       } else {
         target = { kind: choice.kind, value: null };
       }
     }
+    const outboundInterface =
+      effectiveKind === "reject"
+        ? null
+        : choice.outboundInterface.trim() || null;
     setApplyingId(preset.id);
     try {
-      const ok = await onApply(preset.id, target, setError);
+      const ok = await onApply(preset.id, target, outboundInterface, setError);
       if (ok) {
         await loadPresets();
       }
@@ -127,7 +188,12 @@ export default function RulePresetsDrawer({
             const choice = targets[preset.id] ?? {
               kind: preset.defaultTarget.kind,
               region: snapshot.selectedRegion || snapshot.regions[0]?.code || "",
+              nodeId: selectableNodes[0]?.id || "",
+              outboundInterface: "",
             };
+            const effectiveKind = preset.targetConfigurable
+              ? choice.kind
+              : preset.defaultTarget.kind;
             const allInstalled = preset.newCount === 0;
             const isApplying = applyingId === preset.id;
             return (
@@ -191,6 +257,9 @@ export default function RulePresetsDrawer({
                           ...(snapshot.regions.length > 0
                             ? [{ value: "region", label: "指定地区" }]
                             : []),
+                          ...(selectableNodes.length > 0
+                            ? [{ value: "node", label: "指定节点" }]
+                            : []),
                           { value: "direct", label: "直连" },
                           { value: "reject", label: "拒绝" },
                         ]}
@@ -215,6 +284,54 @@ export default function RulePresetsDrawer({
                           }))}
                         />
                       )}
+                      {choice.kind === "node" && selectableNodes.length > 0 && (
+                        <Select
+                          value={choice.nodeId}
+                          onChange={(value) =>
+                            setTargets((prev) => ({
+                              ...prev,
+                              [preset.id]: {
+                                ...choice,
+                                nodeId: value,
+                              },
+                            }))
+                          }
+                          disabled={busy || Boolean(applyingId)}
+                          ariaLabel={`${preset.name} 目标节点`}
+                          options={selectableNodes.map((node) => ({
+                            value: node.id,
+                            label: isDirectNode(node)
+                              ? `直连 · ${node.name}${node.interfaceName ? ` (${node.interfaceName})` : ""}`
+                              : `${countryMark(node.geo?.countryCode)} ${node.name}`,
+                          }))}
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {effectiveKind !== "reject" && (
+                  <div className="rule-preset-target-row">
+                    <span>出站网卡（可选）</span>
+                    <div className="rule-preset-nic-controls">
+                      <InterfacePicker
+                        allowAuto
+                        autoLabel="跟随默认出站网卡"
+                        osDefaultInterface={snapshot.osOutboundInterface}
+                        interfaces={resolvedInterfaces}
+                        value={choice.outboundInterface}
+                        onChange={(value) =>
+                          setTargets((prev) => ({
+                            ...prev,
+                            [preset.id]: {
+                              ...choice,
+                              outboundInterface: value,
+                            },
+                          }))
+                        }
+                        disabled={busy || Boolean(applyingId)}
+                        ariaLabel={`${preset.name} 出站网卡`}
+                      />
                     </div>
                   </div>
                 )}

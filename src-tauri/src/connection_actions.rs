@@ -72,18 +72,82 @@ pub struct CloseResult {
 
 pub fn affected_groups(previous: &StoredState, next: &StoredState) -> HashSet<String> {
     let mut groups = HashSet::new();
-    if previous.default_exit_mode != next.default_exit_mode
-        || previous.selected_region != next.selected_region
-    {
+    let default_exit_changed = previous.default_exit_mode != next.default_exit_mode
+        || previous.selected_region != next.selected_region;
+    if default_exit_changed || previous.default_outbound_interface != next.default_outbound_interface {
         groups.insert("PIN-CURRENT".into());
+    }
+    if default_exit_changed {
+        for rule in &previous.rules {
+            if rule.target.kind == crate::models::TargetKind::Default {
+                if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+                    groups.insert(group);
+                }
+            }
+        }
+    }
+    if previous.default_outbound_interface != next.default_outbound_interface {
+        groups.insert("DIRECT".into());
     }
     for code in previous.region_pins.keys().chain(next.region_pins.keys()) {
         if previous.region_pins.get(code) != next.region_pins.get(code) {
             groups.insert(format!("REGION-{code}"));
+            for rule in &previous.rules {
+                if rule.target.kind == crate::models::TargetKind::Region
+                    && rule
+                        .target
+                        .value
+                        .as_deref()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(code))
+                {
+                    if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+                        groups.insert(group);
+                    }
+                }
+            }
             if previous.selected_region.as_ref() == Some(code)
                 || next.selected_region.as_ref() == Some(code)
             {
                 groups.insert("PIN-CURRENT".into());
+                for rule in &previous.rules {
+                    if rule.target.kind == crate::models::TargetKind::Default {
+                        if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+                            groups.insert(group);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for rule in &previous.rules {
+        let next_rule = next.rules.iter().find(|item| item.id == rule.id);
+        let rule_base_changed = next_rule.is_none_or(|r| {
+            r.target != rule.target
+                || r.enabled != rule.enabled
+                || r.outbound_interface_trimmed() != rule.outbound_interface_trimmed()
+        });
+        if rule.target.kind == crate::models::TargetKind::Node {
+            let prev_node = rule.target.value.as_deref().and_then(|id| previous.node(id));
+            let next_node = next_rule
+                .and_then(|r| r.target.value.as_deref())
+                .and_then(|id| next.node(id));
+            let changed = rule_base_changed
+                || prev_node.map(|n| (n.name.as_str(), previous.effective_node_interface(n)))
+                    != next_node.map(|n| (n.name.as_str(), next.effective_node_interface(n)));
+            if changed {
+                groups.insert(format!("NODE-{}", rule.id));
+            }
+        } else if rule_base_changed
+            && (rule.outbound_interface_trimmed().is_some()
+                || next_rule.is_some_and(|r| r.outbound_interface_trimmed().is_some()))
+        {
+            if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+                groups.insert(group);
+            } else if rule.target.kind == crate::models::TargetKind::Direct
+                && rule.outbound_interface_trimmed().is_none()
+                && next_rule.is_some_and(|r| r.outbound_interface_trimmed().is_some())
+            {
+                groups.insert("DIRECT".into());
             }
         }
     }
@@ -111,7 +175,15 @@ impl AppInner {
         let controller = self.close_context(session).await?;
         let raw = mihomo_api::connections(&mihomo_api::client()?, &controller).await?;
         let data = self.data.read().await;
-        let current = crate::telemetry::enrich_connections(raw, &data.nodes, session);
+        let os_outbound = self.cached_os_outbound_interface();
+        let enable_tun = data.connection_mode == crate::models::ConnectionMode::Tun;
+        let current = crate::telemetry::enrich_connections_with_context(
+            raw,
+            &data,
+            os_outbound.as_deref(),
+            enable_tun,
+            session,
+        );
         let matched: Vec<_> = current
             .connections
             .into_iter()
@@ -330,6 +402,27 @@ mod tests {
             affected_groups(&old, &next),
             HashSet::from(["REGION-JP".into(), "PIN-CURRENT".into()])
         );
+
+        let mut prev_nic = StoredState::default();
+        prev_nic.rules.push(crate::models::RouteRule {
+            id: "r-dir-nic".into(),
+            match_type: crate::models::MatchType::Domain,
+            value: "lan.example".into(),
+            target: crate::models::RuleTarget {
+                kind: crate::models::TargetKind::Direct,
+                value: None,
+            },
+            outbound_interface: Some("en5".into()),
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        });
+        let mut next_nic = prev_nic.clone();
+        next_nic.rules[0].outbound_interface = Some("en6".into());
+        assert_eq!(
+            affected_groups(&prev_nic, &next_nic),
+            HashSet::from(["RULE-NIC-r-dir-nic".into()])
+        );
     }
     #[tokio::test]
     async fn route_switch_closes_only_after_commit_and_preserves_resources_on_failure() {
@@ -375,6 +468,7 @@ mod tests {
                     kind: TargetKind::Direct,
                     value: None,
                 },
+                outbound_interface: None,
             });
             let app = test_support::app(dir.path(), data);
             app.persist().await.unwrap();
@@ -485,5 +579,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn affected_groups_includes_region_default_and_direct_when_adding_rule_outbound_interface() {
+        let mut previous = crate::test_support::config();
+        previous.rules = vec![
+            crate::models::RouteRule {
+                id: "r-region".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "us.example".into(),
+                target: crate::models::RuleTarget::region("US"),
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-default".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "def.example".into(),
+                target: crate::models::RuleTarget {
+                    kind: crate::models::TargetKind::Default,
+                    value: None,
+                },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-direct".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "dir.example".into(),
+                target: crate::models::RuleTarget {
+                    kind: crate::models::TargetKind::Direct,
+                    value: None,
+                },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+        let mut next = previous.clone();
+        for rule in &mut next.rules {
+            rule.outbound_interface = Some("en5".into());
+        }
+        let groups = affected_groups(&previous, &next);
+        assert!(groups.contains("REGION-US"), "groups={groups:?}");
+        assert!(groups.contains("PIN-CURRENT"), "groups={groups:?}");
+        assert!(groups.contains("DIRECT"), "groups={groups:?}");
     }
 }

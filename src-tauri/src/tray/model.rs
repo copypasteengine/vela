@@ -266,7 +266,10 @@ pub fn menu(
         Entry::check(
             "exit-auto",
             "自动选择全部节点",
-            can_route && s.nodes.iter().any(|n| n.available),
+            can_route
+                && s.nodes
+                    .iter()
+                    .any(|n| n.available && !n.protocol.eq_ignore_ascii_case("direct")),
             auto_exit,
             Action::AutoExit,
         ),
@@ -301,6 +304,7 @@ pub fn menu(
             .iter()
             .filter(|n| {
                 n.available
+                    && !n.protocol.eq_ignore_ascii_case("direct")
                     && n.probe_error.is_none()
                     && n.geo
                         .as_ref()

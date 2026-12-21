@@ -35,6 +35,11 @@ pub fn validate_dependencies<'a>(
                 break;
             }
             anyhow::ensure!(
+                !node.is_direct(),
+                "直连网卡节点「{}」不能设置前置代理（dialer-proxy）",
+                node.name
+            );
+            anyhow::ensure!(
                 nodes.contains_key(target),
                 "节点「{}」的前置代理「{target}」不存在或来源已停用",
                 node.name
@@ -56,6 +61,16 @@ pub fn probe_nodes(
         .filter(|node| requested.contains(node.id.as_str()))
         .map(|node| node.name.clone())
         .collect::<HashSet<_>>();
+    if state.dns_enhanced {
+        for node_id in state.dns.policy_outbounds.values() {
+            if let Some(node) = state
+                .node(node_id)
+                .filter(|node| node.is_direct() && state.node_available(node))
+            {
+                names.insert(node.name.clone());
+            }
+        }
+    }
     loop {
         let before = names.len();
         for node in state
@@ -130,7 +145,7 @@ pub fn build_subscription_nodes(
         .zip(&ids)
         .map(|(node, id)| {
             previous_by_id.get(id.as_str()).map_or_else(
-                || unique_name_from(&clean_name(&node.name, &node.server), &mut used, &mut suffixes),
+                || unique_name_from(&clean_name(&node.name, node.fallback_label()), &mut used, &mut suffixes),
                 |prior| prior.name.clone(),
             )
         })
@@ -179,7 +194,7 @@ fn assign_import_names(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&node.name);
-            unique_name_from(&clean_name(desired, &node.server), &mut used, &mut suffixes)
+            unique_name_from(&clean_name(desired, node.fallback_label()), &mut used, &mut suffixes)
         })
         .collect::<Vec<_>>();
     rewrite_import_dialers(parsed, &names)?;
@@ -236,7 +251,7 @@ pub fn build_manual_node(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(&parsed.name);
-    let name = unique_name(&clean_name(desired, &parsed.server), &mut used_names);
+    let name = unique_name(&clean_name(desired, parsed.fallback_label()), &mut used_names);
     manual_node(parsed, name)
 }
 
@@ -296,7 +311,13 @@ fn clean_name(name: &str, fallback: &str) -> String {
         "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "GLOBAL" | "PIN-CURRENT"
     ) {
         cleaned.push_str(" · 节点");
-    } else if upper.starts_with("REGION-") || upper.starts_with("NODE-") {
+    } else if upper.starts_with("REGION-")
+        || upper.starts_with("NODE-")
+        || upper.starts_with("NIC-DIRECT-")
+        || upper.starts_with("NIC-NODE-")
+        || upper.starts_with("RULE-NIC-")
+        || upper.starts_with("PIN-CURRENT-NIC-")
+    {
         cleaned.insert_str(0, "节点 · ");
     }
     cleaned

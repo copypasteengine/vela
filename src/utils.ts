@@ -1,4 +1,10 @@
-import type { MatchType, NodeView, RuleTarget, Snapshot } from "./types";
+import type {
+  MatchType,
+  NodeView,
+  OutboundInterfaceSource,
+  RuleTarget,
+  Snapshot,
+} from "./types";
 
 const regionNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
 const englishRegionNames = new Intl.DisplayNames(["en"], { type: "region" });
@@ -198,7 +204,11 @@ export function targetLabel(target: RuleTarget, snapshot: Snapshot): string {
     }
     case "node": {
       const node = snapshot.nodes.find((item) => item.id === target.value);
-      return node?.name || "节点已删除";
+      if (!node) return "节点已删除";
+      if (isDirectNode(node)) {
+        return node.interfaceName ? `${node.name} (${node.interfaceName})` : node.name;
+      }
+      return node.name;
     }
   }
 }
@@ -219,6 +229,37 @@ export function cx(...values: Array<string | false | null | undefined>): string 
   return values.filter(Boolean).join(" ");
 }
 
+export function isDirectNode(
+  node?: Pick<NodeView, "protocol"> | null,
+): boolean {
+  return (node?.protocol || "").toLowerCase() === "direct";
+}
+
+export function outboundInterfaceSourceLabel(
+  source?: OutboundInterfaceSource | null,
+): string {
+  switch (source) {
+    case "rule":
+      return "规则指定网卡";
+    case "node":
+      return "节点指定网卡";
+    case "chain_entry":
+      return "前置节点网卡";
+    case "global":
+      return "默认出站网卡";
+    case "os_default":
+      return "系统默认路由";
+    case "loopback":
+      return "本机回环";
+    case "mixed":
+      return "多网卡候选池";
+    case "none":
+      return "无";
+    default:
+      return "跟随系统";
+  }
+}
+
 export function protocolLabel(protocol: string): string {
   const labels: Record<string, string> = {
     ss: "SS",
@@ -234,6 +275,7 @@ export function protocolLabel(protocol: string): string {
     wireguard: "WireGuard",
     socks5: "SOCKS5",
     http: "HTTP",
+    direct: "直连网卡",
   };
   return labels[protocol.toLowerCase()] || protocol.toUpperCase();
 }

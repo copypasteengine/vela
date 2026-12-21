@@ -48,6 +48,15 @@ pub(super) struct RoutingSnapshot {
     pub fingerprint: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct NativeInterfaceDetails {
+    pub name: String,
+    pub description: String,
+    pub physical: bool,
+    pub has_gateway: bool,
+    pub is_default: bool,
+}
+
 pub(super) fn routing_snapshot() -> Result<RoutingSnapshot> {
     let mut facts = WindowsNetwork::default();
     let mut fingerprint = Vec::new();
@@ -76,6 +85,7 @@ pub(super) fn routing_snapshot() -> Result<RoutingSnapshot> {
                 physical: row.InterfaceAndOperStatusFlags._bitfield & 1 != 0, // HardwareInterface
                 index: row.InterfaceIndex,
             });
+            fingerprint.push(format!("adapter|{}", row.InterfaceIndex));
         }
 
         let mut ptr = std::ptr::null_mut();
@@ -203,6 +213,35 @@ pub(super) fn fingerprint() -> Result<Vec<String>> {
     result.sort_unstable();
     result.dedup();
     Ok(result)
+}
+
+pub(crate) fn native_interfaces(own_tun_interfaces: &[String]) -> Result<Vec<NativeInterfaceDetails>> {
+    let snapshot = routing_snapshot()?.facts;
+    let default_index = super::select_outbound_interface(&snapshot, own_tun_interfaces)
+        .and_then(|name| {
+            snapshot
+                .adapters
+                .iter()
+                .find(|adapter| adapter.name == name)
+                .map(|adapter| adapter.index)
+        });
+    Ok(snapshot
+        .adapters
+        .into_iter()
+        .map(|adapter| {
+            let has_gateway = snapshot.routes.iter().any(|route| {
+                route.interface_index == adapter.index
+                    && matches!(route.prefix.as_str(), "0.0.0.0/0" | "::/0")
+            });
+            NativeInterfaceDetails {
+                name: adapter.name,
+                description: adapter.description,
+                physical: adapter.physical,
+                has_gateway,
+                is_default: default_index == Some(adapter.index),
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]

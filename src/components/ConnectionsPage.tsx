@@ -37,7 +37,14 @@ import type {
   TrafficHistoryReport,
   TrafficRankingItem,
 } from "../types";
-import { countryMark, countryName, cx, formatBytes, formatRelative } from "../utils";
+import {
+  countryMark,
+  countryName,
+  cx,
+  formatBytes,
+  formatRelative,
+  outboundInterfaceSourceLabel,
+} from "../utils";
 
 type ConnectionFilter = "all" | "proxy" | "direct" | "reject";
 type ConnectionSort = "recent" | "traffic" | "host";
@@ -1507,6 +1514,15 @@ function ConnectionPassCard({
           {connection.rulePayload ? ` · ${connection.rulePayload}` : ""}
         </span>
 
+        {connection.outboundInterface && (
+          <span
+            className="conn-rule-pill"
+            title={`出站网卡：${connection.outboundInterface}（${outboundInterfaceSourceLabel(connection.outboundInterfaceSource)}）`}
+          >
+            {connection.outboundInterface}
+          </span>
+        )}
+
         {closedAt ? (
           <span className="conn-pass-age conn-pass-closed-tag">
             已结束 · {formatRelative(closedAt)}
@@ -1545,6 +1561,14 @@ function ConnectionPassCard({
               value={`${inboundLabel(connection.inbound)} / ${connection.network.toUpperCase()}`}
             />
             <DetailFact label="目标地址" value={destinationAddress(connection)} />
+            <DetailFact
+              label="出站网卡"
+              value={
+                connection.outboundInterface
+                  ? `${connection.outboundInterface}（${outboundInterfaceSourceLabel(connection.outboundInterfaceSource)}）`
+                  : outboundInterfaceSourceLabel(connection.outboundInterfaceSource)
+              }
+            />
             <DetailFact
               label="建立时间"
               value={connection.startedAt ? formatRelative(connection.startedAt) : "—"}
@@ -1624,7 +1648,9 @@ function ConnectionPassCard({
                   )}
                 </>
               )}
-              {!closedAt && connection.exitKind === "proxy" && connection.exitNode && (
+              {!closedAt &&
+                connection.exitNode &&
+                (connection.exitKind === "proxy" || connection.exitKind === "direct") && (
                 <button
                   type="button"
                   className="button subtle tiny destructive"
@@ -1715,12 +1741,25 @@ function exitDescription(
     };
   }
   if (connection.exitKind === "direct") {
+    if (connection.exitNode) {
+      return {
+        mark: "NIC",
+        node: connection.exitNode,
+        detail: connection.outboundInterface
+          ? `指定网卡直连 · ${connection.outboundInterface}`
+          : "指定网卡直连",
+        tone: "direct" as const,
+      };
+    }
+    const ifaceHint = connection.outboundInterface
+      ? `网卡 ${connection.outboundInterface}`
+      : null;
     return {
       mark: directExit ? countryMark(directExit.countryCode) : "DIR",
       node: "直连",
       detail: directExit
-        ? `${countryName(directExit.countryCode)} · ${directExit.ip}`
-        : "不经过代理节点",
+        ? `${countryName(directExit.countryCode)} · ${directExit.ip}${ifaceHint ? ` · ${ifaceHint}` : ""}`
+        : ifaceHint || "不经过代理节点",
       tone: "direct" as const,
     };
   }
@@ -1775,6 +1814,7 @@ function connectionSearchText(connection: LiveConnectionView) {
     connection.rule,
     connection.rulePayload,
     connection.exitNode,
+    connection.outboundInterface,
     connection.countryCode,
     ...connection.chains,
   ]

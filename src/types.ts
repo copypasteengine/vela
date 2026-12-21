@@ -34,7 +34,7 @@ export type MatchType =
   | "network";
 export type TargetKind = "default" | "region" | "node" | "direct" | "reject";
 export type ManualProtocol =
-  "shadowsocks" | "trojan" | "vmess" | "vless" | "hysteria2" | "tuic";
+  "shadowsocks" | "trojan" | "vmess" | "vless" | "hysteria2" | "tuic" | "direct";
 
 export interface GeoInfo {
   ip: string;
@@ -113,6 +113,28 @@ export interface TelemetryStorageStats {
   trafficDayCount: number;
 }
 
+export type OutboundInterfaceSource =
+  | "rule"
+  | "node"
+  | "chain_entry"
+  | "global"
+  | "os_default"
+  | "loopback"
+  | "mixed"
+  | "none";
+
+export interface NetworkInterfaceView {
+  name: string;
+  displayName?: string | null;
+  ipv4: string[];
+  ipv6: string[];
+  isDefault: boolean;
+  hasGateway: boolean;
+  isPhysical: boolean;
+  isVirtual: boolean;
+  usable: boolean;
+}
+
 export interface NodeView {
   available: boolean;
   id: string;
@@ -122,6 +144,9 @@ export interface NodeView {
   port: number;
   manual: boolean;
   dialerProxy?: string | null;
+  interfaceName?: string | null;
+  interfaceOverridden?: boolean;
+  interfaceOnline?: boolean | null;
   subscriptionId?: string | null;
   subscriptionName?: string | null;
   geo?: GeoInfo | null;
@@ -216,6 +241,8 @@ export interface LiveConnectionView {
   chains: string[];
   exitKind: ConnectionExitKind;
   exitNode?: string | null;
+  outboundInterface?: string | null;
+  outboundInterfaceSource?: OutboundInterfaceSource | null;
   countryCode?: string | null;
   lastVerifiedIp?: string | null;
   lastVerifiedAt?: string | null;
@@ -290,6 +317,7 @@ export interface RouteRule {
   matchType: MatchType;
   value: string;
   target: RuleTarget;
+  outboundInterface?: string | null;
   enabled: boolean;
   subscriptionId?: string | null;
 }
@@ -339,6 +367,7 @@ export interface RuleTestMatch {
   matchType: MatchType;
   value: string;
   target: RuleTarget;
+  outboundInterface?: string | null;
   sourceName?: string | null;
   matchedEntry?: string | null;
 }
@@ -353,6 +382,10 @@ export interface RuleTestResult {
   effectiveTarget: RuleTarget;
   effectiveReason: string;
   matchedRule?: RuleTestMatch | null;
+  resolvedNodeName?: string | null;
+  resolvedNodeProtocol?: string | null;
+  outboundInterface?: string | null;
+  outboundInterfaceSource?: OutboundInterfaceSource | null;
   skippedIpRules: number;
   geoipCountry?: string | null;
   geoipAvailable: boolean;
@@ -415,7 +448,15 @@ export interface CoreStatus {
   autoUpdate: boolean;
 }
 
-export interface DnsPreferences { bootstrap: string[]; upstreams: string[]; policies?: Record<string, string[]>; fakeIpFilter?: string[]; hosts?: Record<string, string[]>; }
+export interface DnsPreferences {
+  bootstrap: string[];
+  upstreams: string[];
+  policies?: Record<string, string[]>;
+  policyOutbounds?: Record<string, string>;
+  fakeIpFilter?: string[];
+  fakeIpRange?: string | null;
+  hosts?: Record<string, string[]>;
+}
 
 export interface Snapshot {
   catalogueRevision: number;
@@ -454,6 +495,8 @@ export interface Snapshot {
   dns: DnsPreferences;
   tun?: TunPreferences;
   ipv6Enabled: boolean;
+  defaultOutboundInterface?: string | null;
+  osOutboundInterface?: string | null;
   autoConnect?: boolean;
   systemProxyBypass?: SystemProxyBypassPreferences;
   routingStrategy?: RoutingStrategyPreferences;
@@ -487,8 +530,9 @@ export interface SubscriptionInput {
 export interface ManualNodeInput {
   name?: string | null;
   protocol: ManualProtocol;
-  server: string;
-  port: number;
+  server?: string;
+  port?: number;
+  interfaceName?: string | null;
   password?: string | null;
   uuid?: string | null;
   cipher?: string | null;
@@ -506,6 +550,7 @@ export interface RuleInput {
   matchType: MatchType;
   value: string;
   target: RuleTarget;
+  outboundInterface?: string | null;
   enabled?: boolean | null;
 }
 
@@ -513,6 +558,7 @@ export type RuleBatchAction =
   | { kind: "enable" }
   | { kind: "disable" }
   | { kind: "setTarget"; target: RuleTarget }
+  | { kind: "setOutboundInterface"; outboundInterface?: string | null }
   | { kind: "delete" };
 
 export interface RuleBatchInput {

@@ -17,6 +17,7 @@ fn custom_dns() -> DnsPreferences {
             vec!["192.0.2.10".into(), "fd00::10".into()],
         )]
         .into(),
+        ..Default::default()
     }
 }
 

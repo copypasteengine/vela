@@ -48,6 +48,7 @@ import {
   countryMark,
   countryName,
   cx,
+  isDirectNode,
   latencyTone,
   protocolLabel,
 } from "../utils";
@@ -113,6 +114,10 @@ export default function ProxyChainDialog({
   const anyProbing = probingPair || probingSlot !== null;
 
   const nodes = snapshot.nodes;
+  const exitNodes = useMemo(
+    () => snapshot.nodes.filter((node) => !isDirectNode(node)),
+    [snapshot.nodes],
+  );
   const exit = nodes.find((node) => node.id === exitId);
   const entry = nodes.find((node) => node.id === entryId);
   const blocked = useMemo(
@@ -140,7 +145,9 @@ export default function ProxyChainDialog({
         ? "请选择落地节点。"
         : !exit.available
           ? "落地节点的来源已停用，请先启用来源。"
-          : !entryId && !editing
+          : isDirectNode(exit)
+            ? "直连网卡节点不能作为落地节点。"
+            : !entryId && !editing
             ? "请选择入口节点。"
             : entryId && !entry
               ? "原入口节点已不存在，请重新选择。"
@@ -1034,7 +1041,7 @@ export default function ProxyChainDialog({
                       title="落地节点"
                       hint="最终出口跳 · 目标站点仅看到此节点 IP"
                       active={activeSlot === "exit"}
-                      nodes={nodes}
+                      nodes={exitNodes}
                       value={exitId}
                       searchRef={exitSearchRef}
                       showProbeCandidates={Boolean(entry?.available)}

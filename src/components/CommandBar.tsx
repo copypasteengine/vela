@@ -38,7 +38,7 @@ import {
   velaToastVariants,
 } from "../motion";
 import type { ActionErrorHandler, Snapshot } from "../types";
-import { countryName, cx, selectedRegion } from "../utils";
+import { countryName, cx, isDirectNode, selectedRegion } from "../utils";
 import RegionPanel from "./RegionPanel";
 import { Spinner } from "./ui";
 
@@ -378,7 +378,7 @@ const CommandBar = memo(function CommandBar({
   };
 
   const autoExit = snapshot.defaultExitMode === "auto";
-  const autoCount = snapshot.nodes.filter((node) => node.available).length;
+  const autoCount = snapshot.nodes.filter((node) => node.available && !isDirectNode(node)).length;
   const region = selectedRegion(snapshot);
   const directOnly = snapshot.directOnly;
   const code = autoExit

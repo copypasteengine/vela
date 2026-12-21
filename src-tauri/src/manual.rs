@@ -4,6 +4,26 @@ use anyhow::{Result, bail};
 use serde_yaml::{Mapping, Value};
 
 pub fn parsed_from_manual(input: ManualNodeInput) -> Result<ParsedProxy> {
+    if input.protocol == ManualProtocol::Direct {
+        let iface = input
+            .interface_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("直连节点需要指定出站网卡"))?;
+        let name = input
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("直连 · {iface}"));
+        let mut proxy = Mapping::new();
+        insert_str(&mut proxy, "name", &name);
+        insert_str(&mut proxy, "type", "direct");
+        insert_str(&mut proxy, "interface-name", iface);
+        return parsed_from_config(Value::Mapping(proxy));
+    }
     let server = input.server.trim().to_string();
     if server.is_empty() {
         bail!("服务器地址不能为空");
@@ -102,6 +122,7 @@ pub fn parsed_from_manual(input: ManualNodeInput) -> Result<ParsedProxy> {
             apply_sni(&mut proxy, &input);
             "tuic"
         }
+        ManualProtocol::Direct => unreachable!("handled above"),
     };
     parsed_from_config(Value::Mapping(proxy))
 }
@@ -259,10 +280,51 @@ pub fn parsed_from_config(mut value: Value) -> Result<ParsedProxy> {
             .trim()
     };
     let protocol = string("type").to_ascii_lowercase();
-    // The form covers 12 protocols. Other Mihomo protocols retain their complete
+    // The form covers 12+ protocols. Other Mihomo protocols retain their complete
     // YAML and are validated by the same core before saving/importing.
     if protocol.is_empty() {
         bail!("节点协议 type 不能为空");
+    }
+    if protocol == "direct" {
+        let iface = string("interface-name").to_owned();
+        if iface.is_empty() || iface.chars().any(char::is_control) {
+            bail!("直连节点必须指定有效的出站网卡名称（interface-name）");
+        }
+        if crate::network_interfaces::is_own_tun_interface(&iface, &[]) {
+            bail!("直连节点不能绑定应用自身的 TUN 接口");
+        }
+        if !string("dialer-proxy").is_empty() {
+            bail!("直连网卡节点不能设置前置代理（dialer-proxy）");
+        }
+        if !string("server").is_empty() {
+            bail!("direct 直连节点不需要填写服务器地址");
+        }
+        if map
+            .get(Value::String("port".into()))
+            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+            .is_some_and(|p| p != 0)
+        {
+            bail!("direct 直连节点不需要填写端口");
+        }
+        let name = if string("name").is_empty() {
+            format!("直连 · {iface}")
+        } else {
+            string("name").to_owned()
+        };
+        if let Some(m) = value.as_mapping_mut() {
+            m.remove(Value::String("server".into()));
+            m.remove(Value::String("port".into()));
+        }
+        value["type"] = Value::String("direct".into());
+        value["name"] = Value::String(name.clone());
+        value["interface-name"] = Value::String(iface);
+        return Ok(ParsedProxy {
+            name,
+            protocol: "direct".into(),
+            server: String::new(),
+            port: 0,
+            proxy: value,
+        });
     }
     let server = string("server").to_owned();
     if server.is_empty() || server.chars().any(char::is_whitespace) {
@@ -354,5 +416,37 @@ mod complete_config_tests {
             crate::nodes::connection_signature(&parsed.proxy),
             crate::nodes::connection_signature(&changed)
         );
+    }
+
+    #[test]
+    fn direct_node_config_validates_interface_and_rejects_server_or_dialer_or_own_tun() {
+        let valid: Value = serde_yaml::from_str(
+            "name: \"\" \ntype: direct\ninterface-name: \"以太网\"\n",
+        )
+        .unwrap();
+        let parsed = parsed_from_config(valid).unwrap();
+        assert_eq!(parsed.protocol, "direct");
+        assert_eq!(parsed.server, "");
+        assert_eq!(parsed.port, 0);
+        assert_eq!(parsed.name, "直连 · 以太网");
+        assert_eq!(parsed.fallback_label(), "以太网");
+        assert!(parsed.proxy.get("server").is_none());
+        assert!(parsed.proxy.get("port").is_none());
+
+        let other: Value =
+            serde_yaml::from_str("type: direct\ninterface-name: \"eth0\"\n").unwrap();
+        let parsed_other = parsed_from_config(other).unwrap();
+        assert_ne!(parsed.fingerprint(), parsed_other.fingerprint());
+
+        for bad_yaml in [
+            "type: direct\ninterface-name: \"\"\n",
+            "type: direct\ninterface-name: \"Vela\"\n",
+            "type: direct\ninterface-name: \"en5\"\nserver: 1.2.3.4\n",
+            "type: direct\ninterface-name: \"en5\"\nport: 443\n",
+            "type: direct\ninterface-name: \"en5\"\ndialer-proxy: proxy1\n",
+        ] {
+            let bad: Value = serde_yaml::from_str(bad_yaml).unwrap();
+            assert!(parsed_from_config(bad).is_err(), "expected err: {bad_yaml}");
+        }
     }
 }

@@ -34,6 +34,8 @@ pub struct RuleTestMatch {
     pub match_type: MatchType,
     pub value: String,
     pub target: RuleTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_interface: Option<String>,
     pub source_name: Option<String>,
     pub matched_entry: Option<String>,
 }
@@ -53,6 +55,10 @@ pub struct RuleTestResult {
     pub skipped_ip_rules: usize,
     pub geoip_country: Option<String>,
     pub geoip_available: bool,
+    pub resolved_node_name: Option<String>,
+    pub resolved_node_protocol: Option<String>,
+    pub outbound_interface: Option<String>,
+    pub outbound_interface_source: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -579,7 +585,229 @@ fn evaluate_resource(
     }
 }
 
+fn resolve_test_outbound(
+    notes: Vec<String>,
+    data: &StoredState,
+    effective_target: &RuleTarget,
+    rule_outbound_interface: Option<&str>,
+    os_outbound: Option<&str>,
+    active_interfaces: Option<&std::collections::HashSet<String>>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Vec<String>,
+) {
+    let mut notes = notes;
+    let enable_tun = data.connection_mode == crate::models::ConnectionMode::Tun;
+    let mut resolved_node_name = None;
+    let mut resolved_node_protocol = None;
+    let rule_iface = (effective_target.kind != TargetKind::Reject)
+        .then(|| {
+            rule_outbound_interface
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        })
+        .flatten();
+    let mut rule_candidates: Vec<crate::models::ManagedNode> = Vec::new();
+    let (mut outbound_interface, mut outbound_interface_source) = match effective_target.kind {
+        TargetKind::Reject => (None, Some("none".to_string())),
+        TargetKind::Direct => {
+            let res = crate::network_interfaces::resolve_outbound_interface(
+                None,
+                true,
+                false,
+                data,
+                os_outbound,
+                enable_tun,
+            );
+            (
+                res.interface,
+                (res.source != "none").then(|| res.source.to_string()),
+            )
+        }
+        TargetKind::Node => {
+            let node = effective_target
+                .value
+                .as_deref()
+                .and_then(|id| data.node(id));
+            if let Some(node) = node {
+                resolved_node_name = Some(node.name.clone());
+                resolved_node_protocol = Some(node.protocol.clone());
+                rule_candidates.push(node.clone());
+                let res = crate::network_interfaces::resolve_outbound_interface(
+                    Some(node),
+                    false,
+                    false,
+                    data,
+                    os_outbound,
+                    enable_tun,
+                );
+                if rule_iface.is_none() {
+                    if let (Some(iface), Some(active)) =
+                        (res.interface.as_deref(), active_interfaces)
+                    {
+                        if matches!(res.source, "node" | "chain_entry" | "global")
+                            && !active.contains(iface)
+                        {
+                            notes.push(format!(
+                                "当前规则解析的出站网卡「{iface}」未检测到在线状态，请确认网卡已连接或调整绑定。"
+                            ));
+                        }
+                    }
+                }
+                (
+                    res.interface,
+                    (res.source != "none").then(|| res.source.to_string()),
+                )
+            } else {
+                (None, None)
+            }
+        }
+        TargetKind::Region | TargetKind::Default => {
+            let candidates: Vec<crate::models::ManagedNode> = match effective_target.kind {
+                TargetKind::Region => effective_target
+                    .value
+                    .as_deref()
+                    .and_then(|code| {
+                        crate::config::pinned_node_for_region(data, code)
+                            .map(|node| vec![node])
+                            .or_else(|| Some(crate::config::nodes_for_region(data, code)))
+                    })
+                    .unwrap_or_default(),
+                TargetKind::Default => crate::config::selected_exit(data)
+                    .map(|sel| {
+                        if let Some(code) = sel.code.as_deref() {
+                            crate::config::pinned_node_for_region(data, code)
+                                .map(|n| vec![n])
+                                .unwrap_or(sel.nodes)
+                        } else {
+                            sel.nodes
+                        }
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            if let Some(single) = (candidates.len() == 1).then(|| &candidates[0]) {
+                resolved_node_name = Some(single.name.clone());
+                resolved_node_protocol = Some(single.protocol.clone());
+            }
+            if rule_iface.is_some() {
+                rule_candidates = candidates;
+                (None, None)
+            } else {
+                let resolutions: Vec<_> = candidates
+                    .iter()
+                    .map(|node| {
+                        crate::network_interfaces::resolve_outbound_interface(
+                            Some(node),
+                            false,
+                            false,
+                            data,
+                            os_outbound,
+                            enable_tun,
+                        )
+                    })
+                    .collect();
+                if let Some(first) = resolutions.first() {
+                    if resolutions
+                        .iter()
+                        .all(|r| r.interface == first.interface && r.source == first.source)
+                    {
+                        (
+                            first.interface.clone(),
+                            (first.source != "none").then(|| first.source.to_string()),
+                        )
+                    } else {
+                        let distinct: std::collections::BTreeSet<_> = resolutions
+                            .iter()
+                            .filter_map(|r| r.interface.as_deref())
+                            .collect();
+                        let list = distinct.into_iter().collect::<Vec<_>>().join("、");
+                        notes.push(format!("候选节点池包含不同出站网卡：{list}"));
+                        (None, Some("mixed".to_string()))
+                    }
+                } else {
+                    let res = crate::network_interfaces::resolve_outbound_interface(
+                        None,
+                        false,
+                        false,
+                        data,
+                        os_outbound,
+                        enable_tun,
+                    );
+                    (
+                        res.interface,
+                        (res.source != "none").then(|| res.source.to_string()),
+                    )
+                }
+            }
+        }
+    };
+    if let Some(iface) = rule_iface.filter(|_| effective_target.kind != TargetKind::Reject) {
+        let loopback_count = if cfg!(any(target_os = "macos", target_os = "linux")) {
+            rule_candidates
+                .iter()
+                .filter(|node| {
+                    if node.is_direct() {
+                        return false;
+                    }
+                    let (entry, _) = crate::network_interfaces::resolve_entry_hop(node, data);
+                    !entry.is_direct() && crate::network_interfaces::is_loopback_node(entry)
+                })
+                .count()
+        } else {
+            0
+        };
+        if !rule_candidates.is_empty() && loopback_count == rule_candidates.len() {
+            outbound_interface = Some(
+                crate::network_interfaces::loopback_interface_name().to_string(),
+            );
+            outbound_interface_source = Some("loopback".to_string());
+            notes.push(
+                "目标代理指向本机回环地址，当前系统下会经回环接口连接，规则指定的物理出站网卡不会直接绑定该回环代理。"
+                    .to_string(),
+            );
+        } else {
+            outbound_interface = Some(iface.to_string());
+            outbound_interface_source = Some("rule".to_string());
+            if loopback_count > 0 {
+                notes.push(
+                    "候选节点池包含本机回环代理，当前系统下这些回环节点会经本地回环接口连接，而非直接绑定规则指定的物理出站网卡。"
+                        .to_string(),
+                );
+            }
+            if let Some(active) = active_interfaces {
+                if !active.contains(iface) {
+                    notes.push(format!(
+                        "当前规则指定的出站网卡「{iface}」未检测到在线状态，请确认网卡已连接或调整绑定。"
+                    ));
+                }
+            }
+        }
+    }
+    (
+        resolved_node_name,
+        resolved_node_protocol,
+        outbound_interface,
+        outbound_interface_source,
+        notes,
+    )
+}
+
+#[cfg(test)]
 pub fn evaluate(data: &StoredState, data_dir: &Path, input: RuleTestInput) -> Result<RuleTestResult> {
+    evaluate_with_interface(data, data_dir, input, None, None)
+}
+
+pub fn evaluate_with_interface(
+    data: &StoredState,
+    data_dir: &Path,
+    input: RuleTestInput,
+    os_outbound: Option<&str>,
+    active_interfaces: Option<&std::collections::HashSet<String>>,
+) -> Result<RuleTestResult> {
     let target = parse_target(&input)?;
     let geoip_path = crate::geodata::path(data_dir);
     let geoip_file_exists = geoip_path.is_file();
@@ -623,6 +851,9 @@ pub fn evaluate(data: &StoredState, data_dir: &Path, input: RuleTestInput) -> Re
                                 match_type: rule.match_type,
                                 value: rule.value.clone(),
                                 target: rule.target.clone(),
+                                outbound_interface: rule
+                                    .outbound_interface_trimmed()
+                                    .map(str::to_string),
                                 source_name,
                                 matched_entry: Some(entry),
                             });
@@ -642,6 +873,9 @@ pub fn evaluate(data: &StoredState, data_dir: &Path, input: RuleTestInput) -> Re
                         match_type: rule.match_type,
                         value: rule.value.clone(),
                         target: rule.target.clone(),
+                        outbound_interface: rule
+                            .outbound_interface_trimmed()
+                            .map(str::to_string),
                         source_name,
                         matched_entry: None,
                     });
@@ -710,6 +944,28 @@ pub fn evaluate(data: &StoredState, data_dir: &Path, input: RuleTestInput) -> Re
         notes.push("本地尚未安装 GeoIP 数据库，IP 归属国规则已暂停。".to_string());
     }
 
+    let rule_outbound_interface = (routing_mode == "split")
+        .then(|| {
+            matched_rule
+                .as_ref()
+                .and_then(|hit| hit.outbound_interface.as_deref())
+        })
+        .flatten();
+    let (
+        resolved_node_name,
+        resolved_node_protocol,
+        outbound_interface,
+        outbound_interface_source,
+        notes,
+    ) = resolve_test_outbound(
+        notes,
+        data,
+        &effective_target,
+        rule_outbound_interface,
+        os_outbound,
+        active_interfaces,
+    );
+
     Ok(RuleTestResult {
         normalized_domain: target.domain,
         normalized_ip: target.ip.map(|ip| ip.to_string()),
@@ -723,6 +979,10 @@ pub fn evaluate(data: &StoredState, data_dir: &Path, input: RuleTestInput) -> Re
         skipped_ip_rules,
         geoip_country,
         geoip_available,
+        resolved_node_name,
+        resolved_node_protocol,
+        outbound_interface,
+        outbound_interface_source,
         notes,
     })
 }
@@ -740,6 +1000,7 @@ mod tests {
             match_type,
             value: value.into(),
             target,
+            outbound_interface: None,
             enabled: true,
             no_resolve: None,
             subscription_id: None,
@@ -987,5 +1248,182 @@ mod tests {
             explicit_port.matched_rule.as_ref().unwrap().rule_id,
             "ssh-web"
         );
+    }
+
+    #[test]
+    fn evaluates_direct_node_target_with_interface_attribution() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.direct_only = false;
+        data.global_proxy = false;
+        data.nodes.push(crate::models::ManagedNode {
+            id: "nic1".into(),
+            name: "LAN Direct".into(),
+            protocol: "direct".into(),
+            server: String::new(),
+            port: 0,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str("name: LAN Direct\ntype: direct\ninterface-name: en5")
+                .unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        });
+        data.rules = vec![local_rule(
+            "corp",
+            MatchType::DomainSuffix,
+            "corp.example",
+            RuleTarget {
+                kind: TargetKind::Node,
+                value: Some("nic1".into()),
+            },
+        )];
+        let mut active = std::collections::HashSet::new();
+        active.insert("en0".to_string());
+
+        let offline = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                query: "git.corp.example".into(),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(offline.resolved_node_protocol.as_deref(), Some("direct"));
+        assert_eq!(offline.outbound_interface.as_deref(), Some("en5"));
+        assert_eq!(offline.outbound_interface_source.as_deref(), Some("node"));
+        assert!(offline.notes.iter().any(|n| n.contains("en5")));
+    }
+
+    #[test]
+    fn rule_level_outbound_interface_overrides_target_and_detects_offline_nic() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.direct_only = false;
+        data.global_proxy = false;
+        data.default_outbound_interface = Some("en0".into());
+        data.nodes[0].geo = Some(serde_json::from_value(serde_json::json!({
+            "ip": "203.0.113.10", "countryCode": "US", "country": "US",
+            "source": "test", "checkedAt": Utc::now()
+        })).unwrap());
+        let mut r_direct = local_rule(
+            "r-direct-nic",
+            MatchType::DomainSuffix,
+            "lan-rule.example",
+            RuleTarget {
+                kind: TargetKind::Direct,
+                value: None,
+            },
+        );
+        r_direct.outbound_interface = Some("en5".into());
+        let mut r_region = local_rule(
+            "r-region-nic",
+            MatchType::DomainSuffix,
+            "us-rule.example",
+            RuleTarget::region("US"),
+        );
+        r_region.outbound_interface = Some("en0".into());
+        data.rules = vec![r_direct, r_region];
+
+        let active = std::collections::HashSet::from(["en0".to_string()]);
+        let hit_direct = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                query: "app.lan-rule.example".into(),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(hit_direct.effective_target.kind, TargetKind::Direct);
+        assert_eq!(hit_direct.outbound_interface.as_deref(), Some("en5"));
+        assert_eq!(hit_direct.outbound_interface_source.as_deref(), Some("rule"));
+        assert_eq!(
+            hit_direct
+                .matched_rule
+                .as_ref()
+                .and_then(|m| m.outbound_interface.as_deref()),
+            Some("en5")
+        );
+        assert!(hit_direct.notes.iter().any(|n| n.contains("en5")));
+
+        let hit_region = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                query: "api.us-rule.example".into(),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(hit_region.effective_target.kind, TargetKind::Region);
+        assert_eq!(hit_region.outbound_interface.as_deref(), Some("en0"));
+        assert_eq!(hit_region.outbound_interface_source.as_deref(), Some("rule"));
+        assert!(hit_region.notes.is_empty());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn rule_nic_on_loopback_proxy_reports_loopback_with_note_on_unix() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.direct_only = false;
+        data.global_proxy = false;
+        data.nodes.push(crate::models::ManagedNode {
+            id: "loop1".into(),
+            name: "Local Proxy".into(),
+            protocol: "ss".into(),
+            server: "127.0.0.1".into(),
+            port: 8388,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str(
+                "name: Local Proxy\ntype: ss\nserver: 127.0.0.1\nport: 8388\ncipher: aes-256-gcm\npassword: secret",
+            )
+            .unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        });
+        let mut r_loop = local_rule(
+            "r-loop",
+            MatchType::DomainSuffix,
+            "loop.example",
+            RuleTarget {
+                kind: TargetKind::Node,
+                value: Some("loop1".into()),
+            },
+        );
+        r_loop.outbound_interface = Some("en5".into());
+        data.rules = vec![r_loop];
+
+        let active = std::collections::HashSet::from(["en0".to_string(), "en5".to_string()]);
+        let hit = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                query: "svc.loop.example".into(),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(
+            hit.outbound_interface.as_deref(),
+            Some(crate::network_interfaces::loopback_interface_name())
+        );
+        assert_eq!(hit.outbound_interface_source.as_deref(), Some("loopback"));
+        assert!(hit.notes.iter().any(|n| n.contains("回环")));
     }
 }

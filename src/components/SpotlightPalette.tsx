@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { RuleTestResult, Snapshot, ThemePreference } from "../types";
-import { countryName, cx, matchTypeLabels, targetLabel } from "../utils";
+import { countryName, cx, isDirectNode, matchTypeLabels, targetLabel } from "../utils";
 import type { Page } from "./CommandBar";
 import { SearchClearButton } from "./ui";
 
@@ -147,7 +147,7 @@ export default function SpotlightPalette({
         id: "reg-auto",
         group: "切换出口地区",
         label: "自动择优（全部可用节点）",
-        hint: `${snapshot.nodes.filter((n) => n.available).length} 节点`,
+        hint: `${snapshot.nodes.filter((n) => n.available && !isDirectNode(n)).length} 节点`,
         icon: "region",
         run: onSelectAuto,
       },

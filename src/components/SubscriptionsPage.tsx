@@ -38,6 +38,7 @@ import {
   formatBytes,
   countryMark,
   formatRelative,
+  isDirectNode,
   locationLine,
   protocolLabel,
 } from "../utils";
@@ -268,7 +269,14 @@ export default function SubscriptionsPage({
     }
   };
   const healthyNodesCount = useMemo(
-    () => snapshot.nodes.filter((n) => n.available && Boolean(n.geo) && !n.probeError).length,
+    () =>
+      snapshot.nodes.filter(
+        (n) =>
+          n.available &&
+          (isDirectNode(n)
+            ? n.interfaceOnline !== false
+            : Boolean(n.geo) && !n.probeError),
+      ).length,
     [snapshot.nodes],
   );
   const coverageBySub = useMemo(() => {
@@ -318,7 +326,7 @@ export default function SubscriptionsPage({
   const filteredManualNodes = useMemo(() => {
     if (!normalizedSubsQuery) return manualNodes;
     return manualNodes.filter((node) =>
-      `${node.name} ${node.server} ${node.protocol} ${node.geo?.countryCode ?? ""} ${node.geo ? countryName(node.geo.countryCode) : ""}`
+      `${node.name} ${node.server} ${node.interfaceName ?? ""} ${node.protocol} ${node.geo?.countryCode ?? ""} ${node.geo ? countryName(node.geo.countryCode) : ""}`
         .toLowerCase()
         .includes(normalizedSubsQuery),
     );
@@ -943,12 +951,20 @@ export default function SubscriptionsPage({
                       >
                         <div className="manual-pass-head">
                           <span className="manual-flag">
-                            {node.geo ? countryMark(node.geo.countryCode) : <Server size={14} />}
+                            {isDirectNode(node) ? (
+                              "NIC"
+                            ) : node.geo ? (
+                              countryMark(node.geo.countryCode)
+                            ) : (
+                              <Server size={14} />
+                            )}
                           </span>
                           <div className="manual-name">
                             <strong title={node.name}>{node.name}</strong>
                             <span>
-                              {protocolLabel(node.protocol)} · {node.server}:{node.port}
+                              {isDirectNode(node)
+                                ? `${protocolLabel(node.protocol)}${node.interfaceName ? ` · ${node.interfaceName}` : ""}`
+                                : `${protocolLabel(node.protocol)} · ${node.server}:${node.port}`}
                             </span>
                           </div>
                           {node.selected && (
@@ -961,11 +977,17 @@ export default function SubscriptionsPage({
                         <div className="manual-pass-foot">
                           <div className="manual-location">
                             <strong>
-                              {node.geo
-                                ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}`
-                                : node.probeError
-                                  ? "核验失败"
-                                  : "尚未核验真实归属地"}
+                              {isDirectNode(node)
+                                ? node.interfaceOnline === false
+                                  ? "网卡未在线"
+                                  : node.interfaceOverridden
+                                    ? "直连出口 · 本机已覆盖"
+                                    : "直连出口 · 网卡在线"
+                                : node.geo
+                                  ? `${locationLine(node)}${node.probeError ? " · 历史结果" : ""}`
+                                  : node.probeError
+                                    ? "核验失败"
+                                    : "尚未核验真实归属地"}
                             </strong>
                           </div>
                           <div className="manual-actions">

@@ -86,6 +86,9 @@ pub struct AppInner {
     pub log_notify: tokio::sync::Notify,
     pub kernel_logs: std::sync::Mutex<VecDeque<KernelLogEntry>>,
     pub lan_ip_cache: std::sync::Mutex<Option<(Instant, Option<String>)>>,
+    pub os_outbound_interface: std::sync::Mutex<Option<String>>,
+    pub network_interfaces_cache:
+        std::sync::Mutex<Option<(Instant, Vec<crate::network_interfaces::NetworkInterfaceView>)>>,
     pub cached_rules_revision: std::sync::Mutex<Option<(u64, String)>>,
 }
 
@@ -234,6 +237,8 @@ impl AppState {
                 log_notify: tokio::sync::Notify::new(),
                 kernel_logs: std::sync::Mutex::new(VecDeque::new()),
                 lan_ip_cache: std::sync::Mutex::new(None),
+                os_outbound_interface: std::sync::Mutex::new(None),
+                network_interfaces_cache: std::sync::Mutex::new(None),
                 cached_rules_revision: std::sync::Mutex::new(None),
             }),
         })
@@ -260,20 +265,29 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
 }
 
 impl AppInner {
-    pub(crate) fn cached_lan_ipv4(&self) -> Option<String> {
+    pub(crate) fn cached_lan_ipv4(&self, fake_ip_net: Option<ipnet::Ipv4Net>) -> Option<String> {
         const TTL: Duration = Duration::from_secs(5);
         if let Some((captured_at, value)) = self.lan_ip_cache.lock_recover().as_ref() {
             if captured_at.elapsed() < TTL {
                 return value.clone();
             }
         }
-        let fresh = crate::core::lan_ipv4();
+        let fresh = crate::core::lan_ipv4_for(fake_ip_net);
         *self.lan_ip_cache.lock_recover() = Some((Instant::now(), fresh.clone()));
         fresh
     }
 
     pub(crate) fn invalidate_lan_ipv4_cache(&self) {
         *self.lan_ip_cache.lock_recover() = None;
+        *self.network_interfaces_cache.lock_recover() = None;
+    }
+
+    pub(crate) fn cached_os_outbound_interface(&self) -> Option<String> {
+        self.os_outbound_interface.lock_recover().clone()
+    }
+
+    pub(crate) fn set_cached_os_outbound_interface(&self, iface: Option<String>) {
+        *self.os_outbound_interface.lock_recover() = iface;
     }
 
     fn lan_endpoint(
@@ -289,7 +303,7 @@ impl AppInner {
         } else {
             data.proxy_port
         };
-        self.cached_lan_ipv4()
+        self.cached_lan_ipv4(Some(data.dns.effective_fake_ip_net()))
             .map(|address| format!("{address}:{port}"))
     }
 
@@ -460,6 +474,14 @@ impl AppInner {
             .iter()
             .map(|source| (source.id.as_str(), source.name.as_str()))
             .collect();
+        let has_explicit_interfaces = data
+            .nodes
+            .iter()
+            .any(|node| data.effective_node_interface(node).is_some());
+        let fake_ip_net = data.dns.effective_fake_ip_net();
+        let active_interfaces = has_explicit_interfaces
+            .then(|| crate::network_interfaces::active_interface_names(&[], Some(fake_ip_net)));
+        let os_outbound_interface = self.cached_os_outbound_interface();
         let nodes = data
             .nodes
             .iter()
@@ -470,6 +492,17 @@ impl AppInner {
                     .find(|(_, id)| **id == node.id)
                     .map(|(code, _)| code.clone());
                 let region_pinned = pinned_region.is_some();
+                let interface_name = data.effective_node_interface(node).map(str::to_owned);
+                let interface_overridden = node.is_direct()
+                    && data
+                        .direct_interface_overrides
+                        .get(&node.id)
+                        .is_some_and(|v| !v.trim().is_empty());
+                let interface_online = interface_name.as_deref().and_then(|iface| {
+                    active_interfaces
+                        .as_ref()
+                        .map(|active| active.contains(iface))
+                });
                 NodeView {
                     available: data.node_available(node),
                     id: node.id.clone(),
@@ -510,8 +543,15 @@ impl AppInner {
                         }),
                     region_pinned,
                     pinned_region,
-                    stability: stability_map.get(&node.id).cloned(),
-                    probe_cache: probe_cache_map.get(&node.id).cloned(),
+                    interface_name,
+                    interface_overridden,
+                    interface_online,
+                    stability: (!node.is_direct())
+                        .then(|| stability_map.get(&node.id).cloned())
+                        .flatten(),
+                    probe_cache: (!node.is_direct())
+                        .then(|| probe_cache_map.get(&node.id).cloned())
+                        .flatten(),
                 }
             })
             .collect::<Vec<_>>();
@@ -520,7 +560,7 @@ impl AppInner {
         for node in data
             .nodes
             .iter()
-            .filter(|node| data.node_available(node) && node.probe_error.is_none())
+            .filter(|node| !node.is_direct() && data.node_available(node) && node.probe_error.is_none())
         {
             if let Some(geo) = &node.geo {
                 region_nodes
@@ -673,6 +713,8 @@ impl AppInner {
             dns: data.dns.clone(),
             tun: data.tun.clone(),
             ipv6_enabled: data.ipv6_enabled,
+            default_outbound_interface: data.default_outbound_interface.clone(),
+            os_outbound_interface,
             close_connections_on_switch: data.close_connections_on_switch,
             auto_connect: data.auto_connect,
             system_proxy_bypass: data.system_proxy_bypass.clone(),
@@ -696,7 +738,15 @@ fn rules_revision(data: &StoredState, paused: &HashMap<String, String>) -> Strin
     let nodes = data
         .nodes
         .iter()
-        .map(|n| (&n.id, &n.name, n.geo.as_ref().map(|g| &g.country_code)))
+        .map(|n| {
+            (
+                &n.id,
+                &n.name,
+                &n.protocol,
+                data.effective_node_interface(n),
+                n.geo.as_ref().map(|g| &g.country_code),
+            )
+        })
         .collect::<Vec<_>>();
     format!(
         "{:x}",
@@ -774,6 +824,12 @@ mod tests {
             super::rules_revision(&state, &state.rule_pause_reasons())
         );
         state.rules[0].value = "after.example".into();
+        assert_ne!(
+            revision,
+            super::rules_revision(&state, &state.rule_pause_reasons())
+        );
+        let revision = super::rules_revision(&state, &state.rule_pause_reasons());
+        state.rules[0].outbound_interface = Some("en5".into());
         assert_ne!(
             revision,
             super::rules_revision(&state, &state.rule_pause_reasons())

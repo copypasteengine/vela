@@ -5,6 +5,7 @@ import { api } from "../api";
 import { PROTOCOL_FIELDS, type NodeField } from "../data/protocolFields";
 import type { ActionErrorHandler, NodeConfig } from "../types";
 import { cx } from "../utils";
+import InterfacePicker from "./InterfacePicker";
 import { GlidingGroup, Modal, Select, Spinner } from "./ui";
 
 export function getField(config: NodeConfig, path: string): unknown {
@@ -59,6 +60,13 @@ function parseConfig(text: string): NodeConfig {
 }
 
 function initialConfig(type: string): NodeConfig {
+  if (type === "direct") {
+    return {
+      type,
+      name: "",
+      "interface-name": "",
+    };
+  }
   return {
     type,
     name: "",
@@ -202,15 +210,23 @@ export default function NodeEditor({
         throw new Error("请先修正参数格式错误");
       }
       const value = mode === "yaml" ? parseConfig(yaml) : structuredClone(config);
-      if (!String(value.server || "").trim()) {
-        throw new Error("请输入服务器地址");
-      }
-      if (
-        !Number.isInteger(value.port) ||
-        Number(value.port) < 1 ||
-        Number(value.port) > 65535
-      ) {
-        throw new Error("端口需为 1–65535 的整数");
+      if (String(value.type || "").toLowerCase() === "direct") {
+        if (!String(value["interface-name"] || "").trim()) {
+          throw new Error("请选择或填写出站网卡");
+        }
+        delete value.server;
+        delete value.port;
+      } else {
+        if (!String(value.server || "").trim()) {
+          throw new Error("请输入服务器地址");
+        }
+        if (
+          !Number.isInteger(value.port) ||
+          Number(value.port) < 1 ||
+          Number(value.port) > 65535
+        ) {
+          throw new Error("端口需为 1–65535 的整数");
+        }
       }
       await onSave(value, setError);
     } catch (e) {
@@ -223,9 +239,11 @@ export default function NodeEditor({
       wide
       title={nodeId ? "编辑节点" : "添加节点"}
       description={
-        nodeId
-          ? "保留现有参数，修改后自动检查配置并核验连接。"
-          : "有分享链接时直接粘贴即可；没有链接时，再按服务商提供的信息手动填写。"
+        protocol === "direct" && mode !== "links"
+          ? "通过指定本机网卡直接发出流量，无需填写服务器地址，保存后即可在规则中选择。"
+          : nodeId
+            ? "保留现有参数，修改后自动检查配置并核验连接。"
+            : "有分享链接时直接粘贴即可；没有链接时，再按服务商提供的信息手动填写。"
       }
       canClose={!busy}
       onClose={onClose}
@@ -242,7 +260,13 @@ export default function NodeEditor({
             onClick={() => void submit()}
           >
             {busy && <Spinner />}
-            {nodeId ? "保存并核验" : "添加并核验"}
+            {protocol === "direct" && mode !== "links"
+              ? nodeId
+                ? "保存"
+                : "添加"
+              : nodeId
+                ? "保存并核验"
+                : "添加并核验"}
           </button>
         </>
       }
@@ -366,6 +390,7 @@ export default function NodeEditor({
                       {groupFields.map((field) => (
                         <ParameterField
                           key={`${protocol}-${generation}-${field.path}`}
+                          protocol={protocol}
                           field={field}
                           value={getField(config, field.path)}
                           onChange={(value) =>
@@ -394,7 +419,9 @@ export default function NodeEditor({
                 </p>
               )}
               <p className="form-note">
-                TLS、传输和高级参数按服务端配置填写。隐藏或折叠参数不会丢失；配置通过校验后仍需完成真实握手和出口核验。
+                {protocol === "direct"
+                  ? "指定网卡直连会将命中的连接或特定域名 DNS 直接从所选本机网卡发出，不经过远端代理。"
+                  : "TLS、传输和高级参数按服务端配置填写。隐藏或折叠参数不会丢失；配置通过校验后仍需完成真实握手和出口核验。"}
               </p>
             </>
           )}
@@ -405,11 +432,13 @@ export default function NodeEditor({
 }
 
 function ParameterField({
+  protocol,
   field,
   value,
   onChange,
   onError,
 }: {
+  protocol: string;
   field: NodeField;
   value: unknown;
   onChange: (value: unknown) => void;
@@ -478,7 +507,20 @@ function ParameterField({
           <span className="parameter-key">{field.path}</span>
         )}
       </label>
-      {field.type === "bool" ? (
+      {field.path === "interface-name" ? (
+        <InterfacePicker
+          ariaLabel={field.label}
+          value={String(value ?? "")}
+          allowAuto={protocol !== "direct"}
+          autoLabel="跟随默认出站网卡"
+          placeholder={protocol === "direct" ? "选择出站网卡" : "跟随默认出站网卡"}
+          onChange={(next) => {
+            setError(null);
+            onError(null);
+            onChange(next.trim() ? next.trim() : undefined);
+          }}
+        />
+      ) : field.type === "bool" ? (
         <Select
           value={value === undefined ? "default" : value ? "true" : "false"}
           ariaLabel={field.label}

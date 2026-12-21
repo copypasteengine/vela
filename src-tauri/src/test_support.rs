@@ -271,6 +271,8 @@ pub fn app(dir: &Path, data: StoredState) -> std::sync::Arc<crate::state::AppInn
         log_notify: tokio::sync::Notify::new(),
         kernel_logs: std::sync::Mutex::new(std::collections::VecDeque::new()),
         lan_ip_cache: std::sync::Mutex::new(None),
+        os_outbound_interface: std::sync::Mutex::new(None),
+        network_interfaces_cache: std::sync::Mutex::new(None),
         cached_rules_revision: std::sync::Mutex::new(None),
     })
 }
@@ -554,6 +556,7 @@ async fn browser_backend() {
                 "apply_rule_preset" => match app.apply_rule_preset(
                     request["args"]["presetId"].as_str().unwrap().into(),
                     request["args"].get("target").and_then(|v| if v.is_null() { None } else { serde_json::from_value(v.clone()).ok() }),
+                    request["args"].get("outboundInterface").and_then(serde_json::Value::as_str).map(str::to_owned),
                 ).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")})
                 },
@@ -782,7 +785,35 @@ async fn browser_backend() {
                     Ok(result) => serde_json::to_value(result).unwrap(),
                     Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
-                "get_lan_addresses" => serde_json::to_value(crate::core::lan_addresses()).unwrap(),
+                "get_lan_addresses" => {
+                    let fake_ip_net = app.data.read().await.dns.effective_fake_ip_net();
+                    serde_json::to_value(crate::core::lan_addresses_for(Some(fake_ip_net))).unwrap()
+                }
+                "list_network_interfaces" => match app
+                    .list_network_interfaces(request["args"]["refresh"].as_bool().unwrap_or(false))
+                    .await
+                {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "set_default_outbound_interface" => match app
+                    .set_default_outbound_interface(
+                        request["args"]["interfaceName"].as_str().map(str::to_string),
+                    )
+                    .await
+                {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "delete_manual_node" => match app
+                    .delete_manual_node(
+                        request["args"]["nodeId"].as_str().unwrap_or_default().into(),
+                    )
+                    .await
+                {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
                 "cancel_node_probe" => {
                     app.cancel_node_probe();
                     serde_json::Value::Null

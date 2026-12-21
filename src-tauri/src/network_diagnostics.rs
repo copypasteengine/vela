@@ -132,3 +132,10 @@ pub(crate) async fn fingerprint() -> Result<Vec<String>> {
 pub(crate) async fn inspect_windows_routes(own_tun_running: bool) -> Result<NetworkDiagnostics> {
     windows::inspect_routes(own_tun_running).await
 }
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn windows_native_interfaces(
+    own_tun_interfaces: Vec<String>,
+) -> Result<Vec<windows::native::NativeInterfaceDetails>> {
+    windows::native_interfaces(own_tun_interfaces).await
+}

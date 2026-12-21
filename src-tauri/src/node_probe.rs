@@ -259,6 +259,10 @@ impl AppInner {
             .ok_or_else(|| anyhow!("节点不存在"))?
             .clone();
         anyhow::ensure!(
+            !node.is_direct(),
+            "直连网卡节点不支持下载带宽测速与解锁探测"
+        );
+        anyhow::ensure!(
             state_snapshot.node_available(&node),
             "该节点所属订阅已停用，请先启用订阅后再探测"
         );
@@ -283,13 +287,17 @@ impl AppInner {
         let mut probe_state = state_snapshot;
         let requested = HashSet::from([node.id.as_str()]);
         probe_state.nodes = crate::nodes::probe_nodes(&probe_state, &requested)?;
+        let probe_iface = probe_state
+            .default_outbound_interface
+            .clone()
+            .or_else(|| network.outbound_interface.clone());
         let yaml = build_probe_config_with_interface(
             &probe_state,
             ports.proxy_port,
             ports.controller_port,
             &ports.secret,
             &self.runtime_dir,
-            network.outbound_interface.as_deref(),
+            probe_iface.as_deref(),
         )?;
         let (core, mut routes) = ProbeCore::start_parallel_cancellable(
             &core_path,
@@ -437,6 +445,10 @@ impl AppInner {
             .ok_or_else(|| anyhow!("落地节点不存在"))?
             .clone();
         anyhow::ensure!(
+            !exit.is_direct(),
+            "直连网卡节点不能作为链式代理的落地节点"
+        );
+        anyhow::ensure!(
             state_snapshot.node_available(&entry),
             "入口节点所属订阅已停用"
         );
@@ -562,6 +574,10 @@ impl AppInner {
             .ok_or_else(|| anyhow!("已选固定跳点不存在"))?
             .clone();
         anyhow::ensure!(
+            !(request.fixed_slot == ChainFixedSlot::Exit && fixed.is_direct()),
+            "直连网卡节点不能作为链式代理的落地节点"
+        );
+        anyhow::ensure!(
             state_snapshot.node_available(&fixed),
             "已选节点所属订阅已停用"
         );
@@ -585,7 +601,7 @@ impl AppInner {
                 ChainFixedSlot::Exit => (cand.clone(), fixed.clone()),
                 ChainFixedSlot::Entry => (fixed.clone(), cand.clone()),
             };
-            if would_create_chain_cycle(&state_snapshot.nodes, &entry, &exit) {
+            if exit.is_direct() || would_create_chain_cycle(&state_snapshot.nodes, &entry, &exit) {
                 continue;
             }
             let synth = format!("__vela_chain_cand_{}", pairs.len());
@@ -843,13 +859,17 @@ impl AppInner {
         let network = self.network_diagnostics().await?;
         network.ensure_probe_safe()?;
         let ports = ProbePorts::allocate()?;
+        let probe_iface = probe_state
+            .default_outbound_interface
+            .clone()
+            .or_else(|| network.outbound_interface.clone());
         let yaml = build_probe_config_with_interface(
             probe_state,
             ports.proxy_port,
             ports.controller_port,
             &ports.secret,
             &self.runtime_dir,
-            network.outbound_interface.as_deref(),
+            probe_iface.as_deref(),
         )?;
         let (core, mut routes) = ProbeCore::start_parallel_cancellable(
             &core_path,
@@ -1016,7 +1036,7 @@ pub(crate) fn select_target_probe_nodes(
         TargetProbeScope::Regions => {
             let mut per_region: HashMap<String, usize> = HashMap::new();
             let mut picked = Vec::new();
-            for node in available {
+            for node in available.into_iter().filter(|n| !n.is_direct()) {
                 let Some(code) = node
                     .geo
                     .as_ref()
@@ -1045,9 +1065,10 @@ pub(crate) fn select_target_probe_nodes(
                 .into_iter()
                 .filter(|n| {
                     if let Some(ref want) = filter_upper {
-                        n.geo
-                            .as_ref()
-                            .is_some_and(|g| g.country_code.eq_ignore_ascii_case(want))
+                        !n.is_direct()
+                            && n.geo
+                                .as_ref()
+                                .is_some_and(|g| g.country_code.eq_ignore_ascii_case(want))
                     } else {
                         true
                     }

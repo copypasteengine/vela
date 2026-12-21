@@ -28,6 +28,7 @@ import {
   GripVertical,
   ListFilter,
   LockKeyhole,
+  Network,
   Pencil,
   Plus,
   Search,
@@ -43,6 +44,7 @@ import type {
   ActionErrorHandler,
   DefaultFallback,
   MatchType,
+  NetworkInterfaceView,
   RouteRule,
   RuleBatchInput,
   RuleInput,
@@ -57,14 +59,17 @@ import type {
   TargetKind,
   TargetRouteProbeResult,
 } from "../types";
+import InterfacePicker from "./InterfacePicker";
 import RulePresetsDrawer from "./RulePresetsDrawer";
 import {
   countryName,
   cx,
   countryMark,
   formatRelative,
+  isDirectNode,
   latencyTone,
   matchTypeLabels,
+  outboundInterfaceSourceLabel,
   targetLabel,
 } from "../utils";
 import type { ToastAction } from "../context/SpatialStageContext";
@@ -155,6 +160,7 @@ export default function RulesPage({
   onApplyRulePreset?: (
     presetId: string,
     target?: RuleTarget | null,
+    outboundInterface?: string | null,
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
   onToast?: (
@@ -197,6 +203,52 @@ export default function RulesPage({
   const [batchRegionCode, setBatchRegionCode] = useState(
     snapshot.selectedRegion || snapshot.regions[0]?.code || "",
   );
+  const batchSelectableNodes = useMemo(
+    () =>
+      snapshot.nodes.filter(
+        (node) => node.available && (isDirectNode(node) || Boolean(node.geo)),
+      ),
+    [snapshot.nodes],
+  );
+  const [batchNodeId, setBatchNodeId] = useState(
+    () => batchSelectableNodes[0]?.id || "",
+  );
+  const [batchOutboundInterface, setBatchOutboundInterface] = useState("");
+  const [networkInterfaces, setNetworkInterfaces] = useState<
+    NetworkInterfaceView[] | null
+  >(null);
+  useEffect(() => {
+    let active = true;
+    void api
+      .listNetworkInterfaces(false)
+      .then((list) => {
+        if (active) setNetworkInterfaces(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [
+    snapshot.defaultOutboundInterface,
+    snapshot.osOutboundInterface,
+    snapshot.rulesRevision,
+    editing,
+  ]);
+  const onlineInterfaces = useMemo(
+    () =>
+      networkInterfaces
+        ? new Set(networkInterfaces.filter((i) => i.usable).map((i) => i.name))
+        : null,
+    [networkInterfaces],
+  );
+  useEffect(() => {
+    if (
+      batchSelectableNodes.length > 0 &&
+      !batchSelectableNodes.some((n) => n.id === batchNodeId)
+    ) {
+      setBatchNodeId(batchSelectableNodes[0].id);
+    }
+  }, [batchNodeId, batchSelectableNodes]);
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [testQuery, setTestQuery] = useState("");
   const [testIp, setTestIp] = useState("");
@@ -241,7 +293,7 @@ export default function RulesPage({
     ),
     ...visibleRules.map(
       (rule) =>
-        `${rule.id}:${rule.enabled}:${rule.target.kind}:${rule.target.value || ""}`,
+        `${rule.id}:${rule.enabled}:${rule.target.kind}:${rule.target.value || ""}:${rule.outboundInterface || ""}`,
     ),
   ].join("|");
   const dropdownFilterCount =
@@ -510,6 +562,7 @@ export default function RulesPage({
           noResolve: rule.noResolve,
           value: rule.value,
           target: rule.target,
+          outboundInterface: rule.outboundInterface ?? null,
           enabled: rule.enabled,
           beforeRuleId,
           insertFirst,
@@ -802,7 +855,7 @@ export default function RulesPage({
         <SearchInput
           value={query}
           onChange={setQuery}
-          placeholder="搜索域名、IP 或订阅来源"
+          placeholder="搜索域名、IP、网卡或订阅来源"
           ariaLabel="搜索规则"
           className="rule-search-pill"
           onKeyDown={(event) => handleSearchArrowDown(event, gridRef.current)}
@@ -1041,13 +1094,24 @@ export default function RulesPage({
                       className={cx(
                         testResult.effectiveTarget.kind === "reject"
                           ? "reject"
-                          : testResult.effectiveTarget.kind !== "direct" && "proxy",
+                          : testResult.effectiveTarget.kind !== "direct" &&
+                              testResult.resolvedNodeProtocol !== "direct" &&
+                              "proxy",
                       )}
                     >
                       {targetLabel(testResult.effectiveTarget, snapshot)}
                     </strong>
                     <small>{testResult.effectiveReason}</small>
                   </span>
+                  {testResult.outboundInterface && (
+                    <span
+                      className="rule-tester-chip"
+                      title={`出站来源：${outboundInterfaceSourceLabel(testResult.outboundInterfaceSource)}`}
+                    >
+                      网卡 {testResult.outboundInterface} ·{" "}
+                      {outboundInterfaceSourceLabel(testResult.outboundInterfaceSource)}
+                    </span>
+                  )}
                   {testResult.geoipCountry && (
                     <span className="rule-tester-chip">GeoIP {testResult.geoipCountry}</span>
                   )}
@@ -1167,6 +1231,9 @@ export default function RulesPage({
                   ...(snapshot.regions.length > 0
                     ? [{ value: "region", label: "目标：指定地区" }]
                     : []),
+                  ...(batchSelectableNodes.length > 0
+                    ? [{ value: "node", label: "目标：指定节点" }]
+                    : []),
                   { value: "direct", label: "目标：直连" },
                   { value: "reject", label: "目标：拒绝" },
                 ]}
@@ -1183,13 +1250,28 @@ export default function RulesPage({
                   }))}
                 />
               )}
+              {batchTargetKind === "node" && batchSelectableNodes.length > 0 && (
+                <Select
+                  value={batchNodeId}
+                  onChange={setBatchNodeId}
+                  disabled={selectedRuleIds.length === 0 || controlsDisabled}
+                  ariaLabel="批量修改目标节点"
+                  options={batchSelectableNodes.map((node) => ({
+                    value: node.id,
+                    label: isDirectNode(node)
+                      ? `直连 · ${node.name}${node.interfaceName ? ` (${node.interfaceName})` : ""}`
+                      : `${countryMark(node.geo?.countryCode)} ${node.name}`,
+                  }))}
+                />
+              )}
               <button
                 type="button"
                 className="button subtle tiny"
                 disabled={
                   selectedRuleIds.length === 0 ||
                   controlsDisabled ||
-                  (batchTargetKind === "region" && !batchRegionCode)
+                  (batchTargetKind === "region" && !batchRegionCode) ||
+                  (batchTargetKind === "node" && !batchNodeId)
                 }
                 onClick={() =>
                   void runBatchAction({
@@ -1197,11 +1279,38 @@ export default function RulesPage({
                     target:
                       batchTargetKind === "region"
                         ? { kind: "region", value: batchRegionCode }
-                        : { kind: batchTargetKind, value: null },
+                        : batchTargetKind === "node"
+                          ? { kind: "node", value: batchNodeId }
+                          : { kind: batchTargetKind, value: null },
                   })
                 }
               >
                 应用目标
+              </button>
+            </div>
+            <div className="rules-batch-nic-group">
+              <InterfacePicker
+                allowAuto
+                autoLabel="网卡：跟随默认"
+                osDefaultInterface={snapshot.osOutboundInterface}
+                interfaces={networkInterfaces ?? undefined}
+                value={batchOutboundInterface}
+                onChange={setBatchOutboundInterface}
+                disabled={selectedRuleIds.length === 0 || controlsDisabled}
+                ariaLabel="批量修改出站网卡"
+              />
+              <button
+                type="button"
+                className="button subtle tiny"
+                disabled={selectedRuleIds.length === 0 || controlsDisabled}
+                onClick={() =>
+                  void runBatchAction({
+                    kind: "setOutboundInterface",
+                    outboundInterface: batchOutboundInterface.trim() || null,
+                  })
+                }
+              >
+                应用网卡
               </button>
             </div>
             <button
@@ -1336,6 +1445,7 @@ export default function RulesPage({
                       noResolve: targetRule.noResolve,
                       value: targetRule.value,
                       target: targetRule.target,
+                      outboundInterface: targetRule.outboundInterface ?? null,
                       enabled: !targetRule.enabled,
                     });
                     if (ok) await refreshCurrentPage();
@@ -1380,6 +1490,7 @@ export default function RulesPage({
                 rule={rule}
                 rowIndex={rowIndex}
                 snapshot={snapshot}
+                onlineInterfaces={onlineInterfaces}
                 disabled={directOnly || globalProxy}
                 controlsDisabled={controlsDisabled}
                 runtime={runtimeByRule.get(rule.id)}
@@ -1405,6 +1516,7 @@ export default function RulesPage({
                     noResolve: rule.noResolve,
                     value: rule.value,
                     target: rule.target,
+                    outboundInterface: rule.outboundInterface ?? null,
                     enabled: !rule.enabled,
                   });
                   if (ok) await refreshCurrentPage();
@@ -1519,6 +1631,13 @@ export default function RulesPage({
               <span className="rule-target-pill proxy">
                 <span>{targetLabel(dragSession.rule.target, snapshot)}</span>
               </span>
+              {dragSession.rule.outboundInterface &&
+                dragSession.rule.target.kind !== "reject" && (
+                  <span className="rule-nic-pill">
+                    <Network size={11} aria-hidden="true" />
+                    <span>{dragSession.rule.outboundInterface}</span>
+                  </span>
+                )}
             </div>
           </div>,
           document.body,
@@ -1541,6 +1660,7 @@ export default function RulesPage({
                 noResolve: src.noResolve,
                 value: src.value,
                 target: src.target,
+                outboundInterface: src.outboundInterface ?? null,
                 enabled: false,
               });
             }
@@ -1554,10 +1674,16 @@ export default function RulesPage({
       {presetsOpen && onApplyRulePreset && (
         <RulePresetsDrawer
           snapshot={snapshot}
+          interfaces={networkInterfaces ?? undefined}
           busy={controlsDisabled}
           onClose={() => setPresetsOpen(false)}
-          onApply={async (presetId, target, onError) => {
-            const ok = await onApplyRulePreset(presetId, target, onError);
+          onApply={async (presetId, target, outboundInterface, onError) => {
+            const ok = await onApplyRulePreset(
+              presetId,
+              target,
+              outboundInterface,
+              onError,
+            );
             if (ok) await refreshCurrentPage();
             return ok;
           }}
@@ -1583,6 +1709,7 @@ function RulePassCard({
   rule,
   rowIndex,
   snapshot,
+  onlineInterfaces,
   disabled,
   controlsDisabled,
   runtime,
@@ -1608,6 +1735,7 @@ function RulePassCard({
   rule: RuleListItem;
   rowIndex: number;
   snapshot: Snapshot;
+  onlineInterfaces: Set<string> | null;
   disabled: boolean;
   controlsDisabled: boolean;
   runtime?: StrategyExitView;
@@ -1632,19 +1760,33 @@ function RulePassCard({
 }) {
   const imported = Boolean(rule.subscriptionId);
   const sourceLabel = rule.sourceName || "订阅";
+  const targetNode =
+    rule.target.kind === "node"
+      ? snapshot.nodes.find((node) => node.id === rule.target.value)
+      : undefined;
   const brokenRegion =
     rule.target.kind === "region" &&
     !snapshot.regions.some((region) => region.code === rule.target.value);
   const brokenNode =
     rule.target.kind === "node" &&
-    !snapshot.nodes.some((node) => node.id === rule.target.value && node.geo);
+    (!targetNode || (!isDirectNode(targetNode) && !targetNode.geo));
+  const offlineDirectNode =
+    Boolean(targetNode && isDirectNode(targetNode) && targetNode.interfaceOnline === false);
+  const ruleNic =
+    rule.target.kind === "reject"
+      ? null
+      : rule.outboundInterface?.trim() || null;
+  const offlineRuleNic = Boolean(
+    ruleNic && onlineInterfaces && !onlineInterfaces.has(ruleNic),
+  );
   const broken = brokenRegion || brokenNode;
   const code =
     rule.target.kind === "region" ? rule.target.value?.toUpperCase() || "" : "";
   const target = targetLabel(rule.target, snapshot);
   const targetTone = broken
     ? "broken"
-    : rule.target.kind === "direct"
+    : rule.target.kind === "direct" ||
+        (targetNode && isDirectNode(targetNode))
       ? "direct"
       : rule.target.kind === "reject"
         ? "reject"
@@ -1750,12 +1892,30 @@ function RulePassCard({
         >
           {code && <span className="rule-target-code">{countryMark(code)}</span>}
           <span>{target}</span>
-          {broken && (
+          {broken ? (
             <span className="broken-target" title="目标已失效">
               <ShieldOff size={12} />
             </span>
-          )}
+          ) : offlineDirectNode && !ruleNic ? (
+            <span className="broken-target" title="指定网卡当前未在线">
+              <TriangleAlert size={12} />
+            </span>
+          ) : null}
         </span>
+        {ruleNic && (
+          <span
+            className={cx("rule-nic-pill", offlineRuleNic && "offline")}
+            title={
+              offlineRuleNic
+                ? `规则指定网卡「${ruleNic}」当前未检测到在线状态`
+                : `规则指定出站网卡：${ruleNic}（独立于目标出口）`
+            }
+          >
+            <Network size={11} aria-hidden="true" />
+            <span>{ruleNic}</span>
+            {offlineRuleNic && <TriangleAlert size={11} aria-hidden="true" />}
+          </span>
+        )}
       </div>
 
       <div className="rule-pass-detail">
@@ -1909,7 +2069,8 @@ export function RuleModal({
     const INFO_PSEUDO_NODE_RE =
       /^(?:剩余)?流量[:：\s]|^到期[:：\s]|^重置[:：\s]|^获取[:：\s]|^套餐[:：\s]|^(?:官网|最新网址|更新订阅|通知|群组)/i;
     const tierOf = (node: Snapshot["nodes"][number]) => {
-      if (!node.available) return 3;
+      if (!node.available) return 4;
+      if (isDirectNode(node)) return node.interfaceOnline === false ? 3 : 0;
       if (INFO_PSEUDO_NODE_RE.test(node.name.trim())) return 2;
       if (!node.probeError) return 0;
       return 1;
@@ -1917,7 +2078,8 @@ export function RuleModal({
     return snapshot.nodes
       .filter(
         (node) =>
-          node.geo && (node.available || node.id === existing?.target.value),
+          (isDirectNode(node) || Boolean(node.geo)) &&
+          (node.available || node.id === existing?.target.value),
       )
       .sort((a, b) => {
         const ta = tierOf(a);
@@ -2034,9 +2196,12 @@ export function RuleModal({
       ? seed.target.value || ""
       : verifiedNodes[0]?.id || "",
   );
+  const [outboundInterface, setOutboundInterface] = useState(
+    seed?.outboundInterface ?? "",
+  );
   const [enabled, setEnabled] = useState(seed?.enabled ?? true);
   const [localError, setLocalError] = useState<{
-    field: "value" | "target" | "form";
+    field: "value" | "target" | "outboundInterface" | "form";
     message: string;
   } | null>(null);
   const errorId = useId();
@@ -2089,14 +2254,18 @@ export function RuleModal({
         noResolve: isResolutionType && noResolve,
         value: normalizedInput,
         target,
+        outboundInterface:
+          targetKind === "reject" ? null : outboundInterface.trim() || null,
         enabled,
       },
       (message) => {
         const field = /域名|IP-CIDR|GEOIP|进程|规则内容/.test(message)
           ? "value"
-          : /地区|节点|目标/.test(message)
-            ? "target"
-            : "form";
+          : /出站网卡|网卡|TUN 接口/.test(message)
+            ? "outboundInterface"
+            : /地区|节点|目标/.test(message)
+              ? "target"
+              : "form";
         setLocalError({ field, message });
         if (field === "value") valueRef.current?.focus();
       },
@@ -2286,7 +2455,7 @@ export function RuleModal({
           )}
         </div>
 
-        {snapshot.nodes.some((n) => n.available) && (
+        {snapshot.nodes.some((n) => n.available && !isDirectNode(n)) && (
           <div className="field full rule-target-probe-box">
             <div className="rule-target-probe-head">
               <span>按目标实测最快节点</span>
@@ -2518,7 +2687,9 @@ export function RuleModal({
                 ariaLabel="规则目标节点"
                 options={verifiedNodes.map((node) => ({
                   value: node.id,
-                  label: `${countryMark(node.geo?.countryCode)} ${node.name}`,
+                  label: isDirectNode(node)
+                    ? `直连 · ${node.name}${node.interfaceName ? ` (${node.interfaceName})` : ""}${node.interfaceOnline === false ? " · 离线" : ""}`
+                    : `${countryMark(node.geo?.countryCode)} ${node.name}`,
                 }))}
               />
             )}
@@ -2527,6 +2698,43 @@ export function RuleModal({
             </small>
           </div>
         )}
+
+        <div className="field full rule-nic-field">
+          <div className="rule-nic-field-head">
+            <span>出站网卡</span>
+            <em className="field-optional-tag">可选 · 与目标出口平级</em>
+          </div>
+          <InterfacePicker
+            allowAuto
+            autoLabel={
+              snapshot.defaultOutboundInterface
+                ? `跟随默认出站网卡（${snapshot.defaultOutboundInterface}）`
+                : snapshot.osOutboundInterface
+                  ? `跟随默认出站网卡（系统默认：${snapshot.osOutboundInterface}）`
+                  : "跟随默认出站网卡"
+            }
+            osDefaultInterface={snapshot.osOutboundInterface}
+            value={targetKind === "reject" ? "" : outboundInterface}
+            onChange={(value) => {
+              setOutboundInterface(value);
+              if (localError?.field === "outboundInterface") {
+                setLocalError(null);
+              }
+            }}
+            disabled={busy || targetKind === "reject"}
+            ariaLabel="规则出站网卡"
+          />
+          {localError?.field === "outboundInterface" && (
+            <small className="field-error" role="alert">
+              {localError.message}
+            </small>
+          )}
+          <small>
+            {targetKind === "reject"
+              ? "拒绝规则直接拦截请求，不经过任何出站网卡。"
+              : "决定命中的流量从本机哪张网卡发出：直连规则直接从该网卡出站，代理/地区/节点规则通过该网卡连接目标代理服务器。"}
+          </small>
+        </div>
 
         {!existing && sourceRule ? (
           <div className="field full">
@@ -2658,12 +2866,12 @@ function ruleRuntimeCaption(
   if ("pauseReason" in rule && typeof rule.pauseReason === "string") return rule.pauseReason;
   if (!rule.enabled) return "已停用";
   if (!connected) return null;
+  if (runtime?.error) return runtime.error;
   if (rule.target.kind === "direct" || rule.target.kind === "reject" || rule.target.kind === "node") {
     return null;
   }
   if (strategyError) return "内核策略读取失败";
   if (!runtime) return "正在读取内核策略";
-  if (runtime.error) return runtime.error;
   if (!runtime.activeNode) return "内核尚未选出节点";
   return runtime.activeNode;
 }

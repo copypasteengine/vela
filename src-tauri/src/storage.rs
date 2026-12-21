@@ -78,7 +78,9 @@ fn decode(bytes: &[u8]) -> Result<StoredState> {
     );
     state.normalize();
     state.dns.validate()?;
-    state.tun = state.tun.normalized()?;
+    state.tun = state
+        .tun
+        .normalized_with_fake_ip(state.dns.effective_fake_ip_net())?;
     state.system_proxy_bypass = state.system_proxy_bypass.normalized()?;
     state.routing_strategy = state
         .routing_strategy

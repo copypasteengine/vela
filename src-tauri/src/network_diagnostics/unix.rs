@@ -80,16 +80,26 @@ fn mac_route(text: &str) -> (Option<String>, Vec<String>) {
     (interface, facts)
 }
 fn mac_default_interface(text: &str) -> Option<String> {
+    let mut scoped_fallback = None;
     for line in text.lines() {
         let parts: Vec<_> = line.split_whitespace().collect();
-        if parts.len() >= 4 && parts[0] == "default" && parts[2].contains('U') {
+        if parts.len() >= 4
+            && parts[0] == "default"
+            && parts[2].contains('U')
+            && parts[2].contains('G')
+        {
             let name = parts[3];
-            if !virtual_interface(name) && !name.starts_with("lo") {
-                return Some(name.to_owned());
+            if !virtual_interface(name) && !name.starts_with("lo") && !name.starts_with("link#") {
+                if !parts[2].contains('I') {
+                    return Some(name.to_owned());
+                }
+                if scoped_fallback.is_none() {
+                    scoped_fallback = Some(name.to_owned());
+                }
             }
         }
     }
-    None
+    scoped_fallback
 }
 fn mac_virtual_routes(text: &str) -> BTreeSet<String> {
     let mut interfaces = BTreeSet::new();
@@ -244,7 +254,8 @@ pub(super) async fn routing_facts() -> Facts {
             // Fall back to the physical adapter owning the main default route.
             facts.outbound = routes4
                 .as_deref()
-                .and_then(linux_default_interface);
+                .and_then(linux_default_interface)
+                .or_else(|| routes6.as_deref().and_then(linux_default_interface));
         }
         for routes in [routes4, routes6].into_iter().flatten() {
             facts

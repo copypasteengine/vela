@@ -934,14 +934,22 @@ fn udp_default_ipv4() -> Option<String> {
     (!address.is_loopback() && !address.is_unspecified()).then(|| address.to_string())
 }
 
+#[cfg(test)]
 pub fn lan_ipv4() -> Option<String> {
     lan_addresses().into_iter().next().map(|entry| entry.ip)
 }
 
-fn is_fake_ip_benchmark(v4: std::net::Ipv4Addr) -> bool {
+pub fn lan_ipv4_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Option<String> {
+    lan_addresses_for(fake_ip_net)
+        .into_iter()
+        .next()
+        .map(|entry| entry.ip)
+}
+
+fn is_fake_ip_benchmark(v4: std::net::Ipv4Addr, fake_ip_net: Option<ipnet::Ipv4Net>) -> bool {
     let [a, b, _, _] = v4.octets();
     // RFC 2544 (198.18.0.0/15) is reserved for benchmark tests and used by Clash/Mihomo TUN Fake-IP.
-    a == 198 && (b == 18 || b == 19)
+    (a == 198 && (b == 18 || b == 19)) || fake_ip_net.is_some_and(|net| net.contains(&v4))
 }
 
 fn is_indexed_prefix(lower: &str, prefix: &str) -> bool {
@@ -1024,14 +1032,19 @@ fn lan_interface_priority(name: &str, v4: std::net::Ipv4Addr) -> u8 {
     }
 }
 
+#[cfg(test)]
 pub fn lan_addresses() -> Vec<LanAddress> {
+    lan_addresses_for(None)
+}
+
+pub fn lan_addresses_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Vec<LanAddress> {
     let preferred_ip = udp_default_ipv4();
     let Ok(interfaces) = if_addrs::get_if_addrs() else {
         return preferred_ip
             .into_iter()
             .filter(|ip| {
                 ip.parse::<std::net::Ipv4Addr>()
-                    .map(|v4| !is_fake_ip_benchmark(v4))
+                    .map(|v4| !is_fake_ip_benchmark(v4, fake_ip_net))
                     .unwrap_or(true)
             })
             .map(|ip| LanAddress {
@@ -1050,7 +1063,7 @@ pub fn lan_addresses() -> Vec<LanAddress> {
         if v4.is_loopback()
             || v4.is_unspecified()
             || v4.is_link_local()
-            || is_fake_ip_benchmark(v4)
+            || is_fake_ip_benchmark(v4, fake_ip_net)
             || is_virtual_lan_interface(&iface.name)
         {
             continue;
@@ -1087,7 +1100,7 @@ pub fn lan_addresses() -> Vec<LanAddress> {
         if let Some(ip) = preferred_ip {
             if ip
                 .parse::<std::net::Ipv4Addr>()
-                .map(|v4| !is_fake_ip_benchmark(v4))
+                .map(|v4| !is_fake_ip_benchmark(v4, fake_ip_net))
                 .unwrap_or(true)
             {
                 out.push(LanAddress {
@@ -1115,10 +1128,18 @@ pub fn check_lan_expansion(port: u16) -> Result<()> {
 }
 
 pub async fn verify_proxy_listener(port: u16, allow_lan: bool) -> Result<()> {
+    verify_proxy_listener_for(port, allow_lan, None).await
+}
+
+pub async fn verify_proxy_listener_for(
+    port: u16,
+    allow_lan: bool,
+    fake_ip_net: Option<ipnet::Ipv4Net>,
+) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut hosts = vec!["127.0.0.1".to_owned()];
     if allow_lan {
-        if let Some(address) = lan_ipv4() {
+        if let Some(address) = lan_ipv4_for(fake_ip_net) {
             hosts.push(address);
         }
     }
@@ -1372,9 +1393,9 @@ mod tests {
 
     #[test]
     fn lan_filters_exclude_tun_and_fake_ip_and_rank_physical_lan_first() {
-        assert!(is_fake_ip_benchmark(Ipv4Addr::new(198, 18, 0, 1)));
-        assert!(is_fake_ip_benchmark(Ipv4Addr::new(198, 19, 255, 254)));
-        assert!(!is_fake_ip_benchmark(Ipv4Addr::new(192, 168, 5, 122)));
+        assert!(is_fake_ip_benchmark(Ipv4Addr::new(198, 18, 0, 1), None));
+        assert!(is_fake_ip_benchmark(Ipv4Addr::new(198, 19, 255, 254), None));
+        assert!(!is_fake_ip_benchmark(Ipv4Addr::new(192, 168, 5, 122), None));
 
         assert!(is_virtual_lan_interface("utun6"));
         assert!(is_virtual_lan_interface("tun0"));
@@ -1406,7 +1427,7 @@ mod tests {
         for entry in lan_addresses() {
             assert!(!is_virtual_lan_interface(&entry.interface));
             if let Ok(ip) = entry.ip.parse::<Ipv4Addr>() {
-                assert!(!is_fake_ip_benchmark(ip));
+                assert!(!is_fake_ip_benchmark(ip, None));
             }
         }
     }

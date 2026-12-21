@@ -4,11 +4,11 @@ use serde::Deserialize;
 
 #[cfg(target_os = "windows")]
 #[path = "windows_native.rs"]
-mod native;
+pub(crate) mod native;
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-struct WindowsNetwork {
+pub(super) struct WindowsNetwork {
     processes: Vec<Process>,
     adapters: Vec<Adapter>,
     routes: Vec<Route>,
@@ -179,6 +179,91 @@ fn routed_interfaces(facts: &WindowsNetwork) -> std::collections::HashSet<u32> {
     winners
 }
 
+fn is_own_tun_name(name: &str, own_tun_interfaces: &[String]) -> bool {
+    let own_name = name.trim();
+    own_tun_interfaces
+        .iter()
+        .any(|item| item.trim().eq_ignore_ascii_case(own_name))
+        || own_name.eq_ignore_ascii_case("Vela")
+        || (own_name
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("vela"))
+            && own_name
+                .get(4..)
+                .and_then(|rest| rest.strip_prefix(' '))
+                .is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                }))
+}
+
+fn is_virtual_proxy_adapter(adapter: &Adapter) -> bool {
+    if adapter.physical {
+        return false;
+    }
+    let identity = format!("{} {}", adapter.name, adapter.description).to_ascii_lowercase();
+    let hyperv = adapter
+        .description
+        .to_ascii_lowercase()
+        .contains("hyper-v virtual ethernet adapter");
+    if hyperv {
+        return ["wireguard", "wintun", "clash", "mihomo", "singbox", "sing-box", "vpn", "hiddify", "warp", "pinroute", "vela"]
+            .iter()
+            .any(|token| identity.contains(token));
+    }
+    [
+        "tun",
+        "tap",
+        "wireguard",
+        "clash",
+        "mihomo",
+        "singbox",
+        "sing-box",
+        "vpn",
+        "meta",
+        "hiddify",
+        "warp",
+        "pinroute", // Detect a still-running old client as a separate VPN.
+        "vela",
+    ]
+    .iter()
+    .any(|token| identity.contains(token))
+}
+
+pub(super) fn select_outbound_interface(
+    facts: &WindowsNetwork,
+    own_tun_interfaces: &[String],
+) -> Option<String> {
+    let pick = |physical_only: bool| {
+        ["0.0.0.0/0", "::/0"].into_iter().find_map(|prefix| {
+            facts
+                .adapters
+                .iter()
+                .filter(|adapter| {
+                    if physical_only {
+                        adapter.physical
+                    } else {
+                        !is_virtual_proxy_adapter(adapter)
+                            && !is_own_tun_name(&adapter.name, own_tun_interfaces)
+                    }
+                })
+                .filter_map(|adapter| {
+                    facts
+                        .routes
+                        .iter()
+                        .filter(|route| {
+                            route.interface_index == adapter.index && route.prefix == prefix
+                        })
+                        .map(|route| route.metric)
+                        .min()
+                        .map(|metric| (adapter, metric))
+                })
+                .min_by_key(|(_, metric)| *metric)
+                .map(|(adapter, _)| adapter.name.clone())
+        })
+    };
+    pick(true).or_else(|| pick(false))
+}
+
 fn analyze(
     report: &mut NetworkDiagnostics,
     facts: WindowsNetwork,
@@ -220,37 +305,8 @@ fn analyze(
     }
     let effective_routes = routed_interfaces(&facts);
     for adapter in &facts.adapters {
-        let own_name = adapter.name.trim();
-        let own = own_tun_running
-            && (own_name.eq_ignore_ascii_case("Vela")
-                || (own_name
-                    .get(..4)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("vela"))
-                    && own_name
-                        .get(4..)
-                        .and_then(|rest| rest.strip_prefix(' '))
-                        .is_some_and(|suffix| {
-                            !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
-                        })));
-        let identity = format!("{} {}", adapter.name, adapter.description).to_ascii_lowercase();
-        let virtual_proxy = !adapter.physical
-            && [
-                "tun",
-                "tap",
-                "wireguard",
-                "clash",
-                "mihomo",
-                "singbox",
-                "sing-box",
-                "vpn",
-                "meta",
-                "hiddify",
-                "warp",
-                "pinroute", // Detect a still-running old client as a separate VPN.
-                "vela",
-            ]
-            .iter()
-            .any(|token| identity.contains(token));
+        let own = own_tun_running && is_own_tun_name(&adapter.name, &[]);
+        let virtual_proxy = is_virtual_proxy_adapter(adapter);
         if !own && effective_routes.contains(&adapter.index) && virtual_proxy {
             report.external_tun = true;
             report.issues.push(NetworkIssue {
@@ -262,25 +318,7 @@ fn analyze(
             });
         }
     }
-    report.outbound_interface = ["0.0.0.0/0", "::/0"].into_iter().find_map(|prefix| {
-        facts
-            .adapters
-            .iter()
-            .filter(|adapter| adapter.physical)
-            .filter_map(|adapter| {
-                facts
-                    .routes
-                    .iter()
-                    .filter(|route| {
-                        route.interface_index == adapter.index && route.prefix == prefix
-                    })
-                    .map(|route| route.metric)
-                    .min()
-                    .map(|metric| (adapter, metric))
-            })
-            .min_by_key(|(_, metric)| *metric)
-            .map(|(adapter, _)| adapter.name.clone())
-    });
+    report.outbound_interface = select_outbound_interface(&facts, &[]);
     if facts.proxy_enabled {
         report.issues.push(NetworkIssue {
             level: "info".into(),
@@ -503,4 +541,13 @@ pub(super) async fn fingerprint() -> Result<Vec<String>> {
     native_query(native::fingerprint)
         .await
         .context("无法读取 Windows 路由与 DNS 状态")
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn native_interfaces(
+    own_tun_interfaces: Vec<String>,
+) -> Result<Vec<native::NativeInterfaceDetails>> {
+    native_query(move || native::native_interfaces(&own_tun_interfaces))
+        .await
+        .context("无法读取 Windows 网卡列表")
 }

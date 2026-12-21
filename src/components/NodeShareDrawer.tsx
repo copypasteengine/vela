@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Copy, FileCode2, QrCode, TriangleAlert } from "lucide-react";
 import { api } from "../api";
 import type { NodeShareExport, NodeView } from "../types";
-import { cx, protocolLabel } from "../utils";
+import { cx, isDirectNode, protocolLabel } from "../utils";
 import QrCodeSvg from "./QrCodeSvg";
 import { GlidingGroup, Modal, ModalDismissButton, Spinner } from "./ui";
 
@@ -57,7 +57,11 @@ export default function NodeShareDrawer({
   return (
     <Modal
       title="分享节点"
-      description={`${node.name} · ${protocolLabel(node.protocol)} · ${node.server}:${node.port}`}
+      description={
+        isDirectNode(node)
+          ? `${node.name} · ${protocolLabel(node.protocol)}${node.interfaceName ? ` · ${node.interfaceName}` : ""}`
+          : `${node.name} · ${protocolLabel(node.protocol)} · ${node.server}:${node.port}`
+      }
       onClose={onClose}
       footer={
         <>

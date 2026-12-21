@@ -6,6 +6,8 @@ fn needs_capacity_recheck(previous: &StoredState, next: &StoredState) -> bool {
         || previous.direct_only != next.direct_only
         || previous.dns != next.dns
         || previous.tun != next.tun
+        || previous.default_outbound_interface != next.default_outbound_interface
+        || previous.direct_interface_overrides != next.direct_interface_overrides
         || previous.routing_strategy != next.routing_strategy
         || previous.system_proxy_bypass != next.system_proxy_bypass
     {
@@ -56,6 +58,8 @@ fn needs_core_config_validation(previous: &StoredState, next: &StoredState) -> b
         || previous.allow_lan != next.allow_lan
         || previous.dns_enhanced != next.dns_enhanced
         || previous.ipv6_enabled != next.ipv6_enabled
+        || previous.default_outbound_interface != next.default_outbound_interface
+        || previous.direct_interface_overrides != next.direct_interface_overrides
         || previous.dns != next.dns
         || previous.tun != next.tun
         || previous.routing_strategy != next.routing_strategy
@@ -120,6 +124,7 @@ pub(super) fn prepare_routing_change(
     change(&mut next)?;
     crate::nodes::invalidate_changed_verification(&current.nodes, &mut next.nodes);
     next.normalize();
+    crate::tun::validate_network_invariants(&next, &[])?;
     crate::rule_resources::validate_all(&next.rule_resources)?;
     crate::nodes::validate_dependencies(&next.nodes)?;
     if connected {
@@ -138,6 +143,10 @@ impl AppInner {
             let node = data
                 .node(&node_id)
                 .ok_or_else(|| anyhow!("节点已不存在，请重新选择节点"))?;
+            anyhow::ensure!(
+                !node.is_direct(),
+                "直连网卡节点不参与代理地区与默认代理出口选择，请在规则中单独指定"
+            );
             anyhow::ensure!(data.node_available(node), "此节点的来源已停用");
             anyhow::ensure!(node.probe_error.is_none(), "节点核验失败，请重新核验后使用");
             let code = node
@@ -227,6 +236,18 @@ impl AppInner {
                 && previous.connection_mode == ConnectionMode::Tun
                 && previous.tun != next.tun),
             "请先断开 TUN 连接，再保存 MTU 或排除网段；重新连接后生效"
+        );
+        anyhow::ensure!(
+            !(connected
+                && previous.connection_mode == ConnectionMode::Tun
+                && previous.dns.effective_fake_ip_range() != next.dns.effective_fake_ip_range()),
+            "请先断开 TUN 连接，再修改虚拟地址段（Fake-IP）；重新连接后生效"
+        );
+        anyhow::ensure!(
+            !(connected
+                && previous.connection_mode == ConnectionMode::Tun
+                && previous.default_outbound_interface != next.default_outbound_interface),
+            "请先断开 TUN 连接，再切换默认出站网卡；重新连接后生效"
         );
         let mut next = self.effective_routing_state(&next);
         if connected {
@@ -349,6 +370,8 @@ impl AppInner {
             }
             old_runtime = Some((client, controller, old_yaml));
         }
+        let fake_ip_changed =
+            previous.dns.effective_fake_ip_range() != next.dns.effective_fake_ip_range();
         *self.data.write().await = next;
         if let Err(error) = self.persist().await {
             *self.data.write().await = previous;
@@ -383,7 +406,21 @@ impl AppInner {
                 }
             }
         }
+        if fake_ip_changed {
+            self.invalidate_lan_ipv4_cache();
+        }
+        if !connected && fake_ip_changed {
+            let _ = std::fs::remove_file(self.runtime_dir.join("cache.db"));
+        }
         if connected {
+            if fake_ip_changed {
+                let controller = self.runtime_controller.lock_recover().clone();
+                if let Some(controller) = controller {
+                    if let Ok(client) = mihomo_api::client() {
+                        let _ = mihomo_api::flush_fakeip_cache(&client, &controller).await;
+                    }
+                }
+            }
             self.invalidate_exit_check().await;
             self.clear_route_apply_warning().await;
             self.refresh_routing_warning().await;
@@ -456,6 +493,9 @@ impl AppInner {
                         .ok_or_else(|| anyhow!("节点不存在"))?;
                     if !data.node_available(&node) {
                         bail!("此节点的来源已停用");
+                    }
+                    if node.is_direct() {
+                        bail!("直连网卡节点不参与代理地区固定，请在规则中单独指定");
                     }
                     if node.probe_error.is_some() {
                         bail!("此节点最近一次核验失败，请重新核验后再固定");
@@ -772,6 +812,69 @@ impl AppInner {
         })
     }
 
+    pub async fn set_default_outbound_interface(
+        self: &Arc<Self>,
+        interface_name: Option<String>,
+    ) -> Result<ActionResult> {
+        let normalized = interface_name
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let own_tun = self.own_tun_interface_names().await;
+        if let Some(iface) = normalized.as_deref() {
+            anyhow::ensure!(
+                !iface.chars().any(char::is_control),
+                "网卡名称包含无效控制字符"
+            );
+            anyhow::ensure!(
+                !crate::network_interfaces::is_own_tun_interface(iface, &own_tun),
+                "默认出站网卡不能指向应用自身的 TUN 接口"
+            );
+        }
+        let online = match normalized.as_deref() {
+            Some(iface) => {
+                let own_tun_clone = own_tun.clone();
+                let fake_ip_net = self.data.read().await.dns.effective_fake_ip_net();
+                let active = tokio::task::spawn_blocking(move || {
+                    crate::network_interfaces::active_interface_names(
+                        &own_tun_clone,
+                        Some(fake_ip_net),
+                    )
+                })
+                .await
+                .unwrap_or_default();
+                active.contains(iface)
+            }
+            None => true,
+        };
+        let (connected, mode) = {
+            let connection = self.connection.lock().await;
+            let data = self.data.read().await;
+            (connection.connected, data.connection_mode)
+        };
+        if let Some(iface) = normalized.as_deref() {
+            if connected && mode == ConnectionMode::SystemProxy && !online {
+                bail!("未检测到在线网卡「{iface}」，请先确认网卡已连接并可用");
+            }
+        }
+        let target = normalized.clone();
+        self.transact_routing_data(|data| {
+            data.default_outbound_interface = target;
+            Ok(())
+        })
+        .await?;
+        let message = match normalized {
+            Some(iface) if connected => format!("已将默认出站网卡设为「{iface}」，并已应用到当前连接"),
+            Some(iface) if online => format!("已将默认出站网卡设为「{iface}」"),
+            Some(iface) => format!("已保存默认出站网卡「{iface}」（当前未检测到在线状态，连接前请先接入）"),
+            None if connected => "默认出站网卡已恢复为跟随系统，并已应用到当前连接".into(),
+            None => "默认出站网卡已恢复为跟随系统".into(),
+        };
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(message),
+        })
+    }
+
     pub async fn set_theme(&self, theme: ThemePreference) -> Result<ActionResult> {
         let _config = self.config_apply.lock().await;
         let previous = self.data.read().await.theme;
@@ -882,5 +985,57 @@ mod tests {
         let mut sub_disabled = sub_change.clone();
         sub_disabled.subscriptions[0].enabled = false;
         assert!(needs_core_config_validation(&sub_change, &sub_disabled));
+    }
+
+    #[tokio::test]
+    async fn blocks_tun_connected_interface_and_fakeip_edits_and_rejects_direct_exit_selection() {
+        let dir = crate::test_support::TestDir::new();
+        let mut data = crate::test_support::config();
+        data.connection_mode = crate::models::ConnectionMode::Tun;
+        data.nodes[0].geo = Some(
+            serde_json::from_value(serde_json::json!({
+                "ip": "203.0.113.10",
+                "countryCode": "US",
+                "country": "US",
+                "source": "fixture",
+                "checkedAt": chrono::Utc::now()
+            }))
+            .unwrap(),
+        );
+        data.nodes.push(crate::models::ManagedNode {
+            id: "direct-1".into(),
+            name: "LAN Direct".into(),
+            protocol: "direct".into(),
+            server: String::new(),
+            port: 0,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str("name: LAN Direct\ntype: direct\ninterface-name: en5")
+                .unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        });
+        let app = crate::test_support::app(dir.path(), data);
+
+        // Rejects direct node for default node exit and region pin.
+        assert!(app.use_node_exit("direct-1".into()).await.is_err());
+        assert!(app
+            .set_region_pin(crate::models::RegionPinInput {
+                region: "US".into(),
+                node_id: Some("direct-1".into()),
+            })
+            .await
+            .is_err());
+
+        // Simulates active TUN connection: live changes to default interface or fake-ip-range are blocked.
+        app.connection.lock().await.connected = true;
+        assert!(app.set_default_outbound_interface(Some("en5".into())).await.is_err());
+        let mut next_dns = app.data.read().await.dns.clone();
+        next_dns.fake_ip_range = Some("198.19.0.1/16".into());
+        assert!(app.set_dns_preferences(next_dns).await.is_err());
+        assert!(app.data.read().await.default_outbound_interface.is_none());
+        assert!(app.data.read().await.dns.fake_ip_range.is_none());
     }
 }

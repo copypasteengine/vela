@@ -28,6 +28,7 @@ import type {
   ManualNodeInput,
   MatchType,
   NetworkDiagnostics,
+  NetworkInterfaceView,
   NodeConfig,
   NodeFilter,
   NodeHealthBucket,
@@ -629,6 +630,31 @@ export function installDevPreviewBridge(): void {
   let closeConnectionsOnSwitch = true;
   let dnsEnhanced = true;
   let ipv6Enabled = false;
+  let defaultOutboundInterface: string | null = null;
+  const mockInterfaces: NetworkInterfaceView[] = [
+    {
+      name: "en0",
+      displayName: "Wi-Fi",
+      ipv4: ["192.168.1.24"],
+      ipv6: [],
+      isDefault: true,
+      hasGateway: true,
+      isPhysical: true,
+      isVirtual: false,
+      usable: true,
+    },
+    {
+      name: "en5",
+      displayName: "USB 2.5G LAN",
+      ipv4: ["172.16.25.162"],
+      ipv6: [],
+      isDefault: false,
+      hasGateway: true,
+      isPhysical: true,
+      isVirtual: false,
+      usable: true,
+    },
+  ];
   let theme: ThemePreference = "dark";
   let connected = true;
 
@@ -922,6 +948,8 @@ export function installDevPreviewBridge(): void {
       dns: { ...dnsPrefs },
       tun: { ...tunPrefs },
       ipv6Enabled,
+      defaultOutboundInterface,
+      osOutboundInterface: "en0",
       autoConnect: launchSettings.autoConnect,
       systemProxyBypass: { ...bypassPrefs },
       routingStrategy: { ...routingStrategy },
@@ -1195,6 +1223,35 @@ export function installDevPreviewBridge(): void {
           countryCode: liveConnections[0].countryCode,
         }
       : null;
+    const resolveMockOutbound = <T extends LiveConnectionView>(c: T): T => {
+      if (c.exitKind === "reject") {
+        return { ...c, outboundInterface: null, outboundInterfaceSource: "none" };
+      }
+      if (c.exitKind === "direct" && c.exitNode) {
+        const directNode = nodes.find(
+          (n) => n.protocol === "direct" && n.name === c.exitNode,
+        );
+        if (directNode?.interfaceName) {
+          return {
+            ...c,
+            outboundInterface: directNode.interfaceName,
+            outboundInterfaceSource: "node",
+          };
+        }
+      }
+      if (defaultOutboundInterface) {
+        return {
+          ...c,
+          outboundInterface: defaultOutboundInterface,
+          outboundInterfaceSource: "global",
+        };
+      }
+      return {
+        ...c,
+        outboundInterface: "en0",
+        outboundInterfaceSource: "os_default",
+      };
+    };
     return {
       connected,
       sessionId: connected ? sessionStartedAt : null,
@@ -1204,8 +1261,8 @@ export function installDevPreviewBridge(): void {
       memoryBytes: connected ? 40_265_318 : null,
       activeCount: connected ? liveConnections.length : 0,
       leadConnection: connected ? lead : null,
-      connections: connected ? liveConnections.map((c) => ({ ...c })) : [],
-      recentClosed: recentClosed.map((c) => ({ ...c })),
+      connections: connected ? liveConnections.map(resolveMockOutbound) : [],
+      recentClosed: recentClosed.map(resolveMockOutbound),
       processStats: buildRankings("process"),
       hostStats: buildRankings("host"),
     };
@@ -1296,7 +1353,7 @@ export function installDevPreviewBridge(): void {
       if (query.enabled != null && item.enabled !== query.enabled) return false;
       if (query.matchType && item.matchType !== query.matchType) return false;
       if (q) {
-        const hay = `${item.value} ${item.matchType} ${item.target.value ?? ""} ${item.sourceName ?? ""}`.toLowerCase();
+        const hay = `${item.value} ${item.matchType} ${item.target.value ?? ""} ${item.outboundInterface ?? ""} ${item.sourceName ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1407,9 +1464,40 @@ export function installDevPreviewBridge(): void {
             matchType: r.matchType,
             value: r.value,
             target: r.target,
+            outboundInterface:
+              r.target.kind === "reject" ? null : r.outboundInterface ?? null,
             sourceName: sub?.name ?? null,
             matchedEntry: r.value,
           },
+          resolvedNodeName:
+            r.target.kind === "node"
+              ? nodes.find((n) => n.id === r.target.value)?.name ?? null
+              : activeNodeForExit()?.name ?? null,
+          resolvedNodeProtocol:
+            r.target.kind === "node"
+              ? nodes.find((n) => n.id === r.target.value)?.protocol ?? null
+              : activeNodeForExit()?.protocol ?? null,
+          outboundInterface:
+            r.target.kind === "reject"
+              ? null
+              : r.outboundInterface
+                ? r.outboundInterface
+                : r.target.kind === "node"
+                  ? nodes.find((n) => n.id === r.target.value)?.interfaceName ||
+                    defaultOutboundInterface ||
+                    "en0"
+                  : defaultOutboundInterface || "en0",
+          outboundInterfaceSource:
+            r.target.kind === "reject"
+              ? "none"
+              : r.outboundInterface
+                ? "rule"
+                : r.target.kind === "node" &&
+                    nodes.find((n) => n.id === r.target.value)?.protocol === "direct"
+                  ? "node"
+                  : defaultOutboundInterface
+                    ? "global"
+                    : "os_default",
           skippedIpRules: 0,
           geoipCountry: domain.endsWith(".cn") ? "CN" : "US",
           geoipAvailable: true,
@@ -1930,21 +2018,36 @@ export function installDevPreviewBridge(): void {
         const nodeId = String(args.nodeId ?? "");
         const node = nodes.find((n) => n.id === nodeId) ?? nodes[0];
         const isChain = Boolean(node.dialerProxy);
+        const isDirect = node.protocol === "direct";
         return {
           nodeId: node.id,
           nodeName: node.name,
           protocol: node.protocol,
-          shareLink: isChain
-            ? null
-            : `${node.protocol}://vela-demo-uuid-8f92@${node.server}:${node.port}?security=tls&sni=${node.server}#${encodeURIComponent(node.name)}`,
-          yaml: `name: "${node.name}"\ntype: ${node.protocol}\nserver: ${node.server}\nport: ${node.port}\ntls: true${node.dialerProxy ? `\ndialer-proxy: "${node.dialerProxy}"` : ""}`,
+          shareLink:
+            isChain || isDirect
+              ? null
+              : `${node.protocol}://vela-demo-uuid-8f92@${node.server}:${node.port}?security=tls&sni=${node.server}#${encodeURIComponent(node.name)}`,
+          yaml: isDirect
+            ? `name: "${node.name}"\ntype: direct\ninterface-name: "${node.interfaceName ?? "en0"}"`
+            : `name: "${node.name}"\ntype: ${node.protocol}\nserver: ${node.server}\nport: ${node.port}\ntls: true${node.dialerProxy ? `\ndialer-proxy: "${node.dialerProxy}"` : ""}`,
           isChain,
-          note: isChain ? "链式代理包含前置跳板配置，请复制 YAML 片段分享。" : null,
+          note: isDirect
+            ? "指定网卡直连节点仅绑定本地网卡，请复制 YAML 片段使用。"
+            : isChain
+              ? "链式代理包含前置跳板配置，请复制 YAML 片段分享。"
+              : null,
         } satisfies NodeShareExport;
       }
       case "get_node_config": {
         const nodeId = String(args.nodeId ?? "");
         const node = nodes.find((n) => n.id === nodeId);
+        if (node?.protocol === "direct") {
+          return {
+            name: node.name,
+            type: "direct",
+            "interface-name": node.interfaceName ?? "en0",
+          } satisfies NodeConfig;
+        }
         return {
           name: node?.name ?? "",
           type: node?.protocol ?? "vless",
@@ -1959,13 +2062,21 @@ export function installDevPreviewBridge(): void {
       case "save_node_config": {
         const nodeId = (args.nodeId as string | null) ?? null;
         const value = (args.value ?? {}) as NodeConfig;
-        const name = String(value.name ?? "新自建节点").trim() || "新自建节点";
         const protocol = String(value.type ?? "vless");
-        const server = String(value.server ?? "edge.vela-user.example");
-        const port = Number(value.port ?? 443);
-        const dialerProxy = value["dialer-proxy"]
-          ? String(value["dialer-proxy"])
+        const isDirect = protocol.toLowerCase() === "direct";
+        const interfaceName = value["interface-name"]
+          ? String(value["interface-name"]).trim()
           : null;
+        const name =
+          String(value.name ?? "").trim() ||
+          (isDirect ? `直连 · ${interfaceName ?? "网卡"}` : "新自建节点");
+        const server = isDirect ? "" : String(value.server ?? "edge.vela-user.example");
+        const port = isDirect ? 0 : Number(value.port ?? 443);
+        const dialerProxy = isDirect
+          ? null
+          : value["dialer-proxy"]
+            ? String(value["dialer-proxy"])
+            : null;
         if (nodeId) {
           const idx = nodes.findIndex((n) => n.id === nodeId);
           if (idx >= 0) {
@@ -1976,6 +2087,8 @@ export function installDevPreviewBridge(): void {
               server,
               port,
               dialerProxy,
+              interfaceName,
+              interfaceOnline: isDirect ? true : undefined,
             };
           }
           return ok(`已更新节点「${name}」`, true);
@@ -1989,11 +2102,13 @@ export function installDevPreviewBridge(): void {
           port,
           manual: true,
           dialerProxy,
+          interfaceName,
+          interfaceOnline: isDirect ? true : undefined,
           subscriptionId: null,
           subscriptionName: null,
-          geo: makeGeo("US", "74.122.189.99"),
-          latencyMs: 96,
-          checkedAt: nowIso(),
+          geo: isDirect ? null : makeGeo("US", "74.122.189.99"),
+          latencyMs: isDirect ? null : 96,
+          checkedAt: isDirect ? null : nowIso(),
           available: true,
           selected: false,
           regionPinned: false,
@@ -2002,17 +2117,24 @@ export function installDevPreviewBridge(): void {
       }
       case "add_manual_node": {
         const input = (args.input ?? {}) as ManualNodeInput;
-        const name = input.name?.trim() || `${input.protocol}-${input.server}`;
+        const isDirect = input.protocol === "direct";
+        const name =
+          input.name?.trim() ||
+          (isDirect
+            ? `直连 · ${input.interfaceName || "网卡"}`
+            : `${input.protocol}-${input.server}`);
         nodes.unshift({
           id: `n-manual-${Date.now()}`,
           name,
           protocol: input.protocol,
-          server: input.server,
-          port: input.port,
+          server: isDirect ? "" : input.server || "",
+          port: isDirect ? 0 : input.port || 443,
           manual: true,
-          geo: makeGeo("JP"),
-          latencyMs: 49,
-          checkedAt: nowIso(),
+          interfaceName: input.interfaceName ?? null,
+          interfaceOnline: isDirect ? true : undefined,
+          geo: isDirect ? null : makeGeo("JP"),
+          latencyMs: isDirect ? null : 49,
+          checkedAt: isDirect ? null : nowIso(),
           available: true,
           selected: false,
           regionPinned: false,
@@ -2094,6 +2216,10 @@ export function installDevPreviewBridge(): void {
       case "save_rule": {
         const ruleId = (args.ruleId as string | null) ?? null;
         const input = (args.input ?? {}) as RuleInput;
+        const cleanedInterface =
+          input.target.kind === "reject"
+            ? null
+            : (input.outboundInterface ?? "").trim() || null;
         const existingIdx = ruleId ? rules.findIndex((r) => r.id === ruleId) : -1;
         if (existingIdx >= 0) {
           rules[existingIdx] = {
@@ -2101,6 +2227,7 @@ export function installDevPreviewBridge(): void {
             matchType: input.matchType,
             value: input.value,
             target: input.target,
+            outboundInterface: cleanedInterface,
             enabled: input.enabled ?? rules[existingIdx].enabled,
             noResolve: input.noResolve ?? rules[existingIdx].noResolve,
           };
@@ -2112,6 +2239,7 @@ export function installDevPreviewBridge(): void {
           matchType: input.matchType,
           value: input.value,
           target: input.target,
+          outboundInterface: cleanedInterface,
           enabled: input.enabled ?? true,
           noResolve: input.noResolve ?? false,
           subscriptionId: null,
@@ -2185,7 +2313,20 @@ export function installDevPreviewBridge(): void {
         } else if (input.action.kind === "setTarget") {
           const nextTarget = input.action.target;
           rules.forEach((r) => {
-            if (set.has(r.id)) r.target = nextTarget;
+            if (set.has(r.id)) {
+              r.target = nextTarget;
+              if (nextTarget.kind === "reject") {
+                r.outboundInterface = null;
+              }
+            }
+          });
+        } else if (input.action.kind === "setOutboundInterface") {
+          const nextIface = (input.action.outboundInterface ?? "").trim() || null;
+          rules.forEach((r) => {
+            if (set.has(r.id)) {
+              if (nextIface && r.target.kind === "reject") return;
+              r.outboundInterface = nextIface;
+            }
           });
         }
         rulesRevNum += 1;
@@ -2206,9 +2347,15 @@ export function installDevPreviewBridge(): void {
       case "apply_rule_preset": {
         const presetId = String(args.presetId ?? "");
         const target = (args.target as RuleTarget | null) ?? null;
+        const rawInterface = (args.outboundInterface as string | null) ?? null;
         const preset = rulePresets.find((p) => p.id === presetId);
         let added = 0;
         if (preset) {
+          const effectiveTarget = target ?? preset.defaultTarget;
+          const cleanedInterface =
+            effectiveTarget.kind === "reject"
+              ? null
+              : rawInterface?.trim() || null;
           for (const entry of preset.entries) {
             const exists = rules.some(
               (r) =>
@@ -2221,7 +2368,8 @@ export function installDevPreviewBridge(): void {
                 matchType: entry.matchType as MatchType,
                 value: entry.value,
                 noResolve: entry.noResolve,
-                target: target ?? preset.defaultTarget,
+                target: effectiveTarget,
+                outboundInterface: cleanedInterface,
                 enabled: true,
                 subscriptionId: null,
               });
@@ -2532,6 +2680,21 @@ export function installDevPreviewBridge(): void {
       case "set_dns_enhanced":
         dnsEnhanced = Boolean(args.enabled);
         return ok(null, false);
+      case "list_network_interfaces":
+        return mockInterfaces;
+      case "set_default_outbound_interface": {
+        if (connected && connectionMode === "tun") {
+          throw new Error("当前处于 TUN 连接状态，请先断开连接后再更改默认出站网卡");
+        }
+        const raw = (args.interfaceName as string | null) ?? null;
+        defaultOutboundInterface = raw?.trim() ? raw.trim() : null;
+        return ok(
+          defaultOutboundInterface
+            ? `默认出站网卡已设置为 ${defaultOutboundInterface}`
+            : "已恢复自动跟随系统默认出站网卡",
+          false,
+        );
+      }
       case "set_ipv6_enabled":
         ipv6Enabled = Boolean(args.enabled);
         return ok(null, false);

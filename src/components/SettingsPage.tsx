@@ -10,6 +10,7 @@ import TunSettings from "./TunSettings";
 import SystemProxyBypassSettings from "./SystemProxyBypassSettings";
 import RoutingStrategySettings from "./RoutingStrategySettings";
 import LanOnboardingCard from "./LanOnboardingCard";
+import InterfacePicker from "./InterfacePicker";
 import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
@@ -47,7 +48,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, LaunchSettings, Snapshot, ThemePreference } from "../types";
-import { cx, formatRelative } from "../utils";
+import { cx, formatRelative, isDirectNode } from "../utils";
 import { SavedIndicator, useTransientSaved } from "./SettingsFields";
 import { ConfirmDialog, SearchInput, Spinner, Switch } from "./ui";
 
@@ -192,6 +193,14 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
     keywords: "dns 智能解析 ipv6 热更新 网络连接",
   },
   {
+    id: "default-outbound-interface",
+    title: "默认出站网卡",
+    category: "代理与连接",
+    section: "proxy",
+    selector: '[data-setting-card="network-basic"]',
+    keywords: "默认出站网卡 网卡 多网卡 出口 有线 无线 interface",
+  },
+  {
     id: "tun-helper",
     title: "TUN 虚拟网卡支持",
     category: "代理与连接",
@@ -330,6 +339,7 @@ export default function SettingsPage({
   onCheckHelper,
   onSetAllowLan,
   onSetDnsEnhanced,
+  onSetDefaultOutboundInterface,
   onSetIpv6Enabled,
   onSetTheme,
   onCheckCoreUpdate,
@@ -353,6 +363,7 @@ export default function SettingsPage({
   onCheckHelper: () => Promise<boolean>;
   onSetAllowLan: (allow: boolean) => Promise<boolean>;
   onSetDnsEnhanced: (enabled: boolean) => Promise<boolean>;
+  onSetDefaultOutboundInterface?: (interfaceName: string | null) => Promise<boolean>;
   onSetIpv6Enabled: (enabled: boolean) => Promise<boolean>;
   onSetTheme?: (theme: ThemePreference) => Promise<boolean>;
   onCheckCoreUpdate: () => Promise<boolean>;
@@ -1187,6 +1198,36 @@ export default function SettingsPage({
                       label="启用 IPv6"
                     />
                   </div>
+                  <div className="inline-field">
+                    <div>
+                      <span>默认出站网卡</span>
+                      <small>
+                        {connected && snapshot.connectionMode === "tun"
+                          ? "当前处于 TUN 连接状态，请先断开连接后再更改默认出站网卡。"
+                          : "代理节点和默认直连流量使用的本机网卡；留空则自动跟随系统默认路由。"}
+                      </small>
+                    </div>
+                    <InterfacePicker
+                      allowAuto
+                      deferManualCommit
+                      ariaLabel="默认出站网卡"
+                      osDefaultInterface={snapshot.osOutboundInterface}
+                      value={snapshot.defaultOutboundInterface || ""}
+                      disabled={
+                        controlsDisabled ||
+                        !onSetDefaultOutboundInterface ||
+                        (connected && snapshot.connectionMode === "tun")
+                      }
+                      onChange={(next) => {
+                        if (!onSetDefaultOutboundInterface) return;
+                        void onSetDefaultOutboundInterface(next.trim() || null).then(
+                          (ok) => {
+                            if (ok) markNetworkSaved();
+                          },
+                        );
+                      }}
+                    />
+                  </div>
                 </div>
               </section>
 
@@ -1285,6 +1326,10 @@ export default function SettingsPage({
                   preferences={snapshot.dns}
                   enhanced={snapshot.dnsEnhanced}
                   busy={controlsDisabled || Boolean(busy?.startsWith("dns-"))}
+                  tunConnected={connected && snapshot.connectionMode === "tun"}
+                  directNodes={snapshot.nodes.filter(
+                    (node) => node.available && isDirectNode(node),
+                  )}
                   onAction={onAction}
                 />
               ))}

@@ -1414,6 +1414,449 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await until(`document.querySelector('.nodes-page') && !document.querySelector('.node-probe-chip') && !document.querySelector('.node-unlock-chip')`);
   console.log('PASS: Long-term SQLite telemetry persistence, node profile cache/health bars, historical traffic ledger, and data retention/cleanup verified E2E');
 
+  // Multi-NIC routing, direct NIC node, Fake-IP range & DNS policy outbound E2E (real Rust + Mihomo -t + Chrome)
+  const hostIfaces = await invoke('list_network_interfaces', { refresh: true });
+  assert(Array.isArray(hostIfaces) && hostIfaces.length > 0, `expected at least one usable host NIC, got ${JSON.stringify(hostIfaces)}`);
+  const realIface = hostIfaces[0].name;
+
+  // 1. Settings -> Default Outbound Interface (Settings card + manual input + Rust persistence + dark/light screenshot)
+  await navigate('设置');
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
+  await until(`document.querySelector('[data-setting-card="network-basic"] [aria-label="默认出站网卡"]')`);
+  await choose('默认出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="默认出站网卡手动输入"]')`);
+  await fill('默认出站网卡手动输入', realIface);
+  for (const theme of ['dark', 'light']) {
+    await invoke('set_theme', { theme });
+    await until(`document.documentElement.dataset.theme === '${theme}'`);
+    await evaluate(`document.querySelector('[data-setting-card="network-basic"]').scrollIntoView({ block: 'center' })`);
+    await pause(200);
+    assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false, `overflow in ${theme} default NIC row`);
+    await writeFile(join(evidenceDir, `multi-nic-settings-${theme}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  }
+  await click('[data-setting-card="network-basic"]', '应用');
+  await until(`!document.querySelector('[aria-label="默认出站网卡手动输入"]')`);
+  assert.equal((await invoke('get_snapshot')).defaultOutboundInterface, realIface);
+  // Reset back to auto-follow OS default
+  await evaluate(`(() => {
+    const el = document.querySelector('[data-setting-card="network-basic"] [aria-label="默认出站网卡"]');
+    el.click();
+  })()`);
+  await until(`(() => {
+    const el = document.querySelector('[data-setting-card="network-basic"] [aria-label="默认出站网卡"]');
+    const menu = document.getElementById(el?.getAttribute('aria-controls'));
+    const autoOpt = [...(menu?.querySelectorAll('[role="option"]') || [])].find(o => o.textContent.includes('自动跟随系统'));
+    if (!autoOpt) return false;
+    autoOpt.click(); return true;
+  })()`);
+  await until(`document.querySelector('[data-setting-card="network-basic"] [aria-label="默认出站网卡"]')?.textContent.includes('自动跟随系统')`);
+  assert.equal((await invoke('get_snapshot')).defaultOutboundInterface ?? null, null);
+
+  // 2. Subscriptions -> Add a `type: direct` NIC node via NodeEditor
+  await navigate('订阅');
+  await until(`document.querySelector('[aria-label="手动添加节点"]')`);
+  await evaluate(`document.querySelector('[aria-label="手动添加节点"]').click()`);
+  await until(`document.querySelector('.node-editor textarea')`);
+  await evaluate(`[...document.querySelectorAll('.node-editor button')].find(el => el.textContent === '手动填写').click()`);
+  await until(`document.querySelector('[aria-label="节点协议"]')`);
+  await choose('节点协议', '指定网卡直连');
+  await until(`document.querySelector('.node-editor [aria-label="出站网卡"]')`);
+  assert.equal(
+    await evaluate(`[...document.querySelectorAll('.node-editor footer button')].some(b => b.textContent.trim() === '添加')`),
+    true,
+    'direct node submit button should say 添加 (no geo verification)',
+  );
+  await evaluate(`(() => {
+    const nameInput = [...document.querySelectorAll('.node-editor .field')].find(f => f.textContent.includes('节点名称'))?.querySelector('input');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(nameInput, '测试直连网卡');
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await choose('出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="出站网卡手动输入"]')`);
+  await fill('出站网卡手动输入', realIface);
+  await pause(150);
+  await writeFile(join(evidenceDir, 'multi-nic-node-editor-light.png'), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await click('.node-editor', '添加');
+  await until(`!document.querySelector('.node-editor')`);
+  const afterDirectAdd = await invoke('get_snapshot');
+  const directNode = afterDirectAdd.nodes.find(n => n.protocol === 'direct' && n.name === '测试直连网卡');
+  assert(directNode, 'direct node should be created and persisted');
+  assert.equal(directNode.interfaceName, realIface);
+  assert.equal(directNode.interfaceOnline, true);
+
+  // Verify Nodes page displays direct node cleanly without polluting unscanned/verify/probe controls
+  await navigate('节点');
+  await until(`document.querySelector('.nodes-page') && document.body.textContent.includes('测试直连网卡')`);
+  const directCardCheck = await evaluate(`(() => {
+    const card = [...document.querySelectorAll('.node-pass')].find(el => el.textContent.includes('测试直连网卡'));
+    if (!card) return null;
+    return {
+      hasNicPill: card.querySelector('.node-region-pill')?.textContent?.trim() === 'NIC',
+      hasDirectText: card.textContent.includes('直连出口'),
+      hasIfaceText: card.textContent.includes(${JSON.stringify(realIface)}),
+      hasProbeBtn: Boolean(card.querySelector('[aria-label^="测速与解锁"]')),
+      hasVerifyBtn: Boolean(card.querySelector('[aria-label^="核验节点"]')),
+      hasChainBtn: Boolean(card.querySelector('[aria-label^="创建链路"], [aria-label^="编辑链路"]')),
+    };
+  })()`);
+  assert.deepEqual(directCardCheck, {
+    hasNicPill: true,
+    hasDirectText: true,
+    hasIfaceText: true,
+    hasProbeBtn: false,
+    hasVerifyBtn: false,
+    hasChainBtn: false,
+  });
+  await writeFile(join(evidenceDir, 'multi-nic-nodes-light.png'), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+
+  // 3. Settings -> DNS: verify single Fake-IP control, preset + custom CIDR + error recovery + DNS policy outbound binding
+  await navigate('设置');
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('DNS 与解析')).click()`);
+  await until(`document.querySelector('.dns-exceptions [aria-label="智能 DNS 虚拟地址段"]')`);
+  assert.equal(
+    await evaluate(`document.querySelectorAll('[aria-label="智能 DNS 虚拟地址段"]').length`),
+    1,
+    'Fake-IP range control must render exactly once (only in exceptions card)',
+  );
+  assert.equal(
+    await evaluate(`[...document.querySelectorAll('.dns-settings')].some(el => el.textContent.includes('公司'))`),
+    false,
+    'DNS settings must stay strictly generic (no 公司 wording)',
+  );
+  await choose('智能 DNS 虚拟地址段', '备用网段 (198.19.0.1/16)');
+  await until(`document.querySelector('[aria-label="智能 DNS 虚拟地址段"]')?.textContent.includes('198.19.0.1/16')`);
+  for (let i = 0; i < 40; i++) {
+    if ((await invoke('get_snapshot')).dns.fakeIpRange === '198.19.0.1/16') break;
+    await pause(100);
+  }
+  assert.equal((await invoke('get_snapshot')).dns.fakeIpRange, '198.19.0.1/16');
+
+  // Test custom Fake-IP invalid rejection and canonicalization back to default
+  await choose('智能 DNS 虚拟地址段', '自定义 IPv4 网段…');
+  await until(`document.querySelector('[aria-label="自定义虚拟地址段"]')`);
+  await fill('自定义虚拟地址段', '8.8.8.8/16');
+  await click('.dns-exceptions', '应用');
+  await until(`document.querySelector('.dns-exceptions .form-error')`);
+  assert.equal((await invoke('get_snapshot')).dns.fakeIpRange, '198.19.0.1/16', 'rejected Fake-IP must not overwrite saved range');
+  await fill('自定义虚拟地址段', '198.18.0.0/16');
+  await click('.dns-exceptions', '应用');
+  await until(`!document.querySelector('[aria-label="自定义虚拟地址段"]') && document.querySelector('[aria-label="智能 DNS 虚拟地址段"]')?.textContent.includes('默认')`);
+  assert.equal((await invoke('get_snapshot')).dns.fakeIpRange ?? null, null, '198.18.0.0/16 must canonicalize cleanly to default');
+
+  // Switch back to 198.19.0.1/16 so 198.18.0.2 can be used in DNS policy without collision!
+  await choose('智能 DNS 虚拟地址段', '备用网段 (198.19.0.1/16)');
+  for (let i = 0; i < 40; i++) {
+    if ((await invoke('get_snapshot')).dns.fakeIpRange === '198.19.0.1/16') break;
+    await pause(100);
+  }
+  await click('.dns-policies', '添加网站');
+  await until(`document.querySelector('[aria-label="网站 1"]')`);
+  await fill('网站 1', 'corp-e2e.example');
+  await choose('网站 1 查询方式', '填写指定的 DNS 地址');
+  await until(`document.querySelector('[aria-label="网站 1 的 DNS 地址 1"]') && document.querySelector('[aria-label="网站 1 查询出口"]')`);
+  await fill('网站 1 的 DNS 地址 1', '198.18.0.2');
+  await choose('网站 1 查询出口', `测试直连网卡 (${realIface})`);
+  for (let i = 0; i < 40; i++) {
+    const snapDns = (await invoke('get_snapshot')).dns;
+    if (snapDns.policyOutbounds?.['+.corp-e2e.example'] === directNode.id) break;
+    await pause(100);
+  }
+  const boundDnsSnap = (await invoke('get_snapshot')).dns;
+  assert.equal(boundDnsSnap.policies?.['+.corp-e2e.example']?.[0], '198.18.0.2');
+  assert.equal(boundDnsSnap.policyOutbounds?.['+.corp-e2e.example'], directNode.id);
+  for (const theme of ['dark', 'light']) {
+    await invoke('set_theme', { theme });
+    await until(`document.documentElement.dataset.theme === '${theme}'`);
+    await evaluate(`document.querySelector('.dns-policies').scrollIntoView({ block: 'center' })`);
+    await pause(200);
+    assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false);
+    await writeFile(join(evidenceDir, `multi-nic-dns-${theme}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  }
+
+  // 4. Rules -> Target direct NIC node + Rule Tester NIC attribution
+  await navigate('规则');
+  await until(`document.querySelector('.rules-page')`);
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('添加规则')).click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="目标出口"]')`);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('[role="dialog"] .field input')].find(el => el.type !== 'url' && el.type !== 'checkbox');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'corp-e2e.example');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] [aria-label="目标出口"] button')].find(b => b.textContent.trim() === '指定节点').click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="规则目标节点"]')`);
+  await choose('规则目标节点', `直连 · 测试直连网卡 (${realIface})`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.trim() === '保存规则' || b.textContent.trim() === '添加规则').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await fill('搜索规则', 'corp-e2e.example');
+  await until(`document.querySelector('.rule-pass')?.textContent.includes('corp-e2e.example')`);
+  assert.equal(
+    await evaluate(`(() => {
+      const card = [...document.querySelectorAll('.rule-pass')].find(el => el.textContent.includes('corp-e2e.example'));
+      return Boolean(card && !card.querySelector('.rule-target-pill.broken'));
+    })()`),
+    true,
+    'rule targeting direct NIC node must not appear broken',
+  );
+  await evaluate(`document.querySelector('.rule-tester-toggle').click()`);
+  await until(`document.querySelector('.rule-tester-collapse.open [aria-label="测试目标"]')`);
+  await fill('测试目标', 'git.corp-e2e.example');
+  await evaluate(`document.querySelector('.rules-spotlight-tester button[type="submit"]').click()`);
+  await until(`document.querySelector('.rule-tester-result')?.textContent.includes(${JSON.stringify(realIface)})`);
+  const testerText = await evaluate(`document.querySelector('.rule-tester-result').textContent`);
+  assert(testerText.includes('测试直连网卡') && testerText.includes(`网卡 ${realIface}`) && testerText.includes('节点指定网卡'), `unexpected tester output: ${testerText}`);
+  await writeFile(join(evidenceDir, 'multi-nic-rules-tester-light.png'), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await fill('搜索规则', '');
+
+  // 4b. Orthogonal peer-level rule outboundInterface (Direct + NIC, Region + NIC, Reject disables NIC, toggle preserves NIC, batch NIC)
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('添加规则')).click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="目标出口"]') && document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]')`);
+  assert.equal(
+    await evaluate(`document.querySelector('[role="dialog"]').textContent.includes('公司')`),
+    false,
+    'RuleModal must stay strictly generic (no 公司 wording)',
+  );
+  // Reject target disables outboundInterface picker
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] [aria-label="目标出口"] button')].find(b => b.textContent.trim() === '拒绝').click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]')?.disabled === true`);
+  assert(
+    await evaluate(`document.querySelector('[role="dialog"] .rule-nic-field').textContent.includes('拒绝规则直接拦截请求')`),
+    'Reject rule must explain that outboundInterface is disabled',
+  );
+  // Switch to Direct + realIface
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] [aria-label="目标出口"] button')].find(b => b.textContent.trim() === '直连').click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]')?.disabled === false`);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('[role="dialog"] .field input')].find(el => el.type !== 'url' && el.type !== 'checkbox');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'direct-nic-e2e.example');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await choose('规则出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="规则出站网卡手动输入"]')`);
+  await fill('规则出站网卡手动输入', realIface);
+  await pause(150);
+  await writeFile(join(evidenceDir, 'orthogonal-rule-modal-light.png'), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.trim() === '添加规则').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+
+  // Also add Region + realIface rule to verify orthogonal composition with proxy regions
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('添加规则')).click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]')`);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('[role="dialog"] .field input')].find(el => el.type !== 'url' && el.type !== 'checkbox');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'proxy-nic-e2e.example');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] [aria-label="目标出口"] button')].find(b => b.textContent.trim() === '默认出口').click()`);
+  await choose('规则出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="规则出站网卡手动输入"]')`);
+  await fill('规则出站网卡手动输入', realIface);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.trim() === '添加规则').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+
+  // Search by NIC name to confirm both orthogonal rules appear with BOTH target pill AND orthogonal .rule-nic-pill!
+  await fill('搜索规则', realIface);
+  await until(`document.querySelectorAll('.rule-pass .rule-nic-pill').length >= 2`);
+  const orthoCards = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.rule-pass')];
+    const dir = rows.find(r => r.textContent.includes('direct-nic-e2e.example'));
+    const prx = rows.find(r => r.textContent.includes('proxy-nic-e2e.example'));
+    return {
+      directHasTargetAndNic: Boolean(dir?.querySelector('.rule-target-pill.direct') && dir?.querySelector('.rule-nic-pill')?.textContent?.trim() === ${JSON.stringify(realIface)}),
+      proxyHasTargetAndNic: Boolean(prx?.querySelector('.rule-target-pill.proxy') && prx?.querySelector('.rule-nic-pill')?.textContent?.trim() === ${JSON.stringify(realIface)}),
+      noHorizontalOverflow: document.documentElement.scrollWidth <= innerWidth,
+    };
+  })()`);
+  assert.deepEqual(orthoCards, {
+    directHasTargetAndNic: true,
+    proxyHasTargetAndNic: true,
+    noHorizontalOverflow: true,
+  });
+
+  // Toggle direct-nic-e2e.example off and back on — must preserve outboundInterface!
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('direct-nic-e2e.example'));
+    row.querySelector('[role="switch"]').click();
+  })()`);
+  await until(`[...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('direct-nic-e2e.example'))?.classList.contains('off')`);
+  assert.equal(
+    await evaluate(`[...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('direct-nic-e2e.example'))?.querySelector('.rule-nic-pill')?.textContent?.trim()`),
+    realIface,
+    'toggling rule switch off must preserve outboundInterface',
+  );
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('direct-nic-e2e.example'));
+    row.querySelector('[role="switch"]').click();
+  })()`);
+  await until(`![...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('direct-nic-e2e.example'))?.classList.contains('off')`);
+
+  // Verify Rule Tester reports "规则指定网卡" for direct-nic-e2e.example
+  await fill('测试目标', 'api.direct-nic-e2e.example');
+  await evaluate(`document.querySelector('.rules-spotlight-tester button[type="submit"]').click()`);
+  await until(`document.querySelector('.rule-tester-result')?.textContent.includes('规则指定网卡')`);
+  const orthoTesterText = await evaluate(`document.querySelector('.rule-tester-result').textContent`);
+  assert(
+    orthoTesterText.includes('直连') && orthoTesterText.includes(`网卡 ${realIface}`) && orthoTesterText.includes('规则指定网卡'),
+    `unexpected orthogonal rule tester text: ${orthoTesterText}`,
+  );
+  for (const theme of ['light', 'dark']) {
+    await invoke('set_theme', { theme });
+    await until(`document.documentElement.dataset.theme === '${theme}'`);
+    await pause(180);
+    assert.equal(await evaluate(`document.documentElement.scrollWidth > innerWidth`), false);
+    await writeFile(join(evidenceDir, `orthogonal-rules-${theme}.png`), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  }
+  await invoke('set_theme', { theme: 'light' });
+  await until(`document.documentElement.dataset.theme === 'light'`);
+  await fill('搜索规则', '');
+
+  // 4c. RuleModal inline error on own-TUN interface (vela0) + clearing error on change
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('添加规则')).click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]')`);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('[role="dialog"] .field input')].find(el => el.type !== 'url' && el.type !== 'checkbox');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'own-tun-err.example');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await choose('规则出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="规则出站网卡手动输入"]')`);
+  await fill('规则出站网卡手动输入', 'vela0');
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.trim() === '添加规则').click()`);
+  await until(`document.querySelector('[role="dialog"] .rule-nic-field .field-error')?.textContent.includes('TUN 接口')`);
+  await until(`document.querySelector('[aria-label="规则出站网卡手动输入"]') && !document.querySelector('[aria-label="规则出站网卡手动输入"]').disabled`);
+  await fill('规则出站网卡手动输入', realIface);
+  await until(`!document.querySelector('[role="dialog"] .rule-nic-field .field-error')`);
+  await evaluate(`document.querySelector('[role="dialog"] [aria-label="关闭"]').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+
+  // 4d. Edit existing rule outboundInterface (change to altIface, then clear back to default)
+  const altIface = realIface === 'en0' ? 'en1' : 'en0';
+  await fill('搜索规则', 'proxy-nic-e2e.example');
+  await until(`[...document.querySelectorAll('.rule-pass')].some(r => r.textContent.includes('proxy-nic-e2e.example'))`);
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('proxy-nic-e2e.example'));
+    row.querySelector('[aria-label="编辑规则"]').click();
+  })()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]')`);
+  await choose('规则出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="规则出站网卡手动输入"]')`);
+  await fill('规则出站网卡手动输入', altIface);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.trim() === '保存规则').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await until(`[...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('proxy-nic-e2e.example'))?.querySelector('.rule-nic-pill')?.textContent?.trim() === ${JSON.stringify(altIface)}`);
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('proxy-nic-e2e.example'));
+    row.querySelector('[aria-label="编辑规则"]').click();
+  })()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]')`);
+  await evaluate(`(() => {
+    const btn = document.querySelector('[role="dialog"] [aria-label="规则出站网卡"]');
+    if (btn) btn.click();
+  })()`);
+  await until(`document.querySelector('[role="listbox"]') || document.querySelector('[role="dialog"] [aria-label="规则出站网卡手动输入"]')`);
+  if (await evaluate(`Boolean(document.querySelector('[role="dialog"] [aria-label="规则出站网卡手动输入"]'))`)) {
+    await fill('规则出站网卡手动输入', '');
+  } else {
+    await evaluate(`[...document.querySelectorAll('[role="listbox"] [role="option"]')].find(el => el.textContent.includes('跟随默认出站网卡')).click()`);
+  }
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.trim() === '保存规则').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await until(`![...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('proxy-nic-e2e.example'))?.querySelector('.rule-nic-pill')`);
+
+  // 4e. Long node name + NIC pill layout check (NIC pill must not collapse below 40px)
+  const longNodeRes = await invoke('save_node_config', {
+    nodeId: null,
+    value: {
+      name: 'Very-Long-Direct-Interface-Node-Name-For-Layout-Check-0123456789',
+      type: 'direct',
+      'interface-name': realIface,
+    },
+  });
+  const longNode = longNodeRes.snapshot.nodes.find((n) => n.name.startsWith('Very-Long-Direct-Interface-Node-Name'));
+  assert(longNode, 'long direct node created');
+  await invoke('save_rule', {
+    ruleId: null,
+    input: {
+      matchType: 'domainSuffix',
+      value: 'long-node-nic-layout.example',
+      noResolve: false,
+      insertFirst: true,
+      target: { kind: 'node', value: longNode.id },
+      outboundInterface: realIface,
+      enabled: true,
+    },
+  });
+  await evaluate(`window.callbacks[window.eventHandlers['vela://visibility']]?.({payload:true})`);
+  await navigate('节点');
+  await navigate('规则');
+  await fill('搜索规则', 'long-node-nic-layout.example');
+  await until(`document.querySelector('.rule-pass .rule-target-pill')?.textContent.includes('Very-Long-Direct-Interface-Node-Name') && document.querySelector('.rule-pass .rule-nic-pill')`);
+  const longLayout = await evaluate(`(() => {
+    const pill = document.querySelector('.rule-pass .rule-nic-pill');
+    const rect = pill.getBoundingClientRect();
+    return {
+      width: rect.width,
+      noOverflow: document.documentElement.scrollWidth <= window.innerWidth,
+    };
+  })()`);
+  assert(longLayout.width >= 40, `NIC pill collapsed with long node name: width=${longLayout.width}`);
+  assert.equal(longLayout.noOverflow, true, 'horizontal overflow with long node name + NIC pill');
+  await fill('搜索规则', '');
+  await invoke('delete_manual_node', { nodeId: longNode.id });
+
+  // 4f. Batch setOutboundInterface UI bar (apply realIface, then clear back to default)
+  await fill('搜索规则', 'proxy-nic-e2e.example');
+  await until(`[...document.querySelectorAll('.rule-pass')].some(r => r.textContent.includes('proxy-nic-e2e.example'))`);
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('批量管理')).click()`);
+  await until(`document.querySelector('[aria-label="批量修改出站网卡"]')`);
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('proxy-nic-e2e.example'));
+    const check = row?.querySelector('.rule-batch-check');
+    if (check && check.getAttribute('aria-pressed') !== 'true') check.click();
+  })()`);
+  await until(`[...document.querySelectorAll('.rules-page button')].some(b => b.textContent.trim() === '应用网卡' && !b.disabled)`);
+  await choose('批量修改出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="批量修改出站网卡手动输入"]')`);
+  await fill('批量修改出站网卡手动输入', realIface);
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.trim() === '应用网卡').click()`);
+  await until(`[...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('proxy-nic-e2e.example'))?.querySelector('.rule-nic-pill')?.textContent?.trim() === ${JSON.stringify(realIface)}`);
+  await until(`document.querySelector('[aria-label="批量修改出站网卡手动输入"]') && !document.querySelector('[aria-label="批量修改出站网卡手动输入"]').disabled`);
+  await fill('批量修改出站网卡手动输入', '');
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.trim() === '应用网卡').click()`);
+  await until(`![...document.querySelectorAll('.rule-pass')].find(r => r.textContent.includes('proxy-nic-e2e.example'))?.querySelector('.rule-nic-pill')`);
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('退出批量')).click()`);
+
+  // 4g. RulePresetsDrawer orthogonal 出站网卡 selection + verification on created rules
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('场景预设')).click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="AI 服务定向出口 出站网卡"]')`);
+  await choose('AI 服务定向出口 出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="AI 服务定向出口 出站网卡手动输入"]')`);
+  await fill('AI 服务定向出口 出站网卡手动输入', realIface);
+  await evaluate(`(() => {
+    const cards = [...document.querySelectorAll('.rule-preset-card')];
+    const card = cards.find(c => c.textContent.includes('AI 服务定向出口'));
+    card.querySelector('button.primary').click();
+  })()`);
+  await until(`(() => {
+    const card = [...document.querySelectorAll('.rule-preset-card')].find(c => c.textContent.includes('AI 服务定向出口'));
+    return card?.textContent.includes('已应用');
+  })()`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.trim() === '完成').click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await fill('搜索规则', 'openai');
+  await until(`document.querySelector('.rule-pass .rule-nic-pill')?.textContent?.trim() === ${JSON.stringify(realIface)}`);
+  await fill('搜索规则', '');
+
+  // 5. Cleanup: delete direct node (verifying Rust automatically cleans associated rule + DNS policy outbound!) & reset Fake-IP
+  const deleteRes = await invoke('delete_manual_node', { nodeId: directNode.id });
+  assert(deleteRes.message?.includes('关联规则') && deleteRes.message?.includes('DNS 查询出口'), `expected cleanup note, got: ${deleteRes.message}`);
+  const afterCleanupSnap = await invoke('get_snapshot');
+  assert(!afterCleanupSnap.dns.policyOutbounds || Object.keys(afterCleanupSnap.dns.policyOutbounds).length === 0);
+  await invoke('set_dns_preferences', { preferences: { bootstrap: ['223.5.5.5', '119.29.29.29'], upstreams: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'] } });
+  console.log('PASS: Multi-NIC end-to-end (real host NIC enumeration, default outbound interface, type:direct node editor & card, single Fake-IP range control + canonicalization + error guard, DNS policy outbound binding, rule target + Rule Tester NIC attribution, cascading delete cleanup)');
+
   assert.equal(errors.length, 0, JSON.stringify(errors));
   await invoke("fixture_shutdown");
   for (let i = 0; i < 30 && backend.exitCode == null; i++) await pause(100);

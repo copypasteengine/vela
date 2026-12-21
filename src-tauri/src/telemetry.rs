@@ -3,7 +3,7 @@ use crate::app::{join_host_port, process_name};
 use crate::mihomo_api::{self, ConnectionsResponse, ControllerEvent, ControllerInfo};
 use crate::models::{
     ClosedConnectionView, ConnectionsSnapshot, KernelLogEntry, KernelStatus, KernelTraffic,
-    LeadConnectionView, LiveConnectionView, ManagedNode, TrafficRankingItem,
+    LeadConnectionView, LiveConnectionView, TrafficRankingItem,
 };
 use crate::state::AppInner;
 use crate::sync_util::MutexExt;
@@ -186,30 +186,45 @@ fn merge_ranking(
     items
 }
 
+#[cfg(test)]
 pub fn enrich_connections(
     snapshot: ConnectionsResponse,
-    nodes: &[ManagedNode],
+    nodes: &[crate::models::ManagedNode],
     session_id: DateTime<Utc>,
 ) -> ConnectionsSnapshot {
-    let node_geos = nodes
+    let state = crate::models::StoredState {
+        nodes: nodes.to_vec(),
+        ..Default::default()
+    };
+    enrich_connections_with_context(snapshot, &state, None, false, session_id)
+}
+
+pub fn enrich_connections_with_context(
+    snapshot: ConnectionsResponse,
+    state: &crate::models::StoredState,
+    os_outbound: Option<&str>,
+    enable_tun: bool,
+    session_id: DateTime<Utc>,
+) -> ConnectionsSnapshot {
+    let node_lookup = state
+        .nodes
         .iter()
         .map(|node| {
-            (
-                node.name.clone(),
-                node.geo.as_ref().map(|geo| {
-                    (
-                        geo.country_code.to_ascii_uppercase(),
-                        geo.ip.clone(),
-                        if node.probe_error.is_none() {
-                            node.checked_at.unwrap_or(geo.checked_at)
-                        } else {
-                            geo.checked_at
-                        },
-                    )
-                }),
-            )
+            let geo = node.geo.as_ref().map(|geo| {
+                (
+                    geo.country_code.to_ascii_uppercase(),
+                    geo.ip.clone(),
+                    if node.probe_error.is_none() {
+                        node.checked_at.unwrap_or(geo.checked_at)
+                    } else {
+                        geo.checked_at
+                    },
+                )
+            });
+            (node.name.clone(), (node, geo))
         })
         .collect::<HashMap<_, _>>();
+    let rule_nic_index = crate::config::RuleNicIndex::new(state);
     let connections = snapshot
         .connections
         .into_iter()
@@ -219,25 +234,95 @@ pub fn enrich_connections(
         })
         .map(|connection| {
             let metadata = connection.metadata;
-            let exit_node = connection
-                .chains
-                .iter()
-                .find(|name| node_geos.contains_key(name.as_str()))
-                .cloned();
+            let mut matched_rule_nic = false;
+            let mut rule_direct_hit = false;
+            let mut rule_iface_override: Option<String> = None;
+            let mut matched = connection.chains.iter().find_map(|name| {
+                node_lookup
+                    .get(name.as_str())
+                    .map(|(node, geo)| (name.clone(), *node, geo.clone()))
+            });
+            for chain in &connection.chains {
+                if let Some(resolved) = rule_nic_index.resolve(chain, state) {
+                    match resolved {
+                        crate::config::ResolvedRuntimeProxy::RuleDirect { iface } => {
+                            matched_rule_nic = true;
+                            rule_direct_hit = true;
+                            if let Some(iface) = iface {
+                                rule_iface_override = Some(iface.to_string());
+                            }
+                            break;
+                        }
+                        crate::config::ResolvedRuntimeProxy::RuleClonedNode { node, iface } => {
+                            matched_rule_nic = true;
+                            if let Some(node) = node {
+                                if matched.is_none() {
+                                    let geo = node_lookup
+                                        .get(node.name.as_str())
+                                        .and_then(|(_, geo)| geo.clone());
+                                    matched = Some((node.name.clone(), node, geo));
+                                }
+                            }
+                            if let Some(iface) = iface {
+                                rule_iface_override = Some(iface.to_string());
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            let exit_node = matched.as_ref().map(|(name, _, _)| name.clone());
+            let matched_node = matched.as_ref().map(|(_, node, _)| *node);
+            let geo = matched.and_then(|(_, _, geo)| geo);
             let direct = exit_node.is_none()
-                && connection
-                    .chains
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case("DIRECT"));
+                && (rule_direct_hit
+                    || connection
+                        .chains
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case("DIRECT")));
             let reject = exit_node.is_none()
-                && connection
-                    .chains
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case("REJECT"));
-            let geo = exit_node
-                .as_deref()
-                .and_then(|name| node_geos.get(name))
-                .and_then(|geo| geo.clone());
+                && !rule_direct_hit
+                && connection.chains.iter().any(|name| {
+                    name.eq_ignore_ascii_case("REJECT") || name.eq_ignore_ascii_case("REJECT-DROP")
+                });
+            let is_direct_node = matched_node.is_some_and(|node| node.is_direct());
+            let outbound = if reject {
+                crate::network_interfaces::OutboundInterfaceResolution {
+                    interface: None,
+                    source: "none",
+                }
+            } else if matched_rule_nic {
+                let is_loopback_proxy = cfg!(any(target_os = "macos", target_os = "linux"))
+                    && matched_node.is_some_and(|node| {
+                        if node.is_direct() {
+                            return false;
+                        }
+                        let (entry, _) = crate::network_interfaces::resolve_entry_hop(node, state);
+                        !entry.is_direct() && crate::network_interfaces::is_loopback_node(entry)
+                    });
+                if is_loopback_proxy {
+                    crate::network_interfaces::OutboundInterfaceResolution {
+                        interface: Some(
+                            crate::network_interfaces::loopback_interface_name().to_string(),
+                        ),
+                        source: "loopback",
+                    }
+                } else {
+                    crate::network_interfaces::OutboundInterfaceResolution {
+                        interface: rule_iface_override,
+                        source: "rule",
+                    }
+                }
+            } else {
+                crate::network_interfaces::resolve_outbound_interface(
+                    matched_node,
+                    direct,
+                    reject,
+                    state,
+                    os_outbound,
+                    enable_tun,
+                )
+            };
             let host = [
                 metadata.host.as_str(),
                 metadata.sniff_host.as_str(),
@@ -264,11 +349,15 @@ pub fn enrich_connections(
                 process_path: (!metadata.process_path.is_empty()).then_some(metadata.process_path),
                 rule: connection.rule,
                 rule_payload: connection.rule_payload,
-                chains: connection.chains,
-                exit_kind: if exit_node.is_some() {
-                    "proxy".into()
-                } else if direct {
+                chains: connection
+                    .chains
+                    .iter()
+                    .map(|hop| rule_nic_index.display_chain(hop, state))
+                    .collect(),
+                exit_kind: if is_direct_node || direct {
                     "direct".into()
+                } else if exit_node.is_some() {
+                    "proxy".into()
                 } else if reject {
                     "reject".into()
                 } else {
@@ -279,6 +368,9 @@ pub fn enrich_connections(
                         .then(|| "DIRECT".to_string())
                         .or_else(|| reject.then(|| "REJECT".to_string()))
                 }),
+                outbound_interface: outbound.interface,
+                outbound_interface_source: (outbound.source != "none")
+                    .then(|| outbound.source.to_string()),
                 country_code: geo.as_ref().map(|item| item.0.clone()),
                 last_verified_ip: geo.as_ref().map(|item| item.1.clone()),
                 last_verified_at: geo.as_ref().map(|item| item.2),
@@ -327,6 +419,7 @@ fn pick_lead_connection(connections: &[LiveConnectionView]) -> Option<LeadConnec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::ManagedNode;
 
     #[test]
     fn proxy_routes_do_not_depend_on_cached_geolocation() {
@@ -388,6 +481,8 @@ mod tests {
             chains: vec!["Node A".into()],
             exit_kind: "proxy".into(),
             exit_node: Some("Node A".into()),
+            outbound_interface: None,
+            outbound_interface_source: None,
             country_code: Some("JP".into()),
             last_verified_ip: None,
             last_verified_at: None,
@@ -436,6 +531,187 @@ mod tests {
         }
         let (closed_after, _, _) = tracker.build_insights(&[]);
         assert_eq!(closed_after.len(), MAX_CLOSED_CONNECTIONS);
+    }
+
+    #[test]
+    fn enriches_outbound_interface_across_direct_proxy_chain_global_and_os_default() {
+        let direct_node: crate::models::ManagedNode = serde_json::from_value(serde_json::json!({
+            "id": "d1", "name": "Office LAN", "type": "direct",
+            "server": "", "port": 0, "manual": true,
+            "proxy": {"name": "Office LAN", "type": "direct", "interface-name": "en5"},
+            "geo": null
+        }))
+        .unwrap();
+        let entry_node: crate::models::ManagedNode = serde_json::from_value(serde_json::json!({
+            "id": "e1", "name": "Entry Node", "type": "ss",
+            "server": "entry.example", "port": 443, "manual": true,
+            "proxy": {"name": "Entry Node", "type": "ss", "server": "entry.example", "port": 443, "interface-name": "en6"},
+            "geo": null
+        }))
+        .unwrap();
+        let exit_node: crate::models::ManagedNode = serde_json::from_value(serde_json::json!({
+            "id": "p1", "name": "Chained Exit", "type": "ss",
+            "server": "exit.example", "port": 443, "manual": true,
+            "proxy": {"name": "Chained Exit", "type": "ss", "server": "exit.example", "port": 443, "dialer-proxy": "Entry Node"},
+            "geo": null
+        }))
+        .unwrap();
+        let plain_proxy: crate::models::ManagedNode = serde_json::from_value(serde_json::json!({
+            "id": "p2", "name": "Plain Exit", "type": "ss",
+            "server": "plain.example", "port": 443, "manual": true,
+            "proxy": {"name": "Plain Exit", "type": "ss", "server": "plain.example", "port": 443},
+            "geo": null
+        }))
+        .unwrap();
+        let loopback_proxy: crate::models::ManagedNode = serde_json::from_value(serde_json::json!({
+            "id": "p3", "name": "Local Proxy", "type": "socks5",
+            "server": "127.0.0.1", "port": 1080, "manual": true,
+            "proxy": {"name": "Local Proxy", "type": "socks5", "server": "127.0.0.1", "port": 1080},
+            "geo": null
+        }))
+        .unwrap();
+        let mut state = crate::models::StoredState {
+            nodes: vec![direct_node, entry_node, exit_node, plain_proxy, loopback_proxy],
+            default_outbound_interface: Some("en7".into()),
+            ..Default::default()
+        };
+        let raw: ConnectionsResponse = serde_json::from_value(serde_json::json!({
+            "uploadTotal": 0, "downloadTotal": 0,
+            "connections": [
+                {"id": "c-direct-node", "chains": ["Office LAN", "RULE-d1"]},
+                {"id": "c-chain", "chains": ["Chained Exit", "Entry Node"]},
+                {"id": "c-proxy", "chains": ["Plain Exit", "AUTO"]},
+                {"id": "c-loopback", "chains": ["Local Proxy", "DIRECT"]},
+                {"id": "c-reject", "chains": ["REJECT"]}
+            ]
+        }))
+        .unwrap();
+
+        let with_global =
+            enrich_connections_with_context(raw.clone(), &state, Some("en0"), true, Utc::now());
+        let find = |id: &str| {
+            with_global
+                .connections
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .clone()
+        };
+        let c_dir = find("c-direct-node");
+        assert_eq!(c_dir.exit_kind, "direct");
+        assert_eq!(c_dir.exit_node.as_deref(), Some("Office LAN"));
+        assert_eq!(c_dir.outbound_interface.as_deref(), Some("en5"));
+        assert_eq!(c_dir.outbound_interface_source.as_deref(), Some("node"));
+
+        let c_chain = find("c-chain");
+        assert_eq!(c_chain.outbound_interface.as_deref(), Some("en6"));
+        assert_eq!(c_chain.outbound_interface_source.as_deref(), Some("chain_entry"));
+
+        let c_proxy = find("c-proxy");
+        assert_eq!(c_proxy.outbound_interface.as_deref(), Some("en7"));
+        assert_eq!(c_proxy.outbound_interface_source.as_deref(), Some("global"));
+
+        let c_loop = find("c-loopback");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert_eq!(c_loop.outbound_interface_source.as_deref(), Some("loopback"));
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        assert_eq!(c_loop.outbound_interface_source.as_deref(), Some("global"));
+
+        let c_rej = find("c-reject");
+        assert_eq!(c_rej.outbound_interface, None);
+        assert_eq!(c_rej.outbound_interface_source, None);
+
+        state.default_outbound_interface = None;
+        let without_global =
+            enrich_connections_with_context(raw, &state, Some("en0"), true, Utc::now());
+        let c_os = without_global
+            .connections
+            .iter()
+            .find(|c| c.id == "c-proxy")
+            .unwrap();
+        assert_eq!(c_os.outbound_interface.as_deref(), Some("en0"));
+        assert_eq!(c_os.outbound_interface_source.as_deref(), Some("os_default"));
+    }
+
+    #[test]
+    fn enriches_orthogonal_rule_outbound_interface_for_direct_region_and_chained_node() {
+        let mut state = crate::models::StoredState::default();
+        let entry: crate::models::ManagedNode = serde_json::from_value(serde_json::json!({
+            "id": "e1", "name": "Entry Node", "type": "ss",
+            "server": "entry.example", "port": 443, "manual": true,
+            "proxy": {"name": "Entry Node", "type": "ss", "server": "entry.example", "port": 443},
+            "geo": null
+        }))
+        .unwrap();
+        let exit: crate::models::ManagedNode = serde_json::from_value(serde_json::json!({
+            "id": "p1", "name": "Los Angeles", "type": "ss",
+            "server": "la.example", "port": 443, "manual": true,
+            "proxy": {"name": "Los Angeles", "type": "ss", "server": "la.example", "port": 443, "dialer-proxy": "Entry Node"},
+            "geo": {"ip": "203.0.113.5", "countryCode": "US", "country": "US", "source": "test", "checkedAt": Utc::now()}
+        }))
+        .unwrap();
+        state.nodes = vec![entry, exit];
+        state.default_outbound_interface = Some("en0".into());
+        state.rules = vec![
+            crate::models::RouteRule {
+                id: "r-dir".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "lan.example".into(),
+                target: crate::models::RuleTarget {
+                    kind: crate::models::TargetKind::Direct,
+                    value: None,
+                },
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-proxy".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "us.example".into(),
+                target: crate::models::RuleTarget::region("US"),
+                outbound_interface: Some("en6".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+
+        let direct_proxy = crate::config::nic_direct_proxy_name("en5");
+        let cloned_exit = crate::config::nic_cloned_proxy_name("p1", "en6");
+        let cloned_entry = crate::config::nic_cloned_proxy_name("e1", "en6");
+        let raw: ConnectionsResponse = serde_json::from_value(serde_json::json!({
+            "uploadTotal": 0, "downloadTotal": 0,
+            "connections": [
+                {"id": "c-rule-direct", "chains": [direct_proxy, "RULE-NIC-r-dir"]},
+                {"id": "c-rule-proxy", "chains": [cloned_exit, cloned_entry, format!("REGION-US-NIC-{}", crate::config::nic_tag("en6"))]}
+            ]
+        }))
+        .unwrap();
+
+        let enriched =
+            enrich_connections_with_context(raw, &state, Some("en0"), false, Utc::now());
+        let c_dir = enriched
+            .connections
+            .iter()
+            .find(|c| c.id == "c-rule-direct")
+            .unwrap();
+        assert_eq!(c_dir.exit_kind, "direct");
+        assert_eq!(c_dir.exit_node.as_deref(), Some("DIRECT"));
+        assert_eq!(c_dir.outbound_interface.as_deref(), Some("en5"));
+        assert_eq!(c_dir.outbound_interface_source.as_deref(), Some("rule"));
+
+        let c_proxy = enriched
+            .connections
+            .iter()
+            .find(|c| c.id == "c-rule-proxy")
+            .unwrap();
+        assert_eq!(c_proxy.exit_kind, "proxy");
+        assert_eq!(c_proxy.exit_node.as_deref(), Some("Los Angeles"));
+        assert_eq!(c_proxy.country_code.as_deref(), Some("US"));
+        assert_eq!(c_proxy.outbound_interface.as_deref(), Some("en6"));
+        assert_eq!(c_proxy.outbound_interface_source.as_deref(), Some("rule"));
     }
 }
 
@@ -661,6 +937,9 @@ impl AppInner {
                             }
                             let (mut snapshot, node_meta_by_name, sub_name_by_id) = {
                                 let data = inner.data.read().await;
+                                let os_outbound = inner.cached_os_outbound_interface();
+                                let enable_tun =
+                                    data.connection_mode == crate::models::ConnectionMode::Tun;
                                 let node_meta_by_name = data
                                     .nodes
                                     .iter()
@@ -677,7 +956,13 @@ impl AppInner {
                                     .map(|sub| (sub.id.clone(), sub.name.clone()))
                                     .collect::<HashMap<_, _>>();
                                 (
-                                    enrich_connections(raw, &data.nodes, session_id),
+                                    enrich_connections_with_context(
+                                        raw,
+                                        &data,
+                                        os_outbound.as_deref(),
+                                        enable_tun,
+                                        session_id,
+                                    ),
                                     node_meta_by_name,
                                     sub_name_by_id,
                                 )
@@ -961,5 +1246,116 @@ mod demand_tests {
         assert_eq!(intervals.lock().unwrap().iter().filter(|p| p.contains("interval=1000")).count(), 2);
         assert!(app.kernel_status.lock().unwrap().history.len() <= 60);
         app.controller_monitor.lock().unwrap().take().unwrap().abort(); server.abort();
+    }
+
+    #[test]
+    fn stale_rule_nic_connection_does_not_misattribute_to_global_or_os_default() {
+        let mut state = crate::test_support::config();
+        state.default_outbound_interface = Some("en0".into());
+        // Rule NIC was removed/cleared after connection opened.
+        state.rules.clear();
+        let old_tag = crate::config::nic_tag("en5");
+        let snapshot = ConnectionsResponse {
+            download_total: 10,
+            upload_total: 5,
+            connections: vec![crate::mihomo_api::RawConnection {
+                id: "stale-direct".into(),
+                metadata: crate::mihomo_api::ConnectionMetadata {
+                    network: "tcp".into(),
+                    kind: "HTTP".into(),
+                    host: "lan.example".into(),
+                    destination_port: "80".into(),
+                    ..Default::default()
+                },
+                chains: vec![
+                    format!("NIC-DIRECT-{old_tag}"),
+                    "RULE-NIC-old-rule".into(),
+                ],
+                rule: "DomainSuffix".into(),
+                rule_payload: "lan.example".into(),
+                ..Default::default()
+            }],
+        };
+        let enriched = enrich_connections_with_context(
+            snapshot,
+            &state,
+            Some("en0"),
+            false,
+            Utc::now(),
+        );
+        let conn = &enriched.connections[0];
+        assert_eq!(conn.exit_kind, "direct");
+        assert_eq!(conn.outbound_interface, None);
+        assert_eq!(conn.outbound_interface_source.as_deref(), Some("rule"));
+        assert_eq!(conn.chains, vec!["DIRECT (规则网卡)", "规则指定网卡"]);
+        assert!(conn.chains.iter().all(|hop| !hop.contains(&old_tag)));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn rule_nic_loopback_proxy_connection_reports_loopback_on_unix() {
+        let mut state = crate::test_support::config();
+        state.nodes.push(crate::models::ManagedNode {
+            id: "loop1".into(),
+            name: "Local Proxy".into(),
+            protocol: "ss".into(),
+            server: "127.0.0.1".into(),
+            port: 8388,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str(
+                "name: Local Proxy\ntype: ss\nserver: 127.0.0.1\nport: 8388\ncipher: aes-256-gcm\npassword: secret",
+            )
+            .unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        });
+        state.rules.push(crate::models::RouteRule {
+            id: "r-loop".into(),
+            match_type: crate::models::MatchType::DomainSuffix,
+            value: "loop.example".into(),
+            target: crate::models::RuleTarget {
+                kind: crate::models::TargetKind::Node,
+                value: Some("loop1".into()),
+            },
+            outbound_interface: Some("en5".into()),
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        });
+        let tag = crate::config::nic_tag("en5");
+        let snapshot = ConnectionsResponse {
+            connections: vec![crate::mihomo_api::RawConnection {
+                id: "loop-conn".into(),
+                metadata: crate::mihomo_api::ConnectionMetadata {
+                    network: "tcp".into(),
+                    kind: "HTTP".into(),
+                    host: "loop.example".into(),
+                    destination_port: "443".into(),
+                    ..Default::default()
+                },
+                chains: vec![format!("NIC-NODE-{tag}-loop1"), "NODE-r-loop".into()],
+                rule: "DomainSuffix".into(),
+                rule_payload: "loop.example".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let enriched = enrich_connections_with_context(
+            snapshot,
+            &state,
+            Some("en0"),
+            false,
+            Utc::now(),
+        );
+        let conn = &enriched.connections[0];
+        assert_eq!(
+            conn.outbound_interface.as_deref(),
+            Some(crate::network_interfaces::loopback_interface_name())
+        );
+        assert_eq!(conn.outbound_interface_source.as_deref(), Some("loopback"));
+        assert_eq!(conn.chains[0], "Local Proxy (en5)");
     }
 }

@@ -358,7 +358,7 @@ body.is-dragging-rule * {
 .rule-pass {
   position: relative;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(150px, 210px) 204px auto;
+  grid-template-columns: auto minmax(0, 1fr) minmax(168px, 256px) 196px auto;
   align-items: center;
   column-gap: 14px;
   min-width: 0;
@@ -405,6 +405,13 @@ body.is-dragging-rule * {
   border-color: var(--hairline);
   background: var(--bg-subtle);
   color: var(--text-muted);
+}
+
+.rule-pass.off .rule-nic-pill {
+  border-color: var(--hairline-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.72;
 }
 
 .rule-pass.off .rule-target-pill.reject,
@@ -565,13 +572,65 @@ body.is-dragging-rule * {
 .rule-pass-route {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .rule-pass-route .rule-target-pill {
+  flex: 0 1 auto;
   max-width: calc(100% - 22px);
-  min-width: 0;
+  min-width: 56px;
+}
+
+.rule-nic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  max-width: 112px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--hz-control-bg));
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+}
+
+.rule-nic-pill svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.rule-nic-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rule-nic-pill.offline {
+  border-color: color-mix(in srgb, var(--danger) 36%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.rule-nic-pill.offline svg {
+  color: var(--danger);
+}
+
+.rule-nic-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-optional-tag {
+  font-style: normal;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  color: var(--muted);
 }
 
 .rule-pass-flow .rule-pass-pattern {
@@ -923,24 +982,44 @@ body.is-dragging-rule * {
 
 .rules-batch-left,
 .rules-batch-actions,
-.rules-batch-target-group {
+.rules-batch-target-group,
+.rules-batch-nic-group {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.rules-batch-target-group .ui-select {
+.rules-batch-target-group .ui-select,
+.rules-batch-nic-group .ui-select {
   width: auto;
   min-width: 124px;
 }
 
-.rules-batch-target-group .ui-select-trigger {
+.rules-batch-target-group .ui-select-trigger,
+.rules-batch-nic-group .ui-select-trigger {
   min-height: 27px;
   height: 27px;
   padding: 0 10px;
   border-radius: var(--radius-pill);
   font-size: var(--fs-meta);
+}
+
+.rules-batch-nic-group .interface-picker {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.rules-batch-nic-group .interface-picker-row {
+  gap: 6px;
+}
+
+.rules-batch-nic-group .interface-manual-row input {
+  height: 27px;
+  padding: 0 9px;
+  font-size: var(--fs-meta);
+  width: 140px;
 }
 
 .rules-batch-left strong {
@@ -1089,6 +1168,12 @@ body.is-dragging-rule * {
 .rule-preset-target-controls .ui-select {
   width: auto;
   min-width: 136px;
+}
+
+.rule-preset-nic-controls {
+  flex: 1 1 240px;
+  max-width: 340px;
+  min-width: 180px;
 }
 
 .preset-preview-toggle {

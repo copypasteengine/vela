@@ -93,13 +93,59 @@ impl AppInner {
     ) -> Result<crate::network_diagnostics::NetworkDiagnostics> {
         #[cfg(test)]
         if let Some(report) = &self.network_fixture {
+            self.set_cached_os_outbound_interface(report.outbound_interface.clone());
             return Ok(report.clone());
         }
         let (pid, tun, interfaces, port, allow_lan) = self.network_diagnostic_target().await;
         let report =
             crate::network_diagnostics::inspect(pid, tun, &interfaces, port, allow_lan).await?;
+        self.set_cached_os_outbound_interface(report.outbound_interface.clone());
         self.connection.lock().await.clear_network_check_warning();
         Ok(report)
+    }
+
+    pub(crate) async fn own_tun_interface_names(&self) -> Vec<String> {
+        let (tun, pid) = {
+            let data = self.data.read().await;
+            let connection = self.connection.lock().await;
+            (
+                connection.connected && data.connection_mode == ConnectionMode::Tun,
+                connection.core_pid,
+            )
+        };
+        if tun && pid.is_some() {
+            crate::helper::ping(&self.helper_token)
+                .await
+                .map(|status| status.tun_interfaces)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub async fn list_network_interfaces(
+        &self,
+        refresh: bool,
+    ) -> Result<Vec<crate::network_interfaces::NetworkInterfaceView>> {
+        const TTL: Duration = Duration::from_secs(4);
+        if !refresh {
+            if let Some((captured_at, list)) = self.network_interfaces_cache.lock_recover().as_ref()
+            {
+                if captured_at.elapsed() < TTL {
+                    return Ok(list.clone());
+                }
+            }
+        }
+        let own_tun = self.own_tun_interface_names().await;
+        let fake_ip_net = self.data.read().await.dns.effective_fake_ip_net();
+        let list =
+            crate::network_interfaces::list_network_interfaces(&own_tun, Some(fake_ip_net)).await?;
+        if let Some(default_iface) = list.iter().find(|item| item.is_default).map(|item| item.name.clone()) {
+            self.set_cached_os_outbound_interface(Some(default_iface));
+        }
+        *self.network_interfaces_cache.lock_recover() =
+            Some((std::time::Instant::now(), list.clone()));
+        Ok(list)
     }
 
     async fn network_diagnostic_target(&self) -> (Option<u32>, bool, Vec<String>, u16, bool) {
@@ -210,21 +256,10 @@ impl AppInner {
                     .is_none_or(|ids| ids.contains(&rule.id))
             })
             .map(|rule| {
-                let group_name = if paused.contains_key(&rule.id) {
-                    None
-                } else if routing_suspended {
+                let group_name = if paused.contains_key(&rule.id) || routing_suspended {
                     None
                 } else {
-                    match rule.target.kind {
-                        TargetKind::Region => rule
-                            .target
-                            .value
-                            .as_deref()
-                            .map(|code| format!("REGION-{}", code.to_ascii_uppercase())),
-                        TargetKind::Node => Some(format!("NODE-{}", rule.id)),
-                        TargetKind::Default => Some("PIN-CURRENT".to_string()),
-                        TargetKind::Direct | TargetKind::Reject => None,
-                    }
+                    crate::config::rule_runtime_group_name(rule)
                 };
                 let error = paused.get(&rule.id).cloned();
                 StrategyExitView {
@@ -265,22 +300,56 @@ impl AppInner {
             .cloned()
             .collect::<Vec<_>>();
         let proxies = mihomo_api::proxy_paths(&client, &controller, groups).await?;
+        let fake_ip_net = data.dns.effective_fake_ip_net();
+        let needs_iface_check = data.nodes.iter().any(|node| node.is_direct())
+            || data
+                .rules
+                .iter()
+                .any(|rule| rule.outbound_interface_trimmed().is_some());
+        let active_interfaces = if needs_iface_check {
+            let own_tun = self.own_tun_interface_names().await;
+            tokio::task::spawn_blocking(move || {
+                crate::network_interfaces::active_interface_names(&own_tun, Some(fake_ip_net))
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        let rule_nic_index = crate::config::RuleNicIndex::new(&data);
         if has_default {
-            fill_strategy_exit(&mut default_exit, &proxies, &data.nodes);
+            fill_strategy_exit(
+                &mut default_exit,
+                &proxies,
+                &data,
+                &active_interfaces,
+                &rule_nic_index,
+            );
         }
         for rule in &mut rules {
-            fill_strategy_exit(rule, &proxies, &data.nodes);
+            fill_strategy_exit(rule, &proxies, &data, &active_interfaces, &rule_nic_index);
         }
+        let rules_with_nic: HashSet<&str> = data
+            .rules
+            .iter()
+            .filter(|rule| rule.outbound_interface_trimmed().is_some())
+            .map(|rule| rule.id.as_str())
+            .collect();
         let runtime_delays = default_exit
             .active_node
             .as_deref()
             .zip(default_exit.delay_ms)
             .into_iter()
-            .chain(
-                rules
-                    .iter()
-                    .filter_map(|rule| rule.active_node.as_deref().zip(rule.delay_ms)),
-            )
+            .chain(rules.iter().filter_map(|rule| {
+                if rule
+                    .rule_id
+                    .as_deref()
+                    .is_some_and(|id| rules_with_nic.contains(id))
+                {
+                    return None;
+                }
+                rule.active_node.as_deref().zip(rule.delay_ms)
+            }))
             .collect::<Vec<_>>();
         if !runtime_delays.is_empty() {
             self.sync_runtime_node_latencies(&runtime_delays).await;
@@ -323,6 +392,7 @@ impl AppInner {
                 }
                 if let Some(node) = data.nodes.iter_mut().find(|n| {
                     n.name == node_name
+                        && !n.is_direct()
                         && n.probe_error.is_none()
                         && n.subscription_id
                             .as_deref()
@@ -1102,7 +1172,9 @@ impl AppInner {
 fn fill_strategy_exit(
     view: &mut StrategyExitView,
     proxies: &mihomo_api::ProxiesResponse,
-    nodes: &[ManagedNode],
+    data: &StoredState,
+    active_interfaces: &HashSet<String>,
+    rule_nic_index: &crate::config::RuleNicIndex<'_>,
 ) {
     let Some(group_name) = view.group_name.as_deref() else {
         return;
@@ -1117,10 +1189,42 @@ fn fill_strategy_exit(
         view.error = Some("当前策略没有可用的已核验节点，流量已阻断".into());
         return;
     }
-    let Some(node) = nodes.iter().find(|node| node.name == exit.node) else {
-        view.error = Some("内核节点不在当前配置中".into());
-        return;
+    let (node, rule_iface) = match rule_nic_index.resolve(&exit.node, data) {
+        Some(crate::config::ResolvedRuntimeProxy::RuleDirect { iface }) => {
+            view.active_node = None;
+            view.delay_ms = None;
+            if let Some(iface) = iface {
+                if !active_interfaces.is_empty() && !active_interfaces.contains(iface) {
+                    view.error = Some(format!("规则指定网卡「{iface}」当前未检测到在线状态"));
+                }
+            }
+            return;
+        }
+        Some(crate::config::ResolvedRuntimeProxy::RuleClonedNode { node, iface }) => {
+            let Some(node) = node else {
+                view.error = Some("内核节点不在当前配置中".into());
+                return;
+            };
+            view.active_node = Some(node.name.clone());
+            (node, iface)
+        }
+        None => {
+            let Some(node) = data.nodes.iter().find(|node| node.name == exit.node) else {
+                view.error = Some("内核节点不在当前配置中".into());
+                return;
+            };
+            (node, None)
+        }
     };
+    if node.is_direct() {
+        let effective_iface = rule_iface.or_else(|| data.effective_node_interface(node));
+        if let Some(iface) = effective_iface {
+            if !active_interfaces.is_empty() && !active_interfaces.contains(iface) {
+                view.error = Some(format!("绑定网卡「{iface}」当前未检测到在线状态"));
+            }
+        }
+        return;
+    }
     let Some(geo) = node.geo.as_ref() else {
         view.error = Some("当前节点缺少核验记录".into());
         return;
@@ -1133,6 +1237,13 @@ fn fill_strategy_exit(
     } else {
         geo.checked_at
     });
+    if view.error.is_none() {
+        if let Some(iface) = rule_iface {
+            if !active_interfaces.is_empty() && !active_interfaces.contains(iface) {
+                view.error = Some(format!("规则指定网卡「{iface}」当前未检测到在线状态"));
+            }
+        }
+    }
 }
 
 pub(crate) fn process_name(process: &str, path: &str) -> Option<String> {
@@ -1298,6 +1409,7 @@ mod tests {
                 match_type: MatchType::Domain,
                 value: "example.com".into(),
                 target: RuleTarget::region("CN"),
+                outbound_interface: None,
                 enabled: true,
                 subscription_id: None,
             }],
@@ -1351,6 +1463,7 @@ mod tests {
                     kind: TargetKind::Node,
                     value: Some("cn".into()),
                 },
+                outbound_interface: None,
                 enabled: true,
                 subscription_id: None,
             }],
@@ -1632,5 +1745,129 @@ mod tests {
         drop(data);
         let queue = app.verification_queue.lock().await;
         assert!(queue.contains(&us_id));
+    }
+
+    #[tokio::test]
+    async fn strategy_exits_does_not_overwrite_primary_latency_with_rule_nic_delay() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = crate::test_support::TestDir::new();
+        let app = crate::test_support::app(dir.path(), crate::test_support::config());
+        let (node_id, node_name, nic_tag) = {
+            let mut data = app.data.write().await;
+            let node = &mut data.nodes[0];
+            node.geo = Some(crate::models::GeoInfo {
+                ip: "198.51.100.10".into(),
+                country_code: "US".into(),
+                country: "United States".into(),
+                city: None,
+                region: None,
+                asn: None,
+                organization: None,
+                source: "fixture".into(),
+                checked_at: chrono::Utc::now(),
+            });
+            node.probe_error = None;
+            node.latency_ms = Some(50);
+            let node_id = node.id.clone();
+            let node_name = node.name.clone();
+            data.direct_only = false;
+            data.global_proxy = false;
+            data.default_exit_mode = crate::models::DefaultExitMode::Region;
+            data.selected_region = Some("US".into());
+            data.region_pins.insert("US".into(), node_id.clone());
+            data.rules = vec![crate::models::RouteRule {
+                id: "r-us-en5".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "alt-nic.example".into(),
+                target: crate::models::RuleTarget::region("US"),
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            }];
+            (node_id, node_name, crate::config::nic_tag("en5"))
+        };
+        let cloned_name = crate::config::nic_cloned_proxy_name(&node_id, "en5");
+        let region_nic_group = format!("REGION-US-NIC-{nic_tag}");
+        let proxies_map = serde_json::json!({
+            "PIN-CURRENT": {
+                "type": "Selector",
+                "now": node_name,
+                "all": [node_name],
+                "history": []
+            },
+            region_nic_group: {
+                "type": "Selector",
+                "now": cloned_name,
+                "all": [cloned_name],
+                "history": []
+            },
+            node_name: {
+                "type": "Shadowsocks",
+                "history": [{ "delay": 42 }]
+            },
+            cloned_name: {
+                "type": "Shadowsocks",
+                "history": [{ "delay": 987 }]
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ctrl_port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let proxies_map = proxies_map.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let key = path.strip_prefix("/proxies/").unwrap_or("");
+                    let decoded = percent_encoding::percent_decode_str(key)
+                        .decode_utf8_lossy()
+                        .into_owned();
+                    let (status, body) = if let Some(info) = proxies_map.get(&decoded) {
+                        ("200 OK", info.to_string())
+                    } else {
+                        ("404 Not Found", "{\"message\":\"not found\"}".to_string())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        {
+            let mut connection = app.connection.lock().await;
+            connection.connected = true;
+            connection.started_at = Some(chrono::Utc::now());
+        }
+        *app.runtime_controller.lock().unwrap() = Some(crate::mihomo_api::ControllerInfo {
+            port: ctrl_port,
+            secret: "fixture".into(),
+        });
+
+        let snapshot = app.strategy_exits(None).await.unwrap();
+        server.abort();
+        assert_eq!(snapshot.default_exit.delay_ms, Some(42));
+        assert_eq!(snapshot.rules[0].delay_ms, Some(987));
+        let data = app.data.read().await;
+        assert_eq!(
+            data.node(&node_id).unwrap().latency_ms,
+            Some(42),
+            "secondary NIC rule delay must not overwrite primary node latency"
+        );
     }
 }

@@ -2750,3 +2750,90 @@
 .telemetry-retention-control .ui-select {
   width: 96px;
 }
+
+.interface-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.network-switches .inline-field > div:first-child {
+  flex: 1 1 0;
+  max-width: none;
+  min-width: 0;
+}
+
+.network-switches .inline-field > .interface-picker {
+  width: 300px;
+  max-width: 48%;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.interface-picker .ui-select-trigger > span {
+  font-weight: 400;
+}
+
+.interface-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.interface-picker-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.interface-refresh-btn {
+  flex: 0 0 auto;
+}
+
+.interface-manual-row,
+.dns-fakeip-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.interface-manual-row input,
+.dns-fakeip-custom-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  outline: 0;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.interface-manual-row input:focus,
+.dns-fakeip-custom-row input:focus {
+  border-color: var(--accent-line);
+  background: var(--bg-input-focus);
+}
+
+.interface-manual-row input::placeholder,
+.dns-fakeip-custom-row input::placeholder {
+  color: var(--text-muted);
+}
+
+.interface-manual-row input[aria-invalid="true"],
+.dns-fakeip-custom-row input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.dns-fakeip-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}

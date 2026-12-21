@@ -330,6 +330,28 @@ pub async fn reload_config(
     Ok(())
 }
 
+pub async fn flush_fakeip_cache(
+    client: &reqwest::Client,
+    controller: &ControllerInfo,
+) -> Result<()> {
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{}/cache/fakeip/flush",
+            controller.port
+        ))
+        .timeout(Duration::from_secs(5))
+        .bearer_auth(&controller.secret)
+        .send()
+        .await
+        .context("清理 Fake-IP 缓存失败")?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let message = response.text().await.unwrap_or_default();
+        bail!("清理 Fake-IP 缓存失败（HTTP {status}）：{message}");
+    }
+    Ok(())
+}
+
 pub async fn stream_traffic(
     controller: ControllerInfo,
     sender: Sender<ControllerEvent>,

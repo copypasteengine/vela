@@ -37,6 +37,9 @@ pub(super) fn subscription_due(
 }
 
 pub(crate) fn verification_due(node: &ManagedNode, minutes: u32, now: DateTime<Utc>) -> bool {
+    if !node.needs_geo_verification() {
+        return false;
+    }
     let retry = node.probe_error.is_some();
     let minutes = if retry {
         15
@@ -53,7 +56,8 @@ pub(crate) fn due_nodes(data: &StoredState, limit: usize) -> Vec<String> {
         .nodes
         .iter()
         .filter(|n| {
-            data.node_available(n)
+            n.needs_geo_verification()
+                && data.node_available(n)
                 && verification_due(n, data.maintenance.verification_minutes, now)
         })
         .collect::<Vec<_>>();
@@ -188,7 +192,10 @@ impl AppInner {
         let targets = {
             let data = self.data.read().await;
             let mut queue = self.verification_queue.lock().await;
-            queue.retain(|id| data.node(id).is_some_and(|n| data.node_available(n)));
+            queue.retain(|id| {
+                data.node(id)
+                    .is_some_and(|n| n.needs_geo_verification() && data.node_available(n))
+            });
             let mut targets = queue.iter().take(8).cloned().collect::<Vec<_>>();
             if data.maintenance.verification_enabled {
                 for id in due_nodes(&data, 8) {
@@ -228,7 +235,8 @@ pub(super) fn active_verification_targets(
     data.nodes
         .iter()
         .filter(|node| {
-            data.node_available(node)
+            node.needs_geo_verification()
+                && data.node_available(node)
                 && (active.contains(&node.name)
                     || default.as_ref().is_some_and(|exit| exit.node == node.name))
                 && verification_due(node, data.maintenance.verification_minutes, now)

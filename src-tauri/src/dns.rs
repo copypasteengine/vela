@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub const DEFAULT_FAKE_IP_RANGE: &str = "198.18.0.1/16";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DnsPreferences {
@@ -15,6 +17,10 @@ pub struct DnsPreferences {
     pub fake_ip_filter: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub hosts: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fake_ip_range: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub policy_outbounds: BTreeMap<String, String>,
 }
 
 impl Default for DnsPreferences {
@@ -28,6 +34,8 @@ impl Default for DnsPreferences {
             policies: BTreeMap::new(),
             fake_ip_filter: Vec::new(),
             hosts: BTreeMap::new(),
+            fake_ip_range: None,
+            policy_outbounds: BTreeMap::new(),
         }
     }
 }
@@ -35,6 +43,54 @@ impl Default for DnsPreferences {
 impl DnsPreferences {
     pub fn is_default(&self) -> bool {
         self == &Self::default()
+    }
+
+    pub fn effective_fake_ip_range(&self) -> String {
+        self.fake_ip_range
+            .as_deref()
+            .and_then(|raw| Self::parse_fake_ip_range(raw).ok())
+            .map(|(canonical, _)| canonical)
+            .unwrap_or_else(|| DEFAULT_FAKE_IP_RANGE.to_string())
+    }
+
+    pub fn effective_fake_ip_net(&self) -> ipnet::Ipv4Net {
+        self.fake_ip_range
+            .as_deref()
+            .and_then(|raw| Self::parse_fake_ip_range(raw).ok())
+            .map(|(_, net)| net)
+            .unwrap_or_else(|| "198.18.0.0/16".parse().unwrap())
+    }
+
+    pub fn parse_fake_ip_range(raw: &str) -> Result<(String, ipnet::Ipv4Net)> {
+        let trimmed = raw.trim();
+        ensure!(!trimmed.is_empty(), "Fake-IP 地址段不能为空");
+        ensure!(
+            !trimmed.chars().any(char::is_whitespace),
+            "Fake-IP 地址段不能包含空白字符"
+        );
+        let net: ipnet::Ipv4Net = trimmed
+            .parse()
+            .context("Fake-IP 地址段需使用 IPv4 CIDR 格式，例如 198.19.0.1/16")?;
+        ensure!(
+            (8..=24).contains(&net.prefix_len()),
+            "Fake-IP 网段掩码需在 /8 至 /24 之间，确保有足够的可用虚拟 IP"
+        );
+        let base = net.trunc();
+        let allowed_blocks: [ipnet::Ipv4Net; 5] = [
+            "198.18.0.0/15".parse().unwrap(),
+            "10.0.0.0/8".parse().unwrap(),
+            "172.16.0.0/12".parse().unwrap(),
+            "192.168.0.0/16".parse().unwrap(),
+            "100.64.0.0/10".parse().unwrap(),
+        ];
+        ensure!(
+            allowed_blocks.iter().any(|block| {
+                block.prefix_len() <= base.prefix_len() && block.contains(&base.network())
+            }),
+            "Fake-IP 地址段只能使用 RFC 2544（198.18.0.0/15）、内网保留段（10/8、172.16/12、192.168/16）或 CGNAT（100.64/10）"
+        );
+        let first_host = std::net::Ipv4Addr::from(u32::from(base.network()).saturating_add(1));
+        Ok((format!("{first_host}/{}", base.prefix_len()), base))
     }
 
     pub fn normalize(&mut self) {
@@ -53,6 +109,41 @@ impl DnsPreferences {
         for map in [&mut self.policies, &mut self.hosts] {
             for values in map.values_mut() {
                 *values = values.iter().map(|value| value.trim().to_owned()).collect();
+            }
+        }
+        if let Some(raw) = self.fake_ip_range.take() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                match Self::parse_fake_ip_range(trimmed) {
+                    Ok((canonical, _)) => {
+                        if canonical != DEFAULT_FAKE_IP_RANGE {
+                            self.fake_ip_range = Some(canonical);
+                        }
+                    }
+                    Err(_) => {
+                        self.fake_ip_range = Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        let policy_keys = self
+            .policies
+            .keys()
+            .filter_map(|domain| domain_pattern(domain, true).ok())
+            .collect::<std::collections::HashSet<_>>();
+        let raw_outbounds = std::mem::take(&mut self.policy_outbounds);
+        for (domain, node_id) in raw_outbounds {
+            let node_id = node_id.trim();
+            if node_id.is_empty() {
+                continue;
+            }
+            if let Ok(canonical) = domain_pattern(&domain, true) {
+                if policy_keys.contains(&canonical) {
+                    self.policy_outbounds.insert(canonical, node_id.to_owned());
+                }
+            } else if self.policies.contains_key(domain.trim()) {
+                self.policy_outbounds
+                    .insert(domain.trim().to_owned(), node_id.to_owned());
             }
         }
     }
@@ -125,6 +216,62 @@ impl DnsPreferences {
                 valid_ip(address)?;
             }
         }
+        let fake_net = if let Some(raw) = self.fake_ip_range.as_deref() {
+            Self::parse_fake_ip_range(raw)?.1
+        } else {
+            self.effective_fake_ip_net()
+        };
+        for entry in &self.bootstrap {
+            if let Ok(std::net::IpAddr::V4(v4)) = entry.parse::<std::net::IpAddr>() {
+                ensure!(
+                    !fake_net.contains(&v4),
+                    "Fake-IP 地址段不能覆盖引导 DNS 地址 {entry}"
+                );
+            }
+        }
+        for addresses in self.hosts.values() {
+            for address in addresses {
+                if let Ok(std::net::IpAddr::V4(v4)) = address.parse::<std::net::IpAddr>() {
+                    ensure!(
+                        !fake_net.contains(&v4),
+                        "Fake-IP 地址段不能覆盖静态 hosts 地址 {address}"
+                    );
+                }
+            }
+        }
+        let mut canonical_policies = BTreeMap::new();
+        for (domain, servers) in &self.policies {
+            let canonical = domain_pattern(domain, true)?;
+            canonical_policies.insert(canonical, servers);
+            for server in servers {
+                if let Some(ip) = resolver_ipv4(server) {
+                    ensure!(
+                        !fake_net.contains(&ip),
+                        "Fake-IP 地址段（{fake_net}）与域名专用 DNS 地址 {ip} 冲突，请更换虚拟地址段"
+                    );
+                }
+            }
+        }
+        ensure!(self.policy_outbounds.len() <= 64, "域名专用 DNS 出口绑定最多 64 条");
+        let mut outbound_domains = std::collections::HashSet::new();
+        for (domain, node_id) in &self.policy_outbounds {
+            let canonical = domain_pattern(domain, true)?;
+            ensure!(
+                outbound_domains.insert(canonical.clone()),
+                "域名专用 DNS 存在重复的出口绑定：{domain}"
+            );
+            ensure!(
+                !node_id.trim().is_empty(),
+                "域名专用 DNS 的查询出口不能为空：{domain}"
+            );
+            let servers = canonical_policies
+                .get(&canonical)
+                .ok_or_else(|| anyhow::anyhow!("查询出口绑定缺少对应的域名专用 DNS：{domain}"))?;
+            ensure!(
+                !servers.iter().any(|s| s == "system"),
+                "跟随系统解析的 DNS 策略不能指定查询出口：{domain}"
+            );
+        }
         Ok(())
     }
 
@@ -168,17 +315,56 @@ impl DnsPreferences {
             .map(|(_, addresses)| addresses.as_slice())
     }
 
+    pub fn policy_outbound_for(&self, domain: &str) -> Option<&str> {
+        let canonical = domain_pattern(domain, true).ok()?;
+        self.policy_outbounds
+            .iter()
+            .find_map(|(pattern, node_id)| {
+                (domain_pattern(pattern, true).ok().as_deref() == Some(canonical.as_str()))
+                    .then_some(node_id.trim())
+                    .filter(|id| !id.is_empty())
+            })
+    }
+
     pub fn apply_to(
         &self,
         root: &mut serde_yaml::Mapping,
         dns: &mut serde_yaml::Mapping,
+        outbound_aliases: &BTreeMap<String, String>,
     ) -> Result<()> {
         use serde_yaml::Value;
+        let mut outbound_domains = std::collections::HashSet::new();
         if !self.policies.is_empty() {
+            let mut outbound_by_domain = BTreeMap::new();
+            for (domain, node_id) in &self.policy_outbounds {
+                if let Ok(canonical) = domain_pattern(domain, true) {
+                    if let Some(alias) = outbound_aliases.get(node_id.trim()) {
+                        outbound_domains.insert(canonical.clone());
+                        outbound_by_domain.insert(canonical, alias.as_str());
+                    }
+                }
+            }
             let policies = self
                 .policies
                 .iter()
-                .map(|(domain, servers)| Ok((domain_pattern(domain, true)?, servers)))
+                .map(|(domain, servers)| {
+                    let canonical = domain_pattern(domain, true)?;
+                    let resolved = if let Some(alias) = outbound_by_domain.get(&canonical) {
+                        servers
+                            .iter()
+                            .map(|server| {
+                                if server == "system" {
+                                    server.clone()
+                                } else {
+                                    format!("{server}#{alias}")
+                                }
+                            })
+                            .collect()
+                    } else {
+                        servers.clone()
+                    };
+                    Ok((canonical, resolved))
+                })
                 .collect::<Result<BTreeMap<_, _>>>()?;
             let policies = serde_yaml::to_value(policies)?;
             dns.insert("nameserver-policy".into(), policies.clone());
@@ -194,11 +380,16 @@ impl DnsPreferences {
             dns.insert("use-hosts".into(), Value::Bool(true));
         }
         if let Some(Value::Sequence(filter)) = dns.get_mut(Value::String("fake-ip-filter".into())) {
-            // Private domain policies and static hosts return real addresses.
+            // Private domain policies without a bound outbound return real addresses;
+            // policies routed via a bound outbound stay in Fake-IP so domain rules apply across all ports.
             for domain in self
                 .fake_ip_filter
                 .iter()
-                .chain(self.policies.keys())
+                .chain(self.policies.keys().filter(|domain| {
+                    domain_pattern(domain, true)
+                        .ok()
+                        .is_none_or(|canonical| !outbound_domains.contains(&canonical))
+                }))
                 .chain(self.hosts.keys())
             {
                 let value = Value::String(domain_pattern(domain, true)?);
@@ -208,6 +399,21 @@ impl DnsPreferences {
             }
         }
         Ok(())
+    }
+}
+
+fn resolver_ipv4(value: &str) -> Option<std::net::Ipv4Addr> {
+    if value == "system" {
+        return None;
+    }
+    if value.starts_with("https://") {
+        let url = url::Url::parse(value).ok()?;
+        let host = url.host_str()?;
+        return host.parse::<std::net::Ipv4Addr>().ok();
+    }
+    match resolver_address(value).ok()?.ip() {
+        std::net::IpAddr::V4(v4) => Some(v4),
+        std::net::IpAddr::V6(_) => None,
     }
 }
 
@@ -292,12 +498,24 @@ impl AppInner {
         preferences.normalize();
         preferences.validate()?;
         let _guard = self.lock_config_after_background_scan().await?;
+        {
+            let connection = self.connection.lock().await;
+            let data = self.data.read().await;
+            ensure!(
+                !(connection.connected
+                    && data.connection_mode == crate::models::ConnectionMode::Tun
+                    && data.dns.effective_fake_ip_range() != preferences.effective_fake_ip_range()),
+                "请先断开 TUN 连接，再修改虚拟地址段（Fake-IP）；重新连接后生效"
+            );
+        }
         // Validate DNS even when disconnected or enhanced DNS is currently off.
-        // A direct-only candidate needs no verified node and never starts TUN.
+        // A direct-only candidate retains direct outbound nodes for DNS binding checks.
         let mut candidate = self.data.read().await.clone();
         candidate.dns = preferences.clone();
         candidate.direct_only = true;
         candidate.dns_enhanced = true;
+        let own_tun = self.own_tun_interface_names().await;
+        crate::tun::validate_network_invariants(&candidate, &own_tun)?;
         let core = self.core_path().context("请先安装内核，再保存 DNS 设置")?;
         let config = crate::config::build_runtime_config(
             &candidate,
@@ -405,5 +623,65 @@ mod tests {
         prefs.normalize();
         prefs.validate().unwrap();
         assert_eq!(prefs.upstreams.len(), 1);
+    }
+
+    #[test]
+    fn fake_ip_range_and_policy_outbounds_validate_and_emit_correctly() {
+        let mut prefs = DnsPreferences::default();
+        prefs.fake_ip_range = Some("198.19.0.1/16".into());
+        prefs.policies = [
+            ("+.corp.example".into(), vec!["198.18.0.2".into()]),
+            ("+.system.example".into(), vec!["system".into()]),
+            ("+.plain.example".into(), vec!["223.5.5.5".into()]),
+        ]
+        .into();
+        prefs.policy_outbounds = [("+.corp.example".into(), "direct-1".into())].into();
+        prefs.validate().unwrap();
+        assert_eq!(prefs.effective_fake_ip_range(), "198.19.0.1/16");
+
+        let mut collision = prefs.clone();
+        collision.policies.insert("+.bad.example".into(), vec!["198.19.0.2".into()]);
+        assert!(collision.validate().is_err());
+
+        for bad in ["8.8.8.8/16", "198.18.0.1/32", "198.18.0.1/7", "not-cidr"] {
+            let mut p = DnsPreferences::default();
+            p.fake_ip_range = Some(bad.into());
+            assert!(p.validate().is_err(), "expected err for {bad}");
+        }
+
+        let outbounds: BTreeMap<String, String> =
+            [("direct-1".into(), "DNS-OUT-1".into())].into();
+        let mut root = serde_yaml::Mapping::new();
+        let mut dns_map = serde_yaml::Mapping::new();
+        dns_map.insert(
+            serde_yaml::Value::String("fake-ip-filter".into()),
+            serde_yaml::Value::Sequence(Vec::new()),
+        );
+        prefs.apply_to(&mut root, &mut dns_map, &outbounds).unwrap();
+        let policy = dns_map
+            .get(serde_yaml::Value::String("nameserver-policy".into()))
+            .unwrap()
+            .as_mapping()
+            .unwrap();
+        let corp_entries = policy
+            .get(serde_yaml::Value::String("+.corp.example".into()))
+            .unwrap()
+            .as_sequence()
+            .unwrap();
+        assert_eq!(corp_entries[0].as_str(), Some("198.18.0.2#DNS-OUT-1"));
+        let filter: Vec<&str> = dns_map
+            .get(serde_yaml::Value::String("fake-ip-filter".into()))
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(!filter.contains(&"+.corp.example"));
+        assert!(filter.contains(&"+.system.example"));
+        assert!(filter.contains(&"+.plain.example"));
+
+        let encoded = serde_json::to_value(DnsPreferences::default()).unwrap();
+        assert_eq!(encoded.as_object().unwrap().len(), 2);
     }
 }

@@ -347,6 +347,30 @@ pub async fn set_ipv6_enabled(
 }
 
 #[tauri::command]
+pub async fn set_default_outbound_interface(
+    state: State<'_, AppState>,
+    interface_name: Option<String>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_default_outbound_interface(interface_name)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn list_network_interfaces(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> CommandResult<Vec<crate::network_interfaces::NetworkInterfaceView>> {
+    state
+        .inner
+        .list_network_interfaces(refresh.unwrap_or(false))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn set_proxy_port(state: State<'_, AppState>, port: u16) -> CommandResult<ActionResult> {
     state.inner.set_proxy_port(port).await.map_err(err)
 }
@@ -496,10 +520,11 @@ pub async fn apply_rule_preset(
     state: State<'_, AppState>,
     preset_id: String,
     target: Option<crate::models::RuleTarget>,
+    outbound_interface: Option<String>,
 ) -> CommandResult<ActionResult> {
     state
         .inner
-        .apply_rule_preset(preset_id, target)
+        .apply_rule_preset(preset_id, target, outbound_interface)
         .await
         .map_err(err)
 }
@@ -632,8 +657,9 @@ pub async fn export_node_share_link(
 }
 
 #[tauri::command]
-pub fn get_lan_addresses() -> Vec<crate::core::LanAddress> {
-    crate::core::lan_addresses()
+pub async fn get_lan_addresses(state: State<'_, AppState>) -> CommandResult<Vec<crate::core::LanAddress>> {
+    let fake_ip_net = state.inner.data.read().await.dns.effective_fake_ip_net();
+    Ok(crate::core::lan_addresses_for(Some(fake_ip_net)))
 }
 
 #[tauri::command]

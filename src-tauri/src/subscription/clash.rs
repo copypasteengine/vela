@@ -257,6 +257,7 @@ fn parse_clash_bundle(text: &str) -> Result<ParsedSubscription> {
                     match_type: rule.match_type,
                     value: rule.value.clone(),
                     target: rule.target.clone(),
+                    outbound_interface: None,
                     no_resolve: Some(rule.no_resolve),
                     subscription_id: None,
                 };

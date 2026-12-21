@@ -141,6 +141,7 @@ fn validate_classical(line: &str) -> bool {
             kind: TargetKind::Direct,
             value: None,
         },
+        outbound_interface: None,
         enabled: true,
         no_resolve: Some(no_resolve),
         subscription_id: None,
@@ -1503,6 +1504,7 @@ mod tests {
                     kind: TargetKind::Direct,
                     value: None,
                 },
+                outbound_interface: None,
             })
             .collect();
         let config = crate::config::build_runtime_config(&state, 17891, false, dir.path()).unwrap();

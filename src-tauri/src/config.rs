@@ -6,6 +6,311 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_yaml::{Mapping, Value};
 use std::path::Path;
 
+pub(crate) fn nic_tag(iface: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(iface.trim().as_bytes());
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5]
+    )
+}
+
+pub(crate) fn nic_direct_proxy_name(iface: &str) -> String {
+    format!("NIC-DIRECT-{}", nic_tag(iface))
+}
+
+pub(crate) fn nic_cloned_proxy_name(node_id: &str, iface: &str) -> String {
+    format!("NIC-NODE-{}-{}", nic_tag(iface), node_id)
+}
+
+pub(crate) fn rule_runtime_group_name(rule: &RouteRule) -> Option<String> {
+    let nic = rule.outbound_interface_trimmed();
+    match (rule.target.kind, nic) {
+        (TargetKind::Reject, _) => None,
+        (TargetKind::Direct, None) => None,
+        (TargetKind::Direct, Some(_)) => Some(format!("RULE-NIC-{}", rule.id)),
+        (TargetKind::Default, None) => Some("PIN-CURRENT".to_string()),
+        (TargetKind::Default, Some(iface)) => Some(format!("PIN-CURRENT-NIC-{}", nic_tag(iface))),
+        (TargetKind::Region, None) => rule
+            .target
+            .value
+            .as_deref()
+            .map(|code| format!("REGION-{}", code.to_ascii_uppercase())),
+        (TargetKind::Region, Some(iface)) => rule
+            .target
+            .value
+            .as_deref()
+            .map(|code| format!("REGION-{}-NIC-{}", code.to_ascii_uppercase(), nic_tag(iface))),
+        (TargetKind::Node, _) => Some(format!("NODE-{}", rule.id)),
+    }
+}
+
+pub(crate) fn unwrap_runtime_proxy_node_id(runtime_name: &str) -> Option<&str> {
+    let rest = runtime_name.strip_prefix("NIC-NODE-")?;
+    let (tag, node_id) = rest.split_once('-')?;
+    (tag.len() == 12 && tag.bytes().all(|b| b.is_ascii_hexdigit()) && !node_id.is_empty())
+        .then_some(node_id)
+}
+
+pub(crate) enum ResolvedRuntimeProxy<'a> {
+    RuleDirect {
+        iface: Option<&'a str>,
+    },
+    RuleClonedNode {
+        node: Option<&'a ManagedNode>,
+        iface: Option<&'a str>,
+    },
+}
+
+pub(crate) struct RuleNicIndex<'a> {
+    tag_to_iface: std::collections::HashMap<String, &'a str>,
+    nodes_by_id: std::collections::HashMap<&'a str, &'a ManagedNode>,
+    rules_by_id: std::collections::HashMap<&'a str, &'a RouteRule>,
+}
+
+impl<'a> RuleNicIndex<'a> {
+    pub(crate) fn new(state: &'a StoredState) -> Self {
+        let mut tag_to_iface = std::collections::HashMap::new();
+        let mut rules_by_id = std::collections::HashMap::new();
+        for rule in &state.rules {
+            if let Some(iface) = rule.outbound_interface_trimmed() {
+                tag_to_iface.entry(nic_tag(iface)).or_insert(iface);
+                rules_by_id.insert(rule.id.as_str(), rule);
+            }
+        }
+        let nodes_by_id = if tag_to_iface.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            state
+                .nodes
+                .iter()
+                .map(|node| (node.id.as_str(), node))
+                .collect()
+        };
+        Self {
+            tag_to_iface,
+            nodes_by_id,
+            rules_by_id,
+        }
+    }
+
+    pub(crate) fn resolve(&self, runtime_name: &str, state: &'a StoredState) -> Option<ResolvedRuntimeProxy<'a>> {
+        if let Some(tag) = runtime_name.strip_prefix("NIC-DIRECT-") {
+            if tag.len() == 12 && tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Some(ResolvedRuntimeProxy::RuleDirect {
+                    iface: self.tag_to_iface.get(tag).copied(),
+                });
+            }
+        }
+        if let Some(rest) = runtime_name.strip_prefix("NIC-NODE-") {
+            if let Some((tag, node_id)) = rest.split_once('-') {
+                if tag.len() == 12 && tag.bytes().all(|b| b.is_ascii_hexdigit()) && !node_id.is_empty() {
+                    let node = self
+                        .nodes_by_id
+                        .get(node_id)
+                        .copied()
+                        .or_else(|| state.node(node_id));
+                    return Some(ResolvedRuntimeProxy::RuleClonedNode {
+                        node,
+                        iface: self.tag_to_iface.get(tag).copied(),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn display_chain(&self, raw: &str, state: &'a StoredState) -> String {
+        if let Some(tag) = raw.strip_prefix("NIC-DIRECT-") {
+            if tag.len() == 12 && tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let iface = self.tag_to_iface.get(tag).copied().unwrap_or("规则网卡");
+                return format!("DIRECT ({iface})");
+            }
+        }
+        if let Some(rest) = raw.strip_prefix("NIC-NODE-") {
+            if let Some((tag, node_id)) = rest.split_once('-') {
+                if tag.len() == 12 && tag.bytes().all(|b| b.is_ascii_hexdigit()) && !node_id.is_empty() {
+                    let node = self
+                        .nodes_by_id
+                        .get(node_id)
+                        .copied()
+                        .or_else(|| state.node(node_id));
+                    let iface = self.tag_to_iface.get(tag).copied();
+                    return match (node, iface) {
+                        (Some(node), Some(iface)) => format!("{} ({iface})", node.name),
+                        (Some(node), None) => format!("{} (规则网卡)", node.name),
+                        (None, Some(iface)) => format!("规则网卡节点 ({iface})"),
+                        (None, None) => "规则网卡节点".to_string(),
+                    };
+                }
+            }
+        }
+        if let Some(rule_id) = raw.strip_prefix("RULE-NIC-") {
+            if let Some(iface) = self
+                .rules_by_id
+                .get(rule_id)
+                .and_then(|rule| rule.outbound_interface_trimmed())
+                .or_else(|| {
+                    state
+                        .rules
+                        .iter()
+                        .find(|rule| rule.id == rule_id)
+                        .and_then(|rule| rule.outbound_interface_trimmed())
+                })
+            {
+                return format!("规则指定网卡 ({iface})");
+            }
+            return "规则指定网卡".to_string();
+        }
+        if let Some(tag) = raw.strip_prefix("PIN-CURRENT-NIC-") {
+            if tag.len() == 12 && tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let iface = self.tag_to_iface.get(tag).copied().unwrap_or("规则网卡");
+                return format!("PIN-CURRENT ({iface})");
+            }
+        }
+        if let Some(rest) = raw.strip_prefix("REGION-") {
+            if let Some((code, tag)) = rest.rsplit_once("-NIC-") {
+                if !code.is_empty() && tag.len() == 12 && tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    let iface = self.tag_to_iface.get(tag).copied().unwrap_or("规则网卡");
+                    return format!("REGION-{code} ({iface})");
+                }
+            }
+        }
+        raw.to_string()
+    }
+}
+
+struct NicRuntimeRegistry<'a> {
+    state: &'a StoredState,
+    file_base: &'a Path,
+    proxies: Vec<Value>,
+    emitted_proxy_names: std::collections::HashSet<String>,
+}
+
+impl<'a> NicRuntimeRegistry<'a> {
+    fn new(state: &'a StoredState, file_base: &'a Path) -> Self {
+        Self {
+            state,
+            file_base,
+            proxies: Vec::new(),
+            emitted_proxy_names: std::collections::HashSet::new(),
+        }
+    }
+
+    fn ensure_direct(&mut self, iface: &str) -> String {
+        let iface = iface.trim();
+        let name = nic_direct_proxy_name(iface);
+        if self.emitted_proxy_names.insert(name.clone()) {
+            let mut mapping = Mapping::new();
+            insert_str(&mut mapping, "name", &name);
+            insert_str(&mut mapping, "type", "direct");
+            insert_str(&mut mapping, "interface-name", iface);
+            self.proxies.push(Value::Mapping(mapping));
+        }
+        name
+    }
+
+    fn ensure_cloned_node(&mut self, node: &ManagedNode, iface: &str) -> Result<String> {
+        let mut visiting = std::collections::HashSet::new();
+        visiting.insert(node.id.clone());
+        self.ensure_cloned_node_inner(node, iface.trim(), &mut visiting)
+    }
+
+    fn ensure_cloned_node_inner(
+        &mut self,
+        node: &ManagedNode,
+        iface: &str,
+        visiting: &mut std::collections::HashSet<String>,
+    ) -> Result<String> {
+        let cloned_name = nic_cloned_proxy_name(&node.id, iface);
+        if self.emitted_proxy_names.contains(&cloned_name) {
+            return Ok(cloned_name);
+        }
+        let dialer_node = (!node.is_direct())
+            .then(|| {
+                node.proxy["dialer-proxy"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty() && *value != "DIRECT")
+            })
+            .flatten()
+            .and_then(|dialer| {
+                self.state
+                    .nodes
+                    .iter()
+                    .find(|candidate| candidate.name == dialer && self.state.node_available(candidate))
+            });
+
+        let cloned_dialer = if let Some(dialer) = dialer_node {
+            if visiting.insert(dialer.id.clone()) {
+                let name = self.ensure_cloned_node_inner(dialer, iface, visiting)?;
+                visiting.remove(&dialer.id);
+                Some(name)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut proxy = node.proxy.clone();
+        crate::node_files::inline(&mut proxy, self.file_base)
+            .with_context(|| format!("节点 {} 的证书或密钥不可用", node.name))?;
+        if let Some(mapping) = proxy.as_mapping_mut() {
+            insert_str(mapping, "name", &cloned_name);
+            if let Some(dialer_name) = cloned_dialer {
+                insert_str(mapping, "dialer-proxy", &dialer_name);
+                mapping.remove(&Value::String("interface-name".into()));
+            } else if !node.is_direct()
+                && cfg!(any(target_os = "macos", target_os = "linux"))
+                && crate::network_interfaces::is_loopback_node(node)
+            {
+                insert_str(
+                    mapping,
+                    "interface-name",
+                    crate::network_interfaces::loopback_interface_name(),
+                );
+            } else {
+                insert_str(mapping, "interface-name", iface);
+            }
+        }
+        self.emitted_proxy_names.insert(cloned_name.clone());
+        self.proxies.push(proxy);
+        Ok(cloned_name)
+    }
+}
+
+fn has_group(groups: &[Value], group_name: &str) -> bool {
+    groups.iter().any(|group| {
+        group
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name == group_name)
+    })
+}
+
+fn region_group_with_nic(
+    state: &StoredState,
+    name: &str,
+    country: &str,
+    nodes: &[ManagedNode],
+    iface: &str,
+    registry: &mut NicRuntimeRegistry<'_>,
+) -> Result<Value> {
+    if let Some(node) = pinned_node_for_region(state, country) {
+        let cloned = registry.ensure_cloned_node(&node, iface)?;
+        return Ok(selector_group(name, &[cloned]));
+    }
+    if nodes.is_empty() || state.region_pins.contains_key(country) {
+        return Ok(selector_group(name, &["REJECT".into()]));
+    }
+    let names = nodes
+        .iter()
+        .map(|node| registry.ensure_cloned_node(node, iface))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(auto_select_group(name, &names, &state.routing_strategy))
+}
+
 #[allow(dead_code)]
 pub struct RuntimeConfig {
     pub yaml: String,
@@ -34,7 +339,7 @@ pub fn nodes_for_auto(state: &StoredState) -> Vec<ManagedNode> {
     let mut nodes = state
         .nodes
         .iter()
-        .filter(|n| state.node_available(n))
+        .filter(|n| !n.is_direct() && state.node_available(n))
         .cloned()
         .collect::<Vec<_>>();
     let is_fallback = state.routing_strategy.strategy == AutoSelectStrategy::Fallback;
@@ -61,7 +366,7 @@ pub fn nodes_for_region(state: &StoredState, code: &str) -> Vec<ManagedNode> {
     let mut nodes = state
         .nodes
         .iter()
-        .filter(|node| state.node_available(node))
+        .filter(|node| !node.is_direct() && state.node_available(node))
         .filter(|node| node.probe_error.is_none())
         .filter(|node| {
             node.geo
@@ -107,7 +412,7 @@ pub fn pinned_node_for_region(state: &StoredState, code: &str) -> Option<Managed
     let node_id = state.region_pins.get(&code)?;
     state
         .node(node_id)
-        .filter(|node| state.node_available(node))
+        .filter(|node| !node.is_direct() && state.node_available(node))
         .filter(|node| node.probe_error.is_none())
         .and_then(|node| {
             node.geo
@@ -241,14 +546,17 @@ fn build_runtime_document_inner(
         )?;
     }
 
+    let (dns_outbound_aliases, dns_groups) = dns_outbound_aliases(state);
     let mut root = root_base(
         proxy_port,
         enable_tun,
         state.allow_lan,
         state.dns_enhanced,
         state.ipv6_enabled,
+        state.default_outbound_interface.as_deref(),
         &state.dns,
         &state.tun,
+        &dns_outbound_aliases,
     )?;
     let (controller_port, controller_secret, exit_probe_port) = match controller {
         Some((port, secret, exit_port)) => (port, secret.to_string(), exit_port),
@@ -274,11 +582,12 @@ fn build_runtime_document_inner(
     );
     insert_str(&mut root, "secret", &controller_secret);
     let mut groups = Vec::new();
+    let mut nic_registry = NicRuntimeRegistry::new(state, file_base);
 
-    if !state.direct_only {
+    let default_selection = if !state.direct_only {
         let selection = selected_exit(state)?;
-        groups.push(match selection.code {
-            Some(code) => region_group(state, "PIN-CURRENT", &code, &selection.nodes),
+        groups.push(match &selection.code {
+            Some(code) => region_group(state, "PIN-CURRENT", code, &selection.nodes),
             None if selection.nodes.is_empty() => selector_group("PIN-CURRENT", &["REJECT".into()]),
             None => auto_select_group(
                 "PIN-CURRENT",
@@ -286,7 +595,10 @@ fn build_runtime_document_inner(
                 &state.routing_strategy,
             ),
         });
-    }
+        Some(selection)
+    } else {
+        None
+    };
 
     // A normal mixed-port request follows user rules, including GeoIP rules for
     // the lookup provider. This private listener measures the selected default
@@ -325,10 +637,58 @@ fn build_runtime_document_inner(
             {
                 insert_str(&mut root, "find-process-mode", "strict");
             }
+            let rule_iface = rule.outbound_interface_trimmed();
             let target = match rule.target.kind {
-                TargetKind::Direct => "DIRECT".to_string(),
+                TargetKind::Direct => {
+                    if let Some(iface) = rule_iface {
+                        let direct_proxy = nic_registry.ensure_direct(iface);
+                        let group_name = format!("RULE-NIC-{}", rule.id);
+                        groups.push(selector_group(&group_name, &[direct_proxy]));
+                        group_name
+                    } else {
+                        "DIRECT".to_string()
+                    }
+                }
                 TargetKind::Reject => "REJECT".to_string(),
-                TargetKind::Default => "PIN-CURRENT".to_string(),
+                TargetKind::Default => {
+                    if let Some(iface) = rule_iface {
+                        let group_name = format!("PIN-CURRENT-NIC-{}", nic_tag(iface));
+                        if !has_group(&groups, &group_name) {
+                            let selection = default_selection
+                                .as_ref()
+                                .expect("default selection exists when !direct_only");
+                            let group = match selection.code.as_deref() {
+                                Some(code) => region_group_with_nic(
+                                    state,
+                                    &group_name,
+                                    code,
+                                    &selection.nodes,
+                                    iface,
+                                    &mut nic_registry,
+                                )?,
+                                None if selection.nodes.is_empty() => {
+                                    selector_group(&group_name, &["REJECT".into()])
+                                }
+                                None => {
+                                    let names = selection
+                                        .nodes
+                                        .iter()
+                                        .map(|node| nic_registry.ensure_cloned_node(node, iface))
+                                        .collect::<Result<Vec<_>>>()?;
+                                    auto_select_group(
+                                        &group_name,
+                                        &names,
+                                        &state.routing_strategy,
+                                    )
+                                }
+                            };
+                            groups.push(group);
+                        }
+                        group_name
+                    } else {
+                        "PIN-CURRENT".to_string()
+                    }
+                }
                 TargetKind::Region => {
                     let code = rule
                         .target
@@ -344,16 +704,26 @@ fn build_runtime_document_inner(
                             code
                         );
                     }
-                    let group_name = format!("REGION-{code}");
-                    if !groups.iter().any(|group| {
-                        group
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .is_some_and(|name| name == group_name)
-                    }) {
-                        groups.push(region_group(state, &group_name, &code, &nodes));
+                    if let Some(iface) = rule_iface {
+                        let group_name = format!("REGION-{code}-NIC-{}", nic_tag(iface));
+                        if !has_group(&groups, &group_name) {
+                            groups.push(region_group_with_nic(
+                                state,
+                                &group_name,
+                                &code,
+                                &nodes,
+                                iface,
+                                &mut nic_registry,
+                            )?);
+                        }
+                        group_name
+                    } else {
+                        let group_name = format!("REGION-{code}");
+                        if !has_group(&groups, &group_name) {
+                            groups.push(region_group(state, &group_name, &code, &nodes));
+                        }
+                        group_name
                     }
-                    group_name
                 }
                 TargetKind::Node => {
                     let node_id = rule
@@ -364,19 +734,19 @@ fn build_runtime_document_inner(
                     let node = state
                         .node(node_id)
                         .ok_or_else(|| anyhow!("规则 {} 指向的节点已不存在", rule.value))?;
-                    let eligible = node.geo.is_some() && node.probe_error.is_none();
+                    let eligible = node.is_rule_target_ready();
                     if !eligible && !state.block_unavailable_regions {
                         bail!("规则 {} 指向的节点还没有验证真实归属地", rule.value);
                     }
                     let group_name = format!("NODE-{}", rule.id);
-                    groups.push(selector_group(
-                        &group_name,
-                        &[if eligible {
-                            node.name.clone()
-                        } else {
-                            "REJECT".into()
-                        }],
-                    ));
+                    let proxy_name = if !eligible {
+                        "REJECT".into()
+                    } else if let Some(iface) = rule_iface {
+                        nic_registry.ensure_cloned_node(node, iface)?
+                    } else {
+                        node.name.clone()
+                    };
+                    groups.push(selector_group(&group_name, &[proxy_name]));
                     group_name
                 }
             };
@@ -413,12 +783,35 @@ fn build_runtime_document_inner(
         ),
     );
 
-    let proxies = state
+    let dns_node_ids: std::collections::HashSet<&str> = dns_groups
+        .iter()
+        .map(|(node_id, _, _)| node_id.as_str())
+        .collect();
+    for (_, alias, node_name) in &dns_groups {
+        groups.push(selector_group(alias, &[node_name.clone()]));
+    }
+
+    let has_global_interface = state
+        .default_outbound_interface
+        .as_deref()
+        .is_some_and(|iface| !iface.trim().is_empty());
+    let mut proxies = state
         .nodes
         .iter()
-        .filter(|node| !state.direct_only && state.node_available(node))
-        .map(|node| runtime_proxy(node, enable_tun, file_base))
+        .filter(|node| {
+            state.node_available(node)
+                && (!state.direct_only || dns_node_ids.contains(node.id.as_str()))
+        })
+        .map(|node| {
+            runtime_proxy(
+                node,
+                enable_tun || has_global_interface,
+                state.effective_node_interface(node),
+                file_base,
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
+    proxies.extend(nic_registry.proxies);
     root.insert(Value::String("proxies".into()), Value::Sequence(proxies));
     root.insert(
         Value::String("proxy-groups".into()),
@@ -431,16 +824,56 @@ fn build_runtime_document_inner(
     Ok((mapping, controller_port, controller_secret, exit_probe_port))
 }
 
-fn runtime_proxy(node: &ManagedNode, enable_tun: bool, file_base: &Path) -> Result<Value> {
+fn dns_outbound_aliases(
+    state: &StoredState,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    Vec<(String, String, String)>,
+) {
+    let mut aliases = std::collections::BTreeMap::new();
+    let mut groups = Vec::new();
+    if !state.dns_enhanced {
+        return (aliases, groups);
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    for node_id in state.dns.policy_outbounds.values() {
+        let trimmed = node_id.trim();
+        if trimmed.is_empty() || !seen_ids.insert(trimmed.to_string()) {
+            continue;
+        }
+        if let Some(node) = state
+            .node(trimmed)
+            .filter(|node| node.is_direct() && state.node_available(node))
+        {
+            let alias = format!("DNS-OUT-{}", groups.len() + 1);
+            aliases.insert(node.id.clone(), alias.clone());
+            groups.push((node.id.clone(), alias, node.name.clone()));
+        }
+    }
+    (aliases, groups)
+}
+
+fn runtime_proxy(
+    node: &ManagedNode,
+    bind_loopback: bool,
+    effective_interface: Option<&str>,
+    file_base: &Path,
+) -> Result<Value> {
     let mut proxy = node.proxy.clone();
     crate::node_files::inline(&mut proxy, file_base)
         .with_context(|| format!("节点 {} 的证书或密钥不可用", node.name))?;
+    if node.is_direct() {
+        if let (Some(mapping), Some(iface)) = (proxy.as_mapping_mut(), effective_interface) {
+            insert_str(mapping, "interface-name", iface);
+        }
+        return Ok(proxy);
+    }
     let server = node.server.trim_start_matches('[').trim_end_matches(']');
     let loopback = server.eq_ignore_ascii_case("localhost")
         || server
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
-    if enable_tun && loopback && cfg!(any(target_os = "macos", target_os = "linux")) {
+    if bind_loopback && loopback && cfg!(any(target_os = "macos", target_os = "linux")) {
         if let Some(mapping) = proxy.as_mapping_mut() {
             let key = Value::String("interface-name".into());
             if !mapping.contains_key(&key) {
@@ -519,12 +952,30 @@ pub fn build_probe_config_with_interface(
     let resolvers = serde_yaml::to_value(&state.dns.upstreams)?;
     dns.insert(Value::String("nameserver".into()), resolvers.clone());
     dns.insert(Value::String("proxy-server-nameserver".into()), resolvers);
-    state.dns.apply_to(&mut root, &mut dns)?;
+    let (dns_outbound_aliases, dns_groups) = dns_outbound_aliases(state);
+    state.dns.apply_to(&mut root, &mut dns, &dns_outbound_aliases)?;
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
+    if !dns_groups.is_empty() {
+        let groups = dns_groups
+            .iter()
+            .map(|(_, alias, node_name)| selector_group(alias, &[node_name.clone()]))
+            .collect();
+        root.insert(
+            Value::String("proxy-groups".into()),
+            Value::Sequence(groups),
+        );
+    }
     let proxies = state
         .nodes
         .iter()
-        .map(|node| runtime_proxy(node, interface.is_some(), file_base))
+        .map(|node| {
+            runtime_proxy(
+                node,
+                interface.is_some(),
+                state.effective_node_interface(node),
+                file_base,
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     root.insert(Value::String("proxies".into()), Value::Sequence(proxies));
     Ok(serde_yaml::to_string(&Value::Mapping(root))?)
@@ -585,7 +1036,7 @@ fn validate_rule_target(state: &StoredState, rule: &RouteRule) -> Result<()> {
         TargetKind::Node => {
             let node_id = rule.target.value.as_deref().unwrap_or_default();
             match state.node(node_id) {
-                Some(node) if node.geo.is_some() && node.probe_error.is_none() => {}
+                Some(node) if node.is_rule_target_ready() => {}
                 Some(_) => bail!("规则 {} 指向的节点还没有验证真实归属地", rule.value),
                 None => bail!("规则 {} 指向的节点不存在", rule.value),
             }
@@ -596,7 +1047,7 @@ fn validate_rule_target(state: &StoredState, rule: &RouteRule) -> Result<()> {
 }
 
 pub fn validate_for_connect(state: &StoredState) -> Result<()> {
-    state.dns.validate()?;
+    crate::tun::validate_network_invariants(state, &[])?;
     if state.direct_only {
         return Ok(());
     }
@@ -707,8 +1158,10 @@ fn root_base(
     allow_lan: bool,
     dns_enhanced: bool,
     ipv6_enabled: bool,
+    default_outbound_interface: Option<&str>,
     preferences: &crate::dns::DnsPreferences,
     tun_preferences: &crate::tun::TunPreferences,
+    dns_outbound_aliases: &std::collections::BTreeMap<String, String>,
 ) -> Result<Mapping> {
     let mut root = Mapping::new();
     insert_num(&mut root, "mixed-port", proxy_port);
@@ -724,6 +1177,12 @@ fn root_base(
     insert_bool(&mut root, "unified-delay", true);
     insert_bool(&mut root, "tcp-concurrent", true);
     insert_str(&mut root, "find-process-mode", "off");
+    let pinned_interface = default_outbound_interface
+        .map(str::trim)
+        .filter(|iface| !iface.is_empty());
+    if let Some(iface) = pinned_interface {
+        insert_str(&mut root, "interface-name", iface);
+    }
 
     let mut profile = Mapping::new();
     insert_bool(&mut profile, "store-selected", false);
@@ -735,7 +1194,7 @@ fn root_base(
     insert_bool(&mut dns, "ipv6", ipv6_enabled && dns_enhanced);
     if dns_enhanced {
         insert_str(&mut dns, "enhanced-mode", "fake-ip");
-        insert_str(&mut dns, "fake-ip-range", "198.18.0.1/16");
+        insert_str(&mut dns, "fake-ip-range", &preferences.effective_fake_ip_range());
         dns.insert(
             Value::String("default-nameserver".into()),
             Value::Sequence(
@@ -770,7 +1229,7 @@ fn root_base(
         );
     }
     if dns_enhanced {
-        preferences.apply_to(&mut root, &mut dns)?;
+        preferences.apply_to(&mut root, &mut dns, dns_outbound_aliases)?;
     }
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
 
@@ -797,9 +1256,11 @@ fn root_base(
     insert_str(&mut tun, "device", "vela0");
     insert_str(&mut tun, "stack", "mixed");
     insert_bool(&mut tun, "auto-route", true);
-    insert_bool(&mut tun, "auto-detect-interface", true);
+    insert_bool(&mut tun, "auto-detect-interface", pinned_interface.is_none());
     insert_bool(&mut tun, "strict-route", false);
-    let tun_preferences = tun_preferences.clone().normalized()?;
+    let tun_preferences = tun_preferences
+        .clone()
+        .normalized_with_fake_ip(preferences.effective_fake_ip_net())?;
     insert_num(&mut tun, "mtu", tun_preferences.mtu);
     if !tun_preferences.excluded_routes.is_empty() {
         tun.insert(Value::String("route-exclude-address".into()), Value::Sequence(tun_preferences.excluded_routes.into_iter().map(Value::String).collect()));
@@ -988,6 +1449,7 @@ mod tests {
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
             target: RuleTarget::region("US"),
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1034,6 +1496,7 @@ mod tests {
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
             target: RuleTarget::region("DE"),
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1058,6 +1521,7 @@ mod tests {
             match_type: MatchType::IpCidr,
             value: "203.0.113.0/24".into(),
             target: RuleTarget::region("US"),
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1087,6 +1551,7 @@ mod tests {
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
             target: RuleTarget::region("DE"),
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1110,6 +1575,7 @@ mod tests {
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
             target: RuleTarget::region("DE"),
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1173,6 +1639,7 @@ mod tests {
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
             target: RuleTarget::region("DE"),
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1202,6 +1669,7 @@ mod tests {
                 kind: TargetKind::Default,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1234,6 +1702,7 @@ mod tests {
                 kind: TargetKind::Direct,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: Some("sub-1".into()),
         });
@@ -1246,6 +1715,7 @@ mod tests {
                 kind: TargetKind::Reject,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1286,6 +1756,7 @@ mod tests {
             match_type: MatchType::DomainSuffix,
             value: "example.com".into(),
             target: RuleTarget::region("CA"),
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1305,6 +1776,7 @@ mod tests {
                 kind: TargetKind::Node,
                 value: Some("de1".into()),
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1443,6 +1915,7 @@ mod tests {
                 kind: TargetKind::Node,
                 value: Some("tw".into()),
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         }];
@@ -1597,6 +2070,7 @@ mod tests {
                 kind: TargetKind::Direct,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: Some("source".into()),
         };
@@ -1630,6 +2104,7 @@ mod tests {
                 kind: TargetKind::Direct,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1668,6 +2143,7 @@ mod tests {
                 kind: TargetKind::Region,
                 value: Some("US".into()),
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1700,6 +2176,7 @@ mod tests {
                 kind: TargetKind::Region,
                 value: Some("GB".into()),
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1804,5 +2281,420 @@ mod tests {
         let doc: Value = serde_yaml::from_str(&built.yaml).unwrap();
         let proxies = group_proxies(&doc, "PIN-CURRENT");
         assert_eq!(proxies, vec!["New York", "Seattle", "Los Angeles"]);
+    }
+
+    #[test]
+    fn multi_nic_and_direct_node_config_generation_and_mihomo_validation() {
+        let mut state = state_with_nodes();
+        state.default_exit_mode = DefaultExitMode::Auto;
+        state.default_outbound_interface = Some("以太网".into());
+        let direct_node = ManagedNode {
+            id: "corp-nic".into(),
+            name: "办公有线网卡".into(),
+            protocol: "direct".into(),
+            server: String::new(),
+            port: 0,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str("name: 办公有线网卡\ntype: direct\ninterface-name: 以太网").unwrap(),
+            geo: None,
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        };
+        state.nodes.push(direct_node);
+        state.rules.push(crate::models::RouteRule {
+            id: "r-direct-nic".into(),
+            match_type: crate::models::MatchType::DomainSuffix,
+            value: "corp.example".into(),
+            target: RuleTarget {
+                kind: crate::models::TargetKind::Node,
+                value: Some("corp-nic".into()),
+            },
+            outbound_interface: None,
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        });
+        state.dns.fake_ip_range = Some("198.19.0.1/16".into());
+        state.dns.policies.insert("+.corp.example".into(), vec!["198.18.0.2".into()]);
+        state.dns.policy_outbounds.insert("+.corp.example".into(), "corp-nic".into());
+
+        assert!(!nodes_for_auto(&state).iter().any(|n| n.id == "corp-nic"));
+
+        let built = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
+        let doc = parsed(&built);
+        assert_eq!(doc["interface-name"].as_str(), Some("以太网"));
+        assert_eq!(doc["tun"]["auto-detect-interface"].as_bool(), Some(false));
+        assert_eq!(doc["dns"]["fake-ip-range"].as_str(), Some("198.19.0.1/16"));
+        assert_eq!(
+            doc["dns"]["nameserver-policy"]["+.corp.example"][0].as_str(),
+            Some("198.18.0.2#DNS-OUT-1")
+        );
+        assert_eq!(group_proxies(&doc, "DNS-OUT-1"), vec!["办公有线网卡"]);
+        assert_eq!(group_proxies(&doc, "NODE-r-direct-nic"), vec!["办公有线网卡"]);
+        assert!(!group_proxies(&doc, "PIN-CURRENT").contains(&"办公有线网卡"));
+
+        // Direct-only mode still emits referenced direct proxies + DNS-OUT groups.
+        let mut direct_only_state = state.clone();
+        direct_only_state.direct_only = true;
+        let direct_built =
+            build_runtime_config(&direct_only_state, 17890, false, Path::new(".")).unwrap();
+        let direct_doc = parsed(&direct_built);
+        assert_eq!(group_proxies(&direct_doc, "DNS-OUT-1"), vec!["办公有线网卡"]);
+
+        let core = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        if core.is_file() {
+            let dir = crate::test_support::TestDir::new();
+            let file = dir.path().join("multi-nic-test.yaml");
+            std::fs::write(&file, &built.yaml).unwrap();
+            let output = std::process::Command::new(&core)
+                .arg("-t")
+                .arg("-d")
+                .arg(dir.path())
+                .arg("-f")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "mihomo -t failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn orthogonal_rule_outbound_interface_covers_direct_region_default_node_and_chain_and_validates_with_mihomo() {
+        let mut state = state_with_nodes();
+        state.default_exit_mode = DefaultExitMode::Region;
+        state.selected_region = Some("US".into());
+        // Add a chained proxy (ChainedExit -> EntryHop) to test recursive NIC cloning onto entry hop.
+        let mut entry = node("entry1", "EntryHop", "SG", 40);
+        entry.proxy["interface-name"] = Value::String("en0".into());
+        let mut exit = node("exit1", "ChainedExit", "GB", 55);
+        exit.proxy["dialer-proxy"] = Value::String("EntryHop".into());
+        state.nodes.push(entry);
+        state.nodes.push(exit);
+
+        state.rules = vec![
+            crate::models::RouteRule {
+                id: "r-direct-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "lan-direct.example".into(),
+                target: RuleTarget {
+                    kind: TargetKind::Direct,
+                    value: None,
+                },
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-region-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "us-via-nic.example".into(),
+                target: RuleTarget::region("US"),
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-default-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "default-via-nic.example".into(),
+                target: RuleTarget {
+                    kind: TargetKind::Default,
+                    value: None,
+                },
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-chain-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "chain-via-nic.example".into(),
+                target: RuleTarget {
+                    kind: TargetKind::Node,
+                    value: Some("exit1".into()),
+                },
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+
+        // Reject rule with outbound_interface is rejected by validate() and cleared by normalize().
+        let bad_reject = crate::models::RouteRule {
+            id: "r-bad-reject".into(),
+            match_type: MatchType::Domain,
+            value: "ads.example".into(),
+            target: RuleTarget {
+                kind: TargetKind::Reject,
+                value: None,
+            },
+            outbound_interface: Some("en5".into()),
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        };
+        assert!(bad_reject.validate().is_err());
+
+        let built = build_runtime_config(&state, 17890, false, Path::new(".")).unwrap();
+        let doc = parsed(&built);
+        let tag = nic_tag("en5");
+
+        // 1. Direct + en5 -> RULE-NIC-r-direct-nic -> [NIC-DIRECT-<tag>]
+        let direct_proxy_name = nic_direct_proxy_name("en5");
+        assert_eq!(
+            group_proxies(&doc, "RULE-NIC-r-direct-nic"),
+            vec![direct_proxy_name.as_str()]
+        );
+        let proxies = doc["proxies"].as_sequence().unwrap();
+        let find_proxy = |name: &str| {
+            proxies
+                .iter()
+                .find(|p| p["name"].as_str() == Some(name))
+                .expect(name)
+        };
+        assert_eq!(find_proxy(&direct_proxy_name)["type"].as_str(), Some("direct"));
+        assert_eq!(
+            find_proxy(&direct_proxy_name)["interface-name"].as_str(),
+            Some("en5")
+        );
+
+        // 2. Region US + en5 -> REGION-US-NIC-<tag> uses cloned US proxies with interface-name: en5
+        let us_group = format!("REGION-US-NIC-{tag}");
+        let us_proxies = group_proxies(&doc, &us_group);
+        assert_eq!(us_proxies.len(), 3);
+        for pname in &us_proxies {
+            assert_eq!(find_proxy(pname)["interface-name"].as_str(), Some("en5"));
+        }
+
+        // 3. Default + en5 -> PIN-CURRENT-NIC-<tag> reuses the exact same cloned proxies (no duplicates)
+        let def_group = format!("PIN-CURRENT-NIC-{tag}");
+        assert_eq!(group_proxies(&doc, &def_group), us_proxies);
+        let all_proxy_names: Vec<&str> = proxies
+            .iter()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        let unique_proxy_names: std::collections::HashSet<&str> =
+            all_proxy_names.iter().copied().collect();
+        assert_eq!(
+            all_proxy_names.len(),
+            unique_proxy_names.len(),
+            "synthesized NIC proxies must be deduplicated"
+        );
+
+        // 4. Chained Node + en5 -> cloned exit dials cloned entry, and entry has interface-name: en5
+        let cloned_exit_name = nic_cloned_proxy_name("exit1", "en5");
+        let cloned_entry_name = nic_cloned_proxy_name("entry1", "en5");
+        assert_eq!(
+            group_proxies(&doc, "NODE-r-chain-nic"),
+            vec![cloned_exit_name.as_str()]
+        );
+        let cloned_exit = find_proxy(&cloned_exit_name);
+        let cloned_entry = find_proxy(&cloned_entry_name);
+        assert_eq!(
+            cloned_exit["dialer-proxy"].as_str(),
+            Some(cloned_entry_name.as_str())
+        );
+        assert!(cloned_exit.get("interface-name").is_none());
+        assert_eq!(cloned_entry["interface-name"].as_str(), Some("en5"));
+
+        // 5. Real Mihomo binary accepts the generated YAML cleanly
+        let core = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        if core.is_file() {
+            let dir = crate::test_support::TestDir::new();
+            let file = dir.path().join("orthogonal-rule-nic-test.yaml");
+            std::fs::write(&file, &built.yaml).unwrap();
+            let output = std::process::Command::new(&core)
+                .arg("-t")
+                .arg("-d")
+                .arg(dir.path())
+                .arg("-f")
+                .arg(&file)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "mihomo -t failed for orthogonal rule NIC config: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn cloned_loopback_proxy_uses_loopback_interface_on_unix() {
+        let mut state = crate::test_support::config();
+        state.direct_only = false;
+        state.default_exit_mode = DefaultExitMode::Auto;
+        state.selected_region = None;
+        let expected_loopback = crate::network_interfaces::loopback_interface_name();
+        let dummy_geo = || {
+            Some(crate::models::GeoInfo {
+                ip: "198.51.100.10".into(),
+                country_code: "US".into(),
+                country: "United States".into(),
+                city: None,
+                region: None,
+                asn: None,
+                organization: None,
+                source: "fixture".into(),
+                checked_at: chrono::Utc::now(),
+            })
+        };
+        let loopback_node = ManagedNode {
+            id: "loop1".into(),
+            name: "Local Proxy".into(),
+            protocol: "ss".into(),
+            server: "127.0.0.1".into(),
+            port: 8388,
+            subscription_id: None,
+            manual: true,
+            proxy: serde_yaml::from_str(
+                "name: Local Proxy\ntype: ss\nserver: 127.0.0.1\nport: 8388\ncipher: aes-256-gcm\npassword: secret",
+            )
+            .unwrap(),
+            geo: dummy_geo(),
+            latency_ms: None,
+            checked_at: None,
+            probe_error: None,
+        };
+        state.nodes[0].geo = dummy_geo();
+        let remote_id = state.nodes[0].id.clone();
+        state.nodes.push(loopback_node);
+        state.rules = vec![
+            RouteRule {
+                id: "r-loop-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "loop.example".into(),
+                target: RuleTarget {
+                    kind: TargetKind::Node,
+                    value: Some("loop1".into()),
+                },
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-remote-nic".into(),
+                match_type: MatchType::DomainSuffix,
+                value: "remote.example".into(),
+                target: RuleTarget {
+                    kind: TargetKind::Node,
+                    value: Some(remote_id.clone()),
+                },
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+
+        let built = build_runtime_config(&state, 17890, false, Path::new(".")).unwrap();
+        let doc = parsed(&built);
+        let proxies = doc["proxies"].as_sequence().unwrap();
+        let find_proxy = |name: &str| {
+            proxies
+                .iter()
+                .find(|p| p["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("missing proxy {name}"))
+        };
+
+        let cloned_loop = find_proxy(&nic_cloned_proxy_name("loop1", "en5"));
+        assert_eq!(
+            cloned_loop["interface-name"].as_str(),
+            Some(expected_loopback)
+        );
+        let cloned_remote = find_proxy(&nic_cloned_proxy_name(&remote_id, "en5"));
+        assert_eq!(cloned_remote["interface-name"].as_str(), Some("en5"));
+    }
+
+    #[test]
+    fn rule_nic_index_display_chain_formats_synthetic_names_and_fallbacks() {
+        let mut state = crate::test_support::config();
+        let node_id = state.nodes[0].id.clone();
+        let node_name = state.nodes[0].name.clone();
+        state.rules = vec![RouteRule {
+            id: "r-direct-en5".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "lan.example".into(),
+            target: RuleTarget {
+                kind: TargetKind::Direct,
+                value: None,
+            },
+            outbound_interface: Some("en5".into()),
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        }];
+        let index = RuleNicIndex::new(&state);
+        let en5_tag = nic_tag("en5");
+        let stale_tag = nic_tag("en9");
+
+        assert_eq!(
+            index.display_chain(&format!("NIC-DIRECT-{en5_tag}"), &state),
+            "DIRECT (en5)"
+        );
+        assert_eq!(
+            index.display_chain(&format!("NIC-DIRECT-{stale_tag}"), &state),
+            "DIRECT (规则网卡)"
+        );
+        assert_eq!(
+            index.display_chain(&format!("NIC-NODE-{en5_tag}-{node_id}"), &state),
+            format!("{node_name} (en5)")
+        );
+        assert_eq!(
+            index.display_chain(&format!("NIC-NODE-{stale_tag}-{node_id}"), &state),
+            format!("{node_name} (规则网卡)")
+        );
+        assert_eq!(
+            index.display_chain(&format!("NIC-NODE-{en5_tag}-removed-id"), &state),
+            "规则网卡节点 (en5)"
+        );
+        assert_eq!(
+            index.display_chain(&format!("NIC-NODE-{stale_tag}-removed-id"), &state),
+            "规则网卡节点"
+        );
+        assert_eq!(
+            index.display_chain("RULE-NIC-r-direct-en5", &state),
+            "规则指定网卡 (en5)"
+        );
+        assert_eq!(
+            index.display_chain("RULE-NIC-removed-rule", &state),
+            "规则指定网卡"
+        );
+        assert_eq!(
+            index.display_chain(&format!("PIN-CURRENT-NIC-{en5_tag}"), &state),
+            "PIN-CURRENT (en5)"
+        );
+        assert_eq!(
+            index.display_chain(&format!("PIN-CURRENT-NIC-{stale_tag}"), &state),
+            "PIN-CURRENT (规则网卡)"
+        );
+        assert_eq!(
+            index.display_chain(&format!("REGION-US-NIC-{en5_tag}"), &state),
+            "REGION-US (en5)"
+        );
+        assert_eq!(
+            index.display_chain(&format!("REGION-JP-NIC-{stale_tag}"), &state),
+            "REGION-JP (规则网卡)"
+        );
+        assert_eq!(index.display_chain("DIRECT", &state), "DIRECT");
+        assert_eq!(index.display_chain("PIN-CURRENT", &state), "PIN-CURRENT");
     }
 }

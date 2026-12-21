@@ -592,6 +592,20 @@ export function useAppController() {
       }),
     [runAction],
   );
+  const setDefaultOutboundInterface = useCallback(
+    async (interfaceName: string | null) =>
+      runAction(
+        "default-outbound-interface",
+        () => api.setDefaultOutboundInterface(interfaceName),
+        {
+          optimistic: {
+            key: "default-outbound-interface",
+            patch: (s) => ({ ...s, defaultOutboundInterface: interfaceName }),
+          },
+        },
+      ),
+    [runAction],
+  );
   const setTheme = useCallback(
     async (theme: ThemePreference) => {
       const seq = ++themeSeqRef.current;
@@ -838,8 +852,14 @@ export function useAppController() {
     async (
       presetId: string,
       target?: import("../types").RuleTarget | null,
+      outboundInterface?: string | null,
       onError?: ActionErrorHandler,
-    ) => runAction("rule", () => api.applyRulePreset(presetId, target), { onError }),
+    ) =>
+      runAction(
+        "rule",
+        () => api.applyRulePreset(presetId, target, outboundInterface),
+        { onError },
+      ),
     [runAction],
   );
 
@@ -915,6 +935,7 @@ export function useAppController() {
     setConnectionMode,
     setAllowLan,
     setDnsEnhanced,
+    setDefaultOutboundInterface,
     setIpv6Enabled,
     setTheme,
     checkCoreUpdate,

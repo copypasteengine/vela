@@ -33,6 +33,10 @@ pub struct StoredState {
     #[serde(default, skip_serializing_if = "crate::tun::TunPreferences::is_default")]
     pub tun: crate::tun::TunPreferences,
     pub ipv6_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_outbound_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub direct_interface_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub close_connections_on_switch: bool,
     pub silent_start: bool,
@@ -85,6 +89,8 @@ impl Default for StoredState {
             dns: Default::default(),
             tun: Default::default(),
             ipv6_enabled: false,
+            default_outbound_interface: None,
+            direct_interface_overrides: BTreeMap::new(),
             close_connections_on_switch: false,
             silent_start: true,
             auto_connect: false,
@@ -114,8 +120,45 @@ impl StoredState {
     pub fn normalize(&mut self) {
         self.version = DATA_VERSION;
         self.nodes.retain(|node| !node.name.trim().is_empty());
+        self.default_outbound_interface = self
+            .default_outbound_interface
+            .take()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         let node_ids: std::collections::HashSet<&str> =
             self.nodes.iter().map(|node| node.id.as_str()).collect();
+        let direct_node_ids: std::collections::HashSet<&str> = self
+            .nodes
+            .iter()
+            .filter(|node| node.is_direct())
+            .map(|node| node.id.as_str())
+            .collect();
+        let overrides = std::mem::take(&mut self.direct_interface_overrides);
+        self.direct_interface_overrides = overrides
+            .into_iter()
+            .filter_map(|(id, iface)| {
+                let iface = iface.trim().to_string();
+                (!iface.is_empty() && direct_node_ids.contains(id.as_str())).then_some((id, iface))
+            })
+            .collect();
+        self.dns.normalize();
+        let policy_keys: std::collections::HashMap<String, Vec<String>> = self
+            .dns
+            .policies
+            .iter()
+            .filter_map(|(domain, servers)| {
+                crate::dns::domain_pattern(domain, true)
+                    .ok()
+                    .map(|canonical| (canonical, servers.clone()))
+            })
+            .collect();
+        self.dns.policy_outbounds.retain(|domain, node_id| {
+            crate::dns::domain_pattern(domain, true)
+                .ok()
+                .and_then(|canonical| policy_keys.get(&canonical))
+                .is_some_and(|servers| !servers.iter().any(|server| server == "system"))
+                && direct_node_ids.contains(node_id.as_str())
+        });
         if let Some(node_id) = self.legacy_selected_node_id.take() {
             if let Some(geo) = self
                 .nodes
@@ -145,7 +188,9 @@ impl StoredState {
             .into_iter()
             .filter_map(|(code, node_id)| {
                 let code = code.trim().to_ascii_uppercase();
-                self.nodes.iter().find(|node| node.id == node_id)?;
+                self.nodes
+                    .iter()
+                    .find(|node| node.id == node_id && !node.is_direct())?;
                 // A verified country change must not silently unpin a user's
                 // fixed route. The runtime blocks this pin until corrected.
                 Some((code, node_id))
@@ -161,6 +206,16 @@ impl StoredState {
             .iter()
             .map(|source| source.id.as_str())
             .collect::<std::collections::HashSet<_>>();
+        for rule in &mut self.rules {
+            rule.outbound_interface = if rule.target.kind == TargetKind::Reject {
+                None
+            } else {
+                rule.outbound_interface
+                    .take()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+            };
+        }
         self.rules.retain(|rule| {
             if rule.validate().is_err() || rule.value.trim().is_empty() {
                 return false;
@@ -246,6 +301,7 @@ impl StoredState {
                     .map_or("本地规则", |s| s.name.as_str());
                 let kind = if winner.target.kind == rule.target.kind
                     && winner.target.value == rule.target.value
+                    && winner.outbound_interface_trimmed() == rule.outbound_interface_trimmed()
                 {
                     "条件重复，沿用"
                 } else {
@@ -271,6 +327,21 @@ impl StoredState {
     }
     pub fn node(&self, id: &str) -> Option<&ManagedNode> {
         self.nodes.iter().find(|node| node.id == id)
+    }
+
+    pub fn effective_node_interface<'a>(&'a self, node: &'a ManagedNode) -> Option<&'a str> {
+        if node.is_direct() {
+            if let Some(overridden) = self
+                .direct_interface_overrides
+                .get(&node.id)
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                return Some(overridden);
+            }
+        }
+        node.proxy_interface_name()
     }
 }
 
@@ -381,6 +452,27 @@ pub struct ManagedNode {
     pub checked_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub probe_error: Option<String>,
+}
+
+impl ManagedNode {
+    pub fn is_direct(&self) -> bool {
+        self.protocol.eq_ignore_ascii_case("direct")
+    }
+
+    pub fn needs_geo_verification(&self) -> bool {
+        !self.is_direct()
+    }
+
+    pub fn is_rule_target_ready(&self) -> bool {
+        self.is_direct() || (self.geo.is_some() && self.probe_error.is_none())
+    }
+
+    pub fn proxy_interface_name(&self) -> Option<&str> {
+        self.proxy["interface-name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -675,6 +767,8 @@ pub struct RouteRule {
     pub match_type: MatchType,
     pub value: String,
     pub target: RuleTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_interface: Option<String>,
     pub enabled: bool,
     /// None preserves the behavior of configurations saved before schema 3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -719,6 +813,16 @@ fn validate_domain_rule_value(match_type: MatchType, raw: &str) -> Result<(), St
 }
 
 impl RouteRule {
+    pub fn outbound_interface_trimmed(&self) -> Option<&str> {
+        if self.target.kind == TargetKind::Reject {
+            return None;
+        }
+        self.outbound_interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
     pub fn no_resolve(&self) -> bool {
         self.match_type.supports_resolution()
             && self.no_resolve.unwrap_or_else(|| self.match_type.legacy_no_resolve())
@@ -817,6 +921,20 @@ impl RouteRule {
             }
             TargetKind::Direct | TargetKind::Reject | TargetKind::Default => {}
         }
+        if let Some(iface) = self.outbound_interface.as_deref() {
+            let trimmed = iface.trim();
+            if !trimmed.is_empty() {
+                if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+                    return Err("出站网卡名称无效".into());
+                }
+                if crate::network_interfaces::is_own_tun_interface(trimmed, &[]) {
+                    return Err("规则出站网卡不能指向应用自身的 TUN 接口".into());
+                }
+                if self.target.kind == TargetKind::Reject {
+                    return Err("拒绝规则不支持指定出站网卡".into());
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -831,6 +949,8 @@ pub struct RuleInput {
     pub match_type: MatchType,
     pub value: String,
     pub target: RuleTarget,
+    #[serde(default)]
+    pub outbound_interface: Option<String>,
     pub enabled: Option<bool>,
     #[serde(default)]
     pub no_resolve: Option<bool>,
@@ -842,6 +962,10 @@ pub enum RuleBatchAction {
     Enable,
     Disable,
     SetTarget { target: RuleTarget },
+    SetOutboundInterface {
+        #[serde(default, rename = "outboundInterface")]
+        outbound_interface: Option<String>,
+    },
     Delete,
 }
 
@@ -879,8 +1003,12 @@ pub struct LaunchSettings {
 pub struct ManualNodeInput {
     pub name: Option<String>,
     pub protocol: ManualProtocol,
+    #[serde(default)]
     pub server: String,
+    #[serde(default)]
     pub port: u16,
+    #[serde(default)]
+    pub interface_name: Option<String>,
     pub password: Option<String>,
     pub uuid: Option<String>,
     pub cipher: Option<String>,
@@ -900,6 +1028,7 @@ pub enum ManualProtocol {
     Vless,
     Hysteria2,
     Tuic,
+    Direct,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -972,6 +1101,12 @@ pub struct NodeView {
     pub selected: bool,
     pub region_pinned: bool,
     pub pinned_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_name: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interface_overridden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_online: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stability: Option<crate::telemetry_store::NodeStabilitySummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1065,6 +1200,10 @@ pub struct LiveConnectionView {
     pub chains: Vec<String>,
     pub exit_kind: String,
     pub exit_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outbound_interface_source: Option<String>,
     pub country_code: Option<String>,
     pub last_verified_ip: Option<String>,
     pub last_verified_at: Option<DateTime<Utc>>,
@@ -1204,6 +1343,10 @@ pub struct AppSnapshot {
     #[serde(default, skip_serializing_if = "crate::tun::TunPreferences::is_default")]
     pub tun: crate::tun::TunPreferences,
     pub ipv6_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_outbound_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_outbound_interface: Option<String>,
     pub close_connections_on_switch: bool,
     pub auto_connect: bool,
     pub system_proxy_bypass: crate::system_proxy::SystemProxyBypassPreferences,
@@ -1333,6 +1476,7 @@ mod tests {
                 kind: target,
                 value: None,
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: source.map(String::from),
         };
@@ -1457,6 +1601,7 @@ mod tests {
                 kind: TargetKind::Node,
                 value: Some("deleted-node".into()),
             },
+            outbound_interface: None,
             enabled: true,
             subscription_id: None,
         });
@@ -1506,5 +1651,30 @@ mod tests {
                 .to_string()
                 .contains("固定节点")
         );
+    }
+
+    #[test]
+    fn rule_batch_set_outbound_interface_deserializes_camel_case() {
+        let parsed: super::RuleBatchInput = serde_json::from_str(
+            r#"{"ruleIds":["r1"],"action":{"kind":"setOutboundInterface","outboundInterface":"en5"}}"#,
+        )
+        .unwrap();
+        match parsed.action {
+            super::RuleBatchAction::SetOutboundInterface { outbound_interface } => {
+                assert_eq!(outbound_interface.as_deref(), Some("en5"));
+            }
+            _ => panic!("expected SetOutboundInterface variant"),
+        }
+
+        let cleared: super::RuleBatchInput = serde_json::from_str(
+            r#"{"ruleIds":["r1"],"action":{"kind":"setOutboundInterface","outboundInterface":null}}"#,
+        )
+        .unwrap();
+        match cleared.action {
+            super::RuleBatchAction::SetOutboundInterface { outbound_interface } => {
+                assert_eq!(outbound_interface, None);
+            }
+            _ => panic!("expected SetOutboundInterface variant"),
+        }
     }
 }
