@@ -920,6 +920,81 @@
   line-height: 1.5;
 }
 
+.tun-nic-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tun-nic-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tun-nic-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.tun-nic-chip strong {
+  font-family: var(--mono);
+  font-weight: 600;
+}
+
+.tun-nic-chip small {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+}
+
+.tun-nic-chip.is-selected {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line, var(--accent));
+}
+
+.tun-nic-chip.is-offline {
+  border-style: dashed;
+}
+
+.tun-nic-chip:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.tun-nic-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tun-nic-add-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.dns-direct-block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .dns-section-body { margin-top: 6px; }
 
 .dns-custom-stack {
@@ -2596,6 +2671,81 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
+}
+
+.lan-scope-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-recessed);
+}
+
+.lan-scope-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.lan-scope-head > span {
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  color: var(--text-soft);
+}
+
+.lan-nic-chip .virtual-tag {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.lan-nic-chip.offline {
+  border-style: dashed;
+  color: var(--warn-text, var(--text-soft));
+}
+
+.lan-nic-chip.offline em {
+  color: var(--warn-text, var(--muted));
+}
+
+.lan-allowlist-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-subtle);
+}
+
+.lan-allowlist-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.lan-allowlist-editor textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 52px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--hz-control-bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+}
+
+.lan-allowlist-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .lan-nic-selector {

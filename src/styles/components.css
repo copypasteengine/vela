@@ -718,6 +718,8 @@
 
 .app-banner button {
   display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 3px 6px;
   border: 0;
   background: transparent;
@@ -843,6 +845,44 @@
   font-size: var(--fs-meta);
   color: var(--text-muted);
   line-height: 1.5;
+}
+
+.modal-footer-split {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.modal-footer-left,
+.modal-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-static-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline-subtle);
+  background: var(--bg-input);
+  font-size: var(--fs-sm);
+  color: var(--text-soft);
+}
+
+.inline-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--danger);
+  font-size: var(--fs-meta);
+  font-weight: 500;
 }
 
 .field-error {
@@ -1560,6 +1600,18 @@
 
 .spatial-workbench.wide {
   width: min(680px, calc(100vw - 32px));
+}
+
+.spatial-workbench-portals {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.spatial-workbench-portals > .ui-select-menu {
+  position: absolute;
+  pointer-events: auto;
 }
 
 .spatial-drag-rail {

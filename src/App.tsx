@@ -416,7 +416,17 @@ function AppContent() {
     snapshot.connection.error !== controller.dismissedError
       ? snapshot.connection.error
       : null;
-  const warning = connectionNotice(snapshot);
+  const rawWarning = connectionNotice(snapshot);
+  const warning =
+    snapshot.connection.routingWarning ||
+    (snapshot.connection.warning &&
+    snapshot.connection.warning !== controller.dismissedWarning
+      ? snapshot.connection.warning
+      : null);
+  const canDismissWarning =
+    !snapshot.connection.routingWarning &&
+    Boolean(snapshot.connection.warning) &&
+    rawWarning === snapshot.connection.warning;
   const overviewShowsNotice =
     page === "overview" &&
     (snapshot.nodes.length > 0 ||
@@ -809,11 +819,26 @@ function AppContent() {
                     onClick={() => setPage(routingNoticeDestination(snapshot))}
                   >
                     查看
-                    {routingNoticeDestination(snapshot) === "rules"
-                      ? "规则"
-                      : "节点"}
+                    {routingNoticeDestination(snapshot) === "settings"
+                      ? "设置"
+                      : routingNoticeDestination(snapshot) === "rules"
+                        ? "规则"
+                        : "节点"}
                   </button>
                 )}
+              {canDismissWarning && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (snapshot.connection.warning) {
+                      controller.setDismissedWarning(snapshot.connection.warning);
+                    }
+                  }}
+                  aria-label="关闭提示"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
           )}
 
@@ -878,6 +903,7 @@ function AppContent() {
                     onSaveChain={controller.saveProxyChain}
                     onUseChain={controller.useChain}
                     onUseNodeExit={controller.useChain}
+                    onSetNodeInterfaceOverride={controller.setNodeInterfaceOverride}
                     onNavigateSubscriptions={navigateSubscriptions}
                     onToast={controller.showToast}
                   />
@@ -909,6 +935,7 @@ function AppContent() {
                     onMoveRule={controller.moveRule}
                     onBatchUpdateRules={controller.batchUpdateRules}
                     onApplyRulePreset={controller.applyRulePreset}
+                    onSetRuleInterfaceOverride={controller.setRuleInterfaceOverride}
                     onToast={controller.showToast}
                   />
                 )}
@@ -954,6 +981,7 @@ function AppContent() {
                     onLoadLogs={controller.loadLogs}
                     onCheckHelper={controller.checkHelper}
                     onSetAllowLan={controller.setAllowLan}
+                    onSetLanPreferences={controller.setLanPreferences}
                     onSetDnsEnhanced={controller.setDnsEnhanced}
                     onSetDefaultOutboundInterface={
                       controller.setDefaultOutboundInterface
@@ -1006,6 +1034,9 @@ function AppContent() {
           onTestDelays={() => void controller.testNodeDelays()}
           onCopyTerminal={copyDefaultTerminal}
           onCycleTheme={(next) => void controller.setTheme(next)}
+          onSetDefaultOutboundInterface={(iface) =>
+            void controller.setDefaultOutboundInterface(iface)
+          }
         />
 
         {controller.toast && (

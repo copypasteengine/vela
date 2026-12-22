@@ -23,8 +23,8 @@ pub(crate) fn nic_cloned_proxy_name(node_id: &str, iface: &str) -> String {
     format!("NIC-NODE-{}-{}", nic_tag(iface), node_id)
 }
 
-pub(crate) fn rule_runtime_group_name(rule: &RouteRule) -> Option<String> {
-    let nic = rule.outbound_interface_trimmed();
+pub(crate) fn rule_runtime_group_name(state: &StoredState, rule: &RouteRule) -> Option<String> {
+    let nic = state.effective_rule_interface(rule);
     match (rule.target.kind, nic) {
         (TargetKind::Reject, _) => None,
         (TargetKind::Direct, None) => None,
@@ -73,7 +73,7 @@ impl<'a> RuleNicIndex<'a> {
         let mut tag_to_iface = std::collections::HashMap::new();
         let mut rules_by_id = std::collections::HashMap::new();
         for rule in &state.rules {
-            if let Some(iface) = rule.outbound_interface_trimmed() {
+            if let Some(iface) = state.effective_rule_interface(rule) {
                 tag_to_iface.entry(nic_tag(iface)).or_insert(iface);
                 rules_by_id.insert(rule.id.as_str(), rule);
             }
@@ -149,13 +149,13 @@ impl<'a> RuleNicIndex<'a> {
             if let Some(iface) = self
                 .rules_by_id
                 .get(rule_id)
-                .and_then(|rule| rule.outbound_interface_trimmed())
+                .and_then(|rule| state.effective_rule_interface(rule))
                 .or_else(|| {
                     state
                         .rules
                         .iter()
                         .find(|rule| rule.id == rule_id)
-                        .and_then(|rule| rule.outbound_interface_trimmed())
+                        .and_then(|rule| state.effective_rule_interface(rule))
                 })
             {
                 return format!("规则指定网卡 ({iface})");
@@ -496,6 +496,25 @@ pub fn build_runtime_config_with_controller(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn build_runtime_document_with_lan_ips(
+    state: &StoredState,
+    proxy_port: u16,
+    enable_tun: bool,
+    controller: Option<(u16, &str, u16)>,
+    file_base: &Path,
+    lan_bind_ips: &[String],
+) -> Result<(Value, u16, String, u16)> {
+    build_runtime_document_with_lan_ips_inner(
+        state,
+        proxy_port,
+        enable_tun,
+        controller,
+        file_base,
+        Some(lan_bind_ips),
+    )
+}
+
 pub(crate) fn build_runtime_document_with_controller(
     state: &StoredState,
     proxy_port: u16,
@@ -539,6 +558,24 @@ fn build_runtime_document_inner(
     controller: Option<(u16, &str, u16)>,
     file_base: &Path,
 ) -> Result<(Value, u16, String, u16)> {
+    build_runtime_document_with_lan_ips_inner(
+        state,
+        proxy_port,
+        enable_tun,
+        controller,
+        file_base,
+        None,
+    )
+}
+
+fn build_runtime_document_with_lan_ips_inner(
+    state: &StoredState,
+    proxy_port: u16,
+    enable_tun: bool,
+    controller: Option<(u16, &str, u16)>,
+    file_base: &Path,
+    override_lan_bind_ips: Option<&[String]>,
+) -> Result<(Value, u16, String, u16)> {
     validate_for_connect(state)?;
     if !state.direct_only {
         crate::nodes::validate_dependencies(
@@ -546,11 +583,39 @@ fn build_runtime_document_inner(
         )?;
     }
 
+    let per_nic_lan = state.allow_lan && !state.lan_listen_interfaces.is_empty();
+    let resolved_lan_bind_ips: Vec<String> = if per_nic_lan {
+        match override_lan_bind_ips {
+            Some(ips) => ips.to_vec(),
+            None => crate::core::resolve_lan_bind_ips(
+                &state.lan_listen_interfaces,
+                state.ipv6_enabled,
+                &[],
+                Some(state.dns.effective_fake_ip_net()),
+            ),
+        }
+    } else {
+        Vec::new()
+    };
+    let wildcard_lan = state.allow_lan && state.lan_listen_interfaces.is_empty();
+    let effective_lan_allowed_ips: Vec<String> = if state.allow_lan && !state.lan_allowed_ips.is_empty() {
+        let mut allowed = vec!["127.0.0.0/8".to_string(), "::1/128".to_string()];
+        for cidr in crate::core::normalize_lan_allowed_ips(&state.lan_allowed_ips)? {
+            if !allowed.iter().any(|existing| existing == &cidr) {
+                allowed.push(cidr);
+            }
+        }
+        allowed
+    } else {
+        Vec::new()
+    };
+
     let (dns_outbound_aliases, dns_groups) = dns_outbound_aliases(state);
     let mut root = root_base(
         proxy_port,
         enable_tun,
-        state.allow_lan,
+        wildcard_lan,
+        &effective_lan_allowed_ips,
         state.dns_enhanced,
         state.ipv6_enabled,
         state.default_outbound_interface.as_deref(),
@@ -617,9 +682,18 @@ fn build_runtime_document_inner(
             "PIN-CURRENT"
         },
     );
+    let mut listeners = vec![Value::Mapping(exit_listener)];
+    for (idx, ip) in resolved_lan_bind_ips.iter().enumerate() {
+        let mut lan_listener = Mapping::new();
+        insert_str(&mut lan_listener, "name", &format!("vela-lan-{idx}"));
+        insert_str(&mut lan_listener, "type", "mixed");
+        insert_str(&mut lan_listener, "listen", ip);
+        insert_num(&mut lan_listener, "port", proxy_port);
+        listeners.push(Value::Mapping(lan_listener));
+    }
     root.insert(
         Value::String("listeners".into()),
-        Value::Sequence(vec![Value::Mapping(exit_listener)]),
+        Value::Sequence(listeners),
     );
 
     let mut rules = Vec::new();
@@ -637,7 +711,7 @@ fn build_runtime_document_inner(
             {
                 insert_str(&mut root, "find-process-mode", "strict");
             }
-            let rule_iface = rule.outbound_interface_trimmed();
+            let rule_iface = state.effective_rule_interface(rule);
             let target = match rule.target.kind {
                 TargetKind::Direct => {
                     if let Some(iface) = rule_iface {
@@ -867,6 +941,13 @@ fn runtime_proxy(
             insert_str(mapping, "interface-name", iface);
         }
         return Ok(proxy);
+    }
+    if let Some(mapping) = proxy.as_mapping_mut() {
+        if let Some(iface) = effective_interface {
+            insert_str(mapping, "interface-name", iface);
+        } else {
+            mapping.remove(Value::String("interface-name".into()));
+        }
     }
     let server = node.server.trim_start_matches('[').trim_end_matches(']');
     let loopback = server.eq_ignore_ascii_case("localhost")
@@ -1155,7 +1236,8 @@ fn rules_local_first(state: &StoredState) -> Vec<&crate::models::RouteRule> {
 fn root_base(
     proxy_port: u16,
     enable_tun: bool,
-    allow_lan: bool,
+    wildcard_lan: bool,
+    lan_allowed_ips: &[String],
     dns_enhanced: bool,
     ipv6_enabled: bool,
     default_outbound_interface: Option<&str>,
@@ -1168,9 +1250,21 @@ fn root_base(
     insert_str(
         &mut root,
         "bind-address",
-        if allow_lan { "0.0.0.0" } else { "127.0.0.1" },
+        if wildcard_lan { "0.0.0.0" } else { "127.0.0.1" },
     );
-    insert_bool(&mut root, "allow-lan", allow_lan);
+    insert_bool(&mut root, "allow-lan", wildcard_lan);
+    if !lan_allowed_ips.is_empty() {
+        root.insert(
+            Value::String("lan-allowed-ips".into()),
+            Value::Sequence(
+                lan_allowed_ips
+                    .iter()
+                    .cloned()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
     insert_str(&mut root, "mode", "rule");
     insert_str(&mut root, "log-level", "warning");
     insert_bool(&mut root, "ipv6", ipv6_enabled);
@@ -1264,6 +1358,30 @@ fn root_base(
     insert_num(&mut tun, "mtu", tun_preferences.mtu);
     if !tun_preferences.excluded_routes.is_empty() {
         tun.insert(Value::String("route-exclude-address".into()), Value::Sequence(tun_preferences.excluded_routes.into_iter().map(Value::String).collect()));
+    }
+    if !tun_preferences.exclude_interfaces.is_empty() {
+        tun.insert(
+            Value::String("exclude-interface".into()),
+            Value::Sequence(
+                tun_preferences
+                    .exclude_interfaces
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
+    if !tun_preferences.include_interfaces.is_empty() {
+        tun.insert(
+            Value::String("include-interface".into()),
+            Value::Sequence(
+                tun_preferences
+                    .include_interfaces
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
     }
     if dns_enhanced {
         tun.insert(
@@ -2014,7 +2132,7 @@ mod tests {
             for policy in ["direct", "split", "global"] {
                 for enable_tun in [false, true] {
                     let mut state = state_with_nodes();
-                    state.tun = crate::tun::TunPreferences { mtu: 1400, excluded_routes: vec!["10.0.0.0/8".into(), "fd00::/64".into()] };
+                    state.tun = crate::tun::TunPreferences { mtu: 1400, excluded_routes: vec!["10.0.0.0/8".into(), "fd00::/64".into()], ..Default::default() };
                     state.fallback = DefaultFallback::Direct;
                     state.direct_only = policy == "direct";
                     state.global_proxy = policy == "global";
@@ -2696,5 +2814,478 @@ mod tests {
         );
         assert_eq!(index.display_chain("DIRECT", &state), "DIRECT");
         assert_eq!(index.display_chain("PIN-CURRENT", &state), "PIN-CURRENT");
+    }
+
+    #[test]
+    fn per_nic_lan_config_keeps_loopback_and_emits_mixed_listeners_and_allowed_ips() {
+        let mut state = crate::test_support::config();
+        state.direct_only = true;
+        state.allow_lan = true;
+        state.lan_listen_interfaces = vec!["en0".into()];
+        state.lan_allowed_ips = vec!["192.168.5.0/24".into()];
+        let (doc, _, _, _) = build_runtime_document_with_lan_ips(
+            &state,
+            17890,
+            false,
+            Some((17891, "secret", 17892)),
+            Path::new("/tmp"),
+            &["192.168.5.122".into()],
+        )
+        .unwrap();
+        assert_eq!(doc["bind-address"].as_str(), Some("127.0.0.1"));
+        assert_eq!(doc["allow-lan"].as_bool(), Some(false));
+        let allowed = doc["lan-allowed-ips"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(allowed, vec!["127.0.0.0/8", "::1/128", "192.168.5.0/24"]);
+        let listeners = doc["listeners"].as_sequence().unwrap();
+        let lan_listener = listeners
+            .iter()
+            .find(|item| item["name"].as_str() == Some("vela-lan-0"))
+            .expect("expected vela-lan-0 listener");
+        assert_eq!(lan_listener["type"].as_str(), Some("mixed"));
+        assert_eq!(lan_listener["listen"].as_str(), Some("192.168.5.122"));
+        assert_eq!(lan_listener["port"].as_u64(), Some(17890));
+        assert!(lan_listener.get("proxy").is_none());
+
+        // Portable backup clears device-local LAN interface & allowlist settings
+        let portable = crate::backup::portable_config(&state, false);
+        assert!(portable.lan_listen_interfaces.is_empty());
+        assert!(portable.lan_allowed_ips.is_empty());
+        let device_backup = crate::backup::portable_config(&state, true);
+        assert_eq!(device_backup.lan_listen_interfaces, vec!["en0"]);
+        assert_eq!(device_backup.lan_allowed_ips, vec!["192.168.5.0/24"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Mihomo"]
+    async fn live_mihomo_per_nic_lan_listeners_and_clean_restart_leave_no_leaked_socket() {
+        use crate::core::{ProbeCore, ProbePorts};
+        let binary = std::env::var_os("VELA_TEST_CORE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/bin")
+                    .join(crate::core_manager::binary_name())
+            });
+        if !binary.is_file() {
+            panic!("Mihomo binary missing at {}", binary.display());
+        }
+        let lan_ip = crate::core::lan_ipv4().expect("need an active LAN IPv4 interface");
+        let dir = crate::test_support::TestDir::new();
+        let mut state = crate::test_support::config();
+        state.direct_only = true;
+        state.allow_lan = true;
+        state.lan_listen_interfaces = vec!["lan-fixture".into()];
+        state.lan_allowed_ips = vec!["203.0.113.0/24".into()];
+
+        // 1. Start in per-NIC listener mode on BOTH 127.0.0.1 and lan_ip at the same port,
+        //    with lan-allowed-ips containing an unrelated subnet (127.0.0.0/8 auto-injected).
+        let ports = ProbePorts::allocate().unwrap();
+        let exit_port = crate::core::allocate_local_port(ports.proxy_port).unwrap();
+        let (doc, _, _, _) = build_runtime_document_with_lan_ips(
+            &state,
+            ports.proxy_port,
+            false,
+            Some((ports.controller_port, &ports.secret, exit_port)),
+            dir.path(),
+            std::slice::from_ref(&lan_ip),
+        )
+        .unwrap();
+        let yaml = serde_yaml::to_string(&doc).unwrap();
+        let core = ProbeCore::start(&binary, dir.path(), &yaml, ports).await.unwrap();
+        let proxy_port = core.proxy_port;
+        let expected_both = vec!["127.0.0.1".into(), lan_ip.clone()];
+        let check_res = crate::core::verify_proxy_listeners(proxy_port, &expected_both, &[]).await;
+        // Note: lan_ip is NOT in 203.0.113.0/24, so SOCKS5 handshake on lan_ip should be rejected by lan-allowed-ips
+        // while 127.0.0.1 MUST succeed because 127.0.0.0/8 was auto-injected!
+        assert!(
+            crate::core::verify_proxy_listeners(proxy_port, &["127.0.0.1".into()], &[]).await.is_ok(),
+            "127.0.0.1 must stay allowed when lan-allowed-ips is set"
+        );
+        assert!(check_res.is_err(), "lan_ip outside lan-allowed-ips must not pass SOCKS5 auth");
+        assert!(
+            crate::core::verify_proxy_listeners_with_acl(
+                proxy_port,
+                &expected_both,
+                &[],
+                &state.lan_allowed_ips,
+            )
+            .await
+            .is_ok(),
+            "ACL-aware verifier must accept TCP-bound lan_ip excluded by lan-allowed-ips"
+        );
+        core.stop().await;
+
+        // 2. Now allow lan_ip's /32 and verify BOTH 127.0.0.1 and lan_ip accept SOCKS5 on the same port.
+        state.lan_allowed_ips = vec![format!("{lan_ip}/32")];
+        let ports2 = ProbePorts::allocate().unwrap();
+        let exit_port2 = crate::core::allocate_local_port(ports2.proxy_port).unwrap();
+        let (doc2, _, _, _) = build_runtime_document_with_lan_ips(
+            &state,
+            ports2.proxy_port,
+            false,
+            Some((ports2.controller_port, &ports2.secret, exit_port2)),
+            dir.path(),
+            std::slice::from_ref(&lan_ip),
+        )
+        .unwrap();
+        let yaml2 = serde_yaml::to_string(&doc2).unwrap();
+        let core2 = ProbeCore::start(&binary, dir.path(), &yaml2, ports2).await.unwrap();
+        let proxy_port2 = core2.proxy_port;
+        crate::core::verify_proxy_listeners(proxy_port2, &expected_both, &[])
+            .await
+            .expect("both 127.0.0.1 and allowed lan_ip should accept SOCKS5");
+        core2.stop().await;
+
+        // 3. Restart in local-only mode on the same port and verify negative probe sees lan_ip closed!
+        state.allow_lan = false;
+        state.lan_listen_interfaces.clear();
+        state.lan_allowed_ips.clear();
+        let ports3 = ProbePorts {
+            proxy_port: proxy_port2,
+            controller_port: crate::core::allocate_local_port(proxy_port2).unwrap(),
+            secret: "local-only".into(),
+        };
+        let exit_port3 = crate::core::allocate_local_port(ports3.proxy_port).unwrap();
+        let (doc3, _, _, _) = build_runtime_document_with_lan_ips(
+            &state,
+            ports3.proxy_port,
+            false,
+            Some((ports3.controller_port, &ports3.secret, exit_port3)),
+            dir.path(),
+            &[],
+        )
+        .unwrap();
+        let yaml3 = serde_yaml::to_string(&doc3).unwrap();
+        let core3 = ProbeCore::start(&binary, dir.path(), &yaml3, ports3).await.unwrap();
+        crate::core::verify_proxy_listeners(
+            proxy_port2,
+            &["127.0.0.1".into()],
+            std::slice::from_ref(&lan_ip),
+        )
+        .await
+        .expect("after clean restart to local-only, lan_ip must be closed");
+        core3.stop().await;
+    }
+
+    #[test]
+    fn runtime_config_applies_non_direct_node_overrides_and_emits_source_inbound_rules_without_no_resolve() {
+        let dir = crate::test_support::TestDir::new();
+        let mut state = crate::test_support::config();
+        state.direct_only = false;
+        state.global_proxy = false;
+        state.nodes[0].geo = Some(
+            serde_json::from_value(serde_json::json!({
+                "ip": "203.0.113.1",
+                "countryCode": "US",
+                "country": "US",
+                "source": "fixture",
+                "checkedAt": chrono::Utc::now()
+            }))
+            .unwrap(),
+        );
+        state.selected_region = Some("US".into());
+        state.nodes[0].proxy["interface-name"] = Value::String("en-remote".into());
+        state.rules = vec![
+            RouteRule {
+                id: "r-src".into(),
+                match_type: MatchType::SrcIpCidr,
+                value: "192.168.10.0/24".into(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: Some("en-rule-remote".into()),
+                enabled: true,
+                no_resolve: Some(true),
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-src6".into(),
+                match_type: MatchType::SrcIpCidr,
+                value: "fd00::/64".into(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: Some(true),
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-in-name".into(),
+                match_type: MatchType::InName,
+                value: "vela-lan-0".into(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-in-port".into(),
+                match_type: MatchType::InPort,
+                value: "7890".into(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+
+        // 1. Remap non-direct node interface & rule interface locally.
+        state
+            .direct_interface_overrides
+            .insert(state.nodes[0].id.clone(), "en5".into());
+        state
+            .rule_interface_overrides
+            .insert("r-src".into(), "en6".into());
+        let (doc, _, _, _) =
+            build_runtime_document(&state, 17890, false, dir.path()).unwrap();
+        let node_iface = doc["proxies"][0]["interface-name"].as_str();
+        assert_eq!(node_iface, Some("en5"));
+        let rules: Vec<&str> = doc["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(rules.contains(&"SRC-IP-CIDR,192.168.10.0/24,RULE-NIC-r-src"), "{rules:?}");
+        assert!(rules.contains(&"SRC-IP-CIDR,fd00::/64,DIRECT"), "{rules:?}");
+        assert!(rules.contains(&"IN-NAME,vela-lan-0,DIRECT"), "{rules:?}");
+        assert!(rules.contains(&"IN-PORT,7890,DIRECT"), "{rules:?}");
+        assert!(rules.iter().all(|r| !r.contains("no-resolve")), "{rules:?}");
+        let en6_tag = nic_tag("en6");
+        assert!(
+            doc["proxies"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"].as_str() == Some(&format!("NIC-DIRECT-{en6_tag}"))
+                    && p["interface-name"].as_str() == Some("en6")),
+            "rule override must generate NIC-DIRECT proxy for en6"
+        );
+
+        // 2. Override non-direct node and rule with __default__: strips synced interface-name and uses DIRECT.
+        state.direct_interface_overrides.insert(
+            state.nodes[0].id.clone(),
+            crate::models::INTERFACE_OVERRIDE_DEFAULT.into(),
+        );
+        state.rule_interface_overrides.insert(
+            "r-src".into(),
+            crate::models::INTERFACE_OVERRIDE_DEFAULT.into(),
+        );
+        let (doc2, _, _, _) =
+            build_runtime_document(&state, 17891, false, dir.path()).unwrap();
+        assert!(doc2["proxies"][0].get("interface-name").is_none());
+        let rules2: Vec<&str> = doc2["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(rules2.contains(&"SRC-IP-CIDR,192.168.10.0/24,DIRECT"), "{rules2:?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires prepared Mihomo"]
+    async fn live_mihomo_routes_src_ip_in_name_in_port_and_rule_overrides() {
+        use crate::core::{ProbeCore, ProbePorts};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let binary = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin/mihomo");
+        let dir = crate::test_support::TestDir::new();
+        let ports = ProbePorts::allocate().unwrap();
+        let proxy_port = ports.proxy_port;
+        let controller_port = ports.controller_port;
+        let secret = ports.secret.clone();
+        let lan_listener_port = crate::core::allocate_local_port(proxy_port).unwrap();
+        let exit_port = crate::core::allocate_local_port(lan_listener_port).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let body = b"ok";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                });
+            }
+        });
+
+        let mut state = crate::test_support::config();
+        state.direct_only = false;
+        state.global_proxy = false;
+        state.allow_lan = true;
+        state.lan_listen_interfaces = vec!["lo0".into()];
+        state.nodes[0].geo = Some(
+            serde_json::from_value(serde_json::json!({
+                "ip": "203.0.113.1",
+                "countryCode": "US",
+                "country": "US",
+                "source": "fixture",
+                "checkedAt": chrono::Utc::now()
+            }))
+            .unwrap(),
+        );
+        state.selected_region = Some("US".into());
+        state.rules = vec![
+            RouteRule {
+                id: "r-in-name".into(),
+                match_type: MatchType::InName,
+                value: "vela-lan-0".into(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: Some("missing-sync-nic".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-in-port".into(),
+                match_type: MatchType::InPort,
+                value: proxy_port.to_string(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-src".into(),
+                match_type: MatchType::SrcIpCidr,
+                value: "127.0.0.1/32".into(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            RouteRule {
+                id: "r-src6".into(),
+                match_type: MatchType::SrcIpCidr,
+                value: "::1/128".into(),
+                target: crate::models::RuleTarget { kind: TargetKind::Direct, value: None },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+        // Override synced missing NIC to follow default on this machine.
+        state.rule_interface_overrides.insert(
+            "r-in-name".into(),
+            crate::models::INTERFACE_OVERRIDE_DEFAULT.into(),
+        );
+
+        let (mut doc, _, _, _) = build_runtime_document_with_lan_ips(
+            &state,
+            proxy_port,
+            false,
+            Some((controller_port, &secret, exit_port)),
+            dir.path(),
+            &["127.0.0.1".into()],
+        )
+        .unwrap();
+        // Bind vela-lan-0 to a separate port so both IN-NAME and IN-PORT are exercised cleanly.
+        if let Some(listeners) = doc["listeners"].as_sequence_mut() {
+            for item in listeners {
+                if item["name"].as_str() == Some("vela-lan-0") {
+                    item["port"] = Value::Number(serde_yaml::Number::from(lan_listener_port));
+                }
+            }
+        }
+        let yaml = serde_yaml::to_string(&doc).unwrap();
+        let core = ProbeCore::start(&binary, dir.path(), &yaml, ports).await.unwrap();
+        let controller = crate::mihomo_api::ControllerInfo {
+            port: controller_port,
+            secret: secret.clone(),
+        };
+        let client_http = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{lan_listener_port}")).unwrap())
+            .build()
+            .unwrap();
+        let resp = client_http
+            .get(format!("http://127.0.0.1:{target_port}/"))
+            .send()
+            .await
+            .expect("request via vela-lan-0 should succeed");
+        assert!(resp.status().is_success());
+
+        let api_client = crate::mihomo_api::client().unwrap();
+        let conns = crate::mihomo_api::connections(&api_client, &controller)
+            .await
+            .unwrap();
+        let matched = conns
+            .connections
+            .iter()
+            .find(|c| c.metadata.destination_port == target_port.to_string())
+            .expect("expected live connection matching vela-lan-0");
+        assert_eq!(matched.metadata.inbound_name, "vela-lan-0");
+        assert_eq!(matched.metadata.inbound_port, lan_listener_port.to_string());
+        assert_eq!(matched.metadata.source_ip, "127.0.0.1");
+        assert_eq!(matched.rule_payload, "vela-lan-0");
+
+        let client_main = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::http(format!("http://127.0.0.1:{proxy_port}")).unwrap())
+            .build()
+            .unwrap();
+        let resp2 = client_main
+            .get(format!("http://127.0.0.1:{target_port}/"))
+            .send()
+            .await
+            .expect("request via main mixed-port should succeed");
+        assert!(resp2.status().is_success());
+        let conns2 = crate::mihomo_api::connections(&api_client, &controller)
+            .await
+            .unwrap();
+        assert!(
+            conns2
+                .connections
+                .iter()
+                .any(|c| c.rule_payload == proxy_port.to_string()),
+            "expected IN-PORT match in {:?}",
+            conns2.connections
+        );
+
+        core.stop().await;
+        server.abort();
+    }
+
+    #[ignore = "requires prepared Mihomo"]
+    #[tokio::test]
+    async fn live_mihomo_accepts_direct_nameserver_and_tun_interface_filters() {
+        let binary = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin/mihomo");
+        assert!(binary.exists(), "missing test mihomo binary at {}", binary.display());
+        let dir = crate::test_support::TestDir::new();
+        let mut state = crate::test_support::config();
+        state.direct_only = true;
+        state.dns_enhanced = true;
+        state.dns.direct_nameserver = vec!["223.5.5.5".into(), "system".into()];
+        state.dns.direct_nameserver_follow_policy = true;
+        state.tun.exclude_interfaces = vec!["en5".into()];
+
+        let config_ex = build_runtime_config(&state, 0, false, dir.path()).unwrap();
+        crate::core::validate_config(&binary, dir.path(), &config_ex.yaml)
+            .await
+            .expect("mihomo -t must accept direct-nameserver, follow-policy, and exclude-interface");
+
+        state.tun.exclude_interfaces.clear();
+        state.tun.include_interfaces = vec!["en0".into()];
+        let config_in = build_runtime_config(&state, 0, false, dir.path()).unwrap();
+        crate::core::validate_config(&binary, dir.path(), &config_in.yaml)
+            .await
+            .expect("mihomo -t must accept include-interface");
     }
 }

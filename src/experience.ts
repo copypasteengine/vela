@@ -41,6 +41,7 @@ export function maintenanceMessage(snapshot: Snapshot) {
   return `还有 ${snapshot.pendingVerifications} 个节点待核验，已核验的地区可先使用。`;
 }
 
-export function routingNoticeDestination(snapshot: Snapshot): "rules" | "nodes" {
+export function routingNoticeDestination(snapshot: Snapshot): "rules" | "nodes" | "settings" {
+  if (snapshot.connection.routingWarning?.includes("默认出站网卡")) return "settings";
   return snapshot.connection.routingWarning?.includes("条规则") ? "rules" : "nodes";
 }

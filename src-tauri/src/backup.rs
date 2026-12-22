@@ -103,6 +103,8 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         let defaults = StoredState::default();
         config.connection_mode = defaults.connection_mode;
         config.allow_lan = defaults.allow_lan;
+        config.lan_listen_interfaces.clear();
+        config.lan_allowed_ips.clear();
         config.proxy_port = defaults.proxy_port;
         config.dns_enhanced = defaults.dns_enhanced;
         config.dns = defaults.dns;
@@ -110,6 +112,7 @@ pub fn portable_config(data: &StoredState, device: bool) -> StoredState {
         config.ipv6_enabled = defaults.ipv6_enabled;
         config.default_outbound_interface = None;
         config.direct_interface_overrides.clear();
+        config.rule_interface_overrides.clear();
         config.close_connections_on_switch = false;
         config.silent_start = defaults.silent_start;
         config.auto_connect = defaults.auto_connect;
@@ -394,6 +397,18 @@ fn validate_backup_interface(iface: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+fn validate_backup_interface_override(
+    iface: &str,
+    allow_default: bool,
+    label: &str,
+) -> Result<()> {
+    ensure!(!iface.chars().any(char::is_control), "{label}名称无效");
+    if allow_default && iface.trim() == crate::models::INTERFACE_OVERRIDE_DEFAULT {
+        return Ok(());
+    }
+    validate_backup_interface(iface, label)
+}
+
 pub fn validate_archive(archive: &Archive) -> Result<()> {
     archive.config.dns.validate()?;
     archive
@@ -480,6 +495,11 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
                     && proxy["port"].as_u64() == Some(node.port as u64),
                 "节点摘要与实际连接参数不一致"
             );
+            if let Some(iface) = proxy["interface-name"].as_str() {
+                if !iface.trim().is_empty() {
+                    validate_backup_interface(iface, "节点出站网卡")?;
+                }
+            }
         }
         if node.subscription_id.is_some() && crate::node_files::contains_reference(proxy) {
             bail!("备份中的订阅节点不能引用本机文件：{}", node.name);
@@ -521,12 +541,14 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
     if let Some(iface) = archive.config.default_outbound_interface.as_deref() {
         validate_backup_interface(iface, "默认出站网卡")?;
     }
+    crate::core::validate_lan_listen_interfaces(&archive.config.lan_listen_interfaces, &[])?;
+    crate::core::normalize_lan_allowed_ips(&archive.config.lan_allowed_ips)?;
     for (node_id, iface) in &archive.config.direct_interface_overrides {
-        validate_backup_interface(iface, "直连节点本地网卡覆写")?;
-        ensure!(
-            archive.config.node(node_id).is_some_and(|n| n.is_direct()),
-            "网卡覆写引用了不存在的直连节点"
-        );
+        let node = archive
+            .config
+            .node(node_id)
+            .ok_or_else(|| anyhow::anyhow!("网卡覆写引用了不存在的节点"))?;
+        validate_backup_interface_override(iface, !node.is_direct(), "节点本地网卡覆写")?;
     }
     let mut rules = HashSet::new();
     for rule in &archive.config.rules {
@@ -547,6 +569,19 @@ pub fn validate_archive(archive: &Archive) -> Result<()> {
                 "规则目标节点不存在"
             );
         }
+    }
+    for (rule_id, iface) in &archive.config.rule_interface_overrides {
+        let rule = archive
+            .config
+            .rules
+            .iter()
+            .find(|r| &r.id == rule_id)
+            .ok_or_else(|| anyhow::anyhow!("规则网卡覆写引用了不存在的规则"))?;
+        ensure!(
+            rule.target.kind != crate::models::TargetKind::Reject,
+            "拒绝规则不支持本地网卡覆写"
+        );
+        validate_backup_interface_override(iface, true, "规则本地网卡覆写")?;
     }
     for id in archive.config.region_pins.values() {
         ensure!(ids.contains(id), "固定节点引用了不存在的节点");
@@ -678,17 +713,35 @@ impl AppInner {
     ) -> Result<Option<RestorePreview>> {
         let _config = self.config_apply.lock().await;
         validate_archive(&archive)?;
-        let data = self.data.read().await;
-        if expected_local_hash.is_some_and(|hash| config_hash(&data, &self.runtime_dir) != hash) {
-            return Ok(None);
-        }
+        let (baseline_hash, current_sub_count, current_node_count, current_rule_count, mut candidate) = {
+            let data = self.data.read().await;
+            if expected_local_hash.is_some_and(|hash| config_hash(&data, &self.runtime_dir) != hash) {
+                return Ok(None);
+            }
+            let mut candidate = archive.config.clone();
+            if !archive.device_preferences {
+                candidate.connection_mode = data.connection_mode;
+                candidate.allow_lan = data.allow_lan;
+                candidate.lan_listen_interfaces = data.lan_listen_interfaces.clone();
+                candidate.lan_allowed_ips = data.lan_allowed_ips.clone();
+                candidate.proxy_port = data.proxy_port;
+                candidate.dns_enhanced = data.dns_enhanced;
+                candidate.dns = data.dns.clone();
+                candidate.tun = data.tun.clone();
+                candidate.ipv6_enabled = data.ipv6_enabled;
+                candidate.default_outbound_interface = data.default_outbound_interface.clone();
+                candidate.direct_interface_overrides = data.direct_interface_overrides.clone();
+                candidate.rule_interface_overrides = data.rule_interface_overrides.clone();
+            }
+            (
+                full_config_hash(&data),
+                data.subscriptions.len(),
+                data.nodes.len(),
+                data.rules.len(),
+                candidate,
+            )
+        };
         let token = uuid::Uuid::new_v4().to_string();
-        let mut candidate = archive.config.clone();
-        if !archive.device_preferences {
-            candidate.connection_mode = data.connection_mode;
-            candidate.default_outbound_interface = data.default_outbound_interface.clone();
-            candidate.direct_interface_overrides = data.direct_interface_overrides.clone();
-        }
         for node in &mut candidate.nodes {
             crate::node_files::visit_all(&mut node.proxy, &mut |text| {
                 if let Some(id) = crate::node_files::attachment_id(text) {
@@ -705,34 +758,118 @@ impl AppInner {
         capacity.validate(candidate.connection_mode)?;
         let mut warnings = archive.warnings.clone();
         warnings.extend(capacity.warnings);
-        let active_ifaces = crate::network_interfaces::active_interface_names(
-            &[],
-            Some(candidate.dns.effective_fake_ip_net()),
-        );
-        if !active_ifaces.is_empty() {
-            for node in candidate.nodes.iter().filter(|n| n.is_direct()) {
-                if let Some(iface) = candidate.effective_node_interface(node) {
+        let needs_iface_preview = candidate.default_outbound_interface.is_some()
+            || (archive.device_preferences
+                && ((candidate.allow_lan && !candidate.lan_listen_interfaces.is_empty())
+                    || !candidate.tun.exclude_interfaces.is_empty()
+                    || !candidate.tun.include_interfaces.is_empty()))
+            || candidate
+                .nodes
+                .iter()
+                .any(|n| candidate.node_available(n) && candidate.effective_node_interface(n).is_some())
+            || candidate
+                .rules
+                .iter()
+                .any(|r| r.enabled && candidate.effective_rule_interface(r).is_some());
+        if needs_iface_preview {
+            let own_tun = self.own_tun_interface_names().await;
+            let fake_ip_net = candidate.dns.effective_fake_ip_net();
+            let active_ifaces = tokio::task::spawn_blocking(move || {
+                crate::network_interfaces::active_interface_names(&own_tun, Some(fake_ip_net))
+            })
+            .await
+            .unwrap_or_default();
+            if !active_ifaces.is_empty() {
+                if let Some(iface) = candidate.default_outbound_interface.as_deref() {
                     if !active_ifaces.contains(iface) {
                         warnings.push(format!(
-                            "直连节点「{}」绑定的网卡「{iface}」当前在本机未检测到，恢复后请在节点页调整网卡绑定。",
-                            node.name
+                            "默认出站网卡「{iface}」当前在本机未检测到，恢复后请在设置中调整或切回跟随系统。"
                         ));
                     }
                 }
-            }
-            let mut missing_rule_ifaces = std::collections::BTreeSet::new();
-            for rule in candidate.rules.iter().filter(|r| r.enabled) {
-                if let Some(iface) = rule.outbound_interface_trimmed() {
-                    if !active_ifaces.contains(iface) {
-                        missing_rule_ifaces.insert(iface.to_string());
+                if archive.device_preferences && candidate.allow_lan {
+                    let missing_lan: Vec<&str> = candidate
+                        .lan_listen_interfaces
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|iface| !active_ifaces.contains(*iface))
+                        .collect();
+                    if !missing_lan.is_empty() {
+                        warnings.push(format!(
+                            "局域网共享监听网卡（{}）当前在本机未检测到，恢复后请在设置中重新选择监听网卡。",
+                            missing_lan.join("、")
+                        ));
                     }
                 }
-            }
-            if !missing_rule_ifaces.is_empty() {
-                let list = missing_rule_ifaces.into_iter().collect::<Vec<_>>().join("、");
-                warnings.push(format!(
-                    "部分规则指定的出站网卡（{list}）当前在本机未检测到，恢复后请在规则页调整网卡绑定。"
-                ));
+                if archive.device_preferences {
+                    let missing_exclude: Vec<&str> = candidate
+                        .tun
+                        .exclude_interfaces
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|iface| !active_ifaces.contains(*iface))
+                        .collect();
+                    if !missing_exclude.is_empty() {
+                        warnings.push(format!(
+                            "TUN 排除网卡（{}）当前在本机未检测到，恢复后请在设置中检查。",
+                            missing_exclude.join("、")
+                        ));
+                    }
+                    let missing_include: Vec<&str> = candidate
+                        .tun
+                        .include_interfaces
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|iface| !active_ifaces.contains(*iface))
+                        .collect();
+                    if !missing_include.is_empty() {
+                        warnings.push(format!(
+                            "TUN 仅接管网卡（{}）当前在本机未检测到，恢复后请在设置中检查。",
+                            missing_include.join("、")
+                        ));
+                    }
+                }
+                let mut missing_node_ifaces = std::collections::BTreeSet::new();
+                let mut missing_node_names = Vec::new();
+                for node in candidate.nodes.iter().filter(|n| candidate.node_available(n)) {
+                    if let Some(iface) = candidate.effective_node_interface(node) {
+                        if !active_ifaces.contains(iface) {
+                            missing_node_ifaces.insert(iface.to_string());
+                            missing_node_names.push(node.name.clone());
+                        }
+                    }
+                }
+                if !missing_node_names.is_empty() {
+                    let sample = if missing_node_names.len() > 3 {
+                        format!(
+                            "{} 等 {} 个节点",
+                            missing_node_names[..3].join("、"),
+                            missing_node_names.len()
+                        )
+                    } else {
+                        missing_node_names.join("、")
+                    };
+                    let iface_list = missing_node_ifaces.into_iter().collect::<Vec<_>>().join("、");
+                    warnings.push(format!(
+                        "{sample} 绑定的出站网卡（{iface_list}）当前在本机未检测到，恢复后可在节点页设置本机网卡映射（不影响云同步）。"
+                    ));
+                }
+                let mut missing_rule_ifaces = std::collections::BTreeSet::new();
+                let mut missing_rule_count = 0usize;
+                for rule in candidate.rules.iter().filter(|r| r.enabled) {
+                    if let Some(iface) = candidate.effective_rule_interface(rule) {
+                        if !active_ifaces.contains(iface) {
+                            missing_rule_count += 1;
+                            missing_rule_ifaces.insert(iface.to_string());
+                        }
+                    }
+                }
+                if !missing_rule_ifaces.is_empty() {
+                    let list = missing_rule_ifaces.into_iter().collect::<Vec<_>>().join("、");
+                    warnings.push(format!(
+                        "{missing_rule_count} 条启用规则指定的出站网卡（{list}）当前在本机未检测到，恢复后可在规则页设置本机网卡映射（不影响云同步）。"
+                    ));
+                }
             }
         }
         warnings.push(format!(
@@ -750,9 +887,9 @@ impl AppInner {
             subscriptions: archive.config.subscriptions.len(),
             nodes: archive.config.nodes.len(),
             rules: archive.config.rules.len(),
-            current_subscriptions: data.subscriptions.len(),
-            current_nodes: data.nodes.len(),
-            current_rules: data.rules.len(),
+            current_subscriptions: current_sub_count,
+            current_nodes: current_node_count,
+            current_rules: current_rule_count,
             device_preferences: archive.device_preferences,
             warnings,
             source: source.clone(),
@@ -760,7 +897,7 @@ impl AppInner {
         *self.pending_restore.lock().await = Some(PendingRestore {
             token,
             archive,
-            baseline: full_config_hash(&data),
+            baseline: baseline_hash,
             source,
             cloud,
         });
@@ -793,6 +930,8 @@ impl AppInner {
         if !pending.archive.device_preferences {
             next.connection_mode = old.connection_mode;
             next.allow_lan = old.allow_lan;
+            next.lan_listen_interfaces = old.lan_listen_interfaces.clone();
+            next.lan_allowed_ips = old.lan_allowed_ips.clone();
             next.proxy_port = old.proxy_port;
             next.dns_enhanced = old.dns_enhanced;
             next.dns = old.dns.clone();
@@ -800,6 +939,7 @@ impl AppInner {
             next.ipv6_enabled = old.ipv6_enabled;
             next.default_outbound_interface = old.default_outbound_interface.clone();
             next.direct_interface_overrides = old.direct_interface_overrides.clone();
+            next.rule_interface_overrides = old.rule_interface_overrides.clone();
             next.close_connections_on_switch = old.close_connections_on_switch;
             next.silent_start = old.silent_start;
             next.auto_connect = old.auto_connect;
@@ -832,7 +972,8 @@ impl AppInner {
         let prior_dns_outbounds = next.dns.policy_outbounds.len();
         next.normalize();
         let dropped_dns_outbounds = prior_dns_outbounds.saturating_sub(next.dns.policy_outbounds.len());
-        crate::tun::validate_network_invariants(&next, &[])?;
+        let own_tun = self.own_tun_interface_names().await;
+        crate::tun::validate_network_invariants(&next, &own_tun)?;
         self.check_capacity(&next).await?;
         if self.connection.lock().await.connected {
             self.disconnect_locked().await?;
@@ -1399,5 +1540,92 @@ mod audit_additional {
         cfg.nodes.push(bad_direct);
         let arc = archive(&cfg, false, false, vec![], dir.path()).unwrap();
         assert!(validate_archive(&arc).is_err());
+    }
+
+    #[tokio::test]
+    async fn device_local_node_and_rule_overrides_keep_hash_stable_and_warn_on_missing_nics() {
+        let dir = crate::test_support::TestDir::new();
+        let mut local = crate::test_support::config();
+        local.nodes[0].proxy["interface-name"] = serde_yaml::Value::String("en-remote-node".into());
+        local.rules.push(crate::models::RouteRule {
+            id: "r-sync".into(),
+            match_type: crate::models::MatchType::DomainSuffix,
+            value: "sync.example".into(),
+            target: crate::models::RuleTarget {
+                kind: crate::models::TargetKind::Direct,
+                value: None,
+            },
+            outbound_interface: Some("en-remote-rule".into()),
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        });
+        let base_hash = config_hash(&local, dir.path());
+
+        let mut with_overrides = local.clone();
+        with_overrides
+            .direct_interface_overrides
+            .insert(local.nodes[0].id.clone(), crate::models::INTERFACE_OVERRIDE_DEFAULT.into());
+        with_overrides
+            .rule_interface_overrides
+            .insert("r-sync".into(), "en0".into());
+        assert_eq!(config_hash(&with_overrides, dir.path()), base_hash);
+        assert!(portable_config(&with_overrides, false).direct_interface_overrides.is_empty());
+        assert!(portable_config(&with_overrides, false).rule_interface_overrides.is_empty());
+
+        // Validation rejects invalid rule_interface_overrides & direct-node __default__.
+        let mut bad_arc = archive(&local, false, false, vec![], dir.path()).unwrap();
+        bad_arc.config.rule_interface_overrides.insert("r-sync".into(), "vela0".into());
+        assert!(validate_archive(&bad_arc).is_err());
+        bad_arc.config.rule_interface_overrides.insert("r-sync".into(), "en0\n".into());
+        assert!(validate_archive(&bad_arc).is_err());
+        bad_arc.config.rule_interface_overrides.insert("missing-rule".into(), "en0".into());
+        assert!(validate_archive(&bad_arc).is_err());
+
+        // Non-device restore preserves local overrides and LAN sharing prefs, and warns about missing non-direct node + rule NICs.
+        let mut device_state = local.clone();
+        device_state.rule_interface_overrides.insert("r-sync".into(), "en-local-rule".into());
+        device_state.lan_listen_interfaces = vec!["en0".into()];
+        device_state.lan_allowed_ips = vec!["192.168.1.0/24".into()];
+        let app = crate::test_support::app(dir.path(), device_state);
+        let remote_arc = archive(&local, false, false, vec![], dir.path()).unwrap();
+        let preview = app.stage_restore(remote_arc, "cloud".into()).await.unwrap();
+        assert!(preview.warnings.iter().any(|w| w.contains("en-remote-node")), "{:?}", preview.warnings);
+        assert!(preview.warnings.iter().any(|w| w.contains("en-local-rule")), "{:?}", preview.warnings);
+        app.apply_restore(preview.token).await.unwrap();
+        let restored = app.data.read().await;
+        assert_eq!(
+            restored.rule_interface_overrides.get("r-sync").map(String::as_str),
+            Some("en-local-rule")
+        );
+        assert_eq!(restored.lan_listen_interfaces, vec!["en0".to_string()]);
+        assert_eq!(restored.lan_allowed_ips, vec!["192.168.1.0/24".to_string()]);
+
+        // Device restore warns on missing default_outbound_interface, lan_listen_interfaces, and tun interface filters.
+        let mut dev_remote = local.clone();
+        dev_remote.default_outbound_interface = Some("missing-default-999".into());
+        dev_remote.allow_lan = true;
+        dev_remote.lan_listen_interfaces = vec!["missing-lan-999".into()];
+        dev_remote.tun.exclude_interfaces = vec!["missing-tun-ex-999".into()];
+        let dev_arc = archive(&dev_remote, true, false, vec![], dir.path()).unwrap();
+        let dev_preview = app.stage_restore(dev_arc, "device-backup".into()).await.unwrap();
+        assert!(dev_preview.warnings.iter().any(|w| w.contains("missing-default-999")), "{:?}", dev_preview.warnings);
+        assert!(dev_preview.warnings.iter().any(|w| w.contains("missing-lan-999")), "{:?}", dev_preview.warnings);
+        assert!(dev_preview.warnings.iter().any(|w| w.contains("missing-tun-ex-999")), "{:?}", dev_preview.warnings);
+
+        // validate_archive rejects invalid lan_listen_interfaces / lan_allowed_ips even when allow_lan=false.
+        let mut bad_lan_iface = local.clone();
+        bad_lan_iface.allow_lan = false;
+        bad_lan_iface.lan_listen_interfaces = vec!["en0\n".into()];
+        let mut bad_arc = archive(&bad_lan_iface, true, false, vec![], dir.path()).unwrap();
+        bad_arc.config.lan_listen_interfaces = vec!["en0\n".into()];
+        assert!(validate_archive(&bad_arc).is_err());
+
+        bad_arc.config.lan_listen_interfaces = vec!["vela0".into()];
+        assert!(validate_archive(&bad_arc).is_err());
+
+        bad_arc.config.lan_listen_interfaces.clear();
+        bad_arc.config.lan_allowed_ips = vec!["not-a-cidr".into()];
+        assert!(validate_archive(&bad_arc).is_err());
     }
 }

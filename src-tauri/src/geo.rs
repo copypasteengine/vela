@@ -111,7 +111,7 @@ async fn probe_with_providers(
         }
     };
     let elapsed = started.elapsed();
-    let error = geo.is_none().then(|| errors.join("; "));
+    let error = geo.is_none().then(|| summarize_provider_errors("", &errors));
     ProbeResult {
         geo,
         latency_ms: Some(
@@ -438,6 +438,111 @@ mod incremental_tests {
         assert_eq!(countryis.country, "DE");
         assert_eq!(countryis.source, "country.is");
     }
+
+    #[test]
+    fn summarizes_provider_errors_concisely_without_raw_urls() {
+        let same = vec![
+            "ip.sb 无法连接".to_string(),
+            "geojs.io 无法连接".to_string(),
+            "ipinfo.io 无法连接".to_string(),
+            "ipwho.is 无法连接".to_string(),
+            "country.is 无法连接".to_string(),
+        ];
+        let collapsed = summarize_provider_errors("无法验证当前出口归属地", &same);
+        assert_eq!(
+            collapsed,
+            "无法验证当前出口归属地（已尝试 5 个检测服务，均无法连接，请检查当前网络或节点）"
+        );
+        assert!(!collapsed.contains("https://"));
+
+        let empty_prefix = summarize_provider_errors("", &same);
+        assert_eq!(
+            empty_prefix,
+            "已尝试 5 个检测服务，均无法连接，请检查当前网络或节点"
+        );
+
+        let mixed_two = vec![
+            "ip.sb 连接超时".to_string(),
+            "geojs.io 返回 HTTP 503".to_string(),
+        ];
+        assert_eq!(
+            summarize_provider_errors("无法验证当前出口归属地", &mixed_two),
+            "无法验证当前出口归属地：ip.sb 连接超时；geojs.io 返回 HTTP 503"
+        );
+
+        let mixed_many = vec![
+            "ip.sb 连接超时".to_string(),
+            "geojs.io 返回 HTTP 503".to_string(),
+            "ipinfo.io 无法连接".to_string(),
+            "ipwho.is 返回数据格式异常".to_string(),
+        ];
+        assert_eq!(
+            summarize_provider_errors("无法验证当前出口归属地", &mixed_many),
+            "无法验证当前出口归属地：ip.sb 连接超时；geojs.io 返回 HTTP 503 等 4 个服务均失败"
+        );
+        assert_eq!(
+            summarize_provider_errors("", &mixed_many),
+            "ip.sb 连接超时；geojs.io 返回 HTTP 503 等 4 个服务均失败"
+        );
+        assert_eq!(
+            summarize_provider_errors("无法检测当前系统网络出口", &[]),
+            "无法检测当前系统网络出口"
+        );
+    }
+}
+
+fn summarize_reqwest_error(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "连接超时"
+    } else if error.is_connect() {
+        "无法连接"
+    } else if error.is_decode() || error.is_body() {
+        "响应异常"
+    } else {
+        "请求失败"
+    }
+}
+
+fn summarize_provider_errors(prefix: &str, errors: &[String]) -> String {
+    if errors.is_empty() {
+        return prefix.to_string();
+    }
+    if errors.len() > 1 {
+        let reasons: Vec<Option<&str>> = errors
+            .iter()
+            .map(|entry| {
+                entry
+                    .split_once(' ')
+                    .map(|(_, reason)| reason.trim())
+                    .filter(|r| !r.is_empty())
+            })
+            .collect();
+        if let Some(Some(first_reason)) = reasons.first() {
+            if reasons.iter().all(|r| *r == Some(*first_reason)) {
+                return if prefix.is_empty() {
+                    format!(
+                        "已尝试 {} 个检测服务，均{first_reason}，请检查当前网络或节点",
+                        errors.len()
+                    )
+                } else {
+                    format!(
+                        "{prefix}（已尝试 {} 个检测服务，均{first_reason}，请检查当前网络或节点）",
+                        errors.len()
+                    )
+                };
+            }
+        }
+    }
+    let detail = if errors.len() <= 2 {
+        errors.join("；")
+    } else {
+        format!("{} 等 {} 个服务均失败", errors[..2].join("；"), errors.len())
+    };
+    if prefix.is_empty() {
+        detail
+    } else {
+        format!("{prefix}：{detail}")
+    }
 }
 
 async fn query_provider_detailed(
@@ -449,7 +554,13 @@ async fn query_provider_detailed(
         .timeout(Duration::from_secs(7))
         .send()
         .await
-        .map_err(|error| ProviderError::Transport(format!("{} 请求失败：{error}", provider.name)))?;
+        .map_err(|error| {
+            ProviderError::Transport(format!(
+                "{} {}",
+                provider.name,
+                summarize_reqwest_error(&error)
+            ))
+        })?;
     if !response.status().is_success() {
         return Err(ProviderError::Protocol(format!(
             "{} 返回 HTTP {}",
@@ -460,8 +571,8 @@ async fn query_provider_detailed(
     let bytes = crate::http::limited_body(response, 1024 * 1024)
         .await
         .map_err(|error| ProviderError::Transport(error.to_string()))?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
-        ProviderError::Protocol(format!("{} 返回无效 JSON：{error}", provider.name))
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        ProviderError::Protocol(format!("{} 返回数据格式异常", provider.name))
     })?;
     (provider.parse)(&value, provider.name).map_err(|error| ProviderError::Protocol(error.to_string()))
 }
@@ -672,7 +783,10 @@ pub async fn check_exit_via_proxy(
             Err(error) => errors.push(error.to_string()),
         }
     }
-    bail!("无法验证当前出口归属地：{}", errors.join("; "))
+    bail!(
+        "{}",
+        summarize_provider_errors("无法验证当前出口归属地", &errors)
+    )
 }
 
 pub async fn check_direct_exit() -> Result<GeoInfo> {
@@ -689,5 +803,8 @@ pub async fn check_direct_exit() -> Result<GeoInfo> {
             Err(error) => errors.push(error.to_string()),
         }
     }
-    bail!("无法检测当前系统网络出口：{}", errors.join("; "))
+    bail!(
+        "{}",
+        summarize_provider_errors("无法检测当前系统网络出口", &errors)
+    )
 }

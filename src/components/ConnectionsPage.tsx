@@ -50,7 +50,7 @@ type ConnectionFilter = "all" | "proxy" | "direct" | "reject";
 type ConnectionSort = "recent" | "traffic" | "host";
 type ConnectionViewTab = "active" | "closed" | "ranking";
 type RankingRange = "session" | "1d" | "7d" | "30d";
-type RankingDimension = "process" | "host" | "node" | "subscription";
+type RankingDimension = "process" | "host" | "node" | "subscription" | "interface";
 
 const MAX_RENDERED = 200;
 
@@ -180,12 +180,13 @@ export default function ConnectionsPage({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [filter, setFilter] = usePageState<ConnectionFilter>("connections.filter", "all");
   const [regionFilter, setRegionFilter] = usePageState<string>("connections.region", "all");
+  const [interfaceFilter, setInterfaceFilter] = usePageState<string>("connections.interface", "all");
   const [sortBy, setSortBy] = usePageState<ConnectionSort>("connections.sortBy", "recent");
   const listScroll = usePageScroll("connections.list", connected);
   const [closing, setClosing] = useState<string | null>(null);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const pageContext = JSON.stringify([query, filter, regionFilter, sortBy, snapshot.connection.startedAt]);
+  const pageContext = JSON.stringify([query, filter, regionFilter, interfaceFilter, sortBy, snapshot.connection.startedAt]);
   const [pagination, setPagination] = usePageState("connections.pagination", {
     context: pageContext,
     page: 0,
@@ -320,6 +321,19 @@ export default function ConnectionsPage({
     [onLiveRegionsChange, onHoverRegion],
   );
 
+  const liveOutboundInterfaces = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of connections) {
+      const iface = item.outboundInterface?.trim();
+      if (iface) {
+        counts.set(iface, (counts.get(iface) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([name, count]) => ({ name, count }));
+  }, [connections]);
+
   useEffect(() => {
     if (
       regionFilter !== "all" &&
@@ -328,6 +342,15 @@ export default function ConnectionsPage({
       setRegionFilter("all");
     }
   }, [liveExitRegions, regionFilter, setRegionFilter]);
+
+  useEffect(() => {
+    if (
+      interfaceFilter !== "all" &&
+      !liveOutboundInterfaces.some((item) => item.name === interfaceFilter)
+    ) {
+      setInterfaceFilter("all");
+    }
+  }, [interfaceFilter, liveOutboundInterfaces, setInterfaceFilter]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const filtered = useMemo(
@@ -343,10 +366,16 @@ export default function ConnectionsPage({
         ) {
           return false;
         }
+        if (
+          interfaceFilter !== "all" &&
+          connection.outboundInterface !== interfaceFilter
+        ) {
+          return false;
+        }
         if (!normalizedQuery) return true;
         return connectionSearchText(connection).includes(normalizedQuery);
       }),
-    [connections, filter, regionFilter, normalizedQuery],
+    [connections, filter, regionFilter, interfaceFilter, normalizedQuery],
   );
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / MAX_RENDERED));
@@ -396,19 +425,24 @@ export default function ConnectionsPage({
       rankingRange === "session"
         ? rankingBy === "host"
           ? (data?.hostStats ?? [])
-          : (data?.processStats ?? [])
+          : rankingBy === "interface"
+            ? (data?.interfaceStats ?? [])
+            : (data?.processStats ?? [])
         : rankingBy === "host"
           ? (activeHistoryReport?.hosts ?? [])
-          : rankingBy === "node"
-            ? (activeHistoryReport?.nodes ?? [])
-            : rankingBy === "subscription"
-              ? (activeHistoryReport?.subscriptions ?? [])
-              : (activeHistoryReport?.processes ?? []);
+          : rankingBy === "interface"
+            ? (activeHistoryReport?.interfaces ?? [])
+            : rankingBy === "node"
+              ? (activeHistoryReport?.nodes ?? [])
+              : rankingBy === "subscription"
+                ? (activeHistoryReport?.subscriptions ?? [])
+                : (activeHistoryReport?.processes ?? []);
     if (!normalizedQuery) return base;
     return base.filter((item) => item.label.toLowerCase().includes(normalizedQuery));
   }, [
     activeHistoryReport,
     data?.hostStats,
+    data?.interfaceStats,
     data?.processStats,
     normalizedQuery,
     rankingBy,
@@ -677,6 +711,14 @@ export default function ConnectionsPage({
                   >
                     按域名
                   </button>
+                  <button
+                    type="button"
+                    className={cx(rankingBy === "interface" && "active")}
+                    aria-pressed={rankingBy === "interface"}
+                    onClick={() => setRankingBy("interface")}
+                  >
+                    按网卡
+                  </button>
                   {rankingRange !== "session" && (
                     <>
                       <button
@@ -701,38 +743,72 @@ export default function ConnectionsPage({
               )}
             </div>
 
-            {connected && viewTab === "active" && liveExitRegions.length > 0 && (
-              <div className="conn-region-ribbon" role="group" aria-label="按出站地区筛选">
-                <button
-                  type="button"
-                  className={cx("conn-region-chip", regionFilter === "all" && "active")}
-                  aria-pressed={regionFilter === "all"}
-                  onMouseEnter={() => onHoverRegion?.(null)}
-                  onClick={() => setRegionFilter("all")}
-                >
-                  <Globe2 size={12.5} aria-hidden="true" />
-                  <span>全部出站</span>
-                  <em>{connections.length}</em>
-                </button>
-                {liveExitRegions.map((item) => (
-                  <button
-                    key={item.code}
-                    type="button"
-                    className={cx("conn-region-chip", regionFilter === item.code && "active")}
-                    aria-pressed={regionFilter === item.code}
-                    onMouseEnter={() => onHoverRegion?.(item.code)}
-                    onMouseLeave={() => onHoverRegion?.(null)}
-                    onClick={() =>
-                      setRegionFilter((prev) => (prev === item.code ? "all" : item.code))
-                    }
-                  >
-                    <span className="conn-chip-code">{countryMark(item.code)}</span>
-                    <span>{countryName(item.code)}</span>
-                    <em>{item.count}</em>
-                  </button>
-                ))}
-              </div>
-            )}
+            {connected &&
+              viewTab === "active" &&
+              (liveExitRegions.length > 0 || liveOutboundInterfaces.length > 0) && (
+                <div className="conn-region-ribbon" role="group" aria-label="按出站地区或网卡筛选">
+                  {liveExitRegions.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className={cx("conn-region-chip", regionFilter === "all" && "active")}
+                        aria-pressed={regionFilter === "all"}
+                        onMouseEnter={() => onHoverRegion?.(null)}
+                        onClick={() => setRegionFilter("all")}
+                      >
+                        <Globe2 size={12.5} aria-hidden="true" />
+                        <span>全部出站</span>
+                        <em>{connections.length}</em>
+                      </button>
+                      {liveExitRegions.map((item) => (
+                        <button
+                          key={item.code}
+                          type="button"
+                          className={cx("conn-region-chip", regionFilter === item.code && "active")}
+                          aria-pressed={regionFilter === item.code}
+                          onMouseEnter={() => onHoverRegion?.(item.code)}
+                          onMouseLeave={() => onHoverRegion?.(null)}
+                          onClick={() =>
+                            setRegionFilter((prev) => (prev === item.code ? "all" : item.code))
+                          }
+                        >
+                          <span className="conn-chip-code">{countryMark(item.code)}</span>
+                          <span>{countryName(item.code)}</span>
+                          <em>{item.count}</em>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  {liveOutboundInterfaces.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        className={cx("conn-region-chip", interfaceFilter === "all" && "active")}
+                        aria-pressed={interfaceFilter === "all"}
+                        onClick={() => setInterfaceFilter("all")}
+                      >
+                        <span>全部网卡</span>
+                        <em>{connections.length}</em>
+                      </button>
+                      {liveOutboundInterfaces.map((item) => (
+                        <button
+                          key={`nic-${item.name}`}
+                          type="button"
+                          className={cx("conn-region-chip", interfaceFilter === item.name && "active")}
+                          aria-pressed={interfaceFilter === item.name}
+                          onClick={() =>
+                            setInterfaceFilter((prev) => (prev === item.name ? "all" : item.name))
+                          }
+                        >
+                          <span className="conn-chip-code">NIC</span>
+                          <span>{item.name}</span>
+                          <em>{item.count}</em>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
           </div>
 
           <div className="hz0-float-bar connection-float-bar">
@@ -1022,6 +1098,28 @@ export default function ConnectionsPage({
                               </small>
                             </div>
                             <div className="conn-ranking-actions">
+                              {rankingBy === "interface" && rankingRange === "session" && (
+                                <button
+                                  type="button"
+                                  className="button subtle tiny"
+                                  onClick={() => {
+                                    setFilter("all");
+                                    setRegionFilter("all");
+                                    if (item.activeCount > 0) {
+                                      setInterfaceFilter(item.label);
+                                      setQuery("");
+                                      setViewTab("active");
+                                    } else {
+                                      setInterfaceFilter("all");
+                                      setQuery(item.label);
+                                      setViewTab("closed");
+                                    }
+                                  }}
+                                >
+                                  <Search size={11.5} aria-hidden="true" />
+                                  查看
+                                </button>
+                              )}
                               {item.label !== "未知进程" &&
                                 (rankingBy === "process" || rankingBy === "host") && (
                                   <>
@@ -1558,7 +1656,14 @@ function ConnectionPassCard({
             <DetailFact label="来源地址" value={connection.source || "—"} />
             <DetailFact
               label="入站 / 协议"
-              value={`${inboundLabel(connection.inbound)} / ${connection.network.toUpperCase()}`}
+              value={[
+                connection.inboundName
+                  ? `${connection.inboundName}${connection.inboundPort ? ` :${connection.inboundPort}` : ""}`
+                  : null,
+                `${inboundLabel(connection.inbound)} / ${connection.network.toUpperCase()}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             />
             <DetailFact label="目标地址" value={destinationAddress(connection)} />
             <DetailFact
@@ -1616,6 +1721,31 @@ function ConnectionPassCard({
                   按 IP 创建规则
                 </button>
               )}
+              {connection.sourceIp && !isLoopbackSourceIp(connection.sourceIp) && (
+                <button
+                  type="button"
+                  className="button subtle tiny"
+                  disabled={actionsDisabled}
+                  onClick={() =>
+                    onCreateRule(
+                      "srcIpCidr",
+                      `${connection.sourceIp}/${connection.sourceIp!.includes(":") ? 128 : 32}`,
+                    )
+                  }
+                >
+                  按来源 IP 创建规则
+                </button>
+              )}
+              {connection.inboundName && (
+                <button
+                  type="button"
+                  className="button subtle tiny"
+                  disabled={actionsDisabled}
+                  onClick={() => onCreateRule("inName", connection.inboundName!)}
+                >
+                  按入站名称创建规则
+                </button>
+              )}
               {(connection.processPath || connection.process) && (
                 <>
                   <button
@@ -1662,6 +1792,35 @@ function ConnectionPassCard({
                   结束此节点连接
                 </button>
               )}
+              {!closedAt && connection.outboundInterface && (
+                <button
+                  type="button"
+                  className="button subtle tiny destructive"
+                  disabled={actionsDisabled}
+                  onClick={() =>
+                    onCloseGroup({
+                      kind: "outboundInterface",
+                      value: connection.outboundInterface!,
+                    })
+                  }
+                >
+                  结束此网卡连接
+                </button>
+              )}
+              {!closedAt &&
+                connection.sourceIp &&
+                !isLoopbackSourceIp(connection.sourceIp) && (
+                  <button
+                    type="button"
+                    className="button subtle tiny destructive"
+                    disabled={actionsDisabled}
+                    onClick={() =>
+                      onCloseGroup({ kind: "sourceIp", value: connection.sourceIp! })
+                    }
+                  >
+                    结束此来源连接
+                  </button>
+                )}
             </div>
 
             {!closedAt && (
@@ -1723,6 +1882,16 @@ function ConnectionPath({
         <Copy size={13} />
       </button>
     </div>
+  );
+}
+
+function isLoopbackSourceIp(raw: string): boolean {
+  const cleaned = raw.trim().replace(/^\[|\]$/g, "").toLowerCase();
+  return (
+    cleaned === "::1" ||
+    cleaned === "localhost" ||
+    cleaned.startsWith("127.") ||
+    cleaned.startsWith("::ffff:127.")
   );
 }
 
@@ -1805,7 +1974,9 @@ function connectionSearchText(connection: LiveConnectionView) {
   return [
     connection.host,
     connection.inbound,
+    connection.inboundName,
     connection.source,
+    connection.sourceIp,
     connection.network,
     connection.destinationIp,
     connection.destinationPort,

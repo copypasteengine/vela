@@ -222,9 +222,10 @@ pub fn setup(app: &AppHandle) -> Result<()> {
                 snapshot.connection_mode,
                 snapshot.proxy_port,
                 snapshot.connection.proxy_port,
+                snapshot.default_outbound_interface.clone(),
             );
             if changed
-                || previous_key != Some(key)
+                || previous_key.as_ref() != Some(&key)
                 || catalogue_at.elapsed() >= Duration::from_secs(30)
             {
                 entries = model::menu(snapshot, busy, feedback.as_deref(), chrono::Utc::now());
@@ -356,6 +357,7 @@ async fn execute(inner: &Arc<AppInner>, action: Action) -> Result<String> {
         }
         Action::Policy(policy) => inner.set_routing_policy(policy).await?,
         Action::ConnectionMode(mode) => inner.set_connection_mode(mode).await?,
+        Action::ClearDefaultOutboundInterface => inner.set_default_outbound_interface(None).await?,
         Action::Show(_) | Action::Quit | Action::CopyTerminalProxy => {
             anyhow::bail!("无效的后台托盘操作")
         }

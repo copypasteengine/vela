@@ -106,10 +106,13 @@ fn validate_classical(line: &str) -> bool {
         "DOMAIN-REGEX" => Some(MatchType::DomainRegex),
         "IP-CIDR" => Some(MatchType::IpCidr),
         "IP-CIDR6" => Some(MatchType::IpCidr6),
+        "SRC-IP-CIDR" => Some(MatchType::SrcIpCidr),
         "GEOIP" => Some(MatchType::GeoIp),
         "PROCESS-NAME" => Some(MatchType::ProcessName),
         "PROCESS-PATH" => Some(MatchType::ProcessPath),
         "DST-PORT" => Some(MatchType::DstPort),
+        "IN-NAME" => Some(MatchType::InName),
+        "IN-PORT" => Some(MatchType::InPort),
         "NETWORK" => Some(MatchType::Network),
         _ => None,
     }) else {

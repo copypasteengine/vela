@@ -613,7 +613,9 @@ impl AppInner {
                         bail!("此节点正在被域名专用 DNS（{domain}）用作直连出口，不能修改为其他协议");
                     }
                     data.direct_interface_overrides.remove(&id);
-                } else if node.is_direct() {
+                } else if node.is_direct()
+                    || old.proxy_interface_name() != node.proxy_interface_name()
+                {
                     data.direct_interface_overrides.remove(&id);
                 }
                 node.id = id.clone();

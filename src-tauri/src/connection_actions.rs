@@ -21,6 +21,8 @@ pub enum CloseScope {
     ProcessPath(String),
     ProcessName(String),
     Node(String),
+    OutboundInterface(String),
+    SourceIp(String),
 }
 impl CloseScope {
     fn matches(&self, item: &LiveConnectionView) -> bool {
@@ -29,6 +31,10 @@ impl CloseScope {
             Self::ProcessPath(path) => item.process_path.as_ref() == Some(path),
             Self::ProcessName(name) => item.process.as_ref() == Some(name),
             Self::Node(name) => item.exit_node.as_ref() == Some(name),
+            Self::OutboundInterface(iface) => {
+                item.outbound_interface.as_deref() == Some(iface.trim())
+            }
+            Self::SourceIp(ip) => item.source_ip.as_deref() == Some(ip.trim()),
         }
     }
     fn validate(&self) -> Result<()> {
@@ -43,6 +49,23 @@ impl CloseScope {
                 !value.trim().is_empty() && value.len() <= 2048,
                 "请选择有效的进程或节点"
             ),
+            Self::OutboundInterface(iface) => {
+                ensure!(
+                    !iface.chars().any(char::is_control),
+                    "出站网卡名称不能包含控制字符"
+                );
+                let trimmed = iface.trim();
+                ensure!(
+                    !trimmed.is_empty() && trimmed.len() <= 128,
+                    "请选择有效的出站网卡"
+                );
+            }
+            Self::SourceIp(ip) => {
+                ensure!(!ip.chars().any(char::is_control), "来源 IP 不能包含控制字符");
+                ip.trim()
+                    .parse::<std::net::IpAddr>()
+                    .context("请选择有效的来源 IP 地址")?;
+            }
         }
         Ok(())
     }
@@ -80,7 +103,7 @@ pub fn affected_groups(previous: &StoredState, next: &StoredState) -> HashSet<St
     if default_exit_changed {
         for rule in &previous.rules {
             if rule.target.kind == crate::models::TargetKind::Default {
-                if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+                if let Some(group) = crate::config::rule_runtime_group_name(previous, rule) {
                     groups.insert(group);
                 }
             }
@@ -88,6 +111,40 @@ pub fn affected_groups(previous: &StoredState, next: &StoredState) -> HashSet<St
     }
     if previous.default_outbound_interface != next.default_outbound_interface {
         groups.insert("DIRECT".into());
+        if let Some(code) = previous.selected_region.as_deref() {
+            groups.insert(format!("REGION-{}", code.to_ascii_uppercase()));
+        }
+        for code in previous.region_pins.keys() {
+            groups.insert(format!("REGION-{}", code.to_ascii_uppercase()));
+        }
+        for rule in &previous.rules {
+            if previous.effective_rule_interface(rule).is_some() {
+                continue;
+            }
+            match rule.target.kind {
+                crate::models::TargetKind::Region => {
+                    if let Some(code) = rule.target.value.as_deref() {
+                        groups.insert(format!("REGION-{}", code.to_ascii_uppercase()));
+                    }
+                }
+                crate::models::TargetKind::Node => {
+                    let inherits_global = rule
+                        .target
+                        .value
+                        .as_deref()
+                        .and_then(|id| previous.node(id))
+                        .is_some_and(|node| {
+                            let (entry, _) =
+                                crate::network_interfaces::resolve_entry_hop(node, previous);
+                            previous.effective_node_interface(entry).is_none()
+                        });
+                    if inherits_global {
+                        groups.insert(format!("NODE-{}", rule.id));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
     for code in previous.region_pins.keys().chain(next.region_pins.keys()) {
         if previous.region_pins.get(code) != next.region_pins.get(code) {
@@ -100,7 +157,7 @@ pub fn affected_groups(previous: &StoredState, next: &StoredState) -> HashSet<St
                         .as_deref()
                         .is_some_and(|v| v.eq_ignore_ascii_case(code))
                 {
-                    if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+                    if let Some(group) = crate::config::rule_runtime_group_name(previous, rule) {
                         groups.insert(group);
                     }
                 }
@@ -111,7 +168,7 @@ pub fn affected_groups(previous: &StoredState, next: &StoredState) -> HashSet<St
                 groups.insert("PIN-CURRENT".into());
                 for rule in &previous.rules {
                     if rule.target.kind == crate::models::TargetKind::Default {
-                        if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+                        if let Some(group) = crate::config::rule_runtime_group_name(previous, rule) {
                             groups.insert(group);
                         }
                     }
@@ -121,10 +178,12 @@ pub fn affected_groups(previous: &StoredState, next: &StoredState) -> HashSet<St
     }
     for rule in &previous.rules {
         let next_rule = next.rules.iter().find(|item| item.id == rule.id);
+        let prev_iface = previous.effective_rule_interface(rule);
+        let next_iface = next_rule.and_then(|r| next.effective_rule_interface(r));
         let rule_base_changed = next_rule.is_none_or(|r| {
             r.target != rule.target
                 || r.enabled != rule.enabled
-                || r.outbound_interface_trimmed() != rule.outbound_interface_trimmed()
+                || next_iface != prev_iface
         });
         if rule.target.kind == crate::models::TargetKind::Node {
             let prev_node = rule.target.value.as_deref().and_then(|id| previous.node(id));
@@ -138,14 +197,13 @@ pub fn affected_groups(previous: &StoredState, next: &StoredState) -> HashSet<St
                 groups.insert(format!("NODE-{}", rule.id));
             }
         } else if rule_base_changed
-            && (rule.outbound_interface_trimmed().is_some()
-                || next_rule.is_some_and(|r| r.outbound_interface_trimmed().is_some()))
+            && (prev_iface.is_some() || next_iface.is_some())
         {
-            if let Some(group) = crate::config::rule_runtime_group_name(rule) {
+            if let Some(group) = crate::config::rule_runtime_group_name(previous, rule) {
                 groups.insert(group);
             } else if rule.target.kind == crate::models::TargetKind::Direct
-                && rule.outbound_interface_trimmed().is_none()
-                && next_rule.is_some_and(|r| r.outbound_interface_trimmed().is_some())
+                && prev_iface.is_none()
+                && next_iface.is_some()
             {
                 groups.insert("DIRECT".into());
             }
@@ -630,5 +688,163 @@ mod tests {
         assert!(groups.contains("REGION-US"), "groups={groups:?}");
         assert!(groups.contains("PIN-CURRENT"), "groups={groups:?}");
         assert!(groups.contains("DIRECT"), "groups={groups:?}");
+    }
+
+    #[test]
+    fn affected_groups_includes_inheriting_region_and_node_groups_on_global_interface_switch() {
+        let mut previous = crate::test_support::config();
+        let inheriting_id = previous.nodes[0].id.clone();
+        let mut pinned_node = previous.nodes[0].clone();
+        pinned_node.id = "pinned-nic".into();
+        pinned_node.name = "Pinned Node".into();
+        pinned_node.proxy["name"] = "Pinned Node".into();
+        pinned_node.proxy["interface-name"] = "en7".into();
+        previous.nodes.push(pinned_node);
+        let mut entry_node = previous.nodes[0].clone();
+        entry_node.id = "entry-nic".into();
+        entry_node.name = "Entry NIC".into();
+        entry_node.proxy["name"] = "Entry NIC".into();
+        entry_node.proxy["interface-name"] = "en9".into();
+        previous.nodes.push(entry_node);
+        let mut chained_node = previous.nodes[0].clone();
+        chained_node.id = "chained-via-nic".into();
+        chained_node.name = "Chained".into();
+        chained_node.proxy["name"] = "Chained".into();
+        chained_node.proxy["dialer-proxy"] = "Entry NIC".into();
+        previous.nodes.push(chained_node);
+
+        previous.selected_region = Some("JP".into());
+        previous.rules = vec![
+            crate::models::RouteRule {
+                id: "r-reg-inherit".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "us.example".into(),
+                target: crate::models::RuleTarget::region("US"),
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-reg-explicit".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "uk.example".into(),
+                target: crate::models::RuleTarget::region("GB"),
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-node-inherit".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "n1.example".into(),
+                target: crate::models::RuleTarget {
+                    kind: crate::models::TargetKind::Node,
+                    value: Some(inheriting_id.clone()),
+                },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-node-explicit".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "n2.example".into(),
+                target: crate::models::RuleTarget {
+                    kind: crate::models::TargetKind::Node,
+                    value: Some("pinned-nic".into()),
+                },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-node-rule-nic".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "n3.example".into(),
+                target: crate::models::RuleTarget {
+                    kind: crate::models::TargetKind::Node,
+                    value: Some(inheriting_id),
+                },
+                outbound_interface: Some("en5".into()),
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+            crate::models::RouteRule {
+                id: "r-node-chain-nic".into(),
+                match_type: crate::models::MatchType::DomainSuffix,
+                value: "n4.example".into(),
+                target: crate::models::RuleTarget {
+                    kind: crate::models::TargetKind::Node,
+                    value: Some("chained-via-nic".into()),
+                },
+                outbound_interface: None,
+                enabled: true,
+                no_resolve: None,
+                subscription_id: None,
+            },
+        ];
+        let mut next = previous.clone();
+        next.default_outbound_interface = Some("en6".into());
+        let groups = affected_groups(&previous, &next);
+        assert!(groups.contains("PIN-CURRENT"));
+        assert!(groups.contains("DIRECT"));
+        assert!(groups.contains("REGION-JP"));
+        assert!(groups.contains("REGION-US"));
+        assert!(groups.contains("NODE-r-node-inherit"));
+        assert!(!groups.contains("REGION-GB"));
+        assert!(!groups.contains("REGION-GB-NIC-"));
+        assert!(!groups.contains("NODE-r-node-explicit"));
+        assert!(!groups.contains("NODE-r-node-rule-nic"));
+        assert!(!groups.contains("NODE-r-node-chain-nic"));
+    }
+
+    #[test]
+    fn close_scope_matches_and_validates_interface_and_source_ip() {
+        let conn = LiveConnectionView {
+            id: "1".into(),
+            inbound: "Mixed".into(),
+            inbound_name: None,
+            inbound_ip: None,
+            inbound_port: None,
+            inbound_user: None,
+            source: "192.168.10.5:5555".into(),
+            source_ip: Some("192.168.10.5".into()),
+            network: "tcp".into(),
+            host: "example.com".into(),
+            destination_ip: "93.184.216.34".into(),
+            destination_port: "443".into(),
+            process: None,
+            process_path: None,
+            rule: "Match".into(),
+            rule_payload: String::new(),
+            exit_kind: "proxy".into(),
+            exit_node: Some("JP".into()),
+            outbound_interface: Some("en5".into()),
+            outbound_interface_source: Some("rule".into()),
+            country_code: Some("JP".into()),
+            last_verified_ip: None,
+            last_verified_at: None,
+            chains: vec![],
+            upload: 0,
+            download: 0,
+            started_at: None,
+        };
+        let by_iface = CloseScope::OutboundInterface("en5".into());
+        assert!(by_iface.validate().is_ok());
+        assert!(by_iface.matches(&conn));
+        assert!(!CloseScope::OutboundInterface("en0".into()).matches(&conn));
+        assert!(CloseScope::OutboundInterface("en5\n".into()).validate().is_err());
+
+        let by_src = CloseScope::SourceIp("192.168.10.5".into());
+        assert!(by_src.validate().is_ok());
+        assert!(by_src.matches(&conn));
+        assert!(!CloseScope::SourceIp("192.168.10.6".into()).matches(&conn));
+        assert!(CloseScope::SourceIp("not-an-ip".into()).validate().is_err());
+        assert!(CloseScope::SourceIp("192.168.10.5\n".into()).validate().is_err());
     }
 }

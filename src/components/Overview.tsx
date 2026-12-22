@@ -393,9 +393,9 @@ export default function Overview({
     ? ""
     : cityDistinct
       ? `${rawCity}${heroCode ? ` · ${heroCode}` : ""}`
-      : enName
+      : enName && enName.toUpperCase() !== heroCode
         ? `${enName}${heroCode ? ` · ${heroCode}` : ""}`
-        : heroCode || "";
+        : heroCode || enName || "";
 
   const pinnedNode =
     activeRegionView?.pinnedNodeId && !activeRegionView.pinnedNodeUnavailable
@@ -491,7 +491,7 @@ export default function Overview({
       {message && (
         <div className={cx("overview-notice hz0-notice", messageTone)}>
           <AlertCircle size={13.5} aria-hidden="true" />
-          <span>{message}</span>
+          <span title={message}>{message}</span>
           <button
             ref={noticeBtnRef}
             type="button"
@@ -504,7 +504,7 @@ export default function Overview({
             }
           >
             {message === snapshot.connection.routingWarning
-              ? `查看${routingNoticeDestination(snapshot) === "rules" ? "规则" : "节点"}`
+              ? `查看${routingNoticeDestination(snapshot) === "settings" ? "设置" : routingNoticeDestination(snapshot) === "rules" ? "规则" : "节点"}`
               : message === exitProbeWarning
                 ? "查看节点"
                 : "查看详情"}
@@ -518,7 +518,7 @@ export default function Overview({
         title={messageTone === "error" ? "连接异常详情" : "运行提示详情"}
         onClose={() => setShowDetails(false)}
         width={380}
-        align="left"
+        align="right"
       >
         <p className="overview-notice-details">{message}</p>
       </AnchoredPopover>
@@ -607,6 +607,31 @@ export default function Overview({
                   </span>
                 </>
               ) : null}
+
+              {(snapshot.defaultOutboundInterface || snapshot.osOutboundInterface) && (
+                <>
+                  <span className="hz0-meta-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    className={cx(
+                      "overview-nic-chip",
+                      snapshot.defaultOutboundInterface && "is-locked",
+                    )}
+                    title={
+                      snapshot.defaultOutboundInterface
+                        ? `当前锁定默认出站网卡：${snapshot.defaultOutboundInterface}（点击前往设置调整）`
+                        : `当前跟随系统默认网卡：${snapshot.osOutboundInterface}（点击前往设置调整）`
+                    }
+                    onClick={() => onNavigate("settings")}
+                  >
+                    {snapshot.defaultOutboundInterface
+                      ? `网卡 ${snapshot.defaultOutboundInterface}`
+                      : `系统 ${snapshot.osOutboundInterface}`}
+                  </button>
+                </>
+              )}
 
               <div className="hz0-ip-tools">
                 <button

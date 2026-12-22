@@ -893,10 +893,155 @@ async fn wait_for_cancel(cancel: Option<&std::sync::atomic::AtomicBool>) {
     }
 }
 
+pub const MAX_LAN_LISTEN_INTERFACES: usize = 32;
+
+pub fn normalize_lan_listen_interfaces(items: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn validate_lan_listen_interfaces(items: &[String], own_tun: &[String]) -> Result<Vec<String>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in items {
+        anyhow::ensure!(
+            !raw.chars().any(char::is_control),
+            "局域网监听网卡名称不能包含控制字符"
+        );
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        anyhow::ensure!(trimmed.len() <= 128, "局域网监听网卡名称过长");
+        anyhow::ensure!(
+            !crate::network_interfaces::is_own_tun_interface(trimmed, own_tun),
+            "局域网监听网卡不能指向应用自身的 TUN 接口"
+        );
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    anyhow::ensure!(
+        out.len() <= MAX_LAN_LISTEN_INTERFACES,
+        "局域网监听网卡最多 {MAX_LAN_LISTEN_INTERFACES} 块"
+    );
+    Ok(out)
+}
+
+pub fn normalize_lan_allowed_ips(items: &[String]) -> Result<Vec<String>> {
+    anyhow::ensure!(items.len() <= 64, "局域网允许来源网段最多 64 条");
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in items {
+        anyhow::ensure!(
+            !raw.chars().any(char::is_control),
+            "允许来源网段不能包含控制字符"
+        );
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let net: ipnet::IpNet = if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+            ipnet::IpNet::from(ip)
+        } else {
+            trimmed
+                .parse()
+                .with_context(|| format!("允许来源网段格式无效：{trimmed}（示例：192.168.1.0/24）"))?
+        };
+        let canonical = net.trunc().to_string();
+        if seen.insert(canonical.clone()) {
+            out.push(canonical);
+        }
+    }
+    Ok(out)
+}
+
+pub fn resolve_lan_bind_ips(
+    listen_interfaces: &[String],
+    ipv6_enabled: bool,
+    own_tun: &[String],
+    fake_ip_net: Option<ipnet::Ipv4Net>,
+) -> Vec<String> {
+    let selected: std::collections::HashSet<&str> = listen_interfaces
+        .iter()
+        .map(|item| item.trim())
+        .filter(|item| !item.is_empty())
+        .collect();
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    let mut ips = std::collections::BTreeSet::new();
+    for iface in interfaces {
+        if !iface.is_oper_up()
+            || iface.is_loopback()
+            || crate::network_interfaces::is_hard_excluded_interface(&iface.name, own_tun)
+            || !selected.contains(iface.name.as_str())
+        {
+            continue;
+        }
+        match iface.ip() {
+            std::net::IpAddr::V4(v4) => {
+                if !v4.is_loopback()
+                    && !v4.is_unspecified()
+                    && !v4.is_link_local()
+                    && !v4.is_multicast()
+                    && !is_fake_ip_benchmark(v4, fake_ip_net)
+                {
+                    ips.insert(v4.to_string());
+                }
+            }
+            std::net::IpAddr::V6(v6) if ipv6_enabled => {
+                if !v6.is_loopback()
+                    && !v6.is_unspecified()
+                    && !v6.is_multicast()
+                    && !crate::network_interfaces::is_link_local_v6(v6)
+                {
+                    ips.insert(v6.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    ips.into_iter().collect()
+}
+
 pub fn runtime_proxy_port(allow_lan: bool, port: u16) -> Result<u16> {
+    runtime_proxy_port_for(allow_lan, &[], false, None, port)
+}
+
+pub fn runtime_proxy_port_for(
+    allow_lan: bool,
+    listen_interfaces: &[String],
+    ipv6_enabled: bool,
+    fake_ip_net: Option<ipnet::Ipv4Net>,
+    port: u16,
+) -> Result<u16> {
     anyhow::ensure!(port != 0, "代理端口需为 1–65535 的整数");
-    let host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-    check_proxy_port(host, port)?;
+    if !allow_lan {
+        check_proxy_port("127.0.0.1", port)?;
+        return Ok(port);
+    }
+    if listen_interfaces.is_empty() {
+        check_proxy_port("0.0.0.0", port)?;
+        return Ok(port);
+    }
+    check_proxy_port("127.0.0.1", port)?;
+    for ip in resolve_lan_bind_ips(listen_interfaces, ipv6_enabled, &[], fake_ip_net) {
+        check_proxy_port(&ip, port)?;
+    }
     Ok(port)
 }
 
@@ -919,12 +1064,15 @@ pub fn allocate_local_port(excluded: u16) -> Result<u16> {
     free_port_excluding(excluded)
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LanAddress {
     pub interface: String,
+    pub display_name: Option<String>,
     pub ip: String,
     pub preferred: bool,
+    pub is_virtual: bool,
+    pub listening: bool,
 }
 
 fn udp_default_ipv4() -> Option<String> {
@@ -944,6 +1092,149 @@ pub fn lan_ipv4_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Option<String> {
         .into_iter()
         .next()
         .map(|entry| entry.ip)
+}
+
+pub fn lan_ipv4_for_selection(
+    fake_ip_net: Option<ipnet::Ipv4Net>,
+    listen_interfaces: &[String],
+    default_outbound_interface: Option<&str>,
+) -> Option<String> {
+    select_lan_ipv4(
+        lan_addresses_for(fake_ip_net),
+        listen_interfaces,
+        default_outbound_interface,
+        || resolve_lan_bind_ips(listen_interfaces, false, &[], fake_ip_net),
+    )
+}
+
+fn select_lan_ipv4(
+    entries: Vec<LanAddress>,
+    listen_interfaces: &[String],
+    default_outbound_interface: Option<&str>,
+    virtual_fallback: impl FnOnce() -> Vec<String>,
+) -> Option<String> {
+    let selected: std::collections::HashSet<&str> = listen_interfaces
+        .iter()
+        .map(|item| item.trim())
+        .filter(|item| !item.is_empty())
+        .collect();
+    let mut matching: Vec<LanAddress> = if selected.is_empty() {
+        entries
+    } else {
+        entries
+            .into_iter()
+            .filter(|entry| selected.contains(entry.interface.as_str()))
+            .collect()
+    };
+    if let Some(default_iface) = default_outbound_interface
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        matching.sort_by_key(|entry| {
+            (
+                entry.is_virtual,
+                entry.interface != default_iface,
+                !entry.preferred,
+            )
+        });
+    }
+    if let Some(ip) = matching.into_iter().next().map(|entry| entry.ip) {
+        return Some(ip);
+    }
+    if !selected.is_empty() {
+        let mut fallback_ips: Vec<String> = virtual_fallback()
+            .into_iter()
+            .filter(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())
+            .collect();
+        fallback_ips.sort();
+        fallback_ips.dedup();
+        if let Some(ip) = fallback_ips.into_iter().next() {
+            return Some(ip);
+        }
+    }
+    None
+}
+
+pub fn lan_addresses_from_interfaces(
+    interfaces: &[crate::network_interfaces::NetworkInterfaceView],
+    listen_interfaces: &[String],
+    default_outbound_interface: Option<&str>,
+    allow_lan: bool,
+) -> Vec<LanAddress> {
+    let selected: std::collections::HashSet<&str> = listen_interfaces
+        .iter()
+        .map(|item| item.trim())
+        .filter(|item| !item.is_empty())
+        .collect();
+    let restrict_listening = allow_lan && !selected.is_empty();
+    let default_iface = default_outbound_interface
+        .map(str::trim)
+        .filter(|item| !item.is_empty());
+    let mut seen = std::collections::HashSet::new();
+    let mut rows: Vec<(bool, bool, bool, bool, bool, bool, String, String, Option<String>)> =
+        Vec::new();
+    for iface in interfaces {
+        if !iface.usable {
+            continue;
+        }
+        let listening = allow_lan && (selected.is_empty() || selected.contains(iface.name.as_str()));
+        let matches_default = default_iface == Some(iface.name.as_str());
+        for ip in &iface.ipv4 {
+            let Ok(v4) = ip.parse::<std::net::Ipv4Addr>() else {
+                continue;
+            };
+            if v4.is_loopback() || v4.is_unspecified() || v4.is_link_local() {
+                continue;
+            }
+            if !seen.insert(ip.clone()) {
+                continue;
+            }
+            rows.push((
+                restrict_listening && listening,
+                !iface.is_virtual,
+                matches_default,
+                iface.is_default,
+                iface.has_gateway,
+                v4.is_private(),
+                iface.name.clone(),
+                ip.clone(),
+                iface.display_name.clone(),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| b.4.cmp(&a.4))
+            .then_with(|| b.5.cmp(&a.5))
+            .then_with(|| a.6.cmp(&b.6))
+            .then_with(|| a.7.cmp(&b.7))
+    });
+    let preferred_index = rows
+        .iter()
+        .position(|row| {
+            let is_virtual = !row.1;
+            let listening = allow_lan && (selected.is_empty() || selected.contains(row.6.as_str()));
+            !is_virtual && (!allow_lan || listening)
+        })
+        .or_else(|| (!rows.is_empty()).then_some(0));
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, (_, is_physical, _, _, _, _, interface, ip, display_name))| {
+            let listening =
+                allow_lan && (selected.is_empty() || selected.contains(interface.as_str()));
+            LanAddress {
+                interface,
+                display_name,
+                ip,
+                preferred: preferred_index == Some(index),
+                is_virtual: !is_physical,
+                listening,
+            }
+        })
+        .collect()
 }
 
 fn is_fake_ip_benchmark(v4: std::net::Ipv4Addr, fake_ip_net: Option<ipnet::Ipv4Net>) -> bool {
@@ -1049,8 +1340,11 @@ pub fn lan_addresses_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Vec<LanAddress>
             })
             .map(|ip| LanAddress {
                 interface: "default".into(),
+                display_name: None,
                 ip,
                 preferred: true,
+                is_virtual: false,
+                listening: true,
             })
             .collect();
     };
@@ -1060,7 +1354,8 @@ pub fn lan_addresses_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Vec<LanAddress>
         let std::net::IpAddr::V4(v4) = iface.ip() else {
             continue;
         };
-        if v4.is_loopback()
+        if !iface.is_oper_up()
+            || v4.is_loopback()
             || v4.is_unspecified()
             || v4.is_link_local()
             || is_fake_ip_benchmark(v4, fake_ip_net)
@@ -1092,8 +1387,11 @@ pub fn lan_addresses_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Vec<LanAddress>
         .enumerate()
         .map(|(index, (_, interface, ip))| LanAddress {
             interface,
+            display_name: None,
             ip,
             preferred: index == 0,
+            is_virtual: false,
+            listening: true,
         })
         .collect();
     if out.is_empty() {
@@ -1105,8 +1403,11 @@ pub fn lan_addresses_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Vec<LanAddress>
             {
                 out.push(LanAddress {
                     interface: "default".into(),
+                    display_name: None,
                     ip,
                     preferred: true,
+                    is_virtual: false,
+                    listening: true,
                 });
             }
         }
@@ -1114,12 +1415,42 @@ pub fn lan_addresses_for(fake_ip_net: Option<ipnet::Ipv4Net>) -> Vec<LanAddress>
     out
 }
 
+#[allow(dead_code)]
 pub fn check_lan_expansion(port: u16) -> Result<()> {
+    check_lan_expansion_for(port, None, None)
+}
+
+pub fn check_lan_expansion_for(
+    port: u16,
+    listen_ips: Option<&[String]>,
+    fake_ip_net: Option<ipnet::Ipv4Net>,
+) -> Result<()> {
+    if let Some(ips) = listen_ips {
+        let mut checked = std::collections::HashSet::new();
+        for ip in ips {
+            let trimmed = ip.trim();
+            if trimmed.is_empty() || trimmed == "127.0.0.1" || trimmed == "::1" {
+                continue;
+            }
+            if checked.insert(trimmed.to_string()) {
+                check_proxy_port(trimmed, port)?;
+            }
+        }
+        return Ok(());
+    }
     let interfaces = if_addrs::get_if_addrs().context("无法检查局域网接口，请稍后重试")?;
     let mut checked = std::collections::HashSet::new();
     for interface in interfaces {
+        if !interface.is_oper_up() {
+            continue;
+        }
         if let std::net::IpAddr::V4(address) = interface.ip() {
-            if !address.is_loopback() && checked.insert(address) {
+            if !address.is_loopback()
+                && !address.is_unspecified()
+                && !address.is_link_local()
+                && !is_fake_ip_benchmark(address, fake_ip_net)
+                && checked.insert(address)
+            {
                 check_proxy_port(&address.to_string(), port)?;
             }
         }
@@ -1127,27 +1458,81 @@ pub fn check_lan_expansion(port: u16) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub async fn verify_proxy_listener(port: u16, allow_lan: bool) -> Result<()> {
     verify_proxy_listener_for(port, allow_lan, None).await
 }
 
+#[allow(dead_code)]
 pub async fn verify_proxy_listener_for(
     port: u16,
     allow_lan: bool,
     fake_ip_net: Option<ipnet::Ipv4Net>,
 ) -> Result<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut hosts = vec!["127.0.0.1".to_owned()];
+    let mut expected = vec!["127.0.0.1".to_owned()];
     if allow_lan {
         if let Some(address) = lan_ipv4_for(fake_ip_net) {
-            hosts.push(address);
+            expected.push(address);
         }
     }
-    for host in hosts {
+    verify_proxy_listeners(port, &expected, &[]).await
+}
+
+pub(crate) fn ip_allowed_by_lan_acl(ip: &str, lan_allowed_ips: &[String]) -> bool {
+    if lan_allowed_ips.is_empty() {
+        return true;
+    }
+    let Ok(addr) = ip.trim().parse::<std::net::IpAddr>() else {
+        return true;
+    };
+    if addr.is_loopback() {
+        return true;
+    }
+    lan_allowed_ips.iter().any(|entry| {
+        let trimmed = entry.trim();
+        let net = trimmed
+            .parse::<ipnet::IpNet>()
+            .or_else(|_| trimmed.parse::<std::net::IpAddr>().map(ipnet::IpNet::from));
+        net.is_ok_and(|n| n.contains(&addr))
+    })
+}
+
+pub async fn verify_proxy_listeners(
+    port: u16,
+    expected_hosts: &[String],
+    forbidden_hosts: &[String],
+) -> Result<()> {
+    verify_proxy_listeners_with_acl(port, expected_hosts, forbidden_hosts, &[]).await
+}
+
+pub async fn verify_proxy_listeners_with_acl(
+    port: u16,
+    expected_hosts: &[String],
+    forbidden_hosts: &[String],
+    lan_allowed_ips: &[String],
+) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut expected = Vec::new();
+    if !expected_hosts.iter().any(|h| h == "127.0.0.1") {
+        expected.push("127.0.0.1".to_owned());
+    }
+    for host in expected_hosts {
+        let trimmed = host.trim();
+        if !trimmed.is_empty() && !expected.iter().any(|h| h == trimmed) {
+            expected.push(trimmed.to_owned());
+        }
+    }
+    for host in expected {
+        let require_socks = ip_allowed_by_lan_acl(&host, lan_allowed_ips);
         let mut ready = false;
-        for _ in 0..10 {
+        for _ in 0..12 {
             let check = async {
                 let mut stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+                if !require_socks {
+                    // Host LAN IP is intentionally excluded from lan-allowed-ips:
+                    // Mihomo rejects its SOCKS5 handshake by ACL, so confirm TCP listen only.
+                    return Ok::<_, std::io::Error>(true);
+                }
                 stream.write_all(&[5, 1, 0]).await?;
                 let mut response = [0; 2];
                 stream.read_exact(&mut response).await?;
@@ -1163,6 +1548,29 @@ pub async fn verify_proxy_listener_for(
             sleep(Duration::from_millis(80)).await;
         }
         anyhow::ensure!(ready, "代理监听未在 {host}:{port} 生效，原设置已保留");
+    }
+    for host in forbidden_hosts {
+        let trimmed = host.trim();
+        if trimmed.is_empty() || trimmed == "127.0.0.1" || trimmed == "::1" {
+            continue;
+        }
+        let mut closed = false;
+        for _ in 0..6 {
+            let connected = tokio::time::timeout(
+                Duration::from_millis(200),
+                tokio::net::TcpStream::connect((trimmed, port)),
+            )
+            .await;
+            if !matches!(connected, Ok(Ok(_))) {
+                closed = true;
+                break;
+            }
+            sleep(Duration::from_millis(80)).await;
+        }
+        anyhow::ensure!(
+            closed,
+            "局域网监听地址 {trimmed}:{port} 尚未关闭，需要重启内核以释放端口"
+        );
     }
     Ok(())
 }
@@ -1430,5 +1838,142 @@ mod tests {
                 assert!(!is_fake_ip_benchmark(ip, None));
             }
         }
+    }
+
+    #[test]
+    fn lan_addresses_from_interfaces_ranks_listening_physical_default_and_normalizes_cidrs() {
+        use crate::network_interfaces::NetworkInterfaceView;
+        let views = vec![
+            NetworkInterfaceView {
+                name: "docker0".into(),
+                display_name: None,
+                ipv4: vec!["172.17.0.1".into()],
+                ipv6: vec![],
+                is_default: false,
+                has_gateway: false,
+                is_physical: false,
+                is_virtual: true,
+                usable: true,
+            },
+            NetworkInterfaceView {
+                name: "en0".into(),
+                display_name: Some("Wi-Fi".into()),
+                ipv4: vec!["192.168.5.10".into()],
+                ipv6: vec![],
+                is_default: true,
+                has_gateway: true,
+                is_physical: true,
+                is_virtual: false,
+                usable: true,
+            },
+            NetworkInterfaceView {
+                name: "en5".into(),
+                display_name: Some("USB Ethernet".into()),
+                ipv4: vec!["172.16.25.162".into()],
+                ipv6: vec![],
+                is_default: false,
+                has_gateway: true,
+                is_physical: true,
+                is_virtual: false,
+                usable: true,
+            },
+        ];
+        let all = lan_addresses_from_interfaces(&views, &[], Some("en5"), true);
+        assert_eq!(all.iter().map(|a| a.interface.as_str()).collect::<Vec<_>>(), vec!["en5", "en0", "docker0"]);
+        assert!(all[0].preferred && all[0].listening && !all[0].is_virtual);
+        assert!(all[2].is_virtual && all[2].listening);
+
+        let scoped = lan_addresses_from_interfaces(&views, &["en0".into()], Some("en5"), true);
+        assert_eq!(scoped[0].interface, "en0");
+        assert!(scoped[0].listening && scoped[0].preferred);
+        assert!(!scoped[1].listening);
+        assert!(!scoped[2].listening);
+
+        let normalized = normalize_lan_allowed_ips(&[
+            " 192.168.1.50 ".into(),
+            "192.168.1.5/24".into(),
+            "192.168.1.9/24".into(),
+            "fd00::1".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            normalized,
+            vec!["192.168.1.50/32", "192.168.1.0/24", "fd00::1/128"]
+        );
+        assert!(normalize_lan_allowed_ips(&["not-a-cidr".into()]).is_err());
+    }
+
+    #[test]
+    fn select_lan_ipv4_prefers_explicit_and_default_nics_and_falls_back_to_virtual_bind_ips() {
+        let entries = vec![
+            LanAddress {
+                interface: "en0".into(),
+                display_name: Some("Wi-Fi".into()),
+                ip: "192.168.5.10".into(),
+                preferred: true,
+                is_virtual: false,
+                listening: true,
+            },
+            LanAddress {
+                interface: "en5".into(),
+                display_name: Some("Ethernet".into()),
+                ip: "172.16.25.162".into(),
+                preferred: false,
+                is_virtual: false,
+                listening: true,
+            },
+        ];
+        // All-NIC mode respects default_outbound_interface.
+        assert_eq!(
+            select_lan_ipv4(entries.clone(), &[], Some("en5"), || vec!["10.99.0.1".into()]),
+            Some("172.16.25.162".into())
+        );
+        // Explicit physical NIC picks only that NIC.
+        assert_eq!(
+            select_lan_ipv4(entries.clone(), &["en0".into()], Some("en5"), || vec!["10.99.0.1".into()]),
+            Some("192.168.5.10".into())
+        );
+        // Explicit virtual NIC (absent from physical lan_addresses_for) falls back to resolve_lan_bind_ips IPv4.
+        assert_eq!(
+            select_lan_ipv4(
+                entries.clone(),
+                &["docker0".into()],
+                Some("en5"),
+                || vec!["fd00::1".into(), "172.17.0.1".into()],
+            ),
+            Some("172.17.0.1".into())
+        );
+        // Offline explicit NIC returns None instead of falling back to another physical NIC.
+        assert_eq!(
+            select_lan_ipv4(entries, &["missing0".into()], Some("en5"), Vec::new),
+            None
+        );
+    }
+
+    #[test]
+    fn ip_allowed_by_lan_acl_respects_loopback_and_cidrs() {
+        let acl = vec!["203.0.113.0/24".into(), "192.168.5.88".into()];
+        assert!(ip_allowed_by_lan_acl("127.0.0.1", &acl));
+        assert!(ip_allowed_by_lan_acl("::1", &acl));
+        assert!(ip_allowed_by_lan_acl("203.0.113.42", &acl));
+        assert!(ip_allowed_by_lan_acl("192.168.5.88", &acl));
+        assert!(!ip_allowed_by_lan_acl("192.168.5.122", &acl));
+        assert!(ip_allowed_by_lan_acl("192.168.5.122", &[]));
+    }
+
+    #[test]
+    fn validate_lan_listen_interfaces_and_allowed_ips_reject_control_chars_tun_and_excess() {
+        assert!(validate_lan_listen_interfaces(&["en0\n".into()], &[]).is_err());
+        assert!(validate_lan_listen_interfaces(&["vela0".into()], &[]).is_err());
+        assert!(validate_lan_listen_interfaces(&["utun9".into()], &["utun9".into()]).is_err());
+        let too_many: Vec<String> = (0..=MAX_LAN_LISTEN_INTERFACES)
+            .map(|i| format!("eth{i}"))
+            .collect();
+        assert!(validate_lan_listen_interfaces(&too_many, &[]).is_err());
+        assert_eq!(
+            validate_lan_listen_interfaces(&[" en0 ".into(), "en0".into(), "".into()], &[]).unwrap(),
+            vec!["en0"]
+        );
+        assert!(normalize_lan_allowed_ips(&["192.168.1.0/24\n".into()]).is_err());
     }
 }

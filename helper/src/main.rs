@@ -1026,7 +1026,7 @@ fn copy_file_retry(source: &Path, destination: &Path) -> Result<(), String> {
         let staging = destination.with_extension(format!("{}.{nonce}.staging", std::process::id()));
         let result = fs::copy(source, &staging).and_then(|_| fs::rename(&staging, destination));
         let _ = fs::remove_file(&staging);
-        return result.map_err(io_error);
+        result.map_err(io_error)
     }
     #[cfg(not(unix))]
     {

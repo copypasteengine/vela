@@ -131,7 +131,11 @@ pub fn apply_with_bypass(
         version: 3,
         applied_port: port,
         applied_bypass: bypass.windows_override(),
-        original: query_settings()?,
+        original: sanitize_original_settings(
+            query_settings()?,
+            port,
+            crate::local_core::port_is_closed,
+        ),
         applied: Some(Vec::new()),
         restoring: None,
     };
@@ -196,7 +200,15 @@ pub fn update_bypass(
 pub fn restore(data_dir: &Path) -> Result<usize> {
     let path = backup_path(data_dir);
     if !path.exists() {
-        return Ok(0);
+        let cleaned = cleanup_orphaned_vela_proxy(
+            query_settings,
+            restore_value,
+            crate::local_core::port_is_closed,
+        )?;
+        if cleaned {
+            refresh_wininet();
+        }
+        return Ok(usize::from(cleaned));
     }
     let bytes = std::fs::read(&path)
         .with_context(|| format!("读取系统代理备份失败：{}", path.display()))?;
@@ -401,6 +413,109 @@ fn settings_changes(
     changes
 }
 
+fn is_vela_signature_server(server: &str) -> Option<u16> {
+    let mut schemes = std::collections::HashSet::new();
+    let mut port: Option<u16> = None;
+    for entry in server
+        .split(';')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let (scheme, endpoint) = entry.split_once('=')?;
+        let scheme = scheme.trim().to_ascii_lowercase();
+        if !matches!(scheme.as_str(), "http" | "https" | "socks") || !schemes.insert(scheme) {
+            return None;
+        }
+        let port_str = endpoint.trim().strip_prefix(&format!("{PROXY_HOST}:"))?;
+        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let parsed = port_str.parse::<u16>().ok().filter(|p| *p != 0)?;
+        if let Some(prev) = port {
+            if prev != parsed {
+                return None;
+            }
+        } else {
+            port = Some(parsed);
+        }
+    }
+    (schemes.len() == 3).then_some(port).flatten()
+}
+
+fn sanitize_original_settings(
+    mut original: ProxySettings,
+    target_port: u16,
+    is_port_closed: impl Fn(u16) -> bool,
+) -> ProxySettings {
+    if let Some(stale_port) = original
+        .proxy_server
+        .as_ref()
+        .filter(|value| value.kind == "REG_SZ")
+        .and_then(|value| is_vela_signature_server(&value.data))
+    {
+        let enabled = original
+            .proxy_enable
+            .as_ref()
+            .is_some_and(|value| parse_dword(&value.data) == Some(1));
+        if !enabled || stale_port == target_port || is_port_closed(stale_port) {
+            original.proxy_server = None;
+            if enabled {
+                original.proxy_enable = Some(RegistryValue {
+                    kind: "REG_DWORD".into(),
+                    data: "0x0".into(),
+                });
+            }
+        }
+    }
+    original
+}
+
+fn cleanup_orphaned_vela_proxy(
+    mut query: impl FnMut() -> Result<ProxySettings>,
+    mut set: impl FnMut(&str, Option<&RegistryValue>) -> Result<()>,
+    is_port_closed: impl Fn(u16) -> bool,
+) -> Result<bool> {
+    let current = query()?;
+    let Some(port) = current
+        .proxy_server
+        .as_ref()
+        .filter(|value| value.kind == "REG_SZ")
+        .and_then(|value| is_vela_signature_server(&value.data))
+    else {
+        return Ok(false);
+    };
+    if !is_port_closed(port) {
+        return Ok(false);
+    }
+    let was_enabled = current
+        .proxy_enable
+        .as_ref()
+        .is_some_and(|value| parse_dword(&value.data) == Some(1));
+    let disabled = RegistryValue {
+        kind: "REG_DWORD".into(),
+        data: "0x0".into(),
+    };
+    if was_enabled {
+        set(SettingKey::ProxyEnable.name(), Some(&disabled))?;
+    }
+    set(SettingKey::ProxyServer.name(), None)?;
+    let verified = query()?;
+    anyhow::ensure!(
+        verified.proxy_server.is_none(),
+        "清理残留 Vela 系统代理失败：ProxyServer"
+    );
+    if was_enabled {
+        anyhow::ensure!(
+            verified
+                .proxy_enable
+                .as_ref()
+                .is_none_or(|value| parse_dword(&value.data) != Some(1)),
+            "清理残留 Vela 系统代理失败：ProxyEnable"
+        );
+    }
+    Ok(true)
+}
+
 fn server_matches(server: &str, port: u16) -> bool {
     let expected = format!("{PROXY_HOST}:{port}");
     let server = server.trim();
@@ -556,6 +671,20 @@ fn restore_plan(backup: &WindowsProxyBackup, current: &ProxySettings) -> Restore
                     kind: "REG_DWORD".into(),
                     data: "0x0".into(),
                 });
+                if (backup.version >= 3 || backup.applied_bypass.is_some())
+                    && recorded(SettingKey::ProxyOverride)
+                    && (values_equal(
+                        &current.proxy_override,
+                        &backup.original.proxy_override,
+                    ) || matches_intended(
+                        SettingKey::ProxyOverride,
+                        &current.proxy_override,
+                        backup.applied_port,
+                        backup.applied_bypass.as_deref(),
+                    ))
+                {
+                    after.proxy_override = backup.original.proxy_override.clone();
+                }
             } else {
                 after.proxy_server = Some(RegistryValue {
                     kind: "REG_SZ".into(),
@@ -690,23 +819,37 @@ fn parse_dword(value: &str) -> Option<u32> {
         .or_else(|| value.trim().parse().ok())
 }
 
+#[cfg(target_os = "windows")]
 fn refresh_wininet() {
-    const SCRIPT: &str = r#"
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class VelaWinInet {
-    [DllImport("wininet.dll", SetLastError = true)]
-    public static extern bool InternetSetOption(IntPtr hInternet, int option, IntPtr buffer, int length);
+    #[link(name = "wininet")]
+    unsafe extern "system" {
+        fn InternetSetOptionW(
+            h_internet: *mut std::ffi::c_void,
+            dw_option: u32,
+            lp_buffer: *const std::ffi::c_void,
+            dw_buffer_length: u32,
+        ) -> i32;
+    }
+    const INTERNET_OPTION_REFRESH: u32 = 37;
+    const INTERNET_OPTION_SETTINGS_CHANGED: u32 = 39;
+    unsafe {
+        let _ = InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_SETTINGS_CHANGED,
+            std::ptr::null(),
+            0,
+        );
+        let _ = InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_REFRESH,
+            std::ptr::null(),
+            0,
+        );
+    }
 }
-'@
-[VelaWinInet]::InternetSetOption([IntPtr]::Zero, 39, [IntPtr]::Zero, 0) | Out-Null
-[VelaWinInet]::InternetSetOption([IntPtr]::Zero, 37, [IntPtr]::Zero, 0) | Out-Null
-"#;
-    let _ = vela_runtime::background_command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .status();
-}
+
+#[cfg(not(target_os = "windows"))]
+fn refresh_wininet() {}
 
 #[cfg(test)]
 mod tests {
@@ -1261,5 +1404,160 @@ mod tests {
             after.proxy_override.as_ref().map(|v| v.data.as_str()),
             Some("corp.local;extra.internal;<local>")
         );
+    }
+
+    #[test]
+    fn sanitizes_self_poisoned_original_settings_without_touching_third_party_proxies() {
+        let dead_enabled = parse_settings(
+            "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890",
+        );
+        let sanitized = sanitize_original_settings(dead_enabled, 7890, |_| false);
+        assert!(sanitized.proxy_server.is_none());
+        assert_eq!(
+            parse_dword(&sanitized.proxy_enable.unwrap().data),
+            Some(0)
+        );
+
+        let dead_disabled = parse_settings(
+            "ProxyEnable REG_DWORD 0x0\nProxyServer REG_SZ http=127.0.0.1:7891;https=127.0.0.1:7891;socks=127.0.0.1:7891",
+        );
+        let sanitized = sanitize_original_settings(dead_disabled, 7890, |_| false);
+        assert!(sanitized.proxy_server.is_none());
+        assert_eq!(
+            parse_dword(&sanitized.proxy_enable.unwrap().data),
+            Some(0)
+        );
+
+        let live_other_port = parse_settings(
+            "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ http=127.0.0.1:9090;https=127.0.0.1:9090;socks=127.0.0.1:9090",
+        );
+        let kept = sanitize_original_settings(live_other_port, 7890, |_| false);
+        assert!(kept.proxy_server.is_some());
+        assert_eq!(parse_dword(&kept.proxy_enable.unwrap().data), Some(1));
+
+        let closed_other_port = parse_settings(
+            "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ http=127.0.0.1:9090;https=127.0.0.1:9090;socks=127.0.0.1:9090",
+        );
+        let cleared = sanitize_original_settings(closed_other_port, 7890, |port| port == 9090);
+        assert!(cleared.proxy_server.is_none());
+        assert_eq!(parse_dword(&cleared.proxy_enable.unwrap().data), Some(0));
+
+        let third_party = parse_settings(
+            "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ 127.0.0.1:7890",
+        );
+        let kept_third = sanitize_original_settings(third_party, 7890, |_| true);
+        assert_eq!(
+            kept_third.proxy_server.as_ref().map(|v| v.data.as_str()),
+            Some("127.0.0.1:7890")
+        );
+    }
+
+    #[test]
+    fn cleans_orphaned_dead_vela_proxy_only_when_port_is_closed() {
+        let orphan_enabled = RefCell::new(parse_settings(
+            "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890",
+        ));
+        assert!(
+            !cleanup_orphaned_vela_proxy(
+                || Ok(orphan_enabled.borrow().clone()),
+                |name, value| {
+                    set_memory(&orphan_enabled, name, value);
+                    Ok(())
+                },
+                |_| false,
+            )
+            .unwrap()
+        );
+        assert!(orphan_enabled.borrow().proxy_server.is_some());
+
+        assert!(
+            cleanup_orphaned_vela_proxy(
+                || Ok(orphan_enabled.borrow().clone()),
+                |name, value| {
+                    set_memory(&orphan_enabled, name, value);
+                    Ok(())
+                },
+                |port| port == 7890,
+            )
+            .unwrap()
+        );
+        assert!(orphan_enabled.borrow().proxy_server.is_none());
+        assert_eq!(
+            parse_dword(&orphan_enabled.borrow().proxy_enable.as_ref().unwrap().data),
+            Some(0)
+        );
+
+        let orphan_disabled = RefCell::new(parse_settings(
+            "ProxyEnable REG_DWORD 0x0\nProxyServer REG_SZ http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7890",
+        ));
+        assert!(
+            cleanup_orphaned_vela_proxy(
+                || Ok(orphan_disabled.borrow().clone()),
+                |name, value| {
+                    set_memory(&orphan_disabled, name, value);
+                    Ok(())
+                },
+                |port| port == 7890,
+            )
+            .unwrap()
+        );
+        assert!(orphan_disabled.borrow().proxy_server.is_none());
+
+        let foreign = RefCell::new(parse_settings(
+            "ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ 127.0.0.1:7890",
+        ));
+        assert!(
+            !cleanup_orphaned_vela_proxy(
+                || Ok(foreign.borrow().clone()),
+                |name, value| {
+                    set_memory(&foreign, name, value);
+                    Ok(())
+                },
+                |_| true,
+            )
+            .unwrap()
+        );
+        assert!(foreign.borrow().proxy_server.is_some());
+    }
+
+    #[test]
+    fn takeover_restore_clears_vela_proxy_override_when_endpoints_are_emptied() {
+        let mut original = original_settings();
+        original.auto_detect = Some(RegistryValue {
+            kind: "REG_DWORD".into(),
+            data: "0x0".into(),
+        });
+        original.proxy_override = Some(RegistryValue {
+            kind: "REG_SZ".into(),
+            data: "corp.local;<local>".into(),
+        });
+        let mut backup = WindowsProxyBackup {
+            version: 3,
+            applied_port: 7890,
+            applied_bypass: Some("localhost;127.*;<local>".into()),
+            original: original.clone(),
+            applied: Some(MANAGED_KEYS.to_vec()),
+            restoring: None,
+        };
+        let state = fully_applied(&mut backup);
+        // Simulate Windows flipping AutoDetect on NIC toggle.
+        state.borrow_mut().auto_detect = Some(RegistryValue {
+            kind: "REG_DWORD".into(),
+            data: "0x1".into(),
+        });
+        restore_owned_values(
+            &mut backup,
+            || Ok(state.borrow().clone()),
+            |_| Ok(()),
+            |name, value| {
+                set_memory(&state, name, value);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let after = state.borrow();
+        assert!(after.proxy_server.is_none());
+        assert_eq!(parse_dword(&after.proxy_enable.as_ref().unwrap().data), Some(0));
+        assert_eq!(after.proxy_override, original.proxy_override);
     }
 }

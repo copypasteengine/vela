@@ -234,6 +234,59 @@ pub fn update_bypass(
     }
 }
 
+pub fn cleanup_stale(data_dir: &Path) -> Result<usize> {
+    let restored = restore(data_dir)?;
+    if restored > 0 {
+        return Ok(restored);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if data_dir.join(BACKUP_FILE).exists() {
+            return Ok(0);
+        }
+        let mut cleaned = 0usize;
+        let Ok(services) = network_services() else {
+            return Ok(0);
+        };
+        for service in services {
+            let Ok(current) = capture_service(&service) else {
+                continue;
+            };
+            if orphaned_macos_vela_port(&current, crate::local_core::port_is_closed).is_some() {
+                for state_cmd in ["-setwebproxystate", "-setsecurewebproxystate", "-setsocksfirewallproxystate"] {
+                    networksetup(&[state_cmd, &service, "off"])?;
+                }
+                cleaned += 1;
+            }
+        }
+        Ok(cleaned)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::cleanup_stale(data_dir)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Ok(0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn orphaned_macos_vela_port(
+    service: &ServiceBackup,
+    is_port_closed: impl Fn(u16) -> bool,
+) -> Option<u16> {
+    let settings = [&service.web, &service.secure_web, &service.socks];
+    let port = settings[0].port;
+    if port == 0 {
+        return None;
+    }
+    let signature_match = settings
+        .iter()
+        .all(|s| s.enabled && s.server == PROXY_HOST && s.port == port);
+    (signature_match && is_port_closed(port)).then_some(port)
+}
+
 pub fn restore(data_dir: &Path) -> Result<usize> {
     #[cfg(target_os = "macos")]
     {
@@ -724,5 +777,32 @@ mod tests {
         let setting = parse_auto_proxy("URL: http://example.com/proxy.pac\nEnabled: Yes\n");
         assert!(setting.enabled);
         assert_eq!(setting.url, "http://example.com/proxy.pac");
+    }
+
+    #[test]
+    fn orphaned_macos_vela_port_requires_closed_matching_signature() {
+        let vela = ProxySetting {
+            enabled: true,
+            server: "127.0.0.1".into(),
+            port: 7890,
+        };
+        let service = ServiceBackup {
+            name: "Wi-Fi".into(),
+            web: vela.clone(),
+            secure_web: vela.clone(),
+            socks: vela.clone(),
+            auto: AutoProxySetting::default(),
+            bypass: None,
+        };
+        assert_eq!(orphaned_macos_vela_port(&service, |_| true), Some(7890));
+        // Running port must NEVER be cleaned up.
+        assert_eq!(orphaned_macos_vela_port(&service, |_| false), None);
+        // Third-party or partial proxy must NEVER be cleaned up.
+        let mut third_party = service.clone();
+        third_party.web.server = "proxy.corp.local".into();
+        assert_eq!(orphaned_macos_vela_port(&third_party, |_| true), None);
+        let mut partial = service;
+        partial.socks.enabled = false;
+        assert_eq!(orphaned_macos_vela_port(&partial, |_| true), None);
     }
 }

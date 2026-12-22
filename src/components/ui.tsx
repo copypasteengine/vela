@@ -59,6 +59,7 @@ function prefersReducedMotion(): boolean {
 }
 
 const ModalCloseContext = createContext<(() => void) | null>(null);
+const ModalPortalContext = createContext<HTMLElement | null>(null);
 
 export function useModalClose(fallback: () => void): () => void {
   const ctx = useContext(ModalCloseContext);
@@ -298,6 +299,7 @@ export function Select<T extends string>({
   const [activeIndex, setActiveIndex] = useState(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const portalHost = useContext(ModalPortalContext);
   const suppressScrollUntilRef = useRef(0);
   const listId = useId();
   const selectedIndex = options.findIndex((option) => option.value === value);
@@ -307,7 +309,10 @@ export function Select<T extends string>({
     if (disabled || !triggerRef.current) return;
     suppressScrollUntilRef.current = performance.now() + 240;
     let nextRect = triggerRef.current.getBoundingClientRect();
-    if (nextRect.top < 12 || nextRect.bottom > window.innerHeight - 12) {
+    const hostRect = portalHost?.getBoundingClientRect();
+    const minTop = hostRect ? hostRect.top + 12 : 12;
+    const maxBottom = hostRect ? hostRect.bottom - 12 : window.innerHeight - 12;
+    if (nextRect.top < minTop || nextRect.bottom > maxBottom) {
       triggerRef.current.scrollIntoView({ block: "center" });
       nextRect = triggerRef.current.getBoundingClientRect();
     }
@@ -432,12 +437,19 @@ export function Select<T extends string>({
     }
   };
 
+  const hostRect = portalHost ? portalHost.getBoundingClientRect() : null;
+  const viewW = hostRect ? hostRect.width : window.innerWidth;
+  const viewH = hostRect ? hostRect.height : window.innerHeight;
+  const relTop = rect ? rect.top - (hostRect?.top ?? 0) : 0;
+  const relBottom = rect ? rect.bottom - (hostRect?.top ?? 0) : 0;
+  const relLeft = rect ? rect.left - (hostRect?.left ?? 0) : 0;
   const placeAbove = rect
-    ? rect.bottom + 280 > window.innerHeight && rect.top > 300
+    ? relBottom + 280 > viewH && relTop > 300
     : false;
+  const edgePad = hostRect ? 12 : 16;
   const menuWidth = Math.min(
     Math.max(rect?.width ?? 0, 180),
-    window.innerWidth - 32,
+    viewW - edgePad * 2,
   );
 
   return (
@@ -478,14 +490,12 @@ export function Select<T extends string>({
               exit="exit"
               style={{
                 left: Math.max(
-                  16,
-                  Math.min(rect.left, window.innerWidth - menuWidth - 16),
+                  edgePad,
+                  Math.min(relLeft, viewW - menuWidth - edgePad),
                 ),
                 width: menuWidth,
-                top: placeAbove ? undefined : rect.bottom + 6,
-                bottom: placeAbove
-                  ? window.innerHeight - rect.top + 6
-                  : undefined,
+                top: placeAbove ? undefined : relBottom + 6,
+                bottom: placeAbove ? viewH - relTop + 6 : undefined,
                 transformOrigin: placeAbove ? "bottom left" : "top left",
               }}
             >
@@ -516,7 +526,7 @@ export function Select<T extends string>({
             </motion.div>
           )}
         </AnimatePresence>,
-        document.body,
+        portalHost ?? document.body,
       )}
     </div>
   );
@@ -679,6 +689,7 @@ export function Modal({
   const closeTimerRef = useRef<number | null>(null);
   const recoverTimerRef = useRef<number | null>(null);
   const [exiting, setExiting] = useState(false);
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
   const dragControls = useDragControls();
   const dragX = useMotionValue(0);
 
@@ -886,8 +897,11 @@ export function Modal({
               <X size={18} />
             </button>
           </header>
-          <div className="spatial-workbench-body">{children}</div>
-          {footer && <footer className="spatial-workbench-footer">{footer}</footer>}
+          <ModalPortalContext.Provider value={portalHost}>
+            <div className="spatial-workbench-body">{children}</div>
+            {footer && <footer className="spatial-workbench-footer">{footer}</footer>}
+          </ModalPortalContext.Provider>
+          <div ref={setPortalHost} className="spatial-workbench-portals" />
         </motion.aside>
       </motion.div>
     </ModalCloseContext.Provider>,
@@ -931,6 +945,7 @@ export function SpatialDrillDown({
   const closeTimerRef = useRef<number | null>(null);
   const recoverTimerRef = useRef<number | null>(null);
   const [exiting, setExiting] = useState(false);
+  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
 
   const [previousFocus] = useState(() =>
     document.activeElement instanceof HTMLElement

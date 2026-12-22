@@ -508,3 +508,39 @@ fn windows_tray_opens_window_on_left_click_and_keeps_menu_on_right_click() {
         &click(MouseButton::Left, MouseButtonState::Up)
     ));
 }
+
+#[tokio::test]
+async fn tray_exposes_outbound_nic_inside_modes_submenu_and_clears_it() {
+    let dir = TestDir::new();
+    let mut data = config();
+    data.default_outbound_interface = Some("en5".into());
+    data.connection_mode = crate::models::ConnectionMode::Tun;
+    let inner = app(dir.path(), data);
+    let mut snapshot = inner.snapshot().await;
+    let menu = model::menu(&snapshot, false, None, Utc::now());
+    assert_eq!(menu.len(), 13);
+    assert!(menu.iter().all(|e| e.text.chars().count() <= 20));
+    assert!(
+        menu.iter()
+            .filter_map(|e| e.children.as_ref())
+            .flatten()
+            .all(|e| e.children.is_none() && e.text.chars().count() <= 20)
+    );
+    assert_eq!(entry(&menu, "outbound-nic").text, "出站网卡 · en5");
+    assert!(entry(&menu, "clear-outbound-nic").enabled);
+    assert!(model::tooltip(&snapshot, None).contains(" · 网卡 en5"));
+
+    // Clear action is disabled while TUN is connected.
+    snapshot.connection.connected = true;
+    let menu_conn = model::menu(&snapshot, false, None, Utc::now());
+    assert!(!entry(&menu_conn, "clear-outbound-nic").enabled);
+
+    execute(&inner, Action::ClearDefaultOutboundInterface)
+        .await
+        .unwrap();
+    let after = inner.snapshot().await;
+    assert_eq!(after.default_outbound_interface, None);
+    let menu_after = model::menu(&after, false, None, Utc::now());
+    assert_eq!(entry(&menu_after, "outbound-nic").text, "出站网卡 · 跟随系统");
+    assert!(!model::tooltip(&after, None).contains(" · 网卡 "));
+}

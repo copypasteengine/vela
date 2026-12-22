@@ -493,14 +493,31 @@ async fn browser_backend() {
                     Ok(result) => serde_json::to_value(result).unwrap(),
                     Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
+                "set_lan_preferences" => match app.set_lan_preferences(
+                    request["args"]["allowLan"].as_bool().unwrap_or(false),
+                    serde_json::from_value(request["args"]["listenInterfaces"].clone()).unwrap_or_default(),
+                    serde_json::from_value(request["args"]["allowedIps"].clone()).unwrap_or_default(),
+                ).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
+                "cleanup_stale_system_proxy" => match app.cleanup_stale_system_proxy().await {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                },
                 "set_dns_preferences" => match app.set_dns_preferences(
                     serde_json::from_value(request["args"]["preferences"].clone()).unwrap(),
                 ).await {
                     Ok(result) => serde_json::to_value(result).unwrap(),
                     Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
-                "test_dns" => match crate::dns_probe::test_record(serde_json::from_value(request["args"]["preferences"].clone()).unwrap(), request["args"]["domain"].as_str().map(str::to_owned), serde_json::from_value(request["args"]["recordType"].clone()).unwrap_or_default()).await {
-                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
+                "test_dns" => match Box::pin(app.test_dns(
+                    serde_json::from_value(request["args"]["preferences"].clone()).unwrap(),
+                    request["args"]["domain"].as_str().map(str::to_owned),
+                    serde_json::from_value(request["args"]["recordType"].clone()).unwrap_or_default(),
+                )).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(),
+                    Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
                 "configure_sync" => match app.configure_sync(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
@@ -546,8 +563,20 @@ async fn browser_backend() {
                 ).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
                 },
-                "test_rule_match" => match app.test_rule_match(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
+                "test_rule_match" => match Box::pin(app.test_rule_match(serde_json::from_value(request["args"]["input"].clone()).unwrap())).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":error.to_string()})
+                },
+                "set_node_interface_override" => match Box::pin(app.set_node_interface_override(
+                    request["args"]["nodeId"].as_str().unwrap_or_default().into(),
+                    request["args"].get("interfaceName").and_then(serde_json::Value::as_str).map(str::to_owned),
+                )).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")})
+                },
+                "set_rule_interface_override" => match Box::pin(app.set_rule_interface_override(
+                    request["args"]["ruleId"].as_str().unwrap_or_default().into(),
+                    request["args"].get("interfaceName").and_then(serde_json::Value::as_str).map(str::to_owned),
+                )).await {
+                    Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")})
                 },
                 "batch_update_rules" => match app.batch_update_rules(serde_json::from_value(request["args"]["input"].clone()).unwrap()).await {
                     Ok(result) => serde_json::to_value(result).unwrap(), Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")})
@@ -697,6 +726,8 @@ async fn browser_backend() {
                     connection.proxy_port = connection.connected.then(|| request["args"]["proxyPort"].as_u64().unwrap_or(7890) as u16);
                     connection.routing_warning =
                         request["args"]["warning"].as_str().map(str::to_owned);
+                    connection.warning =
+                        request["args"]["connectionWarning"].as_str().map(str::to_owned);
                     if connection.connected && connection_count > 0 {
                         let day = crate::telemetry_store::local_day_key(chrono::Local::now());
                         app.telemetry_store.record_traffic_delta(
@@ -786,8 +817,7 @@ async fn browser_backend() {
                     Err(error) => serde_json::json!({"fixtureError":format!("{error:#}")}),
                 },
                 "get_lan_addresses" => {
-                    let fake_ip_net = app.data.read().await.dns.effective_fake_ip_net();
-                    serde_json::to_value(crate::core::lan_addresses_for(Some(fake_ip_net))).unwrap()
+                    serde_json::to_value(app.lan_addresses().await).unwrap()
                 }
                 "list_network_interfaces" => match app
                     .list_network_interfaces(request["args"]["refresh"].as_bool().unwrap_or(false))

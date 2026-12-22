@@ -28,15 +28,18 @@
 
 /* Subtle Actionable Overview Notice Pill (Only shown on warning/error/scan) */
 .overview-notice.hz0-notice {
-  position: fixed;
-  top: 54px;
-  left: 50%;
-  transform: translateX(-50%);
+  position: absolute;
+  top: 10px;
+  left: 0;
+  right: 0;
+  margin-inline: auto;
   z-index: 34;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(680px, calc(100vw - 48px));
+  width: fit-content;
+  max-width: min(560px, calc(100% - 48px));
+  box-sizing: border-box;
   padding: 6px 13px;
   border-radius: var(--radius-pill);
   background: var(--chrome-bg-strong);
@@ -82,12 +85,15 @@
   font-size: var(--fs-meta);
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
 .overview-notice-details {
   margin: 0;
+  max-height: min(260px, calc(100vh - 160px));
+  overflow-y: auto;
   color: var(--text-soft);
   font-size: var(--fs-body);
   line-height: 1.65;
@@ -363,6 +369,38 @@
 
 .overview-exit-delay-btn:active:not(:disabled) {
   transform: scale(0.96);
+}
+
+.overview-nic-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.overview-nic-chip.is-locked {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line, var(--hairline));
+}
+
+.overview-nic-chip:hover {
+  color: var(--text);
+  border-color: var(--line-strong, var(--hairline));
 }
 
 .hz0-ip-tools {

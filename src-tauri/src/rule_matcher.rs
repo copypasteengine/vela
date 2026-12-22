@@ -24,6 +24,12 @@ pub struct RuleTestInput {
     pub port: Option<u16>,
     #[serde(default)]
     pub network: Option<String>,
+    #[serde(default)]
+    pub src_ip: Option<String>,
+    #[serde(default)]
+    pub inbound_name: Option<String>,
+    #[serde(default)]
+    pub inbound_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,6 +54,12 @@ pub struct RuleTestResult {
     pub normalized_process: Option<String>,
     pub normalized_port: Option<u16>,
     pub normalized_network: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized_src_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized_inbound_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalized_inbound_port: Option<u16>,
     pub routing_mode: String,
     pub effective_target: RuleTarget,
     pub effective_reason: String,
@@ -69,6 +81,9 @@ struct ParsedTarget {
     process_path: Option<String>,
     port: Option<u16>,
     network: Option<String>,
+    src_ip: Option<IpAddr>,
+    inbound_name: Option<String>,
+    inbound_port: Option<u16>,
 }
 
 fn extract_port_from_target(raw: &str) -> Option<u16> {
@@ -210,6 +225,35 @@ fn parse_target(input: &RuleTestInput) -> Result<ParsedTarget> {
         anyhow::ensure!(port >= 1, "测试端口需为 1–65535 的整数");
     }
 
+    let explicit_src_ip = input
+        .src_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<IpAddr>().context("来源 IP 地址格式不正确"))
+        .transpose()?;
+
+    let explicit_inbound_name = match input.inbound_name.as_deref() {
+        Some(raw) => {
+            if raw.chars().any(char::is_control) {
+                bail!("入站名称不能包含控制字符");
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.len() > 128 || trimmed.chars().any(|ch| ch.is_whitespace() || ch == ',') {
+                bail!("入站名称不能包含空格、逗号或超过 128 字节");
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+
+    if let Some(port) = input.inbound_port {
+        anyhow::ensure!(port >= 1, "入站端口需为 1–65535 的整数");
+    }
+
     let ip = explicit_ip.or(query_ip);
     let process_raw = explicit_process.or(query_process);
     let port = input
@@ -221,8 +265,11 @@ fn parse_target(input: &RuleTestInput) -> Result<ParsedTarget> {
         && process_raw.is_none()
         && port.is_none()
         && explicit_network.is_none()
+        && explicit_src_ip.is_none()
+        && explicit_inbound_name.is_none()
+        && input.inbound_port.is_none()
     {
-        bail!("请输入要测试的域名、IP、进程、端口或协议");
+        bail!("请输入要测试的域名、IP、进程、端口、协议或来源 / 入站条件");
     }
 
     let (process_name, process_path) = match process_raw {
@@ -241,6 +288,9 @@ fn parse_target(input: &RuleTestInput) -> Result<ParsedTarget> {
         process_path,
         port,
         network: explicit_network,
+        src_ip: explicit_src_ip,
+        inbound_name: explicit_inbound_name,
+        inbound_port: input.inbound_port,
     })
 }
 
@@ -494,8 +544,44 @@ fn evaluate_atomic(
                 AtomicMatch::NoMatch
             }
         }
+        MatchType::SrcIpCidr => {
+            if let Some(src_ip) = target.src_ip {
+                if value
+                    .trim()
+                    .parse::<IpNet>()
+                    .is_ok_and(|net| net.contains(&src_ip))
+                {
+                    AtomicMatch::Matched
+                } else {
+                    AtomicMatch::NoMatch
+                }
+            } else {
+                AtomicMatch::NoMatch
+            }
+        }
         MatchType::DstPort => {
             if target.port.is_some_and(|p| match_dst_port(p, value)) {
+                AtomicMatch::Matched
+            } else {
+                AtomicMatch::NoMatch
+            }
+        }
+        MatchType::InName => {
+            if target
+                .inbound_name
+                .as_deref()
+                .is_some_and(|name| name == value.trim())
+            {
+                AtomicMatch::Matched
+            } else {
+                AtomicMatch::NoMatch
+            }
+        }
+        MatchType::InPort => {
+            if target
+                .inbound_port
+                .is_some_and(|p| match_dst_port(p, value))
+            {
                 AtomicMatch::Matched
             } else {
                 AtomicMatch::NoMatch
@@ -525,10 +611,13 @@ fn parse_classical_line(line: &str) -> Option<(MatchType, &str)> {
         "DOMAIN-REGEX" => MatchType::DomainRegex,
         "IP-CIDR" => MatchType::IpCidr,
         "IP-CIDR6" => MatchType::IpCidr6,
+        "SRC-IP-CIDR" | "SRC-IP-CIDR6" => MatchType::SrcIpCidr,
         "GEOIP" => MatchType::GeoIp,
         "PROCESS-NAME" => MatchType::ProcessName,
         "PROCESS-PATH" => MatchType::ProcessPath,
         "DST-PORT" => MatchType::DstPort,
+        "IN-NAME" => MatchType::InName,
+        "IN-PORT" => MatchType::InPort,
         "NETWORK" => MatchType::Network,
         _ => return None,
     };
@@ -851,8 +940,8 @@ pub fn evaluate_with_interface(
                                 match_type: rule.match_type,
                                 value: rule.value.clone(),
                                 target: rule.target.clone(),
-                                outbound_interface: rule
-                                    .outbound_interface_trimmed()
+                                outbound_interface: data
+                                    .effective_rule_interface(rule)
                                     .map(str::to_string),
                                 source_name,
                                 matched_entry: Some(entry),
@@ -873,8 +962,8 @@ pub fn evaluate_with_interface(
                         match_type: rule.match_type,
                         value: rule.value.clone(),
                         target: rule.target.clone(),
-                        outbound_interface: rule
-                            .outbound_interface_trimmed()
+                        outbound_interface: data
+                            .effective_rule_interface(rule)
                             .map(str::to_string),
                         source_name,
                         matched_entry: None,
@@ -972,6 +1061,9 @@ pub fn evaluate_with_interface(
         normalized_process: target.process_path.or(target.process_name),
         normalized_port: target.port,
         normalized_network: target.network,
+        normalized_src_ip: target.src_ip.map(|ip| ip.to_string()),
+        normalized_inbound_name: target.inbound_name,
+        normalized_inbound_port: target.inbound_port,
         routing_mode,
         effective_target,
         effective_reason,
@@ -1425,5 +1517,126 @@ mod tests {
         );
         assert_eq!(hit.outbound_interface_source.as_deref(), Some("loopback"));
         assert!(hit.notes.iter().any(|n| n.contains("回环")));
+    }
+
+    #[test]
+    fn matches_src_ip_in_name_in_port_and_respects_rule_interface_overrides() {
+        let dir = TestDir::new();
+        let mut data = test_support::config();
+        data.direct_only = false;
+        data.global_proxy = false;
+        data.default_outbound_interface = Some("en0".into());
+
+        let mut r_src = local_rule(
+            "r-src",
+            MatchType::SrcIpCidr,
+            "192.168.10.0/24",
+            RuleTarget { kind: TargetKind::Direct, value: None },
+        );
+        r_src.outbound_interface = Some("en-remote".into());
+        let r_src6 = local_rule(
+            "r-src6",
+            MatchType::SrcIpCidr,
+            "fd00::/64",
+            RuleTarget { kind: TargetKind::Reject, value: None },
+        );
+        let r_in_name = local_rule(
+            "r-in-name",
+            MatchType::InName,
+            "vela-lan-0",
+            RuleTarget { kind: TargetKind::Direct, value: None },
+        );
+        let r_in_port = local_rule(
+            "r-in-port",
+            MatchType::InPort,
+            "7890/7895-7899",
+            RuleTarget { kind: TargetKind::Default, value: None },
+        );
+        data.rules = vec![r_src, r_src6, r_in_name, r_in_port];
+        data.rule_interface_overrides.insert("r-src".into(), "en5".into());
+        data.normalize();
+
+        let active = std::collections::HashSet::from(["en0".to_string(), "en5".to_string()]);
+        let hit_src = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                src_ip: Some("192.168.10.42".into()),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(hit_src.matched_rule.as_ref().unwrap().rule_id, "r-src");
+        assert_eq!(hit_src.outbound_interface.as_deref(), Some("en5"));
+        assert_eq!(hit_src.outbound_interface_source.as_deref(), Some("rule"));
+
+        // Overriding with __default__ falls back to default_outbound_interface.
+        data.rule_interface_overrides
+            .insert("r-src".into(), crate::models::INTERFACE_OVERRIDE_DEFAULT.into());
+        let hit_src_default = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                src_ip: Some("192.168.10.42".into()),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(hit_src_default.outbound_interface.as_deref(), Some("en0"));
+        assert_eq!(hit_src_default.outbound_interface_source.as_deref(), Some("global"));
+
+        let hit_src6 = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                src_ip: Some("fd00::12".into()),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(hit_src6.matched_rule.as_ref().unwrap().rule_id, "r-src6");
+
+        let hit_name = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                inbound_name: Some("vela-lan-0".into()),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(hit_name.matched_rule.as_ref().unwrap().rule_id, "r-in-name");
+
+        let hit_port = evaluate_with_interface(
+            &data,
+            dir.path(),
+            RuleTestInput {
+                inbound_port: Some(7897),
+                ..Default::default()
+            },
+            Some("en0"),
+            Some(&active),
+        )
+        .unwrap();
+        assert_eq!(hit_port.matched_rule.as_ref().unwrap().rule_id, "r-in-port");
+
+        // Validation guards
+        let mut bad_in_name = local_rule(
+            "bad",
+            MatchType::InName,
+            "vela-lan-0\n",
+            RuleTarget { kind: TargetKind::Direct, value: None },
+        );
+        assert!(bad_in_name.validate().is_err());
+        bad_in_name.value = "a,b".into();
+        assert!(bad_in_name.validate().is_err());
     }
 }

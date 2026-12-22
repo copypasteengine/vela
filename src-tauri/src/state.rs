@@ -85,7 +85,7 @@ pub struct AppInner {
     pub log_demand: AtomicBool,
     pub log_notify: tokio::sync::Notify,
     pub kernel_logs: std::sync::Mutex<VecDeque<KernelLogEntry>>,
-    pub lan_ip_cache: std::sync::Mutex<Option<(Instant, Option<String>)>>,
+    pub lan_ip_cache: std::sync::Mutex<Option<(Instant, String, Option<String>)>>,
     pub os_outbound_interface: std::sync::Mutex<Option<String>>,
     pub network_interfaces_cache:
         std::sync::Mutex<Option<(Instant, Vec<crate::network_interfaces::NetworkInterfaceView>)>>,
@@ -265,16 +265,49 @@ fn clear_stale_probe_files(runtime_dir: &std::path::Path) {
 }
 
 impl AppInner {
-    pub(crate) fn cached_lan_ipv4(&self, fake_ip_net: Option<ipnet::Ipv4Net>) -> Option<String> {
+    pub(crate) fn cached_lan_ipv4_for(
+        &self,
+        fake_ip_net: Option<ipnet::Ipv4Net>,
+        listen_interfaces: &[String],
+        default_outbound_interface: Option<&str>,
+    ) -> Option<String> {
         const TTL: Duration = Duration::from_secs(5);
-        if let Some((captured_at, value)) = self.lan_ip_cache.lock_recover().as_ref() {
-            if captured_at.elapsed() < TTL {
+        let key = format!(
+            "{:?}|{}|{}",
+            fake_ip_net,
+            listen_interfaces.join(","),
+            default_outbound_interface.unwrap_or_default()
+        );
+        if let Some((captured_at, cached_key, value)) = self.lan_ip_cache.lock_recover().as_ref() {
+            if captured_at.elapsed() < TTL && *cached_key == key {
                 return value.clone();
             }
         }
-        let fresh = crate::core::lan_ipv4_for(fake_ip_net);
-        *self.lan_ip_cache.lock_recover() = Some((Instant::now(), fresh.clone()));
+        let fresh = crate::core::lan_ipv4_for_selection(
+            fake_ip_net,
+            listen_interfaces,
+            default_outbound_interface,
+        );
+        *self.lan_ip_cache.lock_recover() = Some((Instant::now(), key, fresh.clone()));
         fresh
+    }
+
+    pub async fn lan_addresses(&self) -> Vec<crate::core::LanAddress> {
+        let (allow_lan, listen_interfaces, default_outbound_interface) = {
+            let data = self.data.read().await;
+            (
+                data.allow_lan,
+                data.lan_listen_interfaces.clone(),
+                data.default_outbound_interface.clone(),
+            )
+        };
+        let interfaces = self.list_network_interfaces(false).await.unwrap_or_default();
+        crate::core::lan_addresses_from_interfaces(
+            &interfaces,
+            &listen_interfaces,
+            default_outbound_interface.as_deref(),
+            allow_lan,
+        )
     }
 
     pub(crate) fn invalidate_lan_ipv4_cache(&self) {
@@ -303,8 +336,12 @@ impl AppInner {
         } else {
             data.proxy_port
         };
-        self.cached_lan_ipv4(Some(data.dns.effective_fake_ip_net()))
-            .map(|address| format!("{address}:{port}"))
+        self.cached_lan_ipv4_for(
+            Some(data.dns.effective_fake_ip_net()),
+            &data.lan_listen_interfaces,
+            data.default_outbound_interface.as_deref(),
+        )
+        .map(|address| format!("{address}:{port}"))
     }
 
     pub(crate) fn set_log_demand(&self, enabled: bool) {
@@ -474,10 +511,9 @@ impl AppInner {
             .iter()
             .map(|source| (source.id.as_str(), source.name.as_str()))
             .collect();
-        let has_explicit_interfaces = data
-            .nodes
-            .iter()
-            .any(|node| data.effective_node_interface(node).is_some());
+        let has_explicit_interfaces = data.nodes.iter().any(|node| {
+            data.effective_node_interface(node).is_some() || node.proxy_interface_name().is_some()
+        });
         let fake_ip_net = data.dns.effective_fake_ip_net();
         let active_interfaces = has_explicit_interfaces
             .then(|| crate::network_interfaces::active_interface_names(&[], Some(fake_ip_net)));
@@ -493,11 +529,8 @@ impl AppInner {
                     .map(|(code, _)| code.clone());
                 let region_pinned = pinned_region.is_some();
                 let interface_name = data.effective_node_interface(node).map(str::to_owned);
-                let interface_overridden = node.is_direct()
-                    && data
-                        .direct_interface_overrides
-                        .get(&node.id)
-                        .is_some_and(|v| !v.trim().is_empty());
+                let configured_interface_name = node.proxy_interface_name().map(str::to_owned);
+                let interface_overridden = data.node_interface_overridden(node);
                 let interface_online = interface_name.as_deref().and_then(|iface| {
                     active_interfaces
                         .as_ref()
@@ -544,6 +577,7 @@ impl AppInner {
                     region_pinned,
                     pinned_region,
                     interface_name,
+                    configured_interface_name,
                     interface_overridden,
                     interface_online,
                     stability: (!node.is_direct())
@@ -701,6 +735,8 @@ impl AppInner {
             global_proxy: data.global_proxy,
             connection_mode: data.connection_mode,
             allow_lan: data.allow_lan,
+            lan_listen_interfaces: data.lan_listen_interfaces.clone(),
+            lan_allowed_ips: data.lan_allowed_ips.clone(),
             proxy_port: data.proxy_port,
             lan_endpoint,
             scan,

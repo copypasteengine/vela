@@ -92,6 +92,12 @@ pub struct ConnectionMetadata {
     pub destination_port: String,
     #[serde(rename = "inboundName", default)]
     pub inbound_name: String,
+    #[serde(rename = "inboundIP", default)]
+    pub inbound_ip: String,
+    #[serde(rename = "inboundPort", default)]
+    pub inbound_port: String,
+    #[serde(rename = "inboundUser", default)]
+    pub inbound_user: String,
     #[serde(default)]
     pub host: String,
     #[serde(default)]
@@ -301,6 +307,25 @@ pub async fn close_connection(
     anyhow::ensure!(
         response.status().is_success() || response.status() == reqwest::StatusCode::NOT_FOUND,
         "结束连接失败：HTTP {}",
+        response.status()
+    );
+    Ok(())
+}
+
+pub async fn close_all_connections(
+    client: &reqwest::Client,
+    controller: &ControllerInfo,
+) -> Result<()> {
+    let response = client
+        .delete(format!("http://127.0.0.1:{}/connections", controller.port))
+        .timeout(Duration::from_secs(5))
+        .bearer_auth(&controller.secret)
+        .send()
+        .await
+        .context("结束全部连接请求失败")?;
+    anyhow::ensure!(
+        response.status().is_success() || response.status() == reqwest::StatusCode::NOT_FOUND,
+        "结束全部连接失败：HTTP {}",
         response.status()
     );
     Ok(())

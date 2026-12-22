@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { NetworkInterfaceView } from "../types";
@@ -113,6 +114,24 @@ export default function InterfacePicker({
   useEffect(() => {
     if (externalInterfaces) return;
     void load(false);
+  }, [externalInterfaces, load]);
+
+  useEffect(() => {
+    if (
+      externalInterfaces ||
+      typeof window === "undefined" ||
+      !("__TAURI_INTERNALS__" in window)
+    ) {
+      return;
+    }
+    let active = true;
+    const stop = listen("vela://network-changed", () => {
+      if (active) void load(true);
+    });
+    return () => {
+      active = false;
+      void stop.then((unlisten) => unlisten()).catch(() => undefined);
+    };
   }, [externalInterfaces, load]);
 
   const items = externalInterfaces ?? loaded;

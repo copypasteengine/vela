@@ -24,6 +24,8 @@ const defaults: DnsPreferences = {
     "https://dns.alidns.com/dns-query",
     "https://doh.pub/dns-query",
   ],
+  directNameserver: [],
+  directNameserverFollowPolicy: false,
 };
 
 type Mapping = { domain: string; addresses: string[]; outboundNodeId?: string };
@@ -32,6 +34,8 @@ type Section = "service" | "policies" | "hosts" | "exceptions";
 const draftOf = (p: DnsPreferences) => ({
   bootstrap: p.bootstrap,
   upstreams: p.upstreams,
+  directNameserver: p.directNameserver || [],
+  directNameserverFollowPolicy: Boolean(p.directNameserverFollowPolicy),
   policies: Object.entries(p.policies || {}).map(([domain, addresses]) => {
     const outboundNodeId =
       p.policyOutbounds?.[domain] ?? p.policyOutbounds?.[normalizedDomain(domain)];
@@ -49,16 +53,38 @@ const draftOf = (p: DnsPreferences) => ({
   fakeIpRange: p.fakeIpRange || "",
 });
 
-const defaultService = (p: { bootstrap: string[]; upstreams: string[] }) =>
+const defaultUpstreams = (p: { bootstrap: string[]; upstreams: string[] }) =>
   JSON.stringify([p.bootstrap, p.upstreams]) ===
   JSON.stringify([defaults.bootstrap, defaults.upstreams]);
+
+const defaultService = (p: {
+  bootstrap: string[];
+  upstreams: string[];
+  directNameserver?: string[];
+  directNameserverFollowPolicy?: boolean;
+}) =>
+  JSON.stringify([
+    p.bootstrap,
+    p.upstreams,
+    p.directNameserver || [],
+    Boolean(p.directNameserverFollowPolicy),
+  ]) === JSON.stringify([defaults.bootstrap, defaults.upstreams, [], false]);
 
 const scopedPreferences = (
   p: DnsPreferences,
   section: Section,
 ): DnsPreferences =>
   section === "service"
-    ? { bootstrap: p.bootstrap, upstreams: p.upstreams }
+    ? {
+        bootstrap: p.bootstrap,
+        upstreams: p.upstreams,
+        ...(p.directNameserver?.length
+          ? { directNameserver: p.directNameserver }
+          : {}),
+        ...(p.directNameserverFollowPolicy
+          ? { directNameserverFollowPolicy: true }
+          : {}),
+      }
     : {
         ...defaults,
         ...(section === "policies"
@@ -191,7 +217,7 @@ export default function DnsSettings({
   const [draft, setDraft] = useState(() =>
     draftOf(scopedPreferences(preferences, section)),
   );
-  const [customService, setCustomService] = useState(!defaultService(preferences));
+  const [customService, setCustomService] = useState(!defaultUpstreams(preferences));
   const [customFakeIp, setCustomFakeIp] = useState(() => {
     const r = (preferences.fakeIpRange || "").trim();
     return Boolean(r && r !== "198.19.0.1/16");
@@ -247,9 +273,13 @@ export default function DnsSettings({
           isEcho && current.bootstrap.at(-1) === ""
             ? [...next.bootstrap, ""]
             : next.bootstrap,
+        directNameserver:
+          isEcho && current.directNameserver.at(-1) === ""
+            ? [...next.directNameserver, ""]
+            : next.directNameserver,
       });
       setCustomService((prev) =>
-        isEcho ? prev || !defaultService(next) : !defaultService(next),
+        isEcho ? prev || !defaultUpstreams(next) : !defaultUpstreams(next),
       );
     } else if (section === "policies") {
       const trailingBlanks = isEcho
@@ -367,6 +397,40 @@ export default function DnsSettings({
             )
           : currentPrefs.upstreams;
 
+      let directNameserver = currentPrefs.directNameserver || [];
+      let directNameserverFollowPolicy = Boolean(
+        currentPrefs.directNameserverFollowPolicy,
+      );
+      if (section === "service") {
+        const rawDirect = sourceDraft.directNameserver;
+        const cleanedDirect: string[] = [];
+        const seenDirect = new Set<string>();
+        rawDirect.forEach((raw, i) => {
+          if (/[\x00-\x1f\x7f]/.test(raw)) {
+            nextErrors[`directNameserver-${i}`] = "直连 DNS 不能包含控制字符。";
+            return;
+          }
+          const trimmed = raw.trim();
+          if (!trimmed) return;
+          if (!validResolver(trimmed)) {
+            nextErrors[`directNameserver-${i}`] =
+              "请填写 IP、IP:端口、HTTPS 地址或 system。";
+            return;
+          }
+          if (!seenDirect.has(trimmed)) {
+            seenDirect.add(trimmed);
+            cleanedDirect.push(trimmed);
+          }
+        });
+        if (cleanedDirect.length > 8) {
+          nextErrors["directNameserver"] = "直连 DNS 最多 8 个。";
+        }
+        directNameserver = cleanedDirect;
+        directNameserverFollowPolicy = Boolean(
+          sourceDraft.directNameserverFollowPolicy,
+        );
+      }
+
       const mappings = (rows: Mapping[], kind: "policies" | "hosts") => {
         const result: Record<string, string[]> = Object.create(null);
         const outbounds: Record<string, string> = Object.create(null);
@@ -453,6 +517,10 @@ export default function DnsSettings({
       return {
         bootstrap,
         upstreams,
+        ...(directNameserver.length ? { directNameserver } : {}),
+        ...(directNameserverFollowPolicy
+          ? { directNameserverFollowPolicy: true }
+          : {}),
         policies,
         ...(Object.keys(policyOutbounds).length ? { policyOutbounds } : {}),
         hosts,
@@ -492,6 +560,8 @@ export default function DnsSettings({
                 ...preferencesRef.current,
                 bootstrap: defaults.bootstrap,
                 upstreams: defaults.upstreams,
+                directNameserver: undefined,
+                directNameserverFollowPolicy: undefined,
               }
             : parseForCommit(currentDraft, true, currentCommitFakeIp);
           if (!next) {
@@ -605,6 +675,36 @@ export default function DnsSettings({
     }
   }, [blocked, commitDraft]);
 
+  const resetUpstreamsToRecommended = () => {
+    const prevDraft = draftRef.current;
+    const prevCustom = customServiceRef.current;
+    const nextDraft = {
+      ...prevDraft,
+      bootstrap: defaults.bootstrap,
+      upstreams: defaults.upstreams,
+    };
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
+    setCustomService(false);
+    setErrors((current) => {
+      const copy = { ...current };
+      for (const key of Object.keys(copy)) {
+        if (key.startsWith("upstreams") || key.startsWith("bootstrap")) {
+          delete copy[key];
+        }
+      }
+      return copy;
+    });
+    setError(null);
+    void commitDraft(nextDraft, false).then((ok) => {
+      if (!ok && !pendingCommitRef.current) {
+        draftRef.current = prevDraft;
+        setDraft(prevDraft);
+        setCustomService(prevCustom);
+      }
+    });
+  };
+
   const resetToRecommended = () => {
     const prevDraft = draftRef.current;
     const prevCustom = customServiceRef.current;
@@ -612,6 +712,8 @@ export default function DnsSettings({
       ...prevDraft,
       bootstrap: defaults.bootstrap,
       upstreams: defaults.upstreams,
+      directNameserver: [],
+      directNameserverFollowPolicy: false,
     };
     draftRef.current = nextDraft;
     setDraft(nextDraft);
@@ -818,7 +920,7 @@ export default function DnsSettings({
                   if (isCustom) {
                     setCustomService(true);
                   } else {
-                    resetToRecommended();
+                    resetUpstreamsToRecommended();
                   }
                 }}
               />
@@ -854,6 +956,52 @@ export default function DnsSettings({
               </div>
             </div>
           )}
+
+          <div className="dns-direct-block">
+            <div className="tun-addresses-head">
+              <span>直连出口 DNS（可选）</span>
+              <small>
+                仅用于直连连接的目标域名解析，留空时跟随默认服务。支持 IP、IP:端口、HTTPS 地址或 system。
+              </small>
+            </div>
+            {list(
+              "直连 DNS 地址",
+              draft.directNameserver,
+              "directNameserver",
+              (directNameserver) => change({ directNameserver }),
+              "例如 192.168.1.53",
+              (directNameserver) =>
+                void commitDraft({ ...draftRef.current, directNameserver }),
+            )}
+            <div className="settings-item-row">
+              <div>
+                <span>直连查询同时遵循域名专用 DNS</span>
+                <small>
+                  开启后，若域名命中「指定网站解析」，直连流量也会优先使用对应的专用 DNS。
+                </small>
+              </div>
+              <div className="settings-row-select">
+                <Select
+                  ariaLabel="直连查询同时遵循域名专用 DNS"
+                  value={draft.directNameserverFollowPolicy ? "on" : "off"}
+                  disabled={blocked}
+                  options={[
+                    { value: "off", label: "关闭（默认）" },
+                    { value: "on", label: "启用" },
+                  ]}
+                  onChange={(value) => {
+                    const nextFollow = value === "on";
+                    const nextDraft = {
+                      ...draftRef.current,
+                      directNameserverFollowPolicy: nextFollow,
+                    };
+                    change({ directNameserverFollowPolicy: nextFollow });
+                    void commitDraft(nextDraft);
+                  }}
+                />
+              </div>
+            </div>
+          </div>
 
           <div className="dns-test">
             <div className="dns-test-head">
@@ -922,6 +1070,7 @@ export default function DnsSettings({
                     <small>
                       {r.server} · {r.elapsedMs} ms
                       {r.matchedRule ? ` · 命中：${r.matchedRule}` : ""}
+                      {r.boundInterface ? ` · 经网卡 ${r.boundInterface}` : ""}
                     </small>
                   </div>
                 ))}

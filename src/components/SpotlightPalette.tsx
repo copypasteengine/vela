@@ -17,7 +17,12 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
-import type { RuleTestResult, Snapshot, ThemePreference } from "../types";
+import type {
+  NetworkInterfaceView,
+  RuleTestResult,
+  Snapshot,
+  ThemePreference,
+} from "../types";
 import { countryName, cx, isDirectNode, matchTypeLabels, targetLabel } from "../utils";
 import type { Page } from "./CommandBar";
 import { SearchClearButton } from "./ui";
@@ -47,6 +52,7 @@ export default function SpotlightPalette({
   onTestDelays,
   onCopyTerminal,
   onCycleTheme,
+  onSetDefaultOutboundInterface,
 }: {
   open: boolean;
   onClose: () => void;
@@ -59,10 +65,12 @@ export default function SpotlightPalette({
   onTestDelays: () => void;
   onCopyTerminal: () => void;
   onCycleTheme: (next: ThemePreference) => void;
+  onSetDefaultOutboundInterface?: (interfaceName: string | null) => void;
 }) {
   const [query, setQuery] = useState("");
   const [focusIdx, setFocusIdx] = useState(0);
   const [traceResult, setTraceResult] = useState<RuleTestResult | null>(null);
+  const [interfaces, setInterfaces] = useState<NetworkInterfaceView[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -94,7 +102,17 @@ export default function SpotlightPalette({
     const raf = window.requestAnimationFrame(() => {
       inputRef.current?.focus({ preventScroll: true });
     });
-    return () => window.cancelAnimationFrame(raf);
+    let active = true;
+    void api
+      .listNetworkInterfaces(false)
+      .then((list) => {
+        if (active) setInterfaces(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      window.cancelAnimationFrame(raf);
+    };
   }, [open]);
 
   // Live domain / IP rule match diagnosis directly inside Spotlight ⌘K!
@@ -205,8 +223,52 @@ export default function SpotlightPalette({
       },
     ];
 
-    return [...actionItems, ...regionItems, ...navItems];
+    const tunActive = connected && snapshot.connectionMode === "tun";
+    const physicalNics = interfaces.filter(
+      (nic) => nic.usable && nic.isPhysical && !nic.isVirtual,
+    );
+    const nicItems: PaletteItem[] = onSetDefaultOutboundInterface
+      ? [
+          {
+            id: "nic-auto",
+            group: "出站网卡",
+            label: "跟随系统默认路由",
+            hint: tunActive
+              ? "请先断开 TUN"
+              : !snapshot.defaultOutboundInterface
+                ? "当前"
+                : snapshot.osOutboundInterface
+                  ? `系统：${snapshot.osOutboundInterface}`
+                  : "自动选择",
+            icon: "action",
+            run: () => {
+              if (!tunActive) onSetDefaultOutboundInterface(null);
+            },
+          },
+          ...physicalNics.map((nic) => {
+            const isCurrent = snapshot.defaultOutboundInterface === nic.name;
+            const detail = [nic.displayName, nic.ipv4[0]].filter(Boolean).join(" · ");
+            return {
+              id: `nic-${nic.name}`,
+              group: "出站网卡",
+              label: `出站网卡 · ${nic.name}`,
+              hint: tunActive
+                ? "请先断开 TUN"
+                : isCurrent
+                  ? `当前${detail ? ` · ${detail}` : ""}`
+                  : detail || undefined,
+              icon: "action" as const,
+              run: () => {
+                if (!tunActive) onSetDefaultOutboundInterface(nic.name);
+              },
+            };
+          }),
+        ]
+      : [];
+
+    return [...actionItems, ...nicItems, ...regionItems, ...navItems];
   }, [
+    interfaces,
     mod,
     onConnect,
     onCopyTerminal,
@@ -215,6 +277,7 @@ export default function SpotlightPalette({
     onNavigate,
     onSelectAuto,
     onSelectRegion,
+    onSetDefaultOutboundInterface,
     onTestDelays,
     snapshot,
   ]);
@@ -361,6 +424,9 @@ export default function SpotlightPalette({
                     </strong>
                     <div className="cmd-trace-sub">
                       {traceResult.effectiveReason}
+                      {traceResult.outboundInterface
+                        ? ` · 网卡 ${traceResult.outboundInterface}`
+                        : ""}
                       {traceResult.matchedRule && (
                         <>
                           {" · "}

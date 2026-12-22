@@ -139,6 +139,8 @@ pub struct TrafficHistoryReport {
     pub hosts: Vec<TrafficRankingItem>,
     pub nodes: Vec<TrafficRankingItem>,
     pub subscriptions: Vec<TrafficRankingItem>,
+    #[serde(default)]
+    pub interfaces: Vec<TrafficRankingItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1181,6 +1183,7 @@ fn query_traffic_history_db(conn: &Connection, days: u32) -> Result<TrafficHisto
     let hosts = query_scope_ranking(conn, "host", &start_str, &end_str)?;
     let nodes = query_scope_ranking(conn, "node", &start_str, &end_str)?;
     let subscriptions = query_scope_ranking(conn, "subscription", &start_str, &end_str)?;
+    let interfaces = query_scope_ranking(conn, "interface", &start_str, &end_str)?;
 
     Ok(TrafficHistoryReport {
         days,
@@ -1191,6 +1194,7 @@ fn query_traffic_history_db(conn: &Connection, days: u32) -> Result<TrafficHisto
         hosts,
         nodes,
         subscriptions,
+        interfaces,
     })
 }
 
@@ -1402,6 +1406,7 @@ fn writer_loop(
                             hosts: Vec::new(),
                             nodes: Vec::new(),
                             subscriptions: Vec::new(),
+                            interfaces: Vec::new(),
                         }),
                     };
                     last_flush = Instant::now();
@@ -1658,6 +1663,23 @@ mod tests {
         assert_eq!(report.processes[0].label, "Cursor");
         assert_eq!(report.nodes[0].key, "node-1");
         assert_eq!(report.nodes[0].connection_count, 3);
+
+        // Verify scope_kind = "interface" persists cleanly with zero schema change.
+        reopened.record_traffic_delta(
+            &local_day_key(Local::now()),
+            "interface",
+            "en5",
+            "en5",
+            123,
+            456,
+            2,
+        );
+        reopened.flush_sync();
+        let report_with_nic = reopened.traffic_history(7).unwrap();
+        assert_eq!(report_with_nic.interfaces.len(), 1);
+        assert_eq!(report_with_nic.interfaces[0].label, "en5");
+        assert_eq!(report_with_nic.interfaces[0].total, 579);
+        assert_eq!(report_with_nic.interfaces[0].connection_count, 2);
     }
 
     #[test]

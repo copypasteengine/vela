@@ -854,7 +854,20 @@ try {
     assert(copied.includes(`http://${lanEndpoint}`) && copied.includes(`socks5h://${lanEndpoint}`));
     assert(!copied.includes('127.0.0.1'));
   }
-  await invoke('set_allow_lan', { allow: false });
+  await until(`document.querySelector('[aria-label="局域网监听范围"]')`);
+  await click('[aria-label="局域网监听范围"]', '指定网卡');
+  await until(`(document.querySelector('[aria-label="选择要监听的网卡"]'))`);
+  const scopedLanIfaces = (await invoke('get_snapshot')).lanListenInterfaces || [];
+  assert(scopedLanIfaces.length >= 1, 'scoped LAN mode selects at least one interface');
+  await evaluate(`[...document.querySelectorAll('.lan-allowlist-row button')].find(el => el.textContent.includes('限制允许接入的来源网段')).click()`);
+  await until(`document.querySelector('[aria-label="允许接入的来源网段"]')`);
+  await evaluate(`(() => { const el = document.querySelector('[aria-label="允许接入的来源网段"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, '192.168.1.0/24'); el.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await click('.lan-allowlist-actions', '保存网段限制');
+  await until(`document.querySelector('.lan-warning')?.textContent.includes('已限制仅允许指定网段接入')`);
+  assert.deepEqual((await invoke('get_snapshot')).lanAllowedIps, ['192.168.1.0/24']);
+  await click('[aria-label="局域网监听范围"]', '所有网卡');
+  await until(`!document.querySelector('[aria-label="选择要监听的网卡"]')`);
+  await invoke('set_lan_preferences', { allowLan: false, listenInterfaces: [], allowedIps: [] });
   await until(`document.querySelector('[aria-label="cmd-enable"]').textContent.includes('127.0.0.1:${commandPort}')`);
   await evaluate(`document.querySelector('.terminal-proxy').scrollIntoView({block:'start'})`);
   await writeFile(join(evidenceDir, 'terminal-commands.png'), Buffer.from((await cdp('Page.captureScreenshot', {format:'png'})).data, 'base64'));
@@ -1856,6 +1869,230 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await fill('搜索规则', 'openai');
   await until(`document.querySelector('.rule-pass .rule-nic-pill')?.textContent?.trim() === ${JSON.stringify(realIface)}`);
   await fill('搜索规则', '');
+
+  // 4h. Batch 2: SRC-IP-CIDR / IN-NAME / IN-PORT rules, RuleTester extras, device-local rule NIC override, NetworkDiagnosticsCard label
+  await invoke('save_rule', {
+    ruleId: null,
+    input: {
+      insertFirst: true,
+      matchType: 'srcIpCidr',
+      value: '192.168.42.0/24',
+      target: { kind: 'direct', value: null },
+      outboundInterface: 'missing-sync-nic-b2',
+      enabled: true,
+    },
+  });
+  await invoke('save_rule', {
+    ruleId: null,
+    input: {
+      insertFirst: true,
+      matchType: 'inName',
+      value: 'vela-lan-0',
+      target: { kind: 'direct', value: null },
+      outboundInterface: null,
+      enabled: true,
+    },
+  });
+  await invoke('save_rule', {
+    ruleId: null,
+    input: {
+      insertFirst: true,
+      matchType: 'inPort',
+      value: '7890',
+      target: { kind: 'default', value: null },
+      outboundInterface: null,
+      enabled: true,
+    },
+  });
+  await navigate('节点');
+  await navigate('规则');
+  await fill('搜索规则', '192.168.42.0/24');
+  await until(`document.querySelector('.rule-pass .rule-nic-pill.offline')?.textContent?.includes('missing-sync-nic-b2')`);
+  await evaluate(`document.querySelector('.rule-pass button.rule-nic-pill').click()`);
+  await until(`document.querySelector('[role="dialog"] [aria-label="选择本机出站网卡"]')`);
+  await choose('选择本机出站网卡', '手动输入网卡名称…');
+  await until(`document.querySelector('[aria-label="选择本机出站网卡手动输入"]')`);
+  await fill('选择本机出站网卡手动输入', realIface);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.includes('保存本机映射')).click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await until(`document.querySelector('.rule-pass .rule-nic-pill.overridden')?.textContent?.includes(${JSON.stringify(`${realIface} · 本机映射`)})`);
+  const afterOverridePage = await invoke('get_rules', {
+    query: { query: '192.168.42.0/24', source: 'all', offset: 0, limit: 10 },
+  });
+  assert.equal(afterOverridePage.items[0].outboundInterface, 'missing-sync-nic-b2', 'portable value must stay unchanged');
+  assert.equal(afterOverridePage.items[0].effectiveOutboundInterface, realIface, 'effective value must reflect local override');
+  assert.equal(afterOverridePage.items[0].interfaceOverridden, true);
+  // Test RuleTester with source IP extra input
+  await evaluate(`[...document.querySelectorAll('.rules-page button')].find(b => b.textContent.includes('命中测试')).click()`);
+  await until(`document.querySelector('[aria-label="测试目标"]')`);
+  await evaluate(`[...document.querySelectorAll('.rules-spotlight-tester button')].find(b => b.textContent.includes('高级条件')).click()`);
+  await until(`document.querySelector('[aria-label="附加测试来源 IP"]')`);
+  await fill('附加测试来源 IP', '192.168.42.9');
+  await evaluate(`document.querySelector('.rules-spotlight-tester button[type="submit"]').click()`);
+  await until(`document.querySelector('.rule-tester-result')?.textContent?.includes(${JSON.stringify(`网卡 ${realIface}`)})`);
+  await evaluate(`document.querySelector('.rules-spotlight-tester [aria-label="收起命中测试"]').click()`);
+  // Restore original config from modal
+  await evaluate(`document.querySelector('.rule-pass button.rule-nic-pill').click()`);
+  await until(`document.querySelector('[role="dialog"]')`);
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] footer button')].find(b => b.textContent.includes('恢复原配置')).click()`);
+  await until(`!document.querySelector('[role="dialog"]')`);
+  await until(`document.querySelector('.rule-pass .rule-nic-pill.offline')?.textContent?.includes('missing-sync-nic-b2')`);
+  await fill('搜索规则', '');
+  // Clean up Batch 2 test rules
+  const b2Page = await invoke('get_rules', {
+    query: { query: '', source: 'local', offset: 0, limit: 200 },
+  });
+  const b2Ids = b2Page.items
+    .filter(r => ['192.168.42.0/24', 'vela-lan-0', '7890'].includes(r.value))
+    .map(r => r.id);
+  if (b2Ids.length) {
+    await invoke('batch_update_rules', { input: { ruleIds: b2Ids, action: { kind: 'delete' } } });
+  }
+  // Check NetworkDiagnosticsCard label
+  await navigate('设置');
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('诊断与日志')).click()`);
+  await until(`document.querySelector('.network-diagnostics')?.textContent?.includes('检查于')`);
+  const diagReport = await invoke('get_network_diagnostics');
+  const diagText = await evaluate(`document.querySelector('.network-diagnostics').textContent`);
+  assert(!diagText.includes('检测使用网卡'), `misleading label still present: ${diagText}`);
+  if (diagReport?.outboundInterface) {
+    assert(diagText.includes('系统默认网卡'), `expected 系统默认网卡 label in: ${diagText}`);
+  }
+  console.log('PASS: Batch 2 E2E (SRC-IP-CIDR / IN-NAME / IN-PORT rules, RuleTester source IP, device-local rule NIC override preserving portable value, NetworkDiagnosticsCard label)');
+
+  // 4i. Batch 3: TUN interface filter, DNS direct-nameserver & follow-policy, Overview NIC chip, Spotlight outbound NIC + trace, Connections 按网卡 ranking
+  await navigate('设置');
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
+  await until(`document.querySelector('[aria-label="TUN 网卡接管范围"]')`);
+  await choose('TUN 网卡接管范围', '排除指定网卡（其他网卡照常接管）');
+  await until(`document.querySelector('[aria-label="手动输入网卡名称"]')`);
+  await fill('手动输入网卡名称', realIface);
+  await evaluate(`[...document.querySelectorAll('[data-setting-card="tun-compat"] button')].find(b => b.textContent.trim() === '添加').click()`);
+  for (let i = 0; i < 40; i++) {
+    const snap = await invoke('get_snapshot');
+    if (snap.tun?.excludeInterfaces?.includes(realIface)) break;
+    await pause(50);
+  }
+  assert((await invoke('get_snapshot')).tun?.excludeInterfaces?.includes(realIface), 'TUN excludeInterfaces persisted');
+  await choose('TUN 网卡接管范围', '全部网卡（默认）');
+  for (let i = 0; i < 40; i++) {
+    const snap = await invoke('get_snapshot');
+    if (!snap.tun?.excludeInterfaces?.length) break;
+    await pause(50);
+  }
+
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('DNS 与解析')).click()`);
+  await until(`document.querySelector('[aria-label="直连查询同时遵循域名专用 DNS"]')`);
+  await choose('直连查询同时遵循域名专用 DNS', '启用');
+  for (let i = 0; i < 40; i++) {
+    const snap = await invoke('get_snapshot');
+    if (snap.dns?.directNameserverFollowPolicy === true) break;
+    await pause(50);
+  }
+  assert.equal((await invoke('get_snapshot')).dns?.directNameserverFollowPolicy, true, 'directNameserverFollowPolicy persisted');
+  await until(`[...document.querySelectorAll('[data-setting-card="dns-service"] button')].some(b => b.textContent.includes('恢复推荐服务') && !b.disabled)`);
+  await evaluate(`[...document.querySelectorAll('[data-setting-card="dns-service"] button')].find(b => b.textContent.includes('恢复推荐服务')).click()`);
+  for (let i = 0; i < 40; i++) {
+    const snap = await invoke('get_snapshot');
+    if (!snap.dns?.directNameserverFollowPolicy) break;
+    await pause(50);
+  }
+
+  // SpotlightPalette outbound-NIC group + trace banner (deterministic physical NIC lock)
+  const physicalIface = hostIfaces.find(i => i.usable && i.isPhysical && !i.isVirtual)?.name || realIface;
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, ctrlKey: true, bubbles: true }))`);
+  await until(`document.querySelector('.cmd-dialog')`);
+  await until(`document.querySelector('.cmd-list')?.textContent?.includes('出站网卡')`);
+  const clickedNicInPalette = await evaluate(`(() => {
+    const target = [...document.querySelectorAll('.cmd-list button')].find(b => b.textContent.includes(${JSON.stringify(`出站网卡 · ${physicalIface}`)}));
+    if (!target) return false;
+    target.click();
+    return true;
+  })()`);
+  if (clickedNicInPalette) {
+    for (let i = 0; i < 40; i++) {
+      const snap = await invoke('get_snapshot');
+      if (snap.defaultOutboundInterface === physicalIface) break;
+      await pause(50);
+    }
+    assert.equal((await invoke('get_snapshot')).defaultOutboundInterface, physicalIface, 'Spotlight outbound NIC selection persisted');
+  } else {
+    await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await invoke('set_default_outbound_interface', { interfaceName: physicalIface });
+  }
+  await until(`!document.querySelector('.cmd-dialog')`);
+
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, ctrlKey: true, bubbles: true }))`);
+  await until(`document.querySelector('.cmd-dialog')`);
+  await fill('命令面板搜索', 'openai.com');
+  await until(`document.querySelector('.cmd-trace-banner')`);
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(`!document.querySelector('.cmd-dialog')`);
+
+  // Overview locked NIC chip navigates to Settings
+  await navigate('概览');
+  await until(`document.querySelector('.overview-nic-chip.is-locked')?.textContent?.includes(${JSON.stringify(physicalIface)})`);
+  await evaluate(`document.querySelector('.overview-nic-chip.is-locked').click()`);
+  await until(`document.querySelector('[aria-label="设置分类"]')`);
+  await invoke('set_default_outbound_interface', { interfaceName: null });
+
+  // ConnectionsPage 按网卡 ranking dimension (handles standby or persisted ranking tab)
+  await navigate('连接');
+  await until(`document.querySelector('.connections-page')`);
+  await evaluate(`[...document.querySelectorAll('.connections-page button')].find(b => b.textContent.includes('查看历史流量') || b.textContent.includes('流量排行'))?.click()`);
+  await until(`[...document.querySelectorAll('.connections-page button')].some(b => b.textContent.trim() === '按网卡')`);
+  await evaluate(`[...document.querySelectorAll('.connections-page button')].find(b => b.textContent.trim() === '按网卡').click()`);
+  await until(`[...document.querySelectorAll('.connections-page button')].find(b => b.textContent.trim() === '按网卡')?.classList.contains('active')`);
+  console.log('PASS: Batch 3 E2E (TUN excludeInterfaces, DNS directNameserverFollowPolicy, Overview NIC chip, Spotlight outbound-NIC & trace, Connections 按网卡 ranking)');
+
+  // 4j. Overview long notice pill centering, truncation, and details popover bounds (regression for viewBloomIn overwriting translateX(-50%))
+  const longWarning = '出口信息暂未更新：无法验证当前出口归属地：ip.sb 请求失败：error sending request for url (https://api.ip.sb/geoip); geojs.io 请求失败：error sending request for url (https://get.geojs.io/v1/ip/geo.json); ipinfo.io 请求失败：error sending request for url (https://ipinfo.io/json); ipwho.is 请求失败：error sending request for url (https://ipwho.is/); country.is 请求失败：error sending request for url (https://api.country.is/)';
+  await navigate('概览');
+  await invoke('fixture_connection', { connected: true, connectionWarning: longWarning });
+  await until(`document.querySelector('.overview-notice.hz0-notice')`);
+  await pause(260);
+  const pillGeom = await evaluate(`(() => {
+    const pill = document.querySelector('.overview-notice.hz0-notice');
+    const btn = pill.querySelector('button');
+    const r = pill.getBoundingClientRect();
+    const br = btn.getBoundingClientRect();
+    return {
+      left: r.left,
+      right: r.right,
+      center: (r.left + r.right) / 2,
+      innerWidth: window.innerWidth,
+      btnRight: br.right,
+    };
+  })()`);
+  assert(
+    Math.abs(pillGeom.center - pillGeom.innerWidth / 2) <= 2,
+    `overview notice pill must stay centered after viewBloomIn: ${JSON.stringify(pillGeom)}`,
+  );
+  assert(
+    pillGeom.left >= 16 && pillGeom.right <= pillGeom.innerWidth - 16,
+    `overview notice pill must stay inside viewport: ${JSON.stringify(pillGeom)}`,
+  );
+  assert(
+    pillGeom.btnRight <= pillGeom.right + 1,
+    `overview notice action button must stay inside pill: ${JSON.stringify(pillGeom)}`,
+  );
+  await evaluate(`document.querySelector('.overview-notice.hz0-notice button').click()`);
+  await until(`document.querySelector('.aura-anchored-popover')`);
+  const popGeom = await evaluate(`(() => {
+    const r = document.querySelector('.aura-anchored-popover').getBoundingClientRect();
+    return { left: r.left, right: r.right, innerWidth: window.innerWidth };
+  })()`);
+  assert(
+    popGeom.left >= 8 && popGeom.right <= popGeom.innerWidth - 8,
+    `overview notice details popover must stay inside viewport: ${JSON.stringify(popGeom)}`,
+  );
+  await invoke('fixture_connection', { connected: false });
+  await until(`!document.querySelector('.overview-notice.hz0-notice')`);
+  console.log('PASS: Overview long notice pill stays centered, truncated, and popover fits viewport');
 
   // 5. Cleanup: delete direct node (verifying Rust automatically cleans associated rule + DNS policy outbound!) & reset Fake-IP
   const deleteRes = await invoke('delete_manual_node', { nodeId: directNode.id });

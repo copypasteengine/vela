@@ -25,12 +25,15 @@ export type MatchType =
   | "domainRegex"
   | "ipCidr"
   | "ipCidr6"
+  | "srcIpCidr"
   | "geoIp"
   | "geoSite"
   | "ruleSet"
   | "processName"
   | "processPath"
   | "dstPort"
+  | "inName"
+  | "inPort"
   | "network";
 export type TargetKind = "default" | "region" | "node" | "direct" | "reject";
 export type ManualProtocol =
@@ -103,6 +106,7 @@ export interface TrafficHistoryReport {
   hosts: TrafficRankingItem[];
   nodes: TrafficRankingItem[];
   subscriptions: TrafficRankingItem[];
+  interfaces?: TrafficRankingItem[];
 }
 
 export interface TelemetryStorageStats {
@@ -145,6 +149,7 @@ export interface NodeView {
   manual: boolean;
   dialerProxy?: string | null;
   interfaceName?: string | null;
+  configuredInterfaceName?: string | null;
   interfaceOverridden?: boolean;
   interfaceOnline?: boolean | null;
   subscriptionId?: string | null;
@@ -233,7 +238,12 @@ export interface LiveConnectionView {
   destinationPort: string;
   network: string;
   inbound: string;
+  inboundName?: string | null;
+  inboundIp?: string | null;
+  inboundPort?: string | null;
+  inboundUser?: string | null;
   source: string;
+  sourceIp?: string | null;
   process?: string | null;
   processPath?: string | null;
   rule: string;
@@ -285,6 +295,7 @@ export interface ConnectionsSnapshot {
   recentClosed?: ClosedConnectionView[];
   processStats?: TrafficRankingItem[];
   hostStats?: TrafficRankingItem[];
+  interfaceStats?: TrafficRankingItem[];
 }
 
 export interface KernelTraffic {
@@ -331,6 +342,8 @@ export interface RuleListItem extends RouteRule {
   pauseReason?: string | null;
   canMoveUp: boolean;
   canMoveDown: boolean;
+  effectiveOutboundInterface?: string | null;
+  interfaceOverridden?: boolean;
 }
 
 export interface RuleQuery {
@@ -359,6 +372,9 @@ export interface RuleTestInput {
   process?: string | null;
   port?: number | null;
   network?: string | null;
+  srcIp?: string | null;
+  inboundName?: string | null;
+  inboundPort?: number | null;
 }
 
 export interface RuleTestMatch {
@@ -378,6 +394,9 @@ export interface RuleTestResult {
   normalizedProcess?: string | null;
   normalizedPort?: number | null;
   normalizedNetwork?: string | null;
+  normalizedSrcIp?: string | null;
+  normalizedInboundName?: string | null;
+  normalizedInboundPort?: number | null;
   routingMode: string;
   effectiveTarget: RuleTarget;
   effectiveReason: string;
@@ -456,6 +475,8 @@ export interface DnsPreferences {
   fakeIpFilter?: string[];
   fakeIpRange?: string | null;
   hosts?: Record<string, string[]>;
+  directNameserver?: string[];
+  directNameserverFollowPolicy?: boolean;
 }
 
 export interface Snapshot {
@@ -482,6 +503,8 @@ export interface Snapshot {
   globalProxy: boolean;
   connectionMode: ConnectionMode;
   allowLan: boolean;
+  lanListenInterfaces?: string[];
+  lanAllowedIps?: string[];
   proxyPort: number;
   closeConnectionsOnSwitch: boolean;
   lanEndpoint?: string | null;
@@ -595,7 +618,12 @@ export type NodeConfig = Record<string, unknown>;
 export interface RestorePreview { token: string; createdAt: string; subscriptions: number; nodes: number; rules: number; currentSubscriptions: number; currentNodes: number; currentRules: number; devicePreferences: boolean; warnings: string[]; source: string; }
 export interface SnapshotView { name: string; createdAt: string; size: number; }
 export type SyncProvider = "webdav" | "icloud";
-export interface TunPreferences { mtu: number; excludedRoutes: string[]; }
+export interface TunPreferences {
+  mtu: number;
+  excludedRoutes: string[];
+  excludeInterfaces?: string[];
+  includeInterfaces?: string[];
+}
 export interface SyncPreferences { active: SyncProvider | null; autoSync: boolean; webdavUrl: string; webdavUsername: string; icloudDir: string | null; }
 export interface CloudVersion { id: string; parents: string[]; createdAt: string; hash: string; }
 export interface CloudHistoryItem { version: CloudVersion; protected: boolean; }
@@ -607,7 +635,17 @@ export type SnapshotUpdate =
   | { kind: "full"; value: Snapshot }
   | { kind: "live"; value: Pick<Snapshot, "revision" | "scan" | "connection" | "directExit" | "pendingVerifications" | "core" | "coreAvailable" | "coreVersion" | "lanEndpoint"> };
 
-export interface DnsTestResult { recordType: "A" | "AAAA"; matchedRule: string | null; kind: string; server: string; domain: string; elapsedMs: number; addresses: string[]; error: string | null; }
+export interface DnsTestResult {
+  recordType: "A" | "AAAA";
+  matchedRule: string | null;
+  kind: string;
+  server: string;
+  domain: string;
+  elapsedMs: number;
+  addresses: string[];
+  error: string | null;
+  boundInterface?: string | null;
+}
 
 export interface SubscriptionPreviewSource {
   sourceId: string;
@@ -639,7 +677,12 @@ export interface SubscriptionPreview {
   sources?: SubscriptionPreviewSource[];
 }
 
-export type CloseScope = { kind: "selected"; value: string[] } | { kind: "processPath" | "processName" | "node"; value: string };
+export type CloseScope =
+  | { kind: "selected"; value: string[] }
+  | {
+      kind: "processPath" | "processName" | "node" | "outboundInterface" | "sourceIp";
+      value: string;
+    };
 export interface ClosePreview { token: string; count: number; session: string; examples: string[]; }
 export interface CloseResult { closed: number; failed: number; interrupted: boolean; }
 
@@ -707,8 +750,11 @@ export interface NodeShareExport {
 
 export interface LanAddress {
   interface: string;
+  displayName?: string | null;
   ip: string;
   preferred: boolean;
+  isVirtual?: boolean;
+  listening?: boolean;
 }
 
 export interface ActiveExitDelayResult {

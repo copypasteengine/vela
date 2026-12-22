@@ -148,6 +148,17 @@ impl AppInner {
         Ok(list)
     }
 
+    pub(crate) async fn locked_physical_outbound_interface(&self) -> Option<String> {
+        let configured = self.data.read().await.default_outbound_interface.clone()?;
+        let own_tun = self.own_tun_interface_names().await;
+        let interfaces = self.list_network_interfaces(true).await.ok()?;
+        crate::network_interfaces::resolve_locked_physical_interface(
+            Some(&configured),
+            &interfaces,
+            &own_tun,
+        )
+    }
+
     async fn network_diagnostic_target(&self) -> (Option<u32>, bool, Vec<String>, u16, bool) {
         let (pid, tun, port, allow_lan) = {
             let data = self.data.read().await;
@@ -215,6 +226,7 @@ impl AppInner {
             recent_closed: Vec::new(),
             process_stats: Vec::new(),
             host_stats: Vec::new(),
+            interface_stats: Vec::new(),
         }))
     }
 
@@ -259,7 +271,7 @@ impl AppInner {
                 let group_name = if paused.contains_key(&rule.id) || routing_suspended {
                     None
                 } else {
-                    crate::config::rule_runtime_group_name(rule)
+                    crate::config::rule_runtime_group_name(&data, rule)
                 };
                 let error = paused.get(&rule.id).cloned();
                 StrategyExitView {
@@ -305,7 +317,7 @@ impl AppInner {
             || data
                 .rules
                 .iter()
-                .any(|rule| rule.outbound_interface_trimmed().is_some());
+                .any(|rule| data.effective_rule_interface(rule).is_some());
         let active_interfaces = if needs_iface_check {
             let own_tun = self.own_tun_interface_names().await;
             tokio::task::spawn_blocking(move || {
@@ -332,7 +344,7 @@ impl AppInner {
         let rules_with_nic: HashSet<&str> = data
             .rules
             .iter()
-            .filter(|rule| rule.outbound_interface_trimmed().is_some())
+            .filter(|rule| data.effective_rule_interface(rule).is_some())
             .map(|rule| rule.id.as_str())
             .collect();
         let runtime_delays = default_exit
@@ -717,7 +729,10 @@ impl AppInner {
                 connection.exit_geo = Some(actual);
                 connection.exit_error = None;
                 if connection.warning.as_deref().is_some_and(|warning| {
-                    warning.starts_with("出口信息暂未更新") || warning.starts_with("网络变化后")
+                    warning.starts_with("出口信息暂未更新")
+                        || warning.starts_with("网络变化后")
+                        || warning.starts_with("网络变化：")
+                        || warning.starts_with("网络恢复：")
                 }) {
                     connection.warning = None;
                 }
@@ -725,8 +740,18 @@ impl AppInner {
             }
             Err(error) => {
                 connection.exit_geo = None;
-                connection.exit_error = Some(error.to_string());
-                connection.warning = Some(format!("出口信息暂未更新：{error}"));
+                let detail = error.to_string();
+                let summary = detail
+                    .strip_prefix("无法验证当前出口归属地：")
+                    .or_else(|| detail.strip_prefix("无法验证当前出口归属地"))
+                    .unwrap_or(&detail)
+                    .trim_start_matches(['：', ' ']);
+                connection.warning = Some(if summary.starts_with('（') {
+                    format!("出口信息暂未更新{summary}")
+                } else {
+                    format!("出口信息暂未更新：{summary}")
+                });
+                connection.exit_error = Some(detail);
                 Err(error)
             }
         };
@@ -942,16 +967,27 @@ impl AppInner {
                     };
                     match crate::network_diagnostics::inspect_windows_routes(own_tun).await {
                         Ok(network) if network.external_tun => {
-                            let _config = inner.config_apply.lock().await;
-                            if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
-                                inner
-                                    .handle_connection_lost(&format!(
-                                        "检测到其他 TUN / VPN 接管，已断开以避免出口被转发：{}",
-                                        network.warning().unwrap_or_default()
-                                    ))
-                                    .await;
+                            let mode = inner.data.read().await.connection_mode;
+                            let locked_physical = inner.locked_physical_outbound_interface().await;
+                            match network.ensure_connect_safe_for(mode, locked_physical.as_deref()) {
+                                Ok(coexist_note) => {
+                                    if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
+                                        inner.connection.lock().await.warning = coexist_note;
+                                    }
+                                }
+                                Err(_) => {
+                                    let _config = inner.config_apply.lock().await;
+                                    if inner.heartbeat_revision.load(Ordering::SeqCst) == revision {
+                                        inner
+                                            .handle_connection_lost(&format!(
+                                                "检测到其他 TUN / VPN 接管，已断开以避免出口被转发：{}",
+                                                network.warning().unwrap_or_default()
+                                            ))
+                                            .await;
+                                    }
+                                    break;
+                                }
                             }
-                            break;
                         }
                         Err(error)
                             if inner.heartbeat_revision.load(Ordering::SeqCst) == revision =>
@@ -1238,9 +1274,10 @@ fn fill_strategy_exit(
         geo.checked_at
     });
     if view.error.is_none() {
-        if let Some(iface) = rule_iface {
+        let (entry, _) = crate::network_interfaces::resolve_entry_hop(node, data);
+        if let Some(iface) = rule_iface.or_else(|| data.effective_node_interface(entry)) {
             if !active_interfaces.is_empty() && !active_interfaces.contains(iface) {
-                view.error = Some(format!("规则指定网卡「{iface}」当前未检测到在线状态"));
+                view.error = Some(format!("绑定网卡「{iface}」当前未检测到在线状态"));
             }
         }
     }

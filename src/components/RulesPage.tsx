@@ -80,6 +80,7 @@ import {
   handleSearchArrowDown,
 } from "../hooks/useListKeyboard";
 import { ConfirmDialog, GlidingGroup, Modal, ModalDismissButton, SearchInput, Select, Spinner, Switch } from "./ui";
+import LocalInterfaceOverrideModal from "./LocalInterfaceOverrideModal";
 
 const matchTypes: MatchType[] = [
   "domainSuffix",
@@ -88,12 +89,15 @@ const matchTypes: MatchType[] = [
   "domainRegex",
   "ipCidr",
   "ipCidr6",
+  "srcIpCidr",
   "geoIp",
   "geoSite",
   "ruleSet",
   "processName",
   "processPath",
   "dstPort",
+  "inName",
+  "inPort",
   "network",
 ];
 
@@ -104,12 +108,15 @@ const placeholders: Record<MatchType, string> = {
   domainRegex: "^(ads?|track)\\\\.",
   ipCidr: "10.0.0.0/8",
   ipCidr6: "2001:db8::/32",
+  srcIpCidr: "192.168.1.0/24 或 fd00::/8",
   geoIp: "JP",
   geoSite: "cn 或 geolocation-!cn",
   ruleSet: "从已导入资源中选择",
   processName: "firefox",
   processPath: "/usr/bin/firefox",
   dstPort: "443、8000-8080 或 80/443",
+  inName: "vela-lan-0",
+  inPort: "7890 或 7890/7891",
   network: "tcp 或 udp",
 };
 
@@ -134,6 +141,7 @@ export default function RulesPage({
   onMoveRule,
   onBatchUpdateRules,
   onApplyRulePreset,
+  onSetRuleInterfaceOverride,
   onToast,
 }: {
   resourceFilter: string | null;
@@ -161,6 +169,11 @@ export default function RulesPage({
     presetId: string,
     target?: RuleTarget | null,
     outboundInterface?: string | null,
+    onError?: ActionErrorHandler,
+  ) => Promise<boolean>;
+  onSetRuleInterfaceOverride?: (
+    ruleId: string,
+    interfaceName: string | null,
     onError?: ActionErrorHandler,
   ) => Promise<boolean>;
   onToast?: (
@@ -255,6 +268,10 @@ export default function RulesPage({
   const [testProcess, setTestProcess] = useState("");
   const [testPort, setTestPort] = useState("");
   const [testNetwork, setTestNetwork] = useState<"" | "tcp" | "udp">("");
+  const [testSrcIp, setTestSrcIp] = useState("");
+  const [testInboundName, setTestInboundName] = useState("");
+  const [testInboundPort, setTestInboundPort] = useState("");
+  const [overrideRule, setOverrideRule] = useState<RuleListItem | null>(null);
   const [showTestExtras, setShowTestExtras] = useState(false);
   const [testingMatch, setTestingMatch] = useState(false);
   const [testResult, setTestResult] = useState<RuleTestResult | null>(null);
@@ -388,7 +405,10 @@ export default function RulesPage({
       Boolean(testIp.trim()) ||
       Boolean(testProcess.trim()) ||
       Boolean(testPort.trim()) ||
-      Boolean(testNetwork);
+      Boolean(testNetwork) ||
+      Boolean(testSrcIp.trim()) ||
+      Boolean(testInboundName.trim()) ||
+      Boolean(testInboundPort.trim());
     if (testingMatch || !hasAnyInput) {
       return;
     }
@@ -401,6 +421,15 @@ export default function RulesPage({
       }
       parsedPort = num;
     }
+    let parsedInboundPort: number | null = null;
+    if (testInboundPort.trim()) {
+      const num = Number(testInboundPort.trim());
+      if (!/^\d+$/.test(testInboundPort.trim()) || !Number.isInteger(num) || num < 1 || num > 65535) {
+        setTestError("入站端口需为 1–65535 的整数");
+        return;
+      }
+      parsedInboundPort = num;
+    }
     setTestingMatch(true);
     setTestError(null);
     try {
@@ -410,6 +439,9 @@ export default function RulesPage({
         process: testProcess.trim() || null,
         port: parsedPort,
         network: testNetwork || null,
+        srcIp: testSrcIp.trim() || null,
+        inboundName: testInboundName.trim() || null,
+        inboundPort: parsedInboundPort,
       });
       setTestResult(result);
     } catch (error) {
@@ -1011,7 +1043,10 @@ export default function RulesPage({
                       !testIp.trim() &&
                       !testProcess.trim() &&
                       !testPort.trim() &&
-                      !testNetwork)
+                      !testNetwork &&
+                      !testSrcIp.trim() &&
+                      !testInboundName.trim() &&
+                      !testInboundPort.trim())
                   }
                 >
                   {testingMatch ? <Spinner size={12} /> : null}
@@ -1078,6 +1113,38 @@ export default function RulesPage({
                     ]}
                   />
                 </div>
+                <input
+                  type="text"
+                  value={testSrcIp}
+                  onChange={(event) => {
+                    setTestSrcIp(event.target.value);
+                    setTestError(null);
+                  }}
+                  placeholder="来源 IP（可选），如 192.168.1.50"
+                  aria-label="附加测试来源 IP"
+                />
+                <input
+                  type="text"
+                  value={testInboundName}
+                  onChange={(event) => {
+                    setTestInboundName(event.target.value);
+                    setTestError(null);
+                  }}
+                  placeholder="入站名称（可选），如 vela-lan-0"
+                  aria-label="附加测试入站名称"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={testInboundPort}
+                  onChange={(event) => {
+                    setTestInboundPort(event.target.value);
+                    setTestError(null);
+                  }}
+                  placeholder="入站端口（可选），如 7890"
+                  aria-label="附加测试入站端口"
+                />
               </div>
             )}
             {testError && (
@@ -1529,6 +1596,11 @@ export default function RulesPage({
                   const ok = await onMoveRule(rule.id, { toTop: true });
                   if (ok) await refreshCurrentPage();
                 }}
+                onMapInterface={
+                  onSetRuleInterfaceOverride && rule.target.kind !== "reject"
+                    ? () => setOverrideRule(rule)
+                    : undefined
+                }
                 onToast={onToast}
               />
             ))}
@@ -1701,6 +1773,24 @@ export default function RulesPage({
           onConfirm={() => void runBatchAction({ kind: "delete" })}
         />
       )}
+      {overrideRule && onSetRuleInterfaceOverride && (
+        <LocalInterfaceOverrideModal
+          title="本机网卡映射"
+          subjectLabel={`${matchTypeLabels[overrideRule.matchType]} · ${overrideRule.value}`}
+          configuredInterface={overrideRule.outboundInterface}
+          effectiveInterface={overrideRule.effectiveOutboundInterface ?? overrideRule.outboundInterface}
+          isOverridden={Boolean(overrideRule.interfaceOverridden)}
+          allowFollowDefault
+          onlineInterfaces={onlineInterfaces}
+          busy={busy === "rule-nic-override"}
+          onClose={() => setOverrideRule(null)}
+          onSave={async (interfaceName, onError) => {
+            const ok = await onSetRuleInterfaceOverride(overrideRule.id, interfaceName, onError);
+            if (ok) await refreshCurrentPage();
+            return ok;
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1730,6 +1820,7 @@ function RulePassCard({
   onToggle,
   onMove,
   onPinTop,
+  onMapInterface,
   onToast,
 }: {
   rule: RuleListItem;
@@ -1756,6 +1847,7 @@ function RulePassCard({
   onToggle: () => unknown;
   onMove: (direction: number) => void;
   onPinTop: () => void;
+  onMapInterface?: () => void;
   onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const imported = Boolean(rule.subscriptionId);
@@ -1772,10 +1864,11 @@ function RulePassCard({
     (!targetNode || (!isDirectNode(targetNode) && !targetNode.geo));
   const offlineDirectNode =
     Boolean(targetNode && isDirectNode(targetNode) && targetNode.interfaceOnline === false);
+  const isOverridden = Boolean(rule.interfaceOverridden);
   const ruleNic =
     rule.target.kind === "reject"
       ? null
-      : rule.outboundInterface?.trim() || null;
+      : (isOverridden ? rule.effectiveOutboundInterface : rule.outboundInterface)?.trim() || null;
   const offlineRuleNic = Boolean(
     ruleNic && onlineInterfaces && !onlineInterfaces.has(ruleNic),
   );
@@ -1902,19 +1995,48 @@ function RulePassCard({
             </span>
           ) : null}
         </span>
-        {ruleNic && (
-          <span
-            className={cx("rule-nic-pill", offlineRuleNic && "offline")}
-            title={
-              offlineRuleNic
-                ? `规则指定网卡「${ruleNic}」当前未检测到在线状态`
-                : `规则指定出站网卡：${ruleNic}（独立于目标出口）`
-            }
-          >
-            <Network size={11} aria-hidden="true" />
-            <span>{ruleNic}</span>
-            {offlineRuleNic && <TriangleAlert size={11} aria-hidden="true" />}
-          </span>
+        {(ruleNic || isOverridden) && (
+          onMapInterface ? (
+            <button
+              type="button"
+              className={cx("rule-nic-pill", offlineRuleNic && "offline", isOverridden && "overridden")}
+              aria-label={`调整规则 ${rule.value} 的本机网卡映射`}
+              disabled={controlsDisabled}
+              onClick={onMapInterface}
+              title={
+                offlineRuleNic
+                  ? `网卡「${ruleNic}」当前未检测到在线状态，点击调整本机网卡映射（不影响云同步）`
+                  : isOverridden
+                    ? ruleNic
+                      ? `本机映射网卡：${ruleNic}（原配置：${rule.outboundInterface || "默认"}），点击修改`
+                      : `当前设备覆盖为跟随默认（原配置：${rule.outboundInterface || "默认"}），点击修改`
+                    : `规则指定出站网卡：${ruleNic}，点击可设置本机网卡映射`
+              }
+            >
+              <Network size={11} aria-hidden="true" />
+              <span>
+                {ruleNic
+                  ? isOverridden
+                    ? `${ruleNic} · 本机映射`
+                    : ruleNic
+                  : "本机跟随默认"}
+              </span>
+              {offlineRuleNic && <TriangleAlert size={11} aria-hidden="true" />}
+            </button>
+          ) : (
+            <span
+              className={cx("rule-nic-pill", offlineRuleNic && "offline")}
+              title={
+                offlineRuleNic
+                  ? `规则指定网卡「${ruleNic}」当前未检测到在线状态`
+                  : `规则指定出站网卡：${ruleNic}（独立于目标出口）`
+              }
+            >
+              <Network size={11} aria-hidden="true" />
+              <span>{ruleNic || "本机跟随默认"}</span>
+              {offlineRuleNic && <TriangleAlert size={11} aria-hidden="true" />}
+            </span>
+          )
         )}
       </div>
 
@@ -2110,6 +2232,7 @@ export function RuleModal({
     "domainSuffix",
     "domain",
     "ipCidr",
+    "srcIpCidr",
     "processName",
     "domainKeyword",
     "domainRegex",
@@ -2117,6 +2240,8 @@ export function RuleModal({
     "geoIp",
     "geoSite",
     "dstPort",
+    "inName",
+    "inPort",
     "network",
     "processPath",
     "ruleSet",
@@ -2156,8 +2281,8 @@ export function RuleModal({
     if (["domain", "domainSuffix"].includes(matchType) && /^https?:\/\//i.test(text)) {
       try { const url = new URL(text); if (!url.username && !url.password) return url.hostname; } catch { /* validation below explains invalid input */ }
     }
-    if (matchType === "ipCidr" && text.split(".").length === 4 && text.split(".").every(part => /^\d+$/.test(part) && String(Number(part)) === part && Number(part) <= 255)) return `${text}/32`;
-    if (matchType === "ipCidr6" && !text.includes("/") && text.includes(":")) {
+    if ((matchType === "ipCidr" || matchType === "srcIpCidr") && text.split(".").length === 4 && text.split(".").every(part => /^\d+$/.test(part) && String(Number(part)) === part && Number(part) <= 255)) return `${text}/32`;
+    if ((matchType === "ipCidr6" || matchType === "srcIpCidr") && !text.includes("/") && text.includes(":")) {
       try { new URL(`http://[${text}]/`); return `${text}/128`; } catch { /* preserve input for validation */ }
     }
     return text;
@@ -2838,6 +2963,8 @@ function hintFor(type: MatchType) {
       return "可填写单个 IP（如 8.8.8.8）或网段（如 8.8.8.0/24）。";
     case "ipCidr6":
       return "例如 2001:db8::/32。需要先启用 IPv6 才能命中。";
+    case "srcIpCidr":
+      return "按发起请求的来源 IPv4 或 IPv6 地址 / 网段匹配，例如 192.168.1.0/24 或 fd00::/8（适合局域网共享分流）。";
     case "processName":
       return "填写可执行文件名，例如 firefox.exe；保留大小写，不支持通配符。";
     case "processPath":
@@ -2850,6 +2977,10 @@ function hintFor(type: MatchType) {
       return "按目标 IP 的两位国家代码匹配，例如 JP、US。";
     case "dstPort":
       return "按目标端口匹配，支持单端口（443）、范围（8000-8080）或斜杠组合（80/443）。";
+    case "inName":
+      return "按 Mihomo 入站监听器名称匹配（例如 vela-lan-0），区分大小写且不能包含空格或逗号。";
+    case "inPort":
+      return "按请求进入的本地监听端口匹配，支持单端口（7890）、范围或斜杠组合（7890/7891）。";
     case "network":
       return "按传输层协议匹配（TCP 或 UDP），例如拦截 UDP 可强制浏览器回退至 TCP。";
   }

@@ -178,6 +178,18 @@ export const api = {
     invoke<ActionResult>("set_routing_strategy_preferences", { preferences }),
   setAllowLan: (allow: boolean) =>
     invoke<ActionResult>("set_allow_lan", { allow }),
+  setLanPreferences: (
+    allowLan: boolean,
+    listenInterfaces: string[],
+    allowedIps: string[],
+  ) =>
+    invoke<ActionResult>("set_lan_preferences", {
+      allowLan,
+      listenInterfaces,
+      allowedIps,
+    }),
+  cleanupStaleSystemProxy: () =>
+    invoke<ActionResult>("cleanup_stale_system_proxy"),
   setProxyPort: (port: number) => invoke<ActionResult>("set_proxy_port", { port }),
   setDnsEnhanced: (enabled: boolean) =>
     invoke<ActionResult>("set_dns_enhanced", { enabled }),
@@ -185,6 +197,10 @@ export const api = {
     invoke<NetworkInterfaceView[]>("list_network_interfaces", { refresh }),
   setDefaultOutboundInterface: (interfaceName: string | null) =>
     invoke<ActionResult>("set_default_outbound_interface", { interfaceName }),
+  setNodeInterfaceOverride: (nodeId: string, interfaceName: string | null) =>
+    invoke<ActionResult>("set_node_interface_override", { nodeId, interfaceName }),
+  setRuleInterfaceOverride: (ruleId: string, interfaceName: string | null) =>
+    invoke<ActionResult>("set_rule_interface_override", { ruleId, interfaceName }),
   setIpv6Enabled: (enabled: boolean) =>
     invoke<ActionResult>("set_ipv6_enabled", { enabled }),
   setTheme: (theme: ThemePreference) =>

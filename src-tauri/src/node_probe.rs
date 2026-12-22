@@ -282,14 +282,19 @@ impl AppInner {
             .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
         let network = self.network_diagnostics().await?;
-        network.ensure_probe_safe()?;
+        let locked_physical = if network.external_tun {
+            self.locked_physical_outbound_interface().await
+        } else {
+            None
+        };
+        network.ensure_probe_safe_for(locked_physical.as_deref())?;
         let ports = ProbePorts::allocate()?;
         let mut probe_state = state_snapshot;
         let requested = HashSet::from([node.id.as_str()]);
         probe_state.nodes = crate::nodes::probe_nodes(&probe_state, &requested)?;
-        let probe_iface = probe_state
-            .default_outbound_interface
+        let probe_iface = locked_physical
             .clone()
+            .or_else(|| probe_state.default_outbound_interface.clone())
             .or_else(|| network.outbound_interface.clone());
         let yaml = build_probe_config_with_interface(
             &probe_state,
@@ -857,11 +862,16 @@ impl AppInner {
             .core_path()
             .ok_or_else(|| anyhow!("找不到内置 Mihomo 内核"))?;
         let network = self.network_diagnostics().await?;
-        network.ensure_probe_safe()?;
+        let locked_physical = if network.external_tun {
+            self.locked_physical_outbound_interface().await
+        } else {
+            None
+        };
+        network.ensure_probe_safe_for(locked_physical.as_deref())?;
         let ports = ProbePorts::allocate()?;
-        let probe_iface = probe_state
-            .default_outbound_interface
+        let probe_iface = locked_physical
             .clone()
+            .or_else(|| probe_state.default_outbound_interface.clone())
             .or_else(|| network.outbound_interface.clone());
         let yaml = build_probe_config_with_interface(
             probe_state,

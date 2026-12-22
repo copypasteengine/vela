@@ -85,7 +85,12 @@ impl AppInner {
             return Ok(false);
         }
         let network = self.network_diagnostics().await?;
-        network.ensure_probe_safe()?;
+        let locked_physical = if network.external_tun {
+            self.locked_physical_outbound_interface().await
+        } else {
+            None
+        };
+        network.ensure_probe_safe_for(locked_physical.as_deref())?;
         {
             let mut scan = self.scan.lock().await;
             if scan.running {
@@ -257,10 +262,15 @@ impl AppInner {
             _ = wait_for_scan_cancel(&self.scan_cancel) => bail!("已取消"),
             network = self.network_diagnostics() => network?,
         };
-        network.ensure_probe_safe()?;
-        let probe_iface = state
-            .default_outbound_interface
+        let locked_physical = if network.external_tun {
+            self.locked_physical_outbound_interface().await
+        } else {
+            None
+        };
+        network.ensure_probe_safe_for(locked_physical.as_deref())?;
+        let probe_iface = locked_physical
             .clone()
+            .or_else(|| state.default_outbound_interface.clone())
             .or_else(|| network.outbound_interface.clone());
         let config = build_probe_config_with_interface(
             &state,
@@ -507,6 +517,7 @@ impl AppInner {
         if connection.warning.as_deref().is_some_and(|warning| {
             warning.starts_with("节点已更新，但代理配置")
                 || warning.starts_with("配置应用与恢复均未确认")
+                || warning.starts_with("网络变化：")
         }) {
             connection.warning = None;
         }
@@ -523,11 +534,15 @@ impl AppInner {
         };
         let paused = data.rule_pause_reasons();
         let needs_iface_check = data.default_outbound_interface.is_some()
-            || data.nodes.iter().any(|n| n.is_direct())
+            || data
+                .nodes
+                .iter()
+                .any(|n| data.effective_node_interface(n).is_some())
             || data
                 .rules
                 .iter()
-                .any(|rule| rule.outbound_interface_trimmed().is_some());
+                .any(|rule| data.effective_rule_interface(rule).is_some())
+            || (data.dns_enhanced && !data.dns.policy_outbounds.is_empty());
         let active_interfaces = if needs_iface_check {
             let own_tun = self.own_tun_interface_names().await;
             let fake_ip_net = data.dns.effective_fake_ip_net();
@@ -602,15 +617,34 @@ impl AppInner {
                         } else if node.probe_error.is_some() || node.geo.is_none() {
                             blocked += 1;
                             rule_blocked = true;
+                        } else {
+                            let (entry, _) =
+                                crate::network_interfaces::resolve_entry_hop(node, &data);
+                            node_direct_iface = data.effective_node_interface(entry);
                         }
                     }
                     _ => {}
                 }
                 if !rule_blocked {
-                    if let Some(iface) = rule.outbound_interface_trimmed().or(node_direct_iface) {
+                    if let Some(iface) = data.effective_rule_interface(rule).or(node_direct_iface) {
                         if !active_interfaces.contains(iface) {
                             offline_nic_rules += 1;
                             offline_ifaces.insert(iface.to_string());
+                        }
+                    }
+                }
+            }
+            let mut offline_dns_ifaces = std::collections::BTreeSet::new();
+            if data.dns_enhanced {
+                for node_id in data.dns.policy_outbounds.values() {
+                    if let Some(node) = data
+                        .node(node_id)
+                        .filter(|node| node.is_direct() && data.node_available(node))
+                    {
+                        if let Some(iface) = data.effective_node_interface(node) {
+                            if !active_interfaces.contains(iface) {
+                                offline_dns_ifaces.insert(iface.to_string());
+                            }
                         }
                     }
                 }
@@ -623,6 +657,11 @@ impl AppInner {
                 let list = offline_ifaces.into_iter().collect::<Vec<_>>().join("、");
                 Some(format!(
                     "{offline_nic_rules} 条规则绑定的出站网卡（{list}）当前未检测到在线状态，可在规则页或节点页调整网卡绑定。"
+                ))
+            } else if !offline_dns_ifaces.is_empty() {
+                let list = offline_dns_ifaces.into_iter().collect::<Vec<_>>().join("、");
+                Some(format!(
+                    "域名专用 DNS 绑定的直连网卡（{list}）当前未检测到在线状态，请在设置或节点页调整网卡绑定。"
                 ))
             } else {
                 None
@@ -701,10 +740,15 @@ impl AppInner {
             let mut probe_state = state.clone();
             probe_state.nodes = crate::nodes::probe_nodes(&probe_state, &requested)?;
             let network = self.network_diagnostics().await?;
-            network.ensure_probe_safe()?;
-            let probe_iface = probe_state
-                .default_outbound_interface
+            let locked_physical = if network.external_tun {
+                self.locked_physical_outbound_interface().await
+            } else {
+                None
+            };
+            network.ensure_probe_safe_for(locked_physical.as_deref())?;
+            let probe_iface = locked_physical
                 .clone()
+                .or_else(|| probe_state.default_outbound_interface.clone())
                 .or_else(|| network.outbound_interface.clone());
             let config = build_probe_config_with_interface(
                 &probe_state,

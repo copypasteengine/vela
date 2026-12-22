@@ -11,17 +11,20 @@ pub const WAKE: u8 = 2;
 pub struct Events {
     flags: AtomicU8,
     pub changed: tokio::sync::Notify,
+    pub ui_changed: tokio::sync::Notify,
 }
 impl Events {
     pub fn signal(&self, flags: u8) {
         self.flags.fetch_or(flags, Ordering::SeqCst);
         self.changed.notify_one();
+        self.ui_changed.notify_one();
     }
     pub fn take(&self) -> u8 {
         self.flags.swap(0, Ordering::SeqCst)
     }
 }
 pub fn start(inner: &Arc<AppInner>) {
+    start_ui_emitter(Arc::downgrade(inner));
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     start_routes(Arc::downgrade(inner));
     #[cfg(target_os = "macos")]
@@ -30,6 +33,33 @@ pub fn start(inner: &Arc<AppInner>) {
     linux_wake(Arc::downgrade(inner));
     #[cfg(target_os = "windows")]
     windows::start(inner);
+}
+fn start_ui_emitter(inner: Weak<AppInner>) {
+    tauri::async_runtime::spawn(async move {
+        use tauri::Emitter;
+        loop {
+            let Some(app) = inner.upgrade() else {
+                return;
+            };
+            if app.shutting_down.load(Ordering::SeqCst) {
+                return;
+            }
+            let notify = Arc::clone(&app);
+            drop(app);
+            notify.network_events.ui_changed.notified().await;
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let Some(app) = inner.upgrade() else {
+                return;
+            };
+            if app.shutting_down.load(Ordering::SeqCst) {
+                return;
+            }
+            app.invalidate_lan_ipv4_cache();
+            if let Some(handle) = &app.app_handle {
+                let _ = handle.emit("vela://network-changed", ());
+            }
+        }
+    });
 }
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn start_routes(inner: Weak<AppInner>) {
@@ -199,6 +229,13 @@ mod windows {
             initial: u8,
             handle: *mut *mut c_void,
         ) -> u32;
+        fn NotifyIpInterfaceChange(
+            family: u16,
+            callback: unsafe extern "system" fn(*mut c_void, *const c_void, u32),
+            context: *mut c_void,
+            initial: u8,
+            handle: *mut *mut c_void,
+        ) -> u32;
         fn CancelMibChangeNotify2(handle: *mut c_void) -> u32;
     }
     #[repr(C)]
@@ -236,6 +273,7 @@ mod windows {
                 let context = Box::into_raw(Box::new(weak));
                 let mut routes = std::ptr::null_mut();
                 let mut addresses = std::ptr::null_mut();
+                let mut interfaces = std::ptr::null_mut();
                 let mut wake = std::ptr::null_mut();
                 let subscription = Box::into_raw(Box::new(PowerSubscription {
                     callback: power,
@@ -244,6 +282,7 @@ mod windows {
                 unsafe {
                     NotifyRouteChange2(0, route, context.cast(), 0, &mut routes);
                     NotifyUnicastIpAddressChange(0, route, context.cast(), 0, &mut addresses);
+                    NotifyIpInterfaceChange(0, route, context.cast(), 0, &mut interfaces);
                     PowerRegisterSuspendResumeNotification(2, subscription, &mut wake);
                 }
                 loop {
@@ -262,6 +301,9 @@ mod windows {
                     }
                     if !addresses.is_null() {
                         safe &= CancelMibChangeNotify2(addresses) == 0;
+                    }
+                    if !interfaces.is_null() {
+                        safe &= CancelMibChangeNotify2(interfaces) == 0;
                     }
                     if !wake.is_null() {
                         safe &= PowerUnregisterSuspendResumeNotification(wake) == 0;

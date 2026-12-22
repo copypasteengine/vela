@@ -4,6 +4,8 @@ use serde_yaml::Value;
 use std::collections::BTreeMap;
 
 pub const DATA_VERSION: u32 = 4;
+/// Device-local override sentinel meaning "ignore synced interface binding on this device and follow default outbound."
+pub const INTERFACE_OVERRIDE_DEFAULT: &str = "__default__";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -26,6 +28,10 @@ pub struct StoredState {
     pub legacy_mode: Option<LegacyRouteMode>,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_listen_interfaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_allowed_ips: Vec<String>,
     pub proxy_port: u16,
     pub dns_enhanced: bool,
     #[serde(default, skip_serializing_if = "crate::dns::DnsPreferences::is_default")]
@@ -37,6 +43,8 @@ pub struct StoredState {
     pub default_outbound_interface: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub direct_interface_overrides: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rule_interface_overrides: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub close_connections_on_switch: bool,
     pub silent_start: bool,
@@ -84,6 +92,8 @@ impl Default for StoredState {
             legacy_mode: None,
             connection_mode: ConnectionMode::default(),
             allow_lan: false,
+            lan_listen_interfaces: Vec::new(),
+            lan_allowed_ips: Vec::new(),
             proxy_port: 7890,
             dns_enhanced: true,
             dns: Default::default(),
@@ -91,6 +101,7 @@ impl Default for StoredState {
             ipv6_enabled: false,
             default_outbound_interface: None,
             direct_interface_overrides: BTreeMap::new(),
+            rule_interface_overrides: BTreeMap::new(),
             close_connections_on_switch: false,
             silent_start: true,
             auto_connect: false,
@@ -125,6 +136,11 @@ impl StoredState {
             .take()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        self.lan_listen_interfaces =
+            crate::core::normalize_lan_listen_interfaces(&self.lan_listen_interfaces);
+        if let Ok(normalized) = crate::core::normalize_lan_allowed_ips(&self.lan_allowed_ips) {
+            self.lan_allowed_ips = normalized;
+        }
         let node_ids: std::collections::HashSet<&str> =
             self.nodes.iter().map(|node| node.id.as_str()).collect();
         let direct_node_ids: std::collections::HashSet<&str> = self
@@ -137,8 +153,19 @@ impl StoredState {
         self.direct_interface_overrides = overrides
             .into_iter()
             .filter_map(|(id, iface)| {
-                let iface = iface.trim().to_string();
-                (!iface.is_empty() && direct_node_ids.contains(id.as_str())).then_some((id, iface))
+                if iface.chars().any(char::is_control) {
+                    return None;
+                }
+                let trimmed = iface.trim();
+                if trimmed.is_empty() || trimmed.len() > 128 {
+                    return None;
+                }
+                let node = self.nodes.iter().find(|n| n.id == id)?;
+                if trimmed == INTERFACE_OVERRIDE_DEFAULT {
+                    return (!node.is_direct()).then(|| (id, trimmed.to_string()));
+                }
+                (!crate::network_interfaces::is_own_tun_interface(trimmed, &[]))
+                    .then(|| (id, trimmed.to_string()))
             })
             .collect();
         self.dns.normalize();
@@ -230,6 +257,28 @@ impl StoredState {
                         .as_deref()
                         .is_some_and(|id| node_ids.contains(id)))
         });
+        let rule_overrides = std::mem::take(&mut self.rule_interface_overrides);
+        self.rule_interface_overrides = rule_overrides
+            .into_iter()
+            .filter_map(|(id, iface)| {
+                if iface.chars().any(char::is_control) {
+                    return None;
+                }
+                let trimmed = iface.trim();
+                if trimmed.is_empty() || trimmed.len() > 128 {
+                    return None;
+                }
+                let rule = self.rules.iter().find(|r| r.id == id)?;
+                if rule.target.kind == TargetKind::Reject {
+                    return None;
+                }
+                if trimmed == INTERFACE_OVERRIDE_DEFAULT {
+                    return Some((id, trimmed.to_string()));
+                }
+                (!crate::network_interfaces::is_own_tun_interface(trimmed, &[]))
+                    .then(|| (id, trimmed.to_string()))
+            })
+            .collect();
     }
 
     pub fn source_enabled(&self, id: Option<&str>) -> bool {
@@ -301,7 +350,7 @@ impl StoredState {
                     .map_or("本地规则", |s| s.name.as_str());
                 let kind = if winner.target.kind == rule.target.kind
                     && winner.target.value == rule.target.value
-                    && winner.outbound_interface_trimmed() == rule.outbound_interface_trimmed()
+                    && self.effective_rule_interface(winner) == self.effective_rule_interface(rule)
                 {
                     "条件重复，沿用"
                 } else {
@@ -330,18 +379,68 @@ impl StoredState {
     }
 
     pub fn effective_node_interface<'a>(&'a self, node: &'a ManagedNode) -> Option<&'a str> {
-        if node.is_direct() {
-            if let Some(overridden) = self
-                .direct_interface_overrides
-                .get(&node.id)
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
+        if let Some(overridden) = self
+            .direct_interface_overrides
+            .get(&node.id)
+            .map(String::as_str)
+            .filter(|raw| !raw.chars().any(char::is_control))
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+        {
+            if overridden == INTERFACE_OVERRIDE_DEFAULT {
+                if !node.is_direct() {
+                    return None;
+                }
+            } else {
                 return Some(overridden);
             }
         }
         node.proxy_interface_name()
+    }
+
+    pub fn node_interface_overridden(&self, node: &ManagedNode) -> bool {
+        self.direct_interface_overrides
+            .get(&node.id)
+            .map(String::as_str)
+            .filter(|raw| !raw.chars().any(char::is_control))
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .is_some_and(|value| {
+                if value == INTERFACE_OVERRIDE_DEFAULT {
+                    !node.is_direct()
+                } else {
+                    true
+                }
+            })
+    }
+
+    pub fn effective_rule_interface<'a>(&'a self, rule: &'a RouteRule) -> Option<&'a str> {
+        if rule.target.kind == TargetKind::Reject {
+            return None;
+        }
+        if let Some(overridden) = self
+            .rule_interface_overrides
+            .get(&rule.id)
+            .map(String::as_str)
+            .filter(|raw| !raw.chars().any(char::is_control))
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+        {
+            return (overridden != INTERFACE_OVERRIDE_DEFAULT).then_some(overridden);
+        }
+        rule.outbound_interface_trimmed()
+    }
+
+    pub fn rule_interface_overridden(&self, rule: &RouteRule) -> bool {
+        if rule.target.kind == TargetKind::Reject {
+            return false;
+        }
+        self.rule_interface_overrides
+            .get(&rule.id)
+            .map(String::as_str)
+            .filter(|raw| !raw.chars().any(char::is_control))
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty() && value.len() <= 128)
     }
 }
 
@@ -607,10 +706,13 @@ pub enum MatchType {
     ProcessPath,
     IpCidr,
     IpCidr6,
+    SrcIpCidr,
     GeoIp,
     GeoSite,
     RuleSet,
     DstPort,
+    InName,
+    InPort,
     Network,
 }
 
@@ -620,7 +722,7 @@ impl MatchType {
     }
 
     pub fn preserves_case(self) -> bool {
-        self == Self::DomainRegex || self.is_process()
+        matches!(self, Self::DomainRegex | Self::InName) || self.is_process()
     }
 
     pub fn supports_resolution(self) -> bool {
@@ -641,10 +743,13 @@ impl MatchType {
             Self::ProcessPath => "PROCESS-PATH",
             Self::IpCidr => "IP-CIDR",
             Self::IpCidr6 => "IP-CIDR6",
+            Self::SrcIpCidr => "SRC-IP-CIDR",
             Self::GeoIp => "GEOIP",
             Self::GeoSite => "GEOSITE",
             Self::RuleSet => "RULE-SET",
             Self::DstPort => "DST-PORT",
+            Self::InName => "IN-NAME",
+            Self::InPort => "IN-PORT",
             Self::Network => "NETWORK",
         }
     }
@@ -713,13 +818,13 @@ pub fn rule_condition_key(match_type: MatchType, value: &str) -> String {
         MatchType::DomainKeyword | MatchType::GeoSite => trimmed.to_ascii_lowercase(),
         MatchType::RuleSet => trimmed.into(),
         MatchType::GeoIp => trimmed.to_ascii_uppercase(),
-        MatchType::IpCidr | MatchType::IpCidr6 => trimmed
+        MatchType::IpCidr | MatchType::IpCidr6 | MatchType::SrcIpCidr => trimmed
             .parse::<ipnet::IpNet>()
             .map(|net| net.trunc().to_string())
             .unwrap_or_else(|_| trimmed.into()),
-        MatchType::DstPort => normalize_dst_port_spec(trimmed).unwrap_or_else(|_| trimmed.into()),
+        MatchType::DstPort | MatchType::InPort => normalize_dst_port_spec(trimmed).unwrap_or_else(|_| trimmed.into()),
         MatchType::Network => trimmed.to_ascii_lowercase(),
-        MatchType::DomainRegex | MatchType::ProcessName | MatchType::ProcessPath => trimmed.into(),
+        MatchType::DomainRegex | MatchType::ProcessName | MatchType::ProcessPath | MatchType::InName => trimmed.into(),
     };
     format!("{}|{normalized}", match_type.clash_name())
 }
@@ -892,6 +997,11 @@ impl RouteRule {
                     return Err("IP-CIDR6 需要 IPv6 网段".into());
                 }
             }
+            MatchType::SrcIpCidr => {
+                value
+                    .parse::<ipnet::IpNet>()
+                    .map_err(|_| "SRC-IP-CIDR 格式不正确，例如 192.168.1.0/24 或 fd00::/8".to_string())?;
+            }
             MatchType::GeoSite => { crate::rule_resources::validate_geosite_name(value).map_err(|e| e.to_string())?; }
             MatchType::RuleSet => { if value.len() > 192 || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@!".contains(&b)) { return Err("规则集标识无效，请选择已导入的资源".into()); } }
             MatchType::GeoIp => {
@@ -900,8 +1010,16 @@ impl RouteRule {
                     return Err("GEOIP 需要使用两位国家代码，例如 CN".into());
                 }
             }
-            MatchType::DstPort => {
+            MatchType::DstPort | MatchType::InPort => {
                 normalize_dst_port_spec(value)?;
+            }
+            MatchType::InName => {
+                if self.value.chars().any(char::is_control)
+                    || value.len() > 128
+                    || value.chars().any(|ch| ch.is_whitespace() || ch == ',')
+                {
+                    return Err("入站名称不能为空，且不能包含空格、逗号或控制字符（例如 vela-lan-0）".into());
+                }
             }
             MatchType::Network => {
                 normalize_network_spec(value)?;
@@ -1103,6 +1221,8 @@ pub struct NodeView {
     pub pinned_region: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_interface_name: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interface_overridden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1192,7 +1312,17 @@ pub struct LiveConnectionView {
     pub destination_port: String,
     pub network: String,
     pub inbound: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound_port: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbound_user: Option<String>,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ip: Option<String>,
     pub process: Option<String>,
     pub process_path: Option<String>,
     pub rule: String,
@@ -1261,6 +1391,8 @@ pub struct ConnectionsSnapshot {
     pub process_stats: Vec<TrafficRankingItem>,
     #[serde(default)]
     pub host_stats: Vec<TrafficRankingItem>,
+    #[serde(default)]
+    pub interface_stats: Vec<TrafficRankingItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1330,6 +1462,10 @@ pub struct AppSnapshot {
     pub global_proxy: bool,
     pub connection_mode: ConnectionMode,
     pub allow_lan: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_listen_interfaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_allowed_ips: Vec<String>,
     pub proxy_port: u16,
     pub lan_endpoint: Option<String>,
     pub scan: ScanState,
@@ -1417,6 +1553,10 @@ pub struct RuleListItem {
     pub pause_reason: Option<String>,
     pub can_move_up: bool,
     pub can_move_down: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_outbound_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interface_overridden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

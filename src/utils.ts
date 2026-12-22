@@ -161,12 +161,15 @@ export const matchTypeLabels: Record<MatchType, string> = {
   domainRegex: "域名正则",
   ipCidr: "IP 段",
   ipCidr6: "IPv6 段",
+  srcIpCidr: "来源网段",
   geoIp: "IP 归属国",
   geoSite: "域名分类",
   ruleSet: "规则集",
   processName: "进程名",
   processPath: "进程路径",
   dstPort: "目标端口",
+  inName: "入站名称",
+  inPort: "入站端口",
   network: "传输协议",
 };
 
@@ -177,12 +180,15 @@ export const matchTypeClash: Record<MatchType, string> = {
   domainRegex: "DOMAIN-REGEX",
   ipCidr: "IP-CIDR",
   ipCidr6: "IP-CIDR6",
+  srcIpCidr: "SRC-IP-CIDR",
   geoIp: "GEOIP",
   geoSite: "GEOSITE",
   ruleSet: "RULE-SET",
   processName: "PROCESS-NAME",
   processPath: "PROCESS-PATH",
   dstPort: "DST-PORT",
+  inName: "IN-NAME",
+  inPort: "IN-PORT",
   network: "NETWORK",
 };
 

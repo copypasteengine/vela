@@ -6,6 +6,35 @@ use std::{
 };
 
 const DOMAIN: &str = "example.com";
+pub const DEFAULT_DOMAIN: &str = DOMAIN;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeBindTarget {
+    pub interface: String,
+    pub ipv4: Option<std::net::Ipv4Addr>,
+    pub ipv6: Option<std::net::Ipv6Addr>,
+}
+
+impl ProbeBindTarget {
+    pub fn local_addr_for(&self, server_is_ipv4: bool) -> Result<IpAddr> {
+        if server_is_ipv4 {
+            self.ipv4
+                .map(IpAddr::V4)
+                .ok_or_else(|| anyhow::anyhow!("绑定网卡「{}」缺少可用 IPv4 地址", self.interface))
+        } else {
+            self.ipv6
+                .map(IpAddr::V6)
+                .ok_or_else(|| anyhow::anyhow!("绑定网卡「{}」缺少可用 IPv6 地址", self.interface))
+        }
+    }
+
+    fn should_skip_for_addr(&self, server_ip: IpAddr) -> bool {
+        server_ip.is_loopback()
+            && !self
+                .local_addr_for(server_ip.is_ipv4())
+                .is_ok_and(|local| local.is_loopback())
+    }
+}
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub enum RecordType {
     #[default]
@@ -43,6 +72,8 @@ pub struct DnsTestResult {
     pub addresses: Vec<String>,
     pub error: Option<String>,
     pub matched_rule: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound_interface: Option<String>,
 }
 
 fn query(name: &str, kind: u16) -> Result<Vec<u8>> {
@@ -189,14 +220,22 @@ fn answers(bytes: &[u8], request: &[u8]) -> Result<Vec<IpAddr>> {
     result.dedup();
     Ok(result)
 }
-async fn udp(server: SocketAddr, domain: &str, kind: u16) -> Result<Vec<IpAddr>> {
+async fn udp(
+    server: SocketAddr,
+    domain: &str,
+    kind: u16,
+    bind: Option<&ProbeBindTarget>,
+) -> Result<Vec<IpAddr>> {
+    let effective_bind = bind.filter(|target| !target.should_skip_for_addr(server.ip()));
+    let bind_addr = if let Some(target) = effective_bind {
+        SocketAddr::new(target.local_addr_for(server.is_ipv4())?, 0)
+    } else if server.is_ipv4() {
+        "0.0.0.0:0".parse()?
+    } else {
+        "[::]:0".parse()?
+    };
     tokio::time::timeout(Duration::from_secs(3), async {
-        let socket = tokio::net::UdpSocket::bind(if server.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        })
-        .await?;
+        let socket = tokio::net::UdpSocket::bind(bind_addr).await?;
         socket.connect(server).await?;
         let request = query(domain, kind)?;
         socket.send(&request).await?;
@@ -262,6 +301,7 @@ async fn upstream(
     bootstrap: &[String],
     domain: &str,
     record_type: RecordType,
+    bind: Option<&ProbeBindTarget>,
 ) -> Result<Vec<IpAddr>> {
     let url = url::Url::parse(server)?;
     let host = url.host_str().context("DNS 服务缺少域名")?;
@@ -269,39 +309,79 @@ async fn upstream(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(8));
-    if matches!(url.host(), Some(url::Host::Domain(_))) {
-        let mut tasks = tokio::task::JoinSet::new();
-        for ip in bootstrap {
-            for kind in [1, 28] {
-                let server = SocketAddr::new(ip.parse()?, 53);
-                let host = host.to_owned();
-                tasks.spawn(async move { udp(server, &host, kind).await });
-            }
-        }
-        let mut addresses = Vec::new();
-        while let Some(result) = tasks.join_next().await {
-            if let Ok(Ok(ips)) = result {
-                addresses.extend(ips);
-                if !addresses.is_empty() {
-                    // One working bootstrap answer is enough; do not let an
-                    // unreachable secondary server add its full timeout to
-                    // every DoH measurement.
-                    tasks.abort_all();
-                    break;
+    match url.host() {
+        Some(url::Host::Domain(_)) => {
+            let mut tasks = tokio::task::JoinSet::new();
+            for ip in bootstrap {
+                for kind in [1, 28] {
+                    let server = SocketAddr::new(ip.parse()?, 53);
+                    let host = host.to_owned();
+                    let bind = bind.cloned();
+                    tasks.spawn(async move { udp(server, &host, kind, bind.as_ref()).await });
                 }
             }
+            let mut addresses = Vec::new();
+            while let Some(result) = tasks.join_next().await {
+                if let Ok(Ok(ips)) = result {
+                    addresses.extend(ips);
+                    if !addresses.is_empty() {
+                        // One working bootstrap answer is enough; do not let an
+                        // unreachable secondary server add its full timeout to
+                        // every DoH measurement.
+                        tasks.abort_all();
+                        break;
+                    }
+                }
+            }
+            addresses.sort();
+            addresses.dedup();
+            ensure!(
+                !addresses.is_empty(),
+                "指定的引导 DNS 无法解析此 HTTPS DNS 服务域名"
+            );
+            if let Some(target) =
+                bind.filter(|target| !addresses.iter().all(|ip| target.should_skip_for_addr(*ip)))
+            {
+                let compatible: Vec<IpAddr> = addresses
+                    .iter()
+                    .copied()
+                    .filter(|ip| {
+                        if ip.is_ipv4() {
+                            target.ipv4.is_some()
+                        } else {
+                            target.ipv6.is_some()
+                        }
+                    })
+                    .collect();
+                ensure!(
+                    !compatible.is_empty(),
+                    "绑定网卡「{}」缺少与目标地址匹配的 IP 地址族",
+                    target.interface
+                );
+                let local_ip = target.local_addr_for(compatible[0].is_ipv4())?;
+                addresses = compatible
+                    .into_iter()
+                    .filter(|ip| ip.is_ipv4() == local_ip.is_ipv4())
+                    .collect();
+                client = client.local_address(local_ip);
+            }
+            let sockets = addresses
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, url.port_or_known_default().unwrap_or(443)))
+                .collect::<Vec<_>>();
+            client = client.resolve_to_addrs(host, &sockets);
         }
-        addresses.sort();
-        addresses.dedup();
-        ensure!(
-            !addresses.is_empty(),
-            "指定的引导 DNS 无法解析此 HTTPS DNS 服务域名"
-        );
-        let sockets = addresses
-            .into_iter()
-            .map(|ip| SocketAddr::new(ip, url.port_or_known_default().unwrap_or(443)))
-            .collect::<Vec<_>>();
-        client = client.resolve_to_addrs(host, &sockets);
+        Some(url::Host::Ipv4(ip)) => {
+            if let Some(target) = bind.filter(|target| !target.should_skip_for_addr(IpAddr::V4(ip))) {
+                client = client.local_address(target.local_addr_for(true)?);
+            }
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            if let Some(target) = bind.filter(|target| !target.should_skip_for_addr(IpAddr::V6(ip))) {
+                client = client.local_address(target.local_addr_for(false)?);
+            }
+        }
+        None => {}
     }
     doh(&client.build()?, &url, domain, record_type).await
 }
@@ -312,10 +392,19 @@ pub async fn test(
 ) -> Result<Vec<DnsTestResult>> {
     test_record(preferences, domain, RecordType::A).await
 }
+#[cfg(test)]
 pub async fn test_record(
+    preferences: crate::dns::DnsPreferences,
+    domain: Option<String>,
+    record_type: RecordType,
+) -> Result<Vec<DnsTestResult>> {
+    test_record_with_bind(preferences, domain, record_type, None).await
+}
+pub async fn test_record_with_bind(
     mut preferences: crate::dns::DnsPreferences,
     domain: Option<String>,
     record_type: RecordType,
+    bind: Option<ProbeBindTarget>,
 ) -> Result<Vec<DnsTestResult>> {
     preferences.normalize();
     preferences.validate()?;
@@ -338,6 +427,7 @@ pub async fn test_record(
             addresses,
             error,
             matched_rule: Some(domain),
+            bound_interface: None,
         }]);
     }
     let policy = preferences.policy_for(&domain);
@@ -381,8 +471,26 @@ pub async fn test_record(
         let bootstrap = preferences.bootstrap.clone();
         let domain = domain.clone();
         let matched_rule = matched_rule.clone();
+        let bind = bind.clone();
         tasks.spawn(async move {
             let start = Instant::now();
+            let skip_bind_for_loopback = bind.as_ref().is_some_and(|target| match kind.as_str() {
+                "bootstrap" | "udp" => crate::dns::resolver_address(&server)
+                    .is_ok_and(|addr| target.should_skip_for_addr(addr.ip())),
+                "system" => false,
+                _ => url::Url::parse(&server).ok().is_some_and(|url| match url.host() {
+                    Some(url::Host::Ipv4(ip)) => target.should_skip_for_addr(IpAddr::V4(ip)),
+                    Some(url::Host::Ipv6(ip)) => target.should_skip_for_addr(IpAddr::V6(ip)),
+                    Some(url::Host::Domain(host)) => {
+                        host.eq_ignore_ascii_case("localhost")
+                            && target.should_skip_for_addr(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+                    }
+                    None => false,
+                }),
+            });
+            let used_bind = (kind != "system" && !skip_bind_for_loopback)
+                .then(|| bind.as_ref().map(|b| b.interface.clone()))
+                .flatten();
             let result = tokio::time::timeout(Duration::from_secs(12), async {
                 let mut result = match kind.as_str() {
                     "bootstrap" | "udp" => {
@@ -390,6 +498,7 @@ pub async fn test_record(
                             crate::dns::resolver_address(&server)?,
                             &domain,
                             record_type.code(),
+                            bind.as_ref(),
                         )
                         .await?
                     }
@@ -398,7 +507,7 @@ pub async fn test_record(
                         .filter(|address| record_type.matches(address.ip()))
                         .map(|address| address.ip())
                         .collect(),
-                    _ => upstream(&server, &bootstrap, &domain, record_type).await?,
+                    _ => upstream(&server, &bootstrap, &domain, record_type, bind.as_ref()).await?,
                 };
                 result.sort();
                 result.dedup();
@@ -415,7 +524,7 @@ pub async fn test_record(
                 Ok(ips) => (ips.iter().map(ToString::to_string).collect(), None),
                 Err(e) => (
                     vec![],
-                    Some(if has_bound_outbound {
+                    Some(if has_bound_outbound && bind.is_none() {
                         format!("{e}（当前测试经由系统默认路由直连探测，未经过绑定的直连网卡出口）")
                     } else {
                         e.to_string()
@@ -433,6 +542,7 @@ pub async fn test_record(
                     addresses,
                     error,
                     matched_rule,
+                    bound_interface: used_bind,
                 },
             )
         });
@@ -645,13 +755,13 @@ mod tests {
                     ("nas.corp.example", "192.0.2.10"),
                     ("a.device.example", "192.0.2.20"),
                 ] {
-                    let actual = udp(listen, name, 1).await?;
+                    let actual = udp(listen, name, 1, None).await?;
                     ensure!(
                         actual == [expected.parse::<IpAddr>()?],
                         "{name} probe={probe}: {actual:?}"
                     );
                 }
-                let ordinary = udp(listen, "public.example", 1).await?;
+                let ordinary = udp(listen, "public.example", 1, None).await?;
                 let fake_net = data.dns.effective_fake_ip_net();
                 ensure!(
                     ordinary.len() == 1
@@ -852,7 +962,7 @@ mod tests {
             let (n, peer) = socket.recv_from(&mut bytes).await.unwrap();
             socket.send_to(&response(&bytes[..n]), peer).await.unwrap();
         });
-        assert_eq!(udp(address, DOMAIN, 1).await.unwrap().len(), 1);
+        assert_eq!(udp(address, DOMAIN, 1, None).await.unwrap().len(), 1);
         fixture.await.unwrap();
     }
 
@@ -1036,7 +1146,7 @@ mod tests {
 
         let result: Result<()> = async {
             // 1. Ordinary domain gets Fake-IP inside 198.19.0.0/16 (NOT 198.18.0.0/16).
-            let ordinary = udp(dns_listen, "public.example", 1).await?;
+            let ordinary = udp(dns_listen, "public.example", 1, None).await?;
             ensure!(
                 ordinary.len() == 1
                     && matches!(ordinary[0], IpAddr::V4(v4) if custom_fake_net.contains(&v4)),
@@ -1044,13 +1154,13 @@ mod tests {
             );
 
             // 2. Domain with bound DNS outbound stays in Fake-IP (198.19.0.0/16), while unbound policy returns real IP.
-            let corp_dns = udp(dns_listen, "app.corp.example", 1).await?;
+            let corp_dns = udp(dns_listen, "app.corp.example", 1, None).await?;
             ensure!(
                 corp_dns.len() == 1
                     && matches!(corp_dns[0], IpAddr::V4(v4) if custom_fake_net.contains(&v4)),
                 "bound policy domain must stay in 198.19.0.0/16 fake-ip, got {corp_dns:?}"
             );
-            let plain_res = udp(dns_listen, "app.plain.example", 1).await?;
+            let plain_res = udp(dns_listen, "app.plain.example", 1, None).await?;
             ensure!(
                 plain_res == ["192.0.2.33".parse::<IpAddr>()?],
                 "unbound policy domain must return real IP, got {plain_res:?}"
@@ -1076,6 +1186,7 @@ mod tests {
             // 5. Real HTTP request via mixed-port to app.corp.example:<http_port>:
             //    Resolves via 192.168.5.122:<bound_dns_port>#DNS-OUT-1 and routes via NODE-r-corp -> LAN Direct NIC (`en0`)!
             let proxy_client = reqwest::Client::builder()
+                .no_proxy()
                 .proxy(reqwest::Proxy::all(format!(
                     "http://127.0.0.1:{proxy_port}"
                 ))?)
@@ -1448,5 +1559,104 @@ mod tests {
         http_task.abort();
         proxy_task.abort();
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bound_probe_uses_target_ip_and_rejects_missing_family_without_fallback() {
+        let fixture = DnsFixture::new(42).await;
+        let mut prefs = crate::dns::DnsPreferences::default();
+        prefs.policies.insert(
+            "+.bound.example".into(),
+            vec![fixture.address.to_string()],
+        );
+        prefs
+            .policy_outbounds
+            .insert("+.bound.example".into(), "direct-1".into());
+        let bind = ProbeBindTarget {
+            interface: "lo-test".into(),
+            ipv4: Some(std::net::Ipv4Addr::LOCALHOST),
+            ipv6: None,
+        };
+        let ok = test_record_with_bind(
+            prefs.clone(),
+            Some("a.bound.example".into()),
+            RecordType::A,
+            Some(bind.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok[0].addresses, ["192.0.2.42"]);
+        assert_eq!(ok[0].bound_interface.as_deref(), Some("lo-test"));
+        assert!(ok[0].error.is_none());
+
+        // IPv6 resolver with IPv4-only bound NIC must fail explicitly without OS fallback note.
+        let mut v6_prefs = crate::dns::DnsPreferences::default();
+        v6_prefs
+            .policies
+            .insert("+.v6.example".into(), vec!["[2001:db8::1]:53".into()]);
+        v6_prefs
+            .policy_outbounds
+            .insert("+.v6.example".into(), "direct-1".into());
+        let fail = test_record_with_bind(
+            v6_prefs,
+            Some("a.v6.example".into()),
+            RecordType::A,
+            Some(bind),
+        )
+        .await
+        .unwrap();
+        let err = fail[0].error.as_deref().unwrap_or_default();
+        assert!(err.contains("缺少可用 IPv6 地址"), "unexpected err: {err}");
+        assert!(!err.contains("未经过绑定的直连网卡出口"), "unexpected fallback note: {err}");
+    }
+
+    #[tokio::test]
+    async fn test_record_exempts_loopback_resolver_from_interface_bind() {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let port = sock.local_addr().unwrap().port();
+        let responder = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let Ok((len, peer)) = sock.recv_from(&mut buf).await else {
+                return;
+            };
+            if len < 12 {
+                return;
+            }
+            let mut reply = Vec::with_capacity(len + 16);
+            reply.extend_from_slice(&buf[..2]);
+            reply.extend_from_slice(&[0x81, 0x80]); // QR=1, RD=1, RA=1, NOERROR
+            reply.extend_from_slice(&[0x00, 0x01]); // QDCOUNT=1
+            reply.extend_from_slice(&[0x00, 0x01]); // ANCOUNT=1
+            reply.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+            reply.extend_from_slice(&buf[12..len]);
+            // Name pointer to offset 12, type A, class IN, TTL 60, rdlen 4, 203.0.113.42
+            reply.extend_from_slice(&[0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01]);
+            reply.extend_from_slice(&60u32.to_be_bytes());
+            reply.extend_from_slice(&[0x00, 0x04, 203, 0, 113, 42]);
+            let _ = sock.send_to(&reply, peer).await;
+        });
+
+        let mut prefs = crate::dns::DnsPreferences::default();
+        prefs
+            .policies
+            .insert("+.localtest.example".into(), vec![format!("127.0.0.1:{port}")]);
+        let non_local_bind = ProbeBindTarget {
+            interface: "en0".into(),
+            ipv4: Some("192.0.2.10".parse().unwrap()),
+            ipv6: None,
+        };
+        let results = test_record_with_bind(
+            prefs,
+            Some("a.localtest.example".into()),
+            RecordType::A,
+            Some(non_local_bind),
+        )
+        .await
+        .unwrap();
+        responder.await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].error.is_none(), "unexpected error: {:?}", results[0].error);
+        assert_eq!(results[0].addresses, vec!["203.0.113.42"]);
+        assert_eq!(results[0].bound_interface, None);
     }
 }

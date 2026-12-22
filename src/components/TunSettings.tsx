@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Shield } from "lucide-react";
 import { api } from "../api";
-import type { ActionResult, TunPreferences } from "../types";
+import type { ActionResult, NetworkInterfaceView, TunPreferences } from "../types";
 import { Select } from "./ui";
 import {
   SavedIndicator,
@@ -10,7 +10,23 @@ import {
   validIp,
 } from "./SettingsFields";
 
-const defaults: TunPreferences = { mtu: 9000, excludedRoutes: [] };
+type TunInterfaceMode = "all" | "exclude" | "include";
+const defaults: TunPreferences = {
+  mtu: 9000,
+  excludedRoutes: [],
+  excludeInterfaces: [],
+  includeInterfaces: [],
+};
+
+const modeOf = (p: TunPreferences): TunInterfaceMode =>
+  p.includeInterfaces?.length
+    ? "include"
+    : p.excludeInterfaces?.length
+      ? "exclude"
+      : "all";
+
+const cleanIfaceList = (list?: string[]) =>
+  Array.from(new Set((list || []).map((item) => item.trim()).filter(Boolean)));
 // A single device stays an IP in the form, even after backend CIDR normalization.
 const displayAddress = (value: string) =>
   value.includes(":") ? value.replace(/\/128$/, "") : value.replace(/\/32$/, "");
@@ -43,12 +59,25 @@ export default function TunSettings({
   const savedJson = JSON.stringify({
     mtu: preferences.mtu,
     excludedRoutes: preferences.excludedRoutes.map(displayAddress),
+    excludeInterfaces: cleanIfaceList(preferences.excludeInterfaces),
+    includeInterfaces: cleanIfaceList(preferences.includeInterfaces),
   });
   const [mtu, setMtu] = useState(String(preferences.mtu));
   const [manual, setManual] = useState(![9000, 1500, 1400].includes(preferences.mtu));
   const [routes, setRoutes] = useState(
     preferences.excludedRoutes.map(displayAddress),
   );
+  const [interfaceMode, setInterfaceMode] = useState<TunInterfaceMode>(() =>
+    modeOf(preferences),
+  );
+  const [excludeIfaces, setExcludeIfaces] = useState<string[]>(() =>
+    cleanIfaceList(preferences.excludeInterfaces),
+  );
+  const [includeIfaces, setIncludeIfaces] = useState<string[]>(() =>
+    cleanIfaceList(preferences.includeInterfaces),
+  );
+  const [manualIface, setManualIface] = useState("");
+  const [availableIfaces, setAvailableIfaces] = useState<NetworkInterfaceView[]>([]);
   const [errors, setErrors] = useState<(string | undefined)[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -59,11 +88,29 @@ export default function TunSettings({
   routesRef.current = routes;
   const mtuRef = useRef(mtu);
   mtuRef.current = mtu;
+  const excludeIfacesRef = useRef(excludeIfaces);
+  excludeIfacesRef.current = excludeIfaces;
+  const includeIfacesRef = useRef(includeIfaces);
+  includeIfacesRef.current = includeIfaces;
   const lastCommittedRef = useRef<string | null>(null);
   const localEditSeqRef = useRef(0);
   const dispatchedSeqRef = useRef(0);
   const pendingCommitRef = useRef(false);
   const ownCommitPendingRef = useRef(false);
+
+  useEffect(() => {
+    if (hidden) return;
+    let active = true;
+    void api
+      .listNetworkInterfaces(false)
+      .then((list) => {
+        if (active) setAvailableIfaces(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [hidden]);
 
   useEffect(() => {
     const p = JSON.parse(savedJson) as TunPreferences;
@@ -81,6 +128,13 @@ export default function TunSettings({
       currentLast.trim() === "" &&
       routesRef.current.length > p.excludedRoutes.length;
     setRoutes(keepTrailingBlank ? [...p.excludedRoutes, ""] : p.excludedRoutes);
+    const nextEx = cleanIfaceList(p.excludeInterfaces);
+    const nextIn = cleanIfaceList(p.includeInterfaces);
+    setExcludeIfaces(nextEx);
+    setIncludeIfaces(nextIn);
+    if (!isEcho) {
+      setInterfaceMode(modeOf(p));
+    }
     setErrors([]);
     setError(null);
   }, [savedJson]);
@@ -88,10 +142,18 @@ export default function TunSettings({
   const blocked = busy || saving;
   const mtuError = !/^\d+$/.test(mtu) || Number(mtu) < 1280 || Number(mtu) > 9000;
   const isDefault =
-    preferences.mtu === 9000 && preferences.excludedRoutes.length === 0;
+    preferences.mtu === 9000 &&
+    preferences.excludedRoutes.length === 0 &&
+    !(preferences.excludeInterfaces?.length) &&
+    !(preferences.includeInterfaces?.length);
 
   const commitTun = useCallback(
-    async (nextMtu: string, nextRoutes: string[]) => {
+    async (
+      nextMtu: string,
+      nextRoutes: string[],
+      nextExclude = excludeIfacesRef.current,
+      nextInclude = includeIfacesRef.current,
+    ) => {
       if (connected) return;
       if (blocked) {
         pendingCommitRef.current = true;
@@ -113,18 +175,26 @@ export default function TunSettings({
       }
 
       const cleanedRoutes = nextRoutes.map((s) => s.trim()).filter(Boolean);
+      const cleanedExclude = cleanIfaceList(nextExclude);
+      const cleanedInclude = cleanIfaceList(nextInclude);
       const nextPayload: TunPreferences = {
         mtu: Number(nextMtu),
         excludedRoutes: cleanedRoutes,
+        ...(cleanedExclude.length ? { excludeInterfaces: cleanedExclude } : {}),
+        ...(cleanedInclude.length ? { includeInterfaces: cleanedInclude } : {}),
       };
       const nextJson = JSON.stringify(nextPayload);
       const currentSavedDisplay = JSON.stringify({
         mtu: preferences.mtu,
         excludedRoutes: preferences.excludedRoutes.map(displayAddress),
+        excludeInterfaces: cleanIfaceList(preferences.excludeInterfaces),
+        includeInterfaces: cleanIfaceList(preferences.includeInterfaces),
       });
       const candidateDisplay = JSON.stringify({
         mtu: nextPayload.mtu,
         excludedRoutes: cleanedRoutes.map(displayAddress),
+        excludeInterfaces: cleanedExclude,
+        includeInterfaces: cleanedInclude,
       });
       if (
         candidateDisplay === currentSavedDisplay ||
@@ -179,7 +249,16 @@ export default function TunSettings({
         setSaving(false);
       }
     },
-    [blocked, connected, markSaved, onAction, preferences.excludedRoutes, preferences.mtu],
+    [
+      blocked,
+      connected,
+      markSaved,
+      onAction,
+      preferences.excludeInterfaces,
+      preferences.excludedRoutes,
+      preferences.includeInterfaces,
+      preferences.mtu,
+    ],
   );
 
   useEffect(() => {
@@ -219,10 +298,16 @@ export default function TunSettings({
                 setMtu("9000");
                 setManual(false);
                 setRoutes([]);
+                setInterfaceMode("all");
+                setExcludeIfaces([]);
+                setIncludeIfaces([]);
+                excludeIfacesRef.current = [];
+                includeIfacesRef.current = [];
+                setManualIface("");
                 setErrors([]);
                 setError(null);
                 lastCommittedRef.current = null;
-                void commitTun("9000", []);
+                void commitTun("9000", [], [], []);
               }}
             >
               恢复默认
@@ -343,6 +428,171 @@ export default function TunSettings({
             placeholder="例如 192.168.1.10"
             errors={errors}
           />
+        </div>
+
+        <div className="tun-addresses tun-nic-scope">
+          <div className="tun-addresses-head">
+            <span>网卡接管范围</span>
+            <small>
+              控制 TUN 接管哪些本机网卡的流量。排除与仅接管互斥，下次 TUN 连接生效。
+            </small>
+          </div>
+          <Select
+            ariaLabel="TUN 网卡接管范围"
+            value={interfaceMode}
+            disabled={connected || blocked}
+            options={[
+              { value: "all", label: "全部网卡（默认）" },
+              { value: "exclude", label: "排除指定网卡（其他网卡照常接管）" },
+              { value: "include", label: "仅接管指定网卡" },
+            ]}
+            onChange={(value) => {
+              const nextMode = value as TunInterfaceMode;
+              localEditSeqRef.current += 1;
+              setInterfaceMode(nextMode);
+              setError(null);
+              lastCommittedRef.current = null;
+              if (nextMode === "all") {
+                setExcludeIfaces([]);
+                setIncludeIfaces([]);
+                excludeIfacesRef.current = [];
+                includeIfacesRef.current = [];
+                void commitTun(mtuRef.current, routesRef.current, [], []);
+              } else if (nextMode === "exclude") {
+                const carry =
+                  excludeIfacesRef.current.length > 0
+                    ? excludeIfacesRef.current
+                    : includeIfacesRef.current;
+                setExcludeIfaces(carry);
+                setIncludeIfaces([]);
+                excludeIfacesRef.current = carry;
+                includeIfacesRef.current = [];
+                if (carry.length > 0) {
+                  void commitTun(mtuRef.current, routesRef.current, carry, []);
+                }
+              } else {
+                const carry =
+                  includeIfacesRef.current.length > 0
+                    ? includeIfacesRef.current
+                    : excludeIfacesRef.current;
+                setIncludeIfaces(carry);
+                setExcludeIfaces([]);
+                includeIfacesRef.current = carry;
+                excludeIfacesRef.current = [];
+                if (carry.length > 0) {
+                  void commitTun(mtuRef.current, routesRef.current, [], carry);
+                }
+              }
+            }}
+          />
+          {interfaceMode !== "all" && (() => {
+            const activeList = interfaceMode === "exclude" ? excludeIfaces : includeIfaces;
+            const knownNames = new Set(availableIfaces.map((n) => n.name));
+            const staleNames = activeList.filter((name) => !knownNames.has(name));
+            const applyList = (nextList: string[]) => {
+              const cleaned = cleanIfaceList(nextList);
+              localEditSeqRef.current += 1;
+              lastCommittedRef.current = null;
+              setError(null);
+              if (interfaceMode === "exclude") {
+                setExcludeIfaces(cleaned);
+                setIncludeIfaces([]);
+                excludeIfacesRef.current = cleaned;
+                includeIfacesRef.current = [];
+                void commitTun(mtuRef.current, routesRef.current, cleaned, []);
+              } else {
+                setIncludeIfaces(cleaned);
+                setExcludeIfaces([]);
+                includeIfacesRef.current = cleaned;
+                excludeIfacesRef.current = [];
+                void commitTun(mtuRef.current, routesRef.current, [], cleaned);
+              }
+            };
+            const addManual = () => {
+              if (/[\x00-\x1f\x7f]/.test(manualIface)) {
+                setError("网卡名称不能包含控制字符");
+                return;
+              }
+              const trimmed = manualIface.trim();
+              if (!trimmed) return;
+              if (activeList.length >= 32 && !activeList.includes(trimmed)) {
+                setError("最多选择 32 个网卡");
+                return;
+              }
+              setManualIface("");
+              if (!activeList.includes(trimmed)) {
+                applyList([...activeList, trimmed]);
+              }
+            };
+            return (
+              <div className="tun-nic-body">
+                <div className="tun-nic-chips" role="group" aria-label={interfaceMode === "exclude" ? "选择要排除的网卡" : "选择仅接管的网卡"}>
+                  {availableIfaces.map((nic) => {
+                    const selected = activeList.includes(nic.name);
+                    return (
+                      <button
+                        key={nic.name}
+                        type="button"
+                        className={`tun-nic-chip${selected ? " is-selected" : ""}`}
+                        aria-pressed={selected}
+                        disabled={connected || blocked}
+                        onClick={() =>
+                          applyList(
+                            selected
+                              ? activeList.filter((name) => name !== nic.name)
+                              : [...activeList, nic.name],
+                          )
+                        }
+                      >
+                        <strong>{nic.name}</strong>
+                        {nic.displayName && <small>{nic.displayName}</small>}
+                      </button>
+                    );
+                  })}
+                  {staleNames.map((name) => (
+                    <button
+                      key={`stale-${name}`}
+                      type="button"
+                      className="tun-nic-chip is-selected is-offline"
+                      aria-pressed="true"
+                      disabled={connected || blocked}
+                      title="当前未检测到该网卡，点击移除"
+                      onClick={() => applyList(activeList.filter((item) => item !== name))}
+                    >
+                      <strong>{name}</strong>
+                      <small>未在线 · 移除</small>
+                    </button>
+                  ))}
+                </div>
+                <div className="tun-nic-add-row">
+                  <input
+                    type="text"
+                    aria-label="手动输入网卡名称"
+                    value={manualIface}
+                    disabled={connected || blocked}
+                    placeholder="手动输入网卡名，例如 en5 或 Ethernet"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => setManualIface(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (!e.nativeEvent.isComposing && e.key === "Enter") {
+                        e.preventDefault();
+                        addManual();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="button subtle tiny"
+                    disabled={connected || blocked || !manualIface.trim()}
+                    onClick={addManual}
+                  >
+                    添加
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </section>

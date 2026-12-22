@@ -21,6 +21,14 @@ pub struct DnsPreferences {
     pub fake_ip_range: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub policy_outbounds: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub direct_nameserver: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub direct_nameserver_follow_policy: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Default for DnsPreferences {
@@ -36,6 +44,8 @@ impl Default for DnsPreferences {
             hosts: BTreeMap::new(),
             fake_ip_range: None,
             policy_outbounds: BTreeMap::new(),
+            direct_nameserver: Vec::new(),
+            direct_nameserver_follow_policy: false,
         }
     }
 }
@@ -104,6 +114,24 @@ impl DnsPreferences {
                 .iter()
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+                .collect();
+        }
+        {
+            let mut seen = std::collections::HashSet::new();
+            self.direct_nameserver = self
+                .direct_nameserver
+                .iter()
+                .filter_map(|s| {
+                    if s.chars().any(char::is_control) {
+                        return Some(s.clone());
+                    }
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() || !seen.insert(trimmed.to_owned()) {
+                        None
+                    } else {
+                        Some(trimmed.to_owned())
+                    }
+                })
                 .collect();
         }
         for map in [&mut self.policies, &mut self.hosts] {
@@ -272,6 +300,20 @@ impl DnsPreferences {
                 "跟随系统解析的 DNS 策略不能指定查询出口：{domain}"
             );
         }
+        ensure!(self.direct_nameserver.len() <= 8, "直连 DNS 最多 8 个");
+        for server in &self.direct_nameserver {
+            ensure!(
+                !server.chars().any(char::is_control),
+                "直连 DNS 不能包含控制字符"
+            );
+            validate_resolver(server)?;
+            if let Some(ip) = resolver_ipv4(server) {
+                ensure!(
+                    !fake_net.contains(&ip),
+                    "Fake-IP 地址段（{fake_net}）与直连 DNS 地址 {ip} 冲突，请更换虚拟地址段"
+                );
+            }
+        }
         Ok(())
     }
 
@@ -369,6 +411,15 @@ impl DnsPreferences {
             let policies = serde_yaml::to_value(policies)?;
             dns.insert("nameserver-policy".into(), policies.clone());
             dns.insert("proxy-server-nameserver-policy".into(), policies);
+        }
+        if !self.direct_nameserver.is_empty() {
+            dns.insert(
+                "direct-nameserver".into(),
+                serde_yaml::to_value(&self.direct_nameserver)?,
+            );
+        }
+        if self.direct_nameserver_follow_policy {
+            dns.insert("direct-nameserver-follow-policy".into(), Value::Bool(true));
         }
         if !self.hosts.is_empty() {
             let hosts = self
@@ -534,6 +585,45 @@ impl AppInner {
             message: Some("DNS 设置已保存，后续节点核验也会使用这些策略".into()),
         })
     }
+
+    pub async fn test_dns(
+        self: &Arc<Self>,
+        mut preferences: DnsPreferences,
+        domain: Option<String>,
+        record_type: crate::dns_probe::RecordType,
+    ) -> Result<Vec<crate::dns_probe::DnsTestResult>> {
+        preferences.normalize();
+        preferences.validate()?;
+        let probe_domain =
+            domain_pattern(domain.as_deref().unwrap_or(crate::dns_probe::DEFAULT_DOMAIN), false)?;
+        let matched_outbound_iface = {
+            let data = self.data.read().await;
+            let policy_node_iface = preferences
+                .policy_for(&probe_domain)
+                .and_then(|(rule, _)| preferences.policy_outbound_for(rule))
+                .and_then(|node_id| data.node(node_id))
+                .filter(|node| node.is_direct() && data.node_available(node))
+                .and_then(|node| data.effective_node_interface(node).map(str::to_owned));
+            let global_iface = data
+                .default_outbound_interface
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            policy_node_iface.or(global_iface)
+        };
+        let bind = if let Some(iface) = matched_outbound_iface {
+            let (ipv4, ipv6) = crate::network_interfaces::interface_bind_ips(&iface).await;
+            Some(crate::dns_probe::ProbeBindTarget {
+                interface: iface,
+                ipv4,
+                ipv6,
+            })
+        } else {
+            None
+        };
+        crate::dns_probe::test_record_with_bind(preferences, domain, record_type, bind).await
+    }
 }
 
 #[cfg(test)]
@@ -683,5 +773,49 @@ mod tests {
 
         let encoded = serde_json::to_value(DnsPreferences::default()).unwrap();
         assert_eq!(encoded.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn direct_nameserver_and_follow_policy_validate_and_emit() {
+        let mut prefs = DnsPreferences::default();
+        prefs.direct_nameserver = vec![
+            " 223.5.5.5 ".into(),
+            "223.5.5.5".into(),
+            "114.114.114.114:53".into(),
+            "https://doh.pub/dns-query".into(),
+            "system".into(),
+        ];
+        prefs.direct_nameserver_follow_policy = true;
+        prefs.normalize();
+        prefs.validate().unwrap();
+        assert_eq!(prefs.direct_nameserver.len(), 4);
+
+        // Control char must be rejected (not trimmed away by normalize).
+        let mut ctrl = DnsPreferences::default();
+        ctrl.direct_nameserver = vec!["1.1.1.1\n".into()];
+        ctrl.normalize();
+        assert!(ctrl.validate().is_err());
+
+        // Fake-IP overlap rejected.
+        let mut overlap = DnsPreferences::default();
+        overlap.direct_nameserver = vec!["198.18.0.2".into()];
+        assert!(overlap.validate().is_err());
+
+        // Max 8 enforced.
+        let mut too_many = DnsPreferences::default();
+        too_many.direct_nameserver = (1..=9).map(|i| format!("192.0.2.{i}")).collect();
+        assert!(too_many.validate().is_err());
+
+        let mut root = serde_yaml::Mapping::new();
+        let mut dns_map = serde_yaml::Mapping::new();
+        prefs.apply_to(&mut root, &mut dns_map, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            dns_map["direct-nameserver"].as_sequence().unwrap().len(),
+            4
+        );
+        assert_eq!(
+            dns_map["direct-nameserver-follow-policy"].as_bool(),
+            Some(true)
+        );
     }
 }

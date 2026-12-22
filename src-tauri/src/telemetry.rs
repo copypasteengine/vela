@@ -31,6 +31,7 @@ pub(crate) struct SessionConnectionTracker {
     recent_closed: VecDeque<ClosedConnectionView>,
     closed_processes: HashMap<String, TrafficAccum>,
     closed_hosts: HashMap<String, TrafficAccum>,
+    closed_interfaces: HashMap<String, TrafficAccum>,
 }
 
 impl SessionConnectionTracker {
@@ -53,6 +54,15 @@ impl SessionConnectionTracker {
             }
             if let Some((key, label)) = host_bucket(&conn) {
                 add_accum(&mut self.closed_hosts, key, label, conn.upload, conn.download);
+            }
+            if let Some((key, label)) = interface_bucket(&conn) {
+                add_accum(
+                    &mut self.closed_interfaces,
+                    key,
+                    label,
+                    conn.upload,
+                    conn.download,
+                );
             }
             self.recent_closed.push_front(ClosedConnectionView {
                 connection: conn,
@@ -78,12 +88,24 @@ impl SessionConnectionTracker {
         Vec<ClosedConnectionView>,
         Vec<TrafficRankingItem>,
         Vec<TrafficRankingItem>,
+        Vec<TrafficRankingItem>,
     ) {
         let recent_closed = self.recent_closed.iter().cloned().collect();
         let process_stats = merge_ranking(&self.closed_processes, active, process_bucket);
         let host_stats = merge_ranking(&self.closed_hosts, active, host_bucket);
-        (recent_closed, process_stats, host_stats)
+        let interface_stats = merge_ranking(&self.closed_interfaces, active, interface_bucket);
+        (recent_closed, process_stats, host_stats, interface_stats)
     }
+}
+
+fn interface_bucket(conn: &LiveConnectionView) -> Option<(String, String)> {
+    let label = conn
+        .outbound_interface
+        .as_deref()
+        .filter(|s| !s.chars().any(char::is_control))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some((label.to_ascii_lowercase(), label.to_string()))
 }
 
 fn process_bucket(conn: &LiveConnectionView) -> Option<(String, String)> {
@@ -342,9 +364,19 @@ pub fn enrich_connections_with_context(
                 inbound: if metadata.inbound_name.is_empty() {
                     metadata.kind
                 } else {
-                    metadata.inbound_name
+                    metadata.inbound_name.clone()
                 },
+                inbound_name: (!metadata.inbound_name.trim().is_empty())
+                    .then_some(metadata.inbound_name),
+                inbound_ip: (!metadata.inbound_ip.trim().is_empty())
+                    .then_some(metadata.inbound_ip),
+                inbound_port: (!metadata.inbound_port.trim().is_empty())
+                    .then_some(metadata.inbound_port),
+                inbound_user: (!metadata.inbound_user.trim().is_empty())
+                    .then_some(metadata.inbound_user),
                 source: join_host_port(&metadata.source_ip, &metadata.source_port),
+                source_ip: (!metadata.source_ip.trim().is_empty())
+                    .then_some(metadata.source_ip),
                 process: process_name(&metadata.process, &metadata.process_path),
                 process_path: (!metadata.process_path.is_empty()).then_some(metadata.process_path),
                 rule: connection.rule,
@@ -397,6 +429,7 @@ pub fn enrich_connections_with_context(
         recent_closed: Vec::new(),
         process_stats: Vec::new(),
         host_stats: Vec::new(),
+        interface_stats: Vec::new(),
     }
 }
 
@@ -473,7 +506,12 @@ mod tests {
             destination_port: "443".into(),
             network: "tcp".into(),
             inbound: "mixed".into(),
+            inbound_name: None,
+            inbound_ip: None,
+            inbound_port: None,
+            inbound_user: None,
             source: "127.0.0.1:50000".into(),
+            source_ip: Some("127.0.0.1".into()),
             process: Some(proc.into()),
             process_path: None,
             rule: "DomainSuffix".into(),
@@ -505,7 +543,7 @@ mod tests {
         let t1 = t0 + chrono::Duration::seconds(2);
         tracker.ingest(&frame2, t1);
 
-        let (closed, procs, hosts) = tracker.build_insights(&frame2);
+        let (closed, procs, hosts, _ifaces) = tracker.build_insights(&frame2);
         assert_eq!(closed.len(), 1);
         assert_eq!(closed[0].connection.id, "c1");
         assert_eq!(closed[0].closed_at, t1);
@@ -529,7 +567,7 @@ mod tests {
             tracker.ingest(&conn, t1);
             tracker.ingest(&[], t1);
         }
-        let (closed_after, _, _) = tracker.build_insights(&[]);
+        let (closed_after, _, _, _) = tracker.build_insights(&[]);
         assert_eq!(closed_after.len(), MAX_CLOSED_CONNECTIONS);
     }
 
@@ -914,6 +952,7 @@ impl AppInner {
                                     recent_closed: Vec::new(),
                                     process_stats: Vec::new(),
                                     host_stats: Vec::new(),
+                                    interface_stats: Vec::new(),
                                 };
                                 if inner.runtime_controller.lock_recover().as_ref()
                                     != Some(&controller)
@@ -1037,6 +1076,17 @@ impl AppInner {
                                         conn_inc,
                                     );
                                 }
+                                if let Some((key, label)) = interface_bucket(conn) {
+                                    inner.telemetry_store.record_traffic_delta(
+                                        &day,
+                                        "interface",
+                                        &key,
+                                        &label,
+                                        delta_up,
+                                        delta_down,
+                                        conn_inc,
+                                    );
+                                }
                                 if conn.exit_kind == "proxy" {
                                     if let Some(exit_name) = conn.exit_node.as_deref() {
                                         if let Some((node_id, sub_id)) =
@@ -1077,11 +1127,12 @@ impl AppInner {
                             // closed history & rankings are warm immediately upon opening Connections.
                             tracker.ingest(&snapshot.connections, snapshot.updated_at);
                             if current_demand >= 2 {
-                                let (recent_closed, process_stats, host_stats) =
+                                let (recent_closed, process_stats, host_stats, interface_stats) =
                                     tracker.build_insights(&snapshot.connections);
                                 snapshot.recent_closed = recent_closed;
                                 snapshot.process_stats = process_stats;
                                 snapshot.host_stats = host_stats;
+                                snapshot.interface_stats = interface_stats;
                             } else {
                                 // Overview never needs the full per-connection rows over IPC.
                                 snapshot.connections.clear();
@@ -1357,5 +1408,51 @@ mod demand_tests {
         );
         assert_eq!(conn.outbound_interface_source.as_deref(), Some("loopback"));
         assert_eq!(conn.chains[0], "Local Proxy (en5)");
+    }
+
+    #[test]
+    fn session_tracker_aggregates_interface_stats_across_closed_and_active() {
+        let mut tracker = SessionConnectionTracker::default();
+        let make = |id: &str, iface: Option<&str>, up: u64, down: u64| LiveConnectionView {
+            id: id.into(),
+            inbound: "Mixed".into(),
+            inbound_name: None,
+            inbound_ip: None,
+            inbound_port: None,
+            inbound_user: None,
+            source: "127.0.0.1:1000".into(),
+            source_ip: Some("127.0.0.1".into()),
+            network: "tcp".into(),
+            host: "example.com".into(),
+            destination_ip: "93.184.216.34".into(),
+            destination_port: "443".into(),
+            process: Some("curl".into()),
+            process_path: None,
+            rule: "Match".into(),
+            rule_payload: String::new(),
+            exit_kind: "direct".into(),
+            exit_node: None,
+            outbound_interface: iface.map(String::from),
+            outbound_interface_source: None,
+            country_code: None,
+            last_verified_ip: None,
+            last_verified_at: None,
+            chains: vec![],
+            upload: up,
+            download: down,
+            started_at: Some(Utc::now()),
+        };
+        let t0 = Utc::now();
+        tracker.ingest(&[make("c1", Some("en5"), 100, 200)], t0);
+        let active = vec![make("c2", Some("en5"), 300, 400), make("c3", Some("en0"), 50, 50)];
+        tracker.ingest(&active, t0 + chrono::Duration::seconds(1));
+        let (_, _, _, ifaces) = tracker.build_insights(&active);
+        assert_eq!(ifaces.len(), 2);
+        assert_eq!(ifaces[0].label, "en5");
+        assert_eq!(ifaces[0].total, 1000);
+        assert_eq!(ifaces[0].connection_count, 2);
+        assert_eq!(ifaces[0].active_count, 1);
+        assert_eq!(ifaces[1].label, "en0");
+        assert_eq!(ifaces[1].total, 100);
     }
 }

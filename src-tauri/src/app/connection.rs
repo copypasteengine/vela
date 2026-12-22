@@ -114,16 +114,27 @@ impl AppInner {
         let network = self
             .connect_stage(revision, self.network_diagnostics())
             .await?;
-        network.ensure_connect_safe()?;
+        let locked_physical = if network.external_tun {
+            self.locked_physical_outbound_interface().await
+        } else {
+            None
+        };
+        let coexistence_note =
+            network.ensure_connect_safe_for(state.connection_mode, locked_physical.as_deref())?;
         let needs_iface_validation = state.default_outbound_interface.is_some()
             || state
                 .rules
                 .iter()
-                .any(|rule| rule.enabled && rule.outbound_interface_trimmed().is_some())
+                .any(|rule| rule.enabled && state.effective_rule_interface(rule).is_some())
             || state
                 .nodes
                 .iter()
-                .any(|node| node.is_direct() && state.node_available(node))
+                .any(|node| {
+                    state.node_available(node)
+                        && (node.is_direct() || state.effective_node_interface(node).is_some())
+                })
+            || !state.direct_interface_overrides.is_empty()
+            || !state.rule_interface_overrides.is_empty()
             || state.dns.fake_ip_range.is_some();
         if needs_iface_validation {
             let own_tun = self.own_tun_interface_names().await;
@@ -147,7 +158,13 @@ impl AppInner {
                 );
             }
         }
-        let proxy_port = crate::core::runtime_proxy_port(state.allow_lan, state.proxy_port)?;
+        let proxy_port = crate::core::runtime_proxy_port_for(
+            state.allow_lan,
+            &state.lan_listen_interfaces,
+            state.ipv6_enabled,
+            Some(state.dns.effective_fake_ip_net()),
+            state.proxy_port,
+        )?;
         if !enable_tun {
             self.prepare_geo_runtime(&state, false).await?;
         }
@@ -285,7 +302,7 @@ impl AppInner {
             connection.download_bps = None;
             connection.traffic_checked_at = None;
             connection.error = None;
-            connection.warning = network.warning();
+            connection.warning = network.warning_with_coexistence(coexistence_note.as_deref());
         }
         self.start_heartbeat();
         let session_id = self

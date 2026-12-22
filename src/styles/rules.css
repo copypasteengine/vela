@@ -619,6 +619,25 @@ body.is-dragging-rule * {
   color: var(--danger);
 }
 
+button.rule-nic-pill {
+  cursor: pointer;
+  max-width: 168px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+button.rule-nic-pill:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: color-mix(in srgb, var(--accent) 15%, var(--hz-control-bg));
+}
+
+.rule-nic-pill.overridden {
+  border-style: dashed;
+}
+
+.rule-nic-pill.offline.overridden {
+  border-style: solid;
+}
+
 .rule-nic-field-head {
   display: flex;
   align-items: center;

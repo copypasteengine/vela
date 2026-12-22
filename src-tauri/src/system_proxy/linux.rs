@@ -195,6 +195,55 @@ pub fn restore(data_dir: &Path) -> Result<usize> {
     Ok(1)
 }
 
+pub fn cleanup_stale(data_dir: &Path) -> Result<usize> {
+    let restored = restore(data_dir)?;
+    if restored > 0 || backup_path(data_dir).exists() {
+        return Ok(restored);
+    }
+    let read = |schema: &str, key: &str| gsettings(&["get", schema, key]).ok().map(|s| s.trim().to_string());
+    let Some(mode) = read(PROXY_SCHEMA, "mode") else {
+        return Ok(0);
+    };
+    let mut ports = Vec::new();
+    let mut hosts = Vec::new();
+    for proto in ["http", "https", "socks"] {
+        let schema = format!("{PROXY_SCHEMA}.{proto}");
+        let Some(host) = read(&schema, "host") else {
+            return Ok(0);
+        };
+        let Some(port) = read(&schema, "port") else {
+            return Ok(0);
+        };
+        hosts.push(host);
+        ports.push(port);
+    }
+    if orphaned_linux_vela_port(&mode, &hosts, &ports, crate::local_core::port_is_closed).is_some() {
+        set_value(PROXY_SCHEMA, "mode", "'none'")?;
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+fn orphaned_linux_vela_port(
+    mode: &str,
+    hosts: &[String],
+    ports: &[String],
+    is_port_closed: impl Fn(u16) -> bool,
+) -> Option<u16> {
+    if mode.trim() != "'manual'" || hosts.len() != 3 || ports.len() != 3 {
+        return None;
+    }
+    let expected_host = format!("'{PROXY_HOST}'");
+    if !hosts.iter().all(|h| h.trim() == expected_host) {
+        return None;
+    }
+    let port = ports[0].trim().parse::<u16>().ok().filter(|p| *p != 0)?;
+    if !ports.iter().all(|p| p.trim().parse::<u16>().ok() == Some(port)) {
+        return None;
+    }
+    is_port_closed(port).then_some(port)
+}
+
 fn ensure_supported() -> Result<()> {
     let output = gsettings(&["writable", PROXY_SCHEMA, "mode"])
         .context("当前桌面环境没有提供 gsettings，无法设置系统代理")?;
@@ -737,5 +786,18 @@ mod audit_additional {
                 original.schema, original.key
             );
         }
+    }
+
+    #[test]
+    fn orphaned_linux_vela_port_requires_closed_matching_signature() {
+        let hosts = vec!["'127.0.0.1'".into(); 3];
+        let ports = vec!["7890".into(); 3];
+        assert_eq!(orphaned_linux_vela_port("'manual'", &hosts, &ports, |_| true), Some(7890));
+        assert_eq!(orphaned_linux_vela_port("'manual'", &hosts, &ports, |_| false), None);
+        assert_eq!(orphaned_linux_vela_port("'auto'", &hosts, &ports, |_| true), None);
+        let other_hosts = vec!["'10.0.0.2'".into(), "'127.0.0.1'".into(), "'127.0.0.1'".into()];
+        assert_eq!(orphaned_linux_vela_port("'manual'", &other_hosts, &ports, |_| true), None);
+        let mixed_ports = vec!["7890".into(), "7891".into(), "7890".into()];
+        assert_eq!(orphaned_linux_vela_port("'manual'", &hosts, &mixed_ports, |_| true), None);
     }
 }

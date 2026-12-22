@@ -380,6 +380,39 @@ pub fn parsed_from_config(mut value: Value) -> Result<ParsedProxy> {
     } else {
         string("name").to_owned()
     };
+    let validated_iface = match map.get(Value::String("interface-name".into())) {
+        Some(raw_iface) => {
+            let raw_str = raw_iface
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("节点出站网卡（interface-name）必须是文本"))?;
+            if raw_str.chars().any(char::is_control) {
+                bail!("节点出站网卡名称（interface-name）无效");
+            }
+            let iface = raw_str.trim().to_string();
+            if iface.is_empty() {
+                Some(None)
+            } else {
+                if iface.len() > 128 {
+                    bail!("节点出站网卡名称（interface-name）无效");
+                }
+                if crate::network_interfaces::is_own_tun_interface(&iface, &[]) {
+                    bail!("节点不能绑定应用自身的 TUN 接口");
+                }
+                Some(Some(iface))
+            }
+        }
+        None => None,
+    };
+    if let Some(iface_opt) = validated_iface {
+        match iface_opt {
+            Some(iface) => value["interface-name"] = Value::String(iface),
+            None => {
+                if let Some(m) = value.as_mapping_mut() {
+                    m.remove(Value::String("interface-name".into()));
+                }
+            }
+        }
+    }
     value["type"] = Value::String(protocol.clone());
     value["server"] = Value::String(server.clone());
     value["port"] = Value::Number(port.into());
@@ -444,6 +477,31 @@ mod complete_config_tests {
             "type: direct\ninterface-name: \"en5\"\nserver: 1.2.3.4\n",
             "type: direct\ninterface-name: \"en5\"\nport: 443\n",
             "type: direct\ninterface-name: \"en5\"\ndialer-proxy: proxy1\n",
+        ] {
+            let bad: Value = serde_yaml::from_str(bad_yaml).unwrap();
+            assert!(parsed_from_config(bad).is_err(), "expected err: {bad_yaml}");
+        }
+    }
+
+    #[test]
+    fn non_direct_node_validates_and_trims_interface_name() {
+        let valid: Value = serde_yaml::from_str(
+            "name: s1\ntype: ss\nserver: 198.51.100.1\nport: 443\ncipher: aes-128-gcm\npassword: secret\ninterface-name: \" en5 \"\n",
+        )
+        .unwrap();
+        let parsed = parsed_from_config(valid).unwrap();
+        assert_eq!(parsed.proxy["interface-name"].as_str(), Some("en5"));
+
+        let blank: Value = serde_yaml::from_str(
+            "name: s2\ntype: ss\nserver: 198.51.100.1\nport: 443\ncipher: aes-128-gcm\npassword: secret\ninterface-name: \"   \"\n",
+        )
+        .unwrap();
+        assert!(parsed_from_config(blank).unwrap().proxy.get("interface-name").is_none());
+
+        for bad_yaml in [
+            "name: s3\ntype: ss\nserver: 198.51.100.1\nport: 443\ncipher: aes-128-gcm\npassword: secret\ninterface-name: \"Vela\"\n",
+            "name: s4\ntype: ss\nserver: 198.51.100.1\nport: 443\ncipher: aes-128-gcm\npassword: secret\ninterface-name: 123\n",
+            "name: s5\ntype: ss\nserver: 198.51.100.1\nport: 443\ncipher: aes-128-gcm\npassword: secret\ninterface-name: \"en5\\n\"\n",
         ] {
             let bad: Value = serde_yaml::from_str(bad_yaml).unwrap();
             assert!(parsed_from_config(bad).is_err(), "expected err: {bad_yaml}");

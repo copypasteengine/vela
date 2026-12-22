@@ -6,8 +6,12 @@ fn needs_capacity_recheck(previous: &StoredState, next: &StoredState) -> bool {
         || previous.direct_only != next.direct_only
         || previous.dns != next.dns
         || previous.tun != next.tun
+        || previous.allow_lan != next.allow_lan
+        || previous.lan_listen_interfaces != next.lan_listen_interfaces
+        || previous.lan_allowed_ips != next.lan_allowed_ips
         || previous.default_outbound_interface != next.default_outbound_interface
         || previous.direct_interface_overrides != next.direct_interface_overrides
+        || previous.rule_interface_overrides != next.rule_interface_overrides
         || previous.routing_strategy != next.routing_strategy
         || previous.system_proxy_bypass != next.system_proxy_bypass
     {
@@ -56,10 +60,13 @@ fn needs_capacity_recheck(previous: &StoredState, next: &StoredState) -> bool {
 fn needs_core_config_validation(previous: &StoredState, next: &StoredState) -> bool {
     if previous.connection_mode != next.connection_mode
         || previous.allow_lan != next.allow_lan
+        || previous.lan_listen_interfaces != next.lan_listen_interfaces
+        || previous.lan_allowed_ips != next.lan_allowed_ips
         || previous.dns_enhanced != next.dns_enhanced
         || previous.ipv6_enabled != next.ipv6_enabled
         || previous.default_outbound_interface != next.default_outbound_interface
         || previous.direct_interface_overrides != next.direct_interface_overrides
+        || previous.rule_interface_overrides != next.rule_interface_overrides
         || previous.dns != next.dns
         || previous.tun != next.tun
         || previous.routing_strategy != next.routing_strategy
@@ -277,6 +284,9 @@ impl AppInner {
         let mut old_runtime = None;
         let mut close_after_apply = None;
         let close_revision = self.connect_revision.load(Ordering::SeqCst);
+        let lan_changed = previous.allow_lan != next.allow_lan
+            || previous.lan_listen_interfaces != next.lan_listen_interfaces
+            || previous.lan_allowed_ips != next.lan_allowed_ips;
         if connected {
             let controller = self
                 .runtime_controller
@@ -284,8 +294,104 @@ impl AppInner {
                 .clone()
                 .ok_or_else(|| anyhow!("内核控制器未就绪"))?;
             let port = self.runtime_proxy_port.load(Ordering::SeqCst);
-            if !previous.allow_lan && next.allow_lan {
-                crate::core::check_lan_expansion(port)?;
+            let own_tun = if lan_changed {
+                self.own_tun_interface_names().await
+            } else {
+                Vec::new()
+            };
+            let prev_lan_ips = if lan_changed && previous.allow_lan {
+                if previous.lan_listen_interfaces.is_empty() {
+                    crate::core::lan_addresses_for(Some(previous.dns.effective_fake_ip_net()))
+                        .into_iter()
+                        .map(|entry| entry.ip)
+                        .collect::<Vec<_>>()
+                } else {
+                    crate::core::resolve_lan_bind_ips(
+                        &previous.lan_listen_interfaces,
+                        previous.ipv6_enabled,
+                        &own_tun,
+                        Some(previous.dns.effective_fake_ip_net()),
+                    )
+                }
+            } else {
+                Vec::new()
+            };
+            let next_lan_ips = if lan_changed && next.allow_lan {
+                if next.lan_listen_interfaces.is_empty() {
+                    crate::core::lan_addresses_for(Some(next.dns.effective_fake_ip_net()))
+                        .into_iter()
+                        .map(|entry| entry.ip)
+                        .collect::<Vec<_>>()
+                } else {
+                    crate::core::resolve_lan_bind_ips(
+                        &next.lan_listen_interfaces,
+                        next.ipv6_enabled,
+                        &own_tun,
+                        Some(next.dns.effective_fake_ip_net()),
+                    )
+                }
+            } else {
+                Vec::new()
+            };
+            let forbidden_lan_hosts = if lan_changed && previous.allow_lan {
+                if !next.allow_lan {
+                    prev_lan_ips.clone()
+                } else if !next.lan_listen_interfaces.is_empty() {
+                    prev_lan_ips
+                        .iter()
+                        .filter(|ip| !next_lan_ips.contains(*ip))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            let expected_lan_hosts = if lan_changed {
+                let mut hosts = vec!["127.0.0.1".to_string()];
+                if next.allow_lan {
+                    if next.lan_listen_interfaces.is_empty() {
+                        if let Some(ip) =
+                            crate::core::lan_ipv4_for(Some(next.dns.effective_fake_ip_net()))
+                        {
+                            hosts.push(ip);
+                        }
+                    } else {
+                        for ip in &next_lan_ips {
+                            if ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                                hosts.push(ip.clone());
+                            }
+                        }
+                    }
+                }
+                hosts
+            } else {
+                Vec::new()
+            };
+            let needs_lan_restart = lan_changed
+                && previous.allow_lan
+                && (!next.allow_lan
+                    || (previous.lan_listen_interfaces.is_empty()
+                        && !next.lan_listen_interfaces.is_empty())
+                    || !forbidden_lan_hosts.is_empty());
+            if lan_changed && next.allow_lan && !needs_lan_restart {
+                let expand_ips = if next.lan_listen_interfaces.is_empty() {
+                    None
+                } else {
+                    Some(next_lan_ips.as_slice())
+                };
+                if !previous.allow_lan
+                    || (next.lan_listen_interfaces.is_empty()
+                        && !previous.lan_listen_interfaces.is_empty())
+                    || next_lan_ips.iter().any(|ip| !prev_lan_ips.contains(ip))
+                {
+                    crate::core::check_lan_expansion_for(
+                        port,
+                        expand_ips,
+                        Some(next.dns.effective_fake_ip_net()),
+                    )?;
+                }
             }
             let tun = next.connection_mode == ConnectionMode::Tun;
             self.prepare_geo_runtime(&next, tun).await?;
@@ -323,6 +429,16 @@ impl AppInner {
                 let core = self.core_path().ok_or_else(|| anyhow!("内核未就绪"))?;
                 crate::core::validate_config(&core, &self.runtime_dir, &candidate_yaml).await?;
             }
+            if needs_lan_restart {
+                return Box::pin(self.apply_lan_restart_locked(
+                    previous,
+                    next,
+                    close_revision,
+                    expected_lan_hosts,
+                    forbidden_lan_hosts,
+                ))
+                .await;
+            }
             let client = mihomo_api::client()?;
             if next.close_connections_on_switch {
                 let groups = crate::connection_actions::affected_groups(&previous, &next);
@@ -349,8 +465,14 @@ impl AppInner {
             }
             let apply = async {
                 mihomo_api::reload_config(&client, &controller, &candidate_yaml).await?;
-                if previous.allow_lan != next.allow_lan {
-                    crate::core::verify_proxy_listener(port, next.allow_lan).await?;
+                if lan_changed {
+                    crate::core::verify_proxy_listeners_with_acl(
+                        port,
+                        &expected_lan_hosts,
+                        &forbidden_lan_hosts,
+                        &next.lan_allowed_ips,
+                    )
+                    .await?;
                 }
                 Ok::<(), anyhow::Error>(())
             }
@@ -372,6 +494,8 @@ impl AppInner {
         }
         let fake_ip_changed =
             previous.dns.effective_fake_ip_range() != next.dns.effective_fake_ip_range();
+        let default_interface_changed =
+            previous.default_outbound_interface != next.default_outbound_interface;
         *self.data.write().await = next;
         if let Err(error) = self.persist().await {
             *self.data.write().await = previous;
@@ -406,7 +530,7 @@ impl AppInner {
                 }
             }
         }
-        if fake_ip_changed {
+        if fake_ip_changed || lan_changed || default_interface_changed {
             self.invalidate_lan_ipv4_cache();
         }
         if !connected && fake_ip_changed {
@@ -431,6 +555,65 @@ impl AppInner {
 }
 
 impl AppInner {
+    async fn apply_lan_restart_locked(
+        self: &Arc<Self>,
+        previous: StoredState,
+        next: StoredState,
+        close_revision: u64,
+        expected_lan_hosts: Vec<String>,
+        forbidden_lan_hosts: Vec<String>,
+    ) -> Result<()> {
+        // Mihomo v1.19.33 permanently leaks LAN sockets when hot-reloading
+        // away from wildcard 0.0.0.0 or removing per-NIC listeners. Restart cleanly.
+        let next_lan_allowed_ips = next.lan_allowed_ips.clone();
+        *self.data.write().await = next;
+        if let Err(error) = self.persist().await {
+            *self.data.write().await = previous;
+            return Err(error);
+        }
+        if let Err(error) = self.disconnect_locked().await {
+            *self.data.write().await = previous;
+            let _ = self.persist().await;
+            let _ = self.connect_locked_at(close_revision).await;
+            return Err(anyhow!("更新局域网监听失败，未能重启内核：{error}"));
+        }
+        if let Err(error) = self.connect_locked_at(close_revision).await {
+            *self.data.write().await = previous;
+            let _ = self.persist().await;
+            self.ensure_connect_current(close_revision)?;
+            return match self.connect_locked_at(close_revision).await {
+                Ok(_) => Err(anyhow!("更新局域网监听失败，已恢复原连接：{error}")),
+                Err(rollback) => Err(anyhow!(
+                    "更新局域网监听失败且恢复原连接失败：{error}；{rollback}"
+                )),
+            };
+        }
+        let active_port = self.runtime_proxy_port.load(Ordering::SeqCst);
+        if active_port != 0 {
+            if let Err(error) = crate::core::verify_proxy_listeners_with_acl(
+                active_port,
+                &expected_lan_hosts,
+                &forbidden_lan_hosts,
+                &next_lan_allowed_ips,
+            )
+            .await
+            {
+                *self.data.write().await = previous;
+                let _ = self.persist().await;
+                let _ = self.disconnect_locked().await;
+                self.invalidate_lan_ipv4_cache();
+                if self.ensure_connect_current(close_revision).is_ok() {
+                    let _ = self.connect_locked_at(close_revision).await;
+                    self.refresh_routing_warning().await;
+                }
+                return Err(error.context("更新局域网监听校验失败，已回滚原设置"));
+            }
+        }
+        self.invalidate_lan_ipv4_cache();
+        self.refresh_routing_warning().await;
+        Ok(())
+    }
+
     pub async fn select_region(self: &Arc<Self>, input: SelectRegionInput) -> Result<ActionResult> {
         let code = input.code.trim().to_ascii_uppercase();
         if code.len() != 2 || !code.bytes().all(|ch| ch.is_ascii_alphabetic()) {
@@ -709,31 +892,85 @@ impl AppInner {
     }
 
     pub async fn set_allow_lan(self: &Arc<Self>, allow_lan: bool) -> Result<ActionResult> {
-        let connected = {
-            let connection = self.connection.lock().await;
-            connection.connected
+        let (listen_interfaces, allowed_ips) = {
+            let data = self.data.read().await;
+            (data.lan_listen_interfaces.clone(), data.lan_allowed_ips.clone())
         };
+        self.set_lan_preferences(allow_lan, listen_interfaces, allowed_ips)
+            .await
+    }
+
+    pub async fn set_lan_preferences(
+        self: &Arc<Self>,
+        allow_lan: bool,
+        listen_interfaces: Vec<String>,
+        allowed_ips: Vec<String>,
+    ) -> Result<ActionResult> {
+        let own_tun = self.own_tun_interface_names().await;
+        let listen_interfaces =
+            crate::core::validate_lan_listen_interfaces(&listen_interfaces, &own_tun)?;
+        let allowed_ips = crate::core::normalize_lan_allowed_ips(&allowed_ips)?;
+        let connected = self.connection.lock().await.connected;
+        let next_ifaces = listen_interfaces.clone();
+        let next_allowed = allowed_ips.clone();
         self.transact_routing_data(|data| {
             data.allow_lan = allow_lan;
+            data.lan_listen_interfaces = next_ifaces;
+            data.lan_allowed_ips = next_allowed;
             Ok(())
         })
         .await?;
         self.invalidate_lan_ipv4_cache();
+        let message = if allow_lan {
+            if connected {
+                if listen_interfaces.is_empty() {
+                    "局域网共享已应用（所有可用网卡）".into()
+                } else {
+                    format!("局域网共享已应用（指定网卡：{}）", listen_interfaces.join("、"))
+                }
+            } else if listen_interfaces.is_empty() {
+                "局域网共享已开启，连接后生效".into()
+            } else {
+                format!(
+                    "局域网共享已设为仅监听指定网卡（{}），连接后生效",
+                    listen_interfaces.join("、")
+                )
+            }
+        } else if connected {
+            "局域网共享已关闭，仅本机可连接".into()
+        } else {
+            "局域网共享已关闭".into()
+        };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
-            message: Some(if allow_lan {
-                if connected {
-                    "局域网共享已开启，并已应用到当前连接".into()
-                } else {
-                    "局域网共享已开启，可先复制代理地址，连接后生效".into()
-                }
-            } else {
-                if connected {
-                    "局域网共享已关闭，仅本机可连接".into()
-                } else {
-                    "局域网共享已关闭".into()
-                }
-            }),
+            message: Some(message),
+        })
+    }
+
+    pub async fn cleanup_stale_system_proxy(self: &Arc<Self>) -> Result<ActionResult> {
+        let _guard = self.lock_config_after_background_scan().await?;
+        let (connected, starting, mode) = {
+            let connection = self.connection.lock().await;
+            let data = self.data.read().await;
+            (connection.connected, connection.starting, data.connection_mode)
+        };
+        anyhow::ensure!(!starting, "正在建立连接，请稍候");
+        anyhow::ensure!(
+            !(connected && mode == ConnectionMode::SystemProxy),
+            "当前正在使用系统代理连接，请先断开连接后再清理残留代理"
+        );
+        let data_dir = self.data_dir.clone();
+        let cleaned = tokio::task::spawn_blocking(move || crate::system_proxy::cleanup_stale(&data_dir))
+            .await
+            .map_err(|error| anyhow!("清理残留系统代理任务失败：{error}"))??;
+        let message = if cleaned > 0 {
+            format!("已清理 {cleaned} 项残留的 Vela 系统代理设置")
+        } else {
+            "未发现残留的 Vela 系统代理设置".into()
+        };
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(message),
         })
     }
 
@@ -745,7 +982,13 @@ impl AppInner {
         anyhow::ensure!(!connection.starting, "正在连接，请稍候");
         let current = self.data.read().await.clone();
         if !connection.connected || connection.proxy_port != Some(port) {
-            crate::core::runtime_proxy_port(current.allow_lan, port)?;
+            crate::core::runtime_proxy_port_for(
+                current.allow_lan,
+                &current.lan_listen_interfaces,
+                current.ipv6_enabled,
+                Some(current.dns.effective_fake_ip_net()),
+                port,
+            )?;
         }
         self.data.write().await.proxy_port = port;
         if let Err(error) = self.persist().await {
@@ -868,6 +1111,135 @@ impl AppInner {
             Some(iface) => format!("已保存默认出站网卡「{iface}」（当前未检测到在线状态，连接前请先接入）"),
             None if connected => "默认出站网卡已恢复为跟随系统，并已应用到当前连接".into(),
             None => "默认出站网卡已恢复为跟随系统".into(),
+        };
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(message),
+        })
+    }
+
+    pub async fn set_node_interface_override(
+        self: &Arc<Self>,
+        node_id: String,
+        interface_name: Option<String>,
+    ) -> Result<ActionResult> {
+        let normalized = match interface_name {
+            Some(raw) => {
+                anyhow::ensure!(
+                    !raw.chars().any(char::is_control),
+                    "网卡名称包含无效控制字符"
+                );
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    anyhow::ensure!(trimmed.len() <= 128, "网卡名称过长");
+                    if trimmed != crate::models::INTERFACE_OVERRIDE_DEFAULT {
+                        let own_tun = self.own_tun_interface_names().await;
+                        anyhow::ensure!(
+                            !crate::network_interfaces::is_own_tun_interface(&trimmed, &own_tun),
+                            "节点本机网卡映射不能指向应用自身的 TUN 接口"
+                        );
+                    }
+                    Some(trimmed)
+                }
+            }
+            None => None,
+        };
+        let target_iface = normalized.clone();
+        self.transact_routing_data(|data| {
+            let node = data
+                .node(&node_id)
+                .ok_or_else(|| anyhow!("节点不存在"))?;
+            if target_iface.as_deref() == Some(crate::models::INTERFACE_OVERRIDE_DEFAULT)
+                && node.is_direct()
+            {
+                bail!("直连网卡节点必须绑定具体出站网卡");
+            }
+            match target_iface {
+                Some(iface) => {
+                    data.direct_interface_overrides.insert(node_id.clone(), iface);
+                }
+                None => {
+                    data.direct_interface_overrides.remove(&node_id);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        let message = match normalized.as_deref() {
+            Some(crate::models::INTERFACE_OVERRIDE_DEFAULT) => {
+                "已设为此设备跟随默认出站（仅对当前设备生效，不影响云同步配置）".into()
+            }
+            Some(iface) => {
+                format!("已将节点在此设备映射至网卡「{iface}」（不影响云同步配置）")
+            }
+            None => "已恢复节点原有网卡配置".into(),
+        };
+        Ok(ActionResult {
+            snapshot: self.snapshot().await,
+            message: Some(message),
+        })
+    }
+
+    pub async fn set_rule_interface_override(
+        self: &Arc<Self>,
+        rule_id: String,
+        interface_name: Option<String>,
+    ) -> Result<ActionResult> {
+        let normalized = match interface_name {
+            Some(raw) => {
+                anyhow::ensure!(
+                    !raw.chars().any(char::is_control),
+                    "网卡名称包含无效控制字符"
+                );
+                let trimmed = raw.trim().to_string();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    anyhow::ensure!(trimmed.len() <= 128, "网卡名称过长");
+                    if trimmed != crate::models::INTERFACE_OVERRIDE_DEFAULT {
+                        let own_tun = self.own_tun_interface_names().await;
+                        anyhow::ensure!(
+                            !crate::network_interfaces::is_own_tun_interface(&trimmed, &own_tun),
+                            "规则本机网卡映射不能指向应用自身的 TUN 接口"
+                        );
+                    }
+                    Some(trimmed)
+                }
+            }
+            None => None,
+        };
+        let target_iface = normalized.clone();
+        self.transact_routing_data(|data| {
+            let rule = data
+                .rules
+                .iter()
+                .find(|r| r.id == rule_id)
+                .ok_or_else(|| anyhow!("规则不存在"))?;
+            anyhow::ensure!(
+                rule.target.kind != TargetKind::Reject,
+                "拒绝规则不支持绑定出站网卡"
+            );
+            match target_iface {
+                Some(iface) => {
+                    data.rule_interface_overrides.insert(rule_id.clone(), iface);
+                }
+                None => {
+                    data.rule_interface_overrides.remove(&rule_id);
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        let message = match normalized.as_deref() {
+            Some(crate::models::INTERFACE_OVERRIDE_DEFAULT) => {
+                "已将规则在此设备设为跟随默认出站（不影响云同步配置）".into()
+            }
+            Some(iface) => {
+                format!("已将规则在此设备映射至网卡「{iface}」（不影响云同步配置）")
+            }
+            None => "已恢复规则原有网卡配置".into(),
         };
         Ok(ActionResult {
             snapshot: self.snapshot().await,

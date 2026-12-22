@@ -14,7 +14,8 @@ import InterfacePicker from "./InterfacePicker";
 import TerminalProxySettings from "./TerminalProxySettings";
 import MaintenanceSettings from "./MaintenanceSettings";
 import NetworkDiagnosticsCard from "./NetworkDiagnosticsCard";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "motion/react";
 import {
   velaPopoverVariants,
@@ -48,10 +49,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { api } from "../api";
-import type { ActionResult, LaunchSettings, Snapshot, ThemePreference } from "../types";
+import type { ActionErrorHandler, ActionResult, LanAddress, LaunchSettings, Snapshot, ThemePreference } from "../types";
 import { cx, formatRelative, isDirectNode } from "../utils";
 import { SavedIndicator, useTransientSaved } from "./SettingsFields";
-import { ConfirmDialog, SearchInput, Spinner, Switch } from "./ui";
+import { ConfirmDialog, GlidingGroup, SearchInput, Spinner, Switch } from "./ui";
 
 type SettingsSection =
   | "general"
@@ -347,6 +348,7 @@ export default function SettingsPage({
   onLoadLogs,
   onCheckHelper,
   onSetAllowLan,
+  onSetLanPreferences,
   onSetDnsEnhanced,
   onSetDefaultOutboundInterface,
   onSetIpv6Enabled,
@@ -371,6 +373,12 @@ export default function SettingsPage({
   onLoadLogs: () => Promise<string[] | null>;
   onCheckHelper: () => Promise<boolean>;
   onSetAllowLan: (allow: boolean) => Promise<boolean>;
+  onSetLanPreferences?: (
+    allowLan: boolean,
+    listenInterfaces: string[],
+    allowedIps: string[],
+    onError?: ActionErrorHandler,
+  ) => Promise<boolean>;
   onSetDnsEnhanced: (enabled: boolean) => Promise<boolean>;
   onSetDefaultOutboundInterface?: (interfaceName: string | null) => Promise<boolean>;
   onSetIpv6Enabled: (enabled: boolean) => Promise<boolean>;
@@ -420,6 +428,12 @@ export default function SettingsPage({
   const skipPortBlurRef = useRef(false);
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const [confirmQuit, setConfirmQuit] = useState(false);
+  const [lanAddresses, setLanAddresses] = useState<LanAddress[]>([]);
+  const [showVirtualLanScope, setShowVirtualLanScope] = useState(false);
+  const [selectedLanEndpoint, setSelectedLanEndpoint] = useState<string | null>(null);
+  const [showLanAllowlist, setShowLanAllowlist] = useState(false);
+  const [lanAllowlistDraft, setLanAllowlistDraft] = useState("");
+  const [lanAllowlistError, setLanAllowlistError] = useState<string | null>(null);
   const [launchSettings, setLaunchSettings] = useState<LaunchSettings | null>(null);
   const [launchRevision, setLaunchRevision] = useState(0);
   const launchOverridesRef = useRef<Partial<LaunchSettings>>({});
@@ -648,10 +662,121 @@ export default function SettingsPage({
     }
   };
 
-  const copyLanEndpoint = async () => {
-    if (!snapshot.lanEndpoint) return;
+  const lanListenInterfaces = useMemo(
+    () => snapshot.lanListenInterfaces ?? [],
+    [snapshot.lanListenInterfaces],
+  );
+  const lanAllowedIps = useMemo(
+    () => snapshot.lanAllowedIps ?? [],
+    [snapshot.lanAllowedIps],
+  );
+  const lanListenKey = lanListenInterfaces.join(",");
+  const lanAllowedKey = lanAllowedIps.join("\n");
+
+  const loadLanAddresses = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(snapshot.lanEndpoint);
+      const list = await api.lanAddresses();
+      setLanAddresses(list);
+    } catch {
+      // Ignore transient interface read errors in background refresh.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!snapshot.allowLan) return;
+    void loadLanAddresses();
+  }, [snapshot.allowLan, lanListenKey, snapshot.defaultOutboundInterface, loadLanAddresses]);
+
+  useEffect(() => {
+    if (
+      !snapshot.allowLan ||
+      typeof window === "undefined" ||
+      !("__TAURI_INTERNALS__" in window)
+    ) {
+      return;
+    }
+    let active = true;
+    const stop = listen("vela://network-changed", () => {
+      if (active) void loadLanAddresses();
+    });
+    return () => {
+      active = false;
+      void stop.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, [snapshot.allowLan, loadLanAddresses]);
+
+  useEffect(() => {
+    setLanAllowlistDraft(lanAllowedKey);
+    setLanAllowlistError(null);
+  }, [lanAllowedKey]);
+
+  const activePort = connected
+    ? snapshot.connection.proxyPort ?? snapshot.proxyPort
+    : snapshot.proxyPort;
+  const localEndpoint = `127.0.0.1:${activePort}`;
+  const displayLanEndpoint = snapshot.allowLan
+    ? selectedLanEndpoint ?? snapshot.lanEndpoint ?? null
+    : null;
+
+  const commitLanPreferences = async (
+    nextAllow: boolean,
+    nextIfaces: string[],
+    nextAllowed: string[],
+    onError?: ActionErrorHandler,
+  ) => {
+    if (!onSetLanPreferences) {
+      return onSetAllowLan(nextAllow);
+    }
+    const ok = await onSetLanPreferences(nextAllow, nextIfaces, nextAllowed, onError);
+    if (ok) {
+      markPortSaved();
+      void loadLanAddresses();
+    }
+    return ok;
+  };
+
+  const lanScopeOptions = useMemo(() => {
+    const byName = new Map<
+      string,
+      { name: string; displayName?: string | null; ips: string[]; isVirtual: boolean; preferred: boolean }
+    >();
+    for (const addr of lanAddresses) {
+      const existing = byName.get(addr.interface);
+      if (existing) {
+        if (!existing.ips.includes(addr.ip)) existing.ips.push(addr.ip);
+        existing.preferred ||= addr.preferred;
+      } else {
+        byName.set(addr.interface, {
+          name: addr.interface,
+          displayName: addr.displayName,
+          ips: [addr.ip],
+          isVirtual: Boolean(addr.isVirtual),
+          preferred: addr.preferred,
+        });
+      }
+    }
+    return Array.from(byName.values());
+  }, [lanAddresses]);
+
+  const offlineSelectedLanIfaces = useMemo(
+    () =>
+      lanListenInterfaces.filter(
+        (name) => !lanScopeOptions.some((item) => item.name === name),
+      ),
+    [lanListenInterfaces, lanScopeOptions],
+  );
+  const hasVirtualLanScope = lanScopeOptions.some((item) => item.isVirtual);
+  const visibleLanScopeOptions = lanScopeOptions.filter(
+    (item) =>
+      showVirtualLanScope ||
+      !item.isVirtual ||
+      lanListenInterfaces.includes(item.name),
+  );
+
+  const copyLanEndpoint = async () => {
+    if (!displayLanEndpoint) return;
+    try {
+      await navigator.clipboard.writeText(displayLanEndpoint);
       onToast("局域网代理地址已复制", "success");
     } catch {
       onToast("复制失败", "error");
@@ -693,9 +818,9 @@ export default function SettingsPage({
     }
   };
 
-  const liveEndpoint = snapshot.allowLan && snapshot.lanEndpoint
-    ? snapshot.lanEndpoint
-    : `127.0.0.1:${connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}`;
+  const liveEndpoint = snapshot.allowLan && displayLanEndpoint
+    ? displayLanEndpoint
+    : localEndpoint;
 
   const coreVerShort = core.version?.match(/v?\d+\.\d+\.\d+/)?.[0];
   const coreArchMatch = core.version?.match(/\b(darwin|linux|windows)\s+(arm64|amd64|x86_64|386)\b/i)?.[0];
@@ -1159,11 +1284,13 @@ export default function SettingsPage({
                     <span>局域网共享</span>
                     <small>
                       允许同一网络内的手机或电脑使用此代理；当前地址：
-                      {snapshot.allowLan ? ` ${snapshot.lanEndpoint || "未获取局域网地址"}` : " 127.0.0.1（仅本机）"}
+                      {snapshot.allowLan
+                        ? ` ${displayLanEndpoint || (lanListenInterfaces.length > 0 ? "已选监听网卡均未在线" : "未获取局域网地址")}`
+                        : " 127.0.0.1（仅本机）"}
                     </small>
                   </div>
                   <div className="settings-inline-actions">
-                    {snapshot.allowLan && snapshot.lanEndpoint && (
+                    {snapshot.allowLan && displayLanEndpoint && (
                       <button
                         className="icon-button small"
                         type="button"
@@ -1188,13 +1315,184 @@ export default function SettingsPage({
                 </div>
                 {snapshot.allowLan && (
                   <>
+                    <div className="lan-scope-panel">
+                      <div className="lan-scope-head">
+                        <span>监听范围</span>
+                        <GlidingGroup
+                          activeKey={lanListenInterfaces.length > 0 ? "scoped" : "all"}
+                          className="segmented compact-mode"
+                          role="group"
+                          ariaLabel="局域网监听范围"
+                        >
+                          <button
+                            type="button"
+                            className={cx(lanListenInterfaces.length === 0 && "active")}
+                            aria-pressed={lanListenInterfaces.length === 0}
+                            disabled={controlsDisabled}
+                            onClick={() => {
+                              if (lanListenInterfaces.length === 0) return;
+                              void commitLanPreferences(true, [], lanAllowedIps);
+                            }}
+                          >
+                            所有网卡
+                          </button>
+                          <button
+                            type="button"
+                            className={cx(lanListenInterfaces.length > 0 && "active")}
+                            aria-pressed={lanListenInterfaces.length > 0}
+                            disabled={controlsDisabled}
+                            onClick={() => {
+                              if (lanListenInterfaces.length > 0) return;
+                              const preferred =
+                                lanScopeOptions.find((item) => !item.isVirtual && item.preferred) ??
+                                lanScopeOptions.find((item) => !item.isVirtual) ??
+                                lanScopeOptions[0];
+                              if (!preferred) {
+                                onToast("未检测到可指定的在线网卡", "neutral");
+                                return;
+                              }
+                              void commitLanPreferences(true, [preferred.name], lanAllowedIps);
+                            }}
+                          >
+                            指定网卡
+                          </button>
+                        </GlidingGroup>
+                        {lanListenInterfaces.length > 0 && hasVirtualLanScope && (
+                          <button
+                            type="button"
+                            className="text-button small"
+                            onClick={() => setShowVirtualLanScope((v) => !v)}
+                          >
+                            {showVirtualLanScope ? "隐藏虚拟网卡" : "显示虚拟网卡"}
+                          </button>
+                        )}
+                      </div>
+
+                      {lanListenInterfaces.length > 0 && (
+                        <>
+                          <div className="lan-nic-selector" role="group" aria-label="选择要监听的网卡">
+                            {visibleLanScopeOptions.map((item) => {
+                              const checked = lanListenInterfaces.includes(item.name);
+                              const onlyOne = checked && lanListenInterfaces.length === 1;
+                              return (
+                                <button
+                                  key={item.name}
+                                  type="button"
+                                  className={cx("lan-nic-chip", checked && "active")}
+                                  aria-pressed={checked}
+                                  disabled={controlsDisabled}
+                                  onClick={() => {
+                                    if (onlyOne) {
+                                      onToast("指定网卡模式下至少保留 1 块网卡；如需监听全部请切换为「所有网卡」", "neutral");
+                                      return;
+                                    }
+                                    const next = checked
+                                      ? lanListenInterfaces.filter((n) => n !== item.name)
+                                      : [...lanListenInterfaces, item.name];
+                                    void commitLanPreferences(true, next, lanAllowedIps);
+                                  }}
+                                >
+                                  <span>{item.displayName ? `${item.name} · ${item.displayName}` : item.name}</span>
+                                  {item.ips[0] && <code>{item.ips[0]}</code>}
+                                  {item.isVirtual && <em className="virtual-tag">虚拟</em>}
+                                  {item.preferred && <em>推荐</em>}
+                                </button>
+                              );
+                            })}
+                            {offlineSelectedLanIfaces.map((name) => (
+                              <button
+                                key={`offline-${name}`}
+                                type="button"
+                                className="lan-nic-chip offline active"
+                                disabled={controlsDisabled}
+                                title="点击移除离线网卡"
+                                onClick={() => {
+                                  if (lanListenInterfaces.length === 1) {
+                                    void commitLanPreferences(true, [], lanAllowedIps);
+                                    return;
+                                  }
+                                  const next = lanListenInterfaces.filter((n) => n !== name);
+                                  void commitLanPreferences(true, next, lanAllowedIps);
+                                }}
+                              >
+                                <span>{name}</span>
+                                <em>未在线 · 移除</em>
+                              </button>
+                            ))}
+                          </div>
+                          <p className="lan-guide-note">
+                            本机回环 <code>127.0.0.1</code> 始终保持监听，仅对上方所选网卡开放局域网端口。
+                          </p>
+                        </>
+                      )}
+
+                      <div className="lan-allowlist-row">
+                        <button
+                          type="button"
+                          className="text-button small"
+                          aria-expanded={showLanAllowlist}
+                          onClick={() => setShowLanAllowlist((v) => !v)}
+                        >
+                          {showLanAllowlist ? "收起来源网段限制" : `限制允许接入的来源网段（可选${lanAllowedIps.length > 0 ? ` · 已设 ${lanAllowedIps.length} 条` : ""}）`}
+                        </button>
+                        {showLanAllowlist && (
+                          <div className="lan-allowlist-editor">
+                            <textarea
+                              aria-label="允许接入的来源网段"
+                              rows={2}
+                              value={lanAllowlistDraft}
+                              disabled={controlsDisabled}
+                              placeholder="例如：192.168.1.0/24, 10.0.0.5（留空不限制）"
+                              onChange={(e) => {
+                                setLanAllowlistDraft(e.target.value);
+                                setLanAllowlistError(null);
+                              }}
+                            />
+                            <div className="lan-allowlist-actions">
+                              <small className="lan-guide-note">
+                                留空允许监听网卡所在局域网的任意设备；本机回环 <code>127.0.0.0/8</code> 与 <code>::1/128</code> 始终放行。
+                              </small>
+                              <button
+                                type="button"
+                                className="button subtle tiny"
+                                disabled={controlsDisabled}
+                                onClick={() => {
+                                  const entries = lanAllowlistDraft
+                                    .split(/[\s,;，；]+/)
+                                    .map((item) => item.trim())
+                                    .filter(Boolean);
+                                  setLanAllowlistError(null);
+                                  void commitLanPreferences(
+                                    true,
+                                    lanListenInterfaces,
+                                    entries,
+                                    (message) => setLanAllowlistError(message),
+                                  );
+                                }}
+                              >
+                                保存网段限制
+                              </button>
+                            </div>
+                            {lanAllowlistError && (
+                              <small className="field-error">{lanAllowlistError}</small>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
                     <div className="lan-warning">
                       <TriangleAlert size={14} />
-                      同一局域网内的设备无需密码即可使用此代理，仅在可信网络开启。
+                      {lanAllowedIps.length > 0
+                        ? "已限制仅允许指定网段接入，但仍无密码认证，请仅在可信网络开启。"
+                        : "同一局域网内的设备无需密码即可使用此代理，仅在可信网络开启。"}
                     </div>
                     <LanOnboardingCard
-                      port={connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}
+                      port={activePort}
                       fallbackEndpoint={snapshot.lanEndpoint}
+                      listenInterfaces={lanListenInterfaces}
+                      refreshKey={`${lanListenKey}|${snapshot.defaultOutboundInterface || ""}`}
+                      onSelectEndpoint={setSelectedLanEndpoint}
                       onToast={onToast}
                     />
                   </>
@@ -1395,9 +1693,9 @@ export default function SettingsPage({
                   </div>
                 </div>
                 <TerminalProxySettings
-                  endpoint={snapshot.allowLan ? snapshot.lanEndpoint ?? null : `127.0.0.1:${connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}`}
-                  port={connected ? snapshot.connection.proxyPort ?? snapshot.proxyPort : snapshot.proxyPort}
-                  shared={snapshot.allowLan}
+                  endpoint={snapshot.allowLan ? (displayLanEndpoint ?? localEndpoint) : localEndpoint}
+                  port={activePort}
+                  shared={snapshot.allowLan && Boolean(displayLanEndpoint)}
                   platform={snapshot.platform}
                   visible={activeSection === "proxy"}
                   onToast={onToast}
@@ -1612,7 +1910,13 @@ export default function SettingsPage({
 
               {activeSection === "diagnostics" && (
                 <>
-                  <NetworkDiagnosticsCard session={snapshot.connection.startedAt} />
+                  <NetworkDiagnosticsCard
+                    session={snapshot.connection.startedAt}
+                    defaultOutboundInterface={snapshot.defaultOutboundInterface}
+                    connectionMode={snapshot.connectionMode}
+                    canCleanupProxy={!(connected && snapshot.connectionMode === "systemProxy") && !controlsDisabled}
+                    onCleanupProxy={() => onAction("cleanup-stale-proxy", () => api.cleanupStaleSystemProxy())}
+                  />
                   <DiagnosticsLogs
                     connected={connected}
                     onLoadLogs={onLoadLogs}

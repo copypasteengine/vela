@@ -6,14 +6,46 @@ use serde::{Deserialize, Serialize};
 pub struct TunPreferences {
     pub mtu: u16,
     pub excluded_routes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_interfaces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_interfaces: Vec<String>,
 }
 impl Default for TunPreferences {
     fn default() -> Self {
         Self {
             mtu: 9000,
             excluded_routes: Vec::new(),
+            exclude_interfaces: Vec::new(),
+            include_interfaces: Vec::new(),
         }
     }
+}
+
+fn normalize_tun_interfaces(
+    raw: &[String],
+    label: &str,
+    own_tun_interfaces: &[String],
+) -> Result<Vec<String>> {
+    ensure!(raw.len() <= 32, "{label}最多 32 个");
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in raw {
+        ensure!(!item.chars().any(char::is_control), "{label}不能包含控制字符");
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        ensure!(trimmed.len() <= 128, "{label}名称过长");
+        ensure!(
+            !crate::network_interfaces::is_own_tun_interface(trimmed, own_tun_interfaces),
+            "{label}不能指向应用自身的 TUN 接口"
+        );
+        if seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    Ok(out)
 }
 impl TunPreferences {
     pub fn is_default(&self) -> bool {
@@ -56,6 +88,14 @@ impl TunPreferences {
             routes.insert(net.to_string());
         }
         self.excluded_routes = routes.into_iter().collect();
+        self.exclude_interfaces =
+            normalize_tun_interfaces(&self.exclude_interfaces, "TUN 排除网卡", &[])?;
+        self.include_interfaces =
+            normalize_tun_interfaces(&self.include_interfaces, "TUN 仅接管网卡", &[])?;
+        ensure!(
+            self.exclude_interfaces.is_empty() || self.include_interfaces.is_empty(),
+            "TUN 排除网卡与仅接管网卡不能同时设置，请选择其中一种模式"
+        );
         Ok(self)
     }
 }
@@ -67,6 +107,16 @@ pub fn validate_network_invariants(
     state.dns.validate()?;
     let fake_net = state.dns.effective_fake_ip_net();
     state.tun.clone().normalized_with_fake_ip(fake_net)?;
+    normalize_tun_interfaces(
+        &state.tun.exclude_interfaces,
+        "TUN 排除网卡",
+        own_tun_interfaces,
+    )?;
+    normalize_tun_interfaces(
+        &state.tun.include_interfaces,
+        "TUN 仅接管网卡",
+        own_tun_interfaces,
+    )?;
     for (domain, node_id) in &state.dns.policy_outbounds {
         let node = state
             .node(node_id)
@@ -80,6 +130,18 @@ pub fn validate_network_invariants(
             "域名专用 DNS（{domain}）绑定的节点来源已停用"
         );
     }
+    for iface in &state.lan_listen_interfaces {
+        let trimmed = iface.trim();
+        ensure!(
+            !trimmed.is_empty() && trimmed.len() <= 128 && !trimmed.chars().any(char::is_control),
+            "局域网监听网卡名称无效"
+        );
+        ensure!(
+            !crate::network_interfaces::is_own_tun_interface(trimmed, own_tun_interfaces),
+            "局域网监听网卡不能指向应用自身的 TUN 接口"
+        );
+    }
+    crate::core::normalize_lan_allowed_ips(&state.lan_allowed_ips)?;
     if let Some(iface) = state.default_outbound_interface.as_deref() {
         ensure!(
             !crate::network_interfaces::is_own_tun_interface(iface, own_tun_interfaces),
@@ -89,22 +151,50 @@ pub fn validate_network_invariants(
     for node in state
         .nodes
         .iter()
-        .filter(|node| node.is_direct() && state.node_available(node))
+        .filter(|node| state.node_available(node))
     {
         if let Some(iface) = state.effective_node_interface(node) {
             ensure!(
                 !crate::network_interfaces::is_own_tun_interface(iface, own_tun_interfaces),
-                "直连节点「{}」绑定的网卡不能指向应用自身的 TUN 接口",
+                "节点「{}」绑定的网卡不能指向应用自身的 TUN 接口",
                 node.name
             );
         }
     }
     for rule in state.rules.iter().filter(|rule| rule.enabled) {
-        if let Some(iface) = rule.outbound_interface_trimmed() {
+        if let Some(iface) = state.effective_rule_interface(rule) {
             ensure!(
                 !crate::network_interfaces::is_own_tun_interface(iface, own_tun_interfaces),
                 "规则「{}」绑定的出站网卡不能指向应用自身的 TUN 接口",
                 rule.value
+            );
+        }
+    }
+    for (node_id, iface) in &state.direct_interface_overrides {
+        ensure!(
+            !iface.chars().any(char::is_control),
+            "节点「{node_id}」的本机网卡覆写包含无效控制字符"
+        );
+        let trimmed = iface.trim();
+        if !trimmed.is_empty() && trimmed != crate::models::INTERFACE_OVERRIDE_DEFAULT {
+            ensure!(
+                trimmed.len() <= 128
+                    && !crate::network_interfaces::is_own_tun_interface(trimmed, own_tun_interfaces),
+                "节点本机网卡覆写不能指向应用自身的 TUN 接口"
+            );
+        }
+    }
+    for (rule_id, iface) in &state.rule_interface_overrides {
+        ensure!(
+            !iface.chars().any(char::is_control),
+            "规则「{rule_id}」的本机网卡覆写包含无效控制字符"
+        );
+        let trimmed = iface.trim();
+        if !trimmed.is_empty() && trimmed != crate::models::INTERFACE_OVERRIDE_DEFAULT {
+            ensure!(
+                trimmed.len() <= 128
+                    && !crate::network_interfaces::is_own_tun_interface(trimmed, own_tun_interfaces),
+                "规则本机网卡覆写不能指向应用自身的 TUN 接口"
             );
         }
     }
@@ -131,7 +221,12 @@ impl crate::state::AppInner {
         preferences: TunPreferences,
     ) -> Result<crate::models::ActionResult> {
         let fake_ip_net = self.data.read().await.dns.effective_fake_ip_net();
-        let preferences = preferences.normalized_with_fake_ip(fake_ip_net)?;
+        let own_tun = self.own_tun_interface_names().await;
+        let mut preferences = preferences.normalized_with_fake_ip(fake_ip_net)?;
+        preferences.exclude_interfaces =
+            normalize_tun_interfaces(&preferences.exclude_interfaces, "TUN 排除网卡", &own_tun)?;
+        preferences.include_interfaces =
+            normalize_tun_interfaces(&preferences.include_interfaces, "TUN 仅接管网卡", &own_tun)?;
         self.transact_routing_data(|data| {
             data.tun = preferences;
             Ok(())
@@ -156,6 +251,7 @@ mod tests {
                 "10.0.0.0/8".into(),
                 "fd00::123/64".into(),
             ],
+            ..Default::default()
         }
         .normalized()
         .unwrap();
@@ -195,6 +291,7 @@ mod tests {
         state.tun = TunPreferences {
             mtu: 1400,
             excluded_routes: vec!["10.0.0.0/8".into(), "fd00::/64".into()],
+            ..Default::default()
         };
         assert_eq!(
             crate::backup::portable_config(&state, false).tun,
@@ -218,6 +315,7 @@ mod tests {
         let conflict = TunPreferences {
             mtu: 9000,
             excluded_routes: vec!["198.19.0.0/16".into()],
+            ..Default::default()
         }
         .normalized_with_fake_ip(custom_fake);
         assert!(conflict.is_err());
@@ -225,8 +323,79 @@ mod tests {
         let allowed = TunPreferences {
             mtu: 9000,
             excluded_routes: vec!["198.18.0.0/16".into()],
+            ..Default::default()
         }
         .normalized_with_fake_ip(custom_fake);
         assert!(allowed.is_ok());
+    }
+
+    #[test]
+    fn validates_tun_interface_filters_mutual_exclusion_and_emits_yaml() {
+        let ex = TunPreferences {
+            exclude_interfaces: vec![" en5 ".into(), "en5".into(), "Ethernet".into()],
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(ex.exclude_interfaces, vec!["en5", "Ethernet"]);
+
+        // Mutual exclusion.
+        assert!(
+            TunPreferences {
+                exclude_interfaces: vec!["en5".into()],
+                include_interfaces: vec!["en0".into()],
+                ..Default::default()
+            }
+            .normalized()
+            .is_err()
+        );
+        // Control chars rejected before trim.
+        assert!(
+            TunPreferences {
+                exclude_interfaces: vec!["en5\n".into()],
+                ..Default::default()
+            }
+            .normalized()
+            .is_err()
+        );
+        // Own TUN rejected.
+        assert!(
+            TunPreferences {
+                include_interfaces: vec!["vela0".into()],
+                ..Default::default()
+            }
+            .normalized()
+            .is_err()
+        );
+        // Max 32 enforced.
+        assert!(
+            TunPreferences {
+                exclude_interfaces: (0..33).map(|i| format!("eth{i}")).collect(),
+                ..Default::default()
+            }
+            .normalized()
+            .is_err()
+        );
+
+        let mut state = crate::models::StoredState {
+            direct_only: true,
+            ..Default::default()
+        };
+        state.tun.exclude_interfaces = vec!["en5".into()];
+        let runtime =
+            crate::config::build_runtime_config(&state, 7890, true, std::path::Path::new("/tmp"))
+                .unwrap();
+        let yaml: serde_yaml::Value = serde_yaml::from_str(&runtime.yaml).unwrap();
+        assert_eq!(yaml["tun"]["exclude-interface"][0].as_str(), Some("en5"));
+        assert!(yaml["tun"].get("include-interface").is_none());
+
+        state.tun.exclude_interfaces.clear();
+        state.tun.include_interfaces = vec!["en0".into()];
+        let runtime_in =
+            crate::config::build_runtime_config(&state, 7890, true, std::path::Path::new("/tmp"))
+                .unwrap();
+        let yaml_in: serde_yaml::Value = serde_yaml::from_str(&runtime_in.yaml).unwrap();
+        assert_eq!(yaml_in["tun"]["include-interface"][0].as_str(), Some("en0"));
+        assert!(yaml_in["tun"].get("exclude-interface").is_none());
     }
 }

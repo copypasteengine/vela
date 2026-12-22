@@ -314,6 +314,31 @@ pub async fn set_allow_lan(state: State<'_, AppState>, allow: bool) -> CommandRe
 }
 
 #[tauri::command]
+pub async fn set_lan_preferences(
+    state: State<'_, AppState>,
+    allow_lan: bool,
+    listen_interfaces: Vec<String>,
+    allowed_ips: Vec<String>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_lan_preferences(allow_lan, listen_interfaces, allowed_ips)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn cleanup_stale_system_proxy(
+    state: State<'_, AppState>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .cleanup_stale_system_proxy()
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
 pub async fn set_tun_preferences(state: State<'_, AppState>, preferences: crate::tun::TunPreferences) -> CommandResult<ActionResult> {
     state.inner.set_tun_preferences(preferences).await.map_err(err)
 }
@@ -354,6 +379,32 @@ pub async fn set_default_outbound_interface(
     state
         .inner
         .set_default_outbound_interface(interface_name)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_node_interface_override(
+    state: State<'_, AppState>,
+    node_id: String,
+    interface_name: Option<String>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_node_interface_override(node_id, interface_name)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn set_rule_interface_override(
+    state: State<'_, AppState>,
+    rule_id: String,
+    interface_name: Option<String>,
+) -> CommandResult<ActionResult> {
+    state
+        .inner
+        .set_rule_interface_override(rule_id, interface_name)
         .await
         .map_err(err)
 }
@@ -658,8 +709,7 @@ pub async fn export_node_share_link(
 
 #[tauri::command]
 pub async fn get_lan_addresses(state: State<'_, AppState>) -> CommandResult<Vec<crate::core::LanAddress>> {
-    let fake_ip_net = state.inner.data.read().await.dns.effective_fake_ip_net();
-    Ok(crate::core::lan_addresses_for(Some(fake_ip_net)))
+    Ok(state.inner.lan_addresses().await)
 }
 
 #[tauri::command]
@@ -871,11 +921,16 @@ pub async fn discard_restore(state: State<'_, AppState>, token: String) -> Comma
 
 #[tauri::command]
 pub async fn test_dns(
+    state: State<'_, AppState>,
     preferences: crate::dns::DnsPreferences,
     domain: Option<String>,
     record_type: Option<crate::dns_probe::RecordType>,
 ) -> CommandResult<Vec<crate::dns_probe::DnsTestResult>> {
-    crate::dns_probe::test_record(preferences, domain, record_type.unwrap_or_default()).await.map_err(err)
+    state
+        .inner
+        .test_dns(preferences, domain, record_type.unwrap_or_default())
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

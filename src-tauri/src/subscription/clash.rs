@@ -14,10 +14,26 @@ pub fn parse_subscription(input: &str) -> Result<Vec<ParsedProxy>> {
 
 pub fn parse_subscription_bundle(input: &str) -> Result<ParsedSubscription> {
     let mut bundle = parse_subscription_bundle_inner(input)?;
+    let mut stripped_ifaces = 0usize;
     for node in &mut bundle.proxies {
         strip_remote_file_references(&mut node.proxy)?;
+        if strip_remote_interface_binding(&mut node.proxy) {
+            stripped_ifaces += 1;
+        }
+    }
+    if stripped_ifaces > 0 {
+        bundle.diagnostics.push(format!(
+            "已移除订阅中 {stripped_ifaces} 个节点自带的本机网卡绑定（interface-name），避免跨设备失效"
+        ));
     }
     Ok(bundle)
+}
+
+fn strip_remote_interface_binding(proxy: &mut Value) -> bool {
+    let Some(map) = proxy.as_mapping_mut() else {
+        return false;
+    };
+    map.remove(Value::String("interface-name".into())).is_some()
 }
 
 /// Remote subscriptions must never be able to make this device read local
@@ -338,10 +354,13 @@ fn parse_subscription_rule(raw: &str, groups: &ImportedGroups) -> ParsedRuleOutc
         "PROCESS-PATH" => MatchType::ProcessPath,
         "IP-CIDR" => MatchType::IpCidr,
         "IP-CIDR6" => MatchType::IpCidr6,
+        "SRC-IP-CIDR" | "SRC-IP-CIDR6" => MatchType::SrcIpCidr,
         "GEOIP" => MatchType::GeoIp,
         "GEOSITE" => MatchType::GeoSite,
         "RULE-SET" => MatchType::RuleSet,
         "DST-PORT" => MatchType::DstPort,
+        "IN-NAME" => MatchType::InName,
+        "IN-PORT" => MatchType::InPort,
         "NETWORK" => MatchType::Network,
         _ => return ParsedRuleOutcome::Unsupported("暂不支持此规则类型"),
     };
@@ -603,5 +622,41 @@ fn is_clash_config(text: &str) -> bool {
             .any(|key| map.contains_key(Value::String((*key).into()))),
         Ok(Value::Sequence(_)) => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod interface_sanitization_tests {
+    use super::*;
+
+    #[test]
+    fn strips_interface_name_from_remote_subscription_proxies_with_diagnostic() {
+        let yaml = r#"
+proxies:
+  - name: node-a
+    type: ss
+    server: 198.51.100.1
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    interface-name: eth9
+  - name: node-b
+    type: ss
+    server: 198.51.100.2
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+"#;
+        let bundle = parse_subscription_bundle(yaml).unwrap();
+        assert_eq!(bundle.proxies.len(), 2);
+        assert!(bundle.proxies[0].proxy.get("interface-name").is_none());
+        assert!(
+            bundle
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("1 个节点") && d.contains("interface-name")),
+            "diagnostics={:?}",
+            bundle.diagnostics
+        );
     }
 }

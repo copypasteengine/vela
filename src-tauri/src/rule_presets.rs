@@ -152,6 +152,28 @@ pub fn find_preset(id: &str) -> Option<&'static RulePresetDef> {
     PRESETS.iter().find(|preset| preset.id == id)
 }
 
+pub(crate) fn is_host_local_cidr(match_type: MatchType, value: &str) -> bool {
+    if !matches!(match_type, MatchType::IpCidr | MatchType::IpCidr6) {
+        return false;
+    }
+    let Ok(net) = value.trim().parse::<ipnet::IpNet>() else {
+        return false;
+    };
+    let net = net.trunc();
+    match net {
+        ipnet::IpNet::V4(v4) => {
+            let loopback: ipnet::Ipv4Net = "127.0.0.0/8".parse().unwrap();
+            let link_local: ipnet::Ipv4Net = "169.254.0.0/16".parse().unwrap();
+            loopback.contains(&v4) || link_local.contains(&v4)
+        }
+        ipnet::IpNet::V6(v6) => {
+            let loopback: ipnet::Ipv6Net = "::1/128".parse().unwrap();
+            let link_local: ipnet::Ipv6Net = "fe80::/10".parse().unwrap();
+            loopback.contains(&v6) || link_local.contains(&v6)
+        }
+    }
+}
+
 pub fn local_condition_keys(state: &StoredState) -> HashSet<String> {
     state
         .rules

@@ -146,6 +146,7 @@ export function useAppController() {
   const [toast, setToast] = useState<ToastState | null>(null);
   const [startupError, setStartupError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [dismissedWarning, setDismissedWarning] = useState<string | null>(null);
   const [permissionPrompt, setPermissionPrompt] = useState(false);
   const scanWasRunning = useRef(false);
   const exclusiveInFlight = useRef<string | null>(null);
@@ -166,6 +167,12 @@ export function useAppController() {
       setDismissedError(null);
     }
   }, [dismissedError, snapshot?.connection.error]);
+
+  useEffect(() => {
+    if (dismissedWarning && snapshot?.connection.warning !== dismissedWarning) {
+      setDismissedWarning(null);
+    }
+  }, [dismissedWarning, snapshot?.connection.warning]);
 
   useEffect(() => {
     const preference = snapshot?.theme ?? "system";
@@ -572,6 +579,30 @@ export function useAppController() {
       }),
     [runAction],
   );
+  const setLanPreferences = useCallback(
+    async (
+      allowLan: boolean,
+      listenInterfaces: string[],
+      allowedIps: string[],
+      onError?: ActionErrorHandler,
+    ) =>
+      runAction(
+        "lan-preferences",
+        () => api.setLanPreferences(allowLan, listenInterfaces, allowedIps),
+        {
+          onError,
+          optimistic: {
+            key: "lan-preferences",
+            patch: (s) => ({
+              ...s,
+              allowLan,
+              lanListenInterfaces: listenInterfaces,
+            }),
+          },
+        },
+      ),
+    [runAction],
+  );
   const setDnsEnhanced = useCallback(
     async (enabled: boolean) =>
       runAction("dns", () => api.setDnsEnhanced(enabled), {
@@ -862,6 +893,32 @@ export function useAppController() {
       ),
     [runAction],
   );
+  const setNodeInterfaceOverride = useCallback(
+    async (
+      nodeId: string,
+      interfaceName: string | null,
+      onError?: ActionErrorHandler,
+    ) =>
+      runAction(
+        "node-nic-override",
+        () => api.setNodeInterfaceOverride(nodeId, interfaceName),
+        { onError },
+      ),
+    [runAction],
+  );
+  const setRuleInterfaceOverride = useCallback(
+    async (
+      ruleId: string,
+      interfaceName: string | null,
+      onError?: ActionErrorHandler,
+    ) =>
+      runAction(
+        "rule-nic-override",
+        () => api.setRuleInterfaceOverride(ruleId, interfaceName),
+        { onError },
+      ),
+    [runAction],
+  );
 
   const installHelper = useCallback(
     async () =>
@@ -919,6 +976,8 @@ export function useAppController() {
     setStartupError,
     dismissedError,
     setDismissedError,
+    dismissedWarning,
+    setDismissedWarning,
     permissionPrompt,
     setPermissionPrompt,
     showToast,
@@ -934,6 +993,7 @@ export function useAppController() {
     setFallback,
     setConnectionMode,
     setAllowLan,
+    setLanPreferences,
     setDnsEnhanced,
     setDefaultOutboundInterface,
     setIpv6Enabled,
@@ -964,6 +1024,8 @@ export function useAppController() {
     moveRule,
     batchUpdateRules,
     applyRulePreset,
+    setNodeInterfaceOverride,
+    setRuleInterfaceOverride,
     installHelper,
     uninstallHelper,
     checkHelper,

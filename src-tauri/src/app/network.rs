@@ -136,7 +136,14 @@ impl AppInner {
                     bail!("{change}；已取消自动恢复，保留当前系统代理设置");
                 }
             }
-            inner.network_diagnostics().await?.ensure_connect_safe()?;
+            let network = inner.network_diagnostics().await?;
+            let mode = inner.data.read().await.connection_mode;
+            let locked_physical = if network.external_tun {
+                inner.locked_physical_outbound_interface().await
+            } else {
+                None
+            };
+            network.ensure_connect_safe_for(mode, locked_physical.as_deref())?;
             inner.invalidate_lan_ipv4_cache();
             inner.ensure_connect_current(expected_revision)?;
             let pinned_missing = {
@@ -170,11 +177,25 @@ impl AppInner {
                 inner.refresh_routing_warning().await;
                 return Ok(Recovery::Refreshed);
             }
+            let recovering_pinned_nic = inner.data.read().await.default_outbound_interface.is_some()
+                || inner
+                    .connection
+                    .lock()
+                    .await
+                    .warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("默认出站网卡"));
             inner.connection.lock().await.warning = Some(format!("网络恢复：{reason}"));
             inner.record_network_event(reason);
             let refreshed = inner.refresh_network_runtime(expected_revision).await;
             inner.ensure_connect_current(expected_revision)?;
             if refreshed.is_ok() {
+                if recovering_pinned_nic {
+                    let controller = inner.runtime_controller.lock_recover().clone();
+                    if let (Some(controller), Ok(client)) = (controller, mihomo_api::client()) {
+                        let _ = mihomo_api::close_all_connections(&client, &controller).await;
+                    }
+                }
                 inner.connection.lock().await.warning =
                     Some("网络变化后已重新加载配置并通过本地转发检查，正在核验实际出口".into());
                 inner.refresh_routing_warning().await;

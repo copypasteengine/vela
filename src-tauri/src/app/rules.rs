@@ -64,6 +64,7 @@ impl AppInner {
                     rule.match_type.clash_name(),
                     rule.target.value.as_deref().unwrap_or_default(),
                     rule.outbound_interface.as_deref().unwrap_or_default(),
+                    data.effective_rule_interface(rule).unwrap_or_default(),
                     target_node_info.as_str(),
                     source_name,
                 ]
@@ -72,6 +73,10 @@ impl AppInner {
                 .contains(&normalized_query)
             })
             .map(|(priority, rule)| RuleListItem {
+                effective_outbound_interface: data
+                    .effective_rule_interface(rule)
+                    .map(str::to_owned),
+                interface_overridden: data.rule_interface_overridden(rule),
                 rule: rule.clone(),
                 effective: !paused.contains_key(&rule.id),
                 pause_reason: paused.get(&rule.id).cloned(),
@@ -187,10 +192,15 @@ impl AppInner {
                     }
                     existing.enabled = input.enabled.unwrap_or(existing.enabled);
                 } else {
+                    let clear_override = rule.target.kind == TargetKind::Reject
+                        || existing.outbound_interface_trimmed() != rule.outbound_interface_trimmed();
                     if input.no_resolve.is_none() && existing.match_type == rule.match_type {
                         rule.no_resolve = existing.no_resolve;
                     }
                     *existing = rule;
+                    if clear_override {
+                        data.rule_interface_overrides.remove(&id);
+                    }
                 }
             } else {
                 let default_insert_at = data
@@ -231,6 +241,7 @@ impl AppInner {
                 bail!("订阅规则会随订阅更新，不能单独删除；可以停用或删除订阅");
             }
             data.rules.retain(|rule| rule.id != rule_id);
+            data.rule_interface_overrides.remove(&rule_id);
             Ok(())
         })
         .await?;
@@ -433,6 +444,7 @@ impl AppInner {
                             rule.target = target.clone();
                             if target.kind == TargetKind::Reject {
                                 rule.outbound_interface = None;
+                                data.rule_interface_overrides.remove(&rule.id);
                             }
                             affected += 1;
                         }
@@ -447,6 +459,7 @@ impl AppInner {
                                 continue;
                             }
                             rule.outbound_interface = iface.clone();
+                            data.rule_interface_overrides.remove(&rule.id);
                             affected += 1;
                         }
                     }
@@ -457,6 +470,8 @@ impl AppInner {
                 RuleBatchAction::Delete => {
                     let before = data.rules.len();
                     data.rules.retain(|rule| !id_set.contains(rule.id.as_str()));
+                    data.rule_interface_overrides
+                        .retain(|id, _| !id_set.contains(id.as_str()));
                     affected = before.saturating_sub(data.rules.len());
                 }
             }
@@ -593,6 +608,7 @@ impl AppInner {
 
         let mut added = 0usize;
         let mut skipped = 0usize;
+        let mut local_kept_default = 0usize;
         self.transact_routing_data(|data| {
             if resolved_target.kind == TargetKind::Node {
                 let node_id = resolved_target.value.as_deref().unwrap_or_default();
@@ -614,12 +630,18 @@ impl AppInner {
                     .match_type
                     .supports_resolution()
                     .then_some(item.no_resolve);
+                let host_local = crate::rule_presets::is_host_local_cidr(item.match_type, item.value);
+                let rule_iface = if host_local {
+                    None
+                } else {
+                    resolved_outbound_interface.clone()
+                };
                 let rule = RouteRule {
                     id: format!("rule-{}", Uuid::new_v4().simple()),
                     match_type: item.match_type,
                     value: normalize_rule_value(item.match_type, item.value),
                     target: resolved_target.clone(),
-                    outbound_interface: resolved_outbound_interface.clone(),
+                    outbound_interface: rule_iface,
                     enabled: true,
                     no_resolve,
                     subscription_id: None,
@@ -629,6 +651,9 @@ impl AppInner {
                     skipped += 1;
                     continue;
                 }
+                if host_local && resolved_outbound_interface.is_some() {
+                    local_kept_default += 1;
+                }
                 data.rules.insert(insert_at, rule);
                 insert_at += 1;
                 added += 1;
@@ -637,15 +662,20 @@ impl AppInner {
         })
         .await?;
 
+        let local_note = if local_kept_default > 0 {
+            format!("（其中 {local_kept_default} 条本机回环/链路本地网段保持默认直连）")
+        } else {
+            String::new()
+        };
         let message = if added == 0 {
             format!("「{}」的 {} 条规则均已存在，未重复添加", preset.name, skipped)
         } else if skipped > 0 {
             format!(
-                "已应用「{}」：新增 {} 条本地规则，跳过 {} 条已存在规则",
-                preset.name, added, skipped
+                "已应用「{}」：新增 {} 条本地规则，跳过 {} 条已存在规则{}",
+                preset.name, added, skipped, local_note
             )
         } else {
-            format!("已应用「{}」：新增 {} 条本地规则", preset.name, added)
+            format!("已应用「{}」：新增 {} 条本地规则{}", preset.name, added, local_note)
         };
         Ok(ActionResult {
             snapshot: self.snapshot().await,
@@ -668,11 +698,13 @@ fn normalize_rule_value(match_type: crate::models::MatchType, value: &str) -> St
         | crate::models::MatchType::ProcessName
         | crate::models::MatchType::ProcessPath
         | crate::models::MatchType::IpCidr
-        | crate::models::MatchType::IpCidr6 => trimmed.to_string(),
+        | crate::models::MatchType::IpCidr6
+        | crate::models::MatchType::SrcIpCidr
+        | crate::models::MatchType::InName => trimmed.to_string(),
         crate::models::MatchType::GeoIp => trimmed.to_ascii_uppercase(),
         crate::models::MatchType::GeoSite => trimmed.to_ascii_lowercase(),
         crate::models::MatchType::RuleSet => trimmed.into(),
-        crate::models::MatchType::DstPort => {
+        crate::models::MatchType::DstPort | crate::models::MatchType::InPort => {
             crate::models::normalize_dst_port_spec(trimmed).unwrap_or_else(|_| trimmed.to_string())
         }
         crate::models::MatchType::Network => trimmed.to_ascii_lowercase(),
@@ -1236,21 +1268,35 @@ mod tests {
             assert_eq!(guard.rules[1].outbound_interface, None);
         }
 
-        // Preset with orthogonal outbound_interface
-        app.apply_rule_preset(
-            "private-lan".into(),
-            None,
-            Some("en8".into()),
-        )
-        .await
-        .unwrap();
-        assert!(app
-            .data
-            .read()
+        // Preset with orthogonal outbound_interface skips host-local loopback/link-local CIDRs
+        let preset_res = app
+            .apply_rule_preset("private-lan".into(), None, Some("en8".into()))
             .await
-            .rules
-            .iter()
-            .any(|r| r.value == "10.0.0.0/8" && r.outbound_interface.as_deref() == Some("en8")));
+            .unwrap();
+        assert!(
+            preset_res
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("本机回环/链路本地")
+        );
+        let rules_after = app.data.read().await.rules.clone();
+        for bound in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "home.arpa", r"\.local$"] {
+            assert!(
+                rules_after
+                    .iter()
+                    .any(|r| r.value == bound && r.outbound_interface.as_deref() == Some("en8")),
+                "expected {bound} bound to en8"
+            );
+        }
+        for local in ["127.0.0.0/8", "169.254.0.0/16"] {
+            assert!(
+                rules_after
+                    .iter()
+                    .any(|r| r.value == local && r.outbound_interface.is_none()),
+                "expected {local} kept unbound"
+            );
+        }
     }
 }
 

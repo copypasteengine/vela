@@ -175,21 +175,28 @@ pub fn active_interface_ipv4_nets(
     let Ok(ifaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
     };
+    collect_ipv4_nets(&ifaces, own_tun_interfaces, fake_ip_net)
+}
+
+fn collect_ipv4_nets(
+    ifaces: &[if_addrs::Interface],
+    own_tun_interfaces: &[String],
+    fake_ip_net: Option<ipnet::Ipv4Net>,
+) -> Vec<(String, ipnet::Ipv4Net)> {
     let mut nets = Vec::new();
     for iface in ifaces {
         if !iface.is_oper_up()
             || iface.is_loopback()
             || is_hard_excluded_interface(&iface.name, own_tun_interfaces)
-            || is_virtual_interface_name(&iface.name)
         {
             continue;
         }
-        if let if_addrs::IfAddr::V4(v4) = iface.addr {
+        if let if_addrs::IfAddr::V4(ref v4) = iface.addr {
             if !is_usable_ipv4(v4.ip, fake_ip_net) {
                 continue;
             }
             if let Ok(net) = ipnet::Ipv4Net::new(v4.ip, v4.prefixlen) {
-                nets.push((iface.name, net.trunc()));
+                nets.push((iface.name.clone(), net.trunc()));
             }
         }
     }
@@ -580,6 +587,67 @@ fn assemble_interfaces(
     list
 }
 
+pub fn interface_bind_ips_from(
+    ifaces: &[if_addrs::Interface],
+    name: &str,
+) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
+    let target = name.trim();
+    if target.is_empty() {
+        return (None, None);
+    }
+    let mut ipv4 = None;
+    let mut ipv6 = None;
+    for iface in ifaces {
+        if !iface.is_oper_up() || iface.is_loopback() || iface.name != target {
+            continue;
+        }
+        match iface.ip() {
+            IpAddr::V4(v4) if ipv4.is_none() && is_usable_ipv4(v4, None) => {
+                ipv4 = Some(v4);
+            }
+            IpAddr::V6(v6) if ipv6.is_none() && is_usable_ipv6(v6) => {
+                ipv6 = Some(v6);
+            }
+            _ => {}
+        }
+    }
+    (ipv4, ipv6)
+}
+
+pub async fn interface_bind_ips(name: &str) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
+    let target = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Ok(ifaces) = if_addrs::get_if_addrs() else {
+            return (None, None);
+        };
+        interface_bind_ips_from(&ifaces, &target)
+    })
+    .await
+    .unwrap_or((None, None))
+}
+
+pub fn resolve_locked_physical_interface(
+    configured: Option<&str>,
+    interfaces: &[NetworkInterfaceView],
+    own_tun: &[String],
+) -> Option<String> {
+    let trimmed = configured
+        .filter(|raw| !raw.chars().any(char::is_control))
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 128)?;
+    interfaces
+        .iter()
+        .find(|info| {
+            info.name == trimmed
+                && info.usable
+                && info.is_physical
+                && !info.is_virtual
+                && !is_own_tun_interface(&info.name, own_tun)
+                && (!info.ipv4.is_empty() || !info.ipv6.is_empty())
+        })
+        .map(|info| info.name.clone())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundInterfaceResolution {
     pub interface: Option<String>,
@@ -844,5 +912,73 @@ wlan0\t00000000\t010110AC\t0003\t0\t0\t600\t00000000\t0\t0\t0
         assert_eq!(views[0].display_name.as_deref(), Some("Wi-Fi"));
         assert!(!views[1].is_default && views[1].is_physical && !views[1].has_gateway);
         assert!(views[2].is_virtual && !views[2].is_physical);
+    }
+
+    #[test]
+    fn collect_ipv4_nets_includes_virtual_nics_for_fake_ip_overlap_checks() {
+        use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr, Interface};
+        let make_v4 = |name: &str, ip: [u8; 4], prefixlen: u8, up: bool| Interface {
+            name: name.into(),
+            addr: IfAddr::V4(Ifv4Addr {
+                ip: Ipv4Addr::from(ip),
+                netmask: Ipv4Addr::new(255, 255, 0, 0),
+                prefixlen,
+                broadcast: None,
+            }),
+            index: None,
+            oper_status: if up { IfOperStatus::Up } else { IfOperStatus::Down },
+            #[cfg(windows)]
+            adapter_name: String::new(),
+        };
+        let raw = vec![
+            make_v4("lo0", [127, 0, 0, 1], 8, true),
+            make_v4("Vela", [198, 18, 0, 1], 16, true),
+            make_v4("utun9", [100, 64, 1, 5], 10, true),
+            make_v4("tailscale0", [100, 64, 1, 5], 10, true),
+            make_v4("docker0", [172, 17, 0, 1], 16, true),
+            make_v4("vEthernet (WSL)", [172, 28, 128, 1], 20, true),
+            make_v4("apipa", [169, 254, 1, 2], 16, true),
+            make_v4("en0", [192, 168, 5, 10], 24, true),
+        ];
+        let nets = collect_ipv4_nets(&raw, &["utun9".into()], None);
+        let names: Vec<_> = nets.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["tailscale0", "docker0", "vEthernet (WSL)", "en0"]);
+        assert!(nets.contains(&("tailscale0".into(), "100.64.0.0/10".parse().unwrap())));
+        assert!(nets.contains(&("docker0".into(), "172.17.0.0/16".parse().unwrap())));
+        assert!(nets.contains(&("vEthernet (WSL)".into(), "172.28.128.0/20".parse().unwrap())));
+    }
+
+    #[test]
+    fn resolve_locked_physical_interface_requires_online_physical_non_tun_nic() {
+        let make = |name: &str, physical: bool, usable: bool, ipv4: Vec<&str>| NetworkInterfaceView {
+            name: name.into(),
+            display_name: None,
+            ipv4: ipv4.into_iter().map(String::from).collect(),
+            ipv6: Vec::new(),
+            is_default: false,
+            has_gateway: true,
+            is_physical: physical,
+            is_virtual: !physical,
+            usable,
+        };
+        let list = vec![
+            make("en0", true, true, vec!["192.168.1.10"]),
+            make("en5", true, false, vec!["172.16.25.10"]),
+            make("utun9", false, true, vec!["10.8.0.2"]),
+            make("vela0", true, true, vec!["198.18.0.1"]),
+            make("en9", true, true, vec![]),
+        ];
+        let own_tun = vec!["vela0".into()];
+        assert_eq!(
+            resolve_locked_physical_interface(Some("en0"), &list, &own_tun).as_deref(),
+            Some("en0")
+        );
+        assert_eq!(resolve_locked_physical_interface(None, &list, &own_tun), None);
+        assert_eq!(resolve_locked_physical_interface(Some("en5"), &list, &own_tun), None);
+        assert_eq!(resolve_locked_physical_interface(Some("utun9"), &list, &own_tun), None);
+        assert_eq!(resolve_locked_physical_interface(Some("vela0"), &list, &own_tun), None);
+        assert_eq!(resolve_locked_physical_interface(Some("en9"), &list, &own_tun), None);
+        assert_eq!(resolve_locked_physical_interface(Some("missing"), &list, &own_tun), None);
+        assert_eq!(resolve_locked_physical_interface(Some("en0\n"), &list, &own_tun), None);
     }
 }

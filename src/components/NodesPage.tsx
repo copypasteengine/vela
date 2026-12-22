@@ -9,6 +9,7 @@ import {
   Copy,
   Gauge,
   Link2,
+  Network,
   Pencil,
   Pin,
   QrCode,
@@ -41,6 +42,9 @@ import { GlidingGroup, SearchInput, Select, Spinner } from "./ui";
 import ProxyChainDialog, { type SaveProxyChain } from "./ProxyChainDialog";
 import NodeProbeDrawer from "./NodeProbeDrawer";
 import NodeShareDrawer from "./NodeShareDrawer";
+import LocalInterfaceOverrideModal from "./LocalInterfaceOverrideModal";
+import { api } from "../api";
+import type { NetworkInterfaceView } from "../types";
 
 const NodeEditor = lazy(() => import("./NodeEditor"));
 
@@ -89,6 +93,7 @@ export default function NodesPage({
   onSaveChain,
   onUseChain,
   onUseNodeExit,
+  onSetNodeInterfaceOverride,
   onToast,
 }: {
   snapshot: Snapshot;
@@ -106,6 +111,11 @@ export default function NodesPage({
   onSaveChain: SaveProxyChain;
   onUseChain: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onUseNodeExit: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
+  onSetNodeInterfaceOverride?: (
+    nodeId: string,
+    interfaceName: string | null,
+    onError?: ActionErrorHandler,
+  ) => Promise<boolean>;
   onToast?: (message: string, tone?: "success" | "error" | "neutral") => void;
 }) {
   const [query, setQuery] = usePageState("nodes.query", "");
@@ -141,6 +151,32 @@ export default function NodesPage({
   const [chainDialog, setChainDialog] = useState<{ node?: NodeView } | null>(null);
   const [probingNodeId, setProbingNodeId] = useState<string | null>(null);
   const [sharingNodeId, setSharingNodeId] = useState<string | null>(null);
+  const [mappingNodeId, setMappingNodeId] = useState<string | null>(null);
+  const [networkInterfaces, setNetworkInterfaces] = useState<NetworkInterfaceView[] | null>(null);
+  useEffect(() => {
+    if (!mappingNodeId) return;
+    let active = true;
+    void api
+      .listNetworkInterfaces(false)
+      .then((list) => {
+        if (active) setNetworkInterfaces(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [mappingNodeId]);
+  const onlineInterfaces = useMemo(
+    () =>
+      networkInterfaces
+        ? new Set(networkInterfaces.filter((item) => item.usable).map((item) => item.name))
+        : null,
+    [networkInterfaces],
+  );
+  const mappingNode = useMemo(
+    () => (mappingNodeId ? snapshot.nodes.find((n) => n.id === mappingNodeId) ?? null : null),
+    [mappingNodeId, snapshot.nodes],
+  );
   const probingNode = useMemo(
     () => (probingNodeId ? snapshot.nodes.find((n) => n.id === probingNodeId) ?? null : null),
     [probingNodeId, snapshot.nodes],
@@ -727,6 +763,12 @@ export default function NodesPage({
                   canCreateChain={availableNodeCount >= 2 || Boolean(node.manual && node.dialerProxy)}
                   onProbe={() => setProbingNodeId(node.id)}
                   onShare={() => setSharingNodeId(node.id)}
+                  onMapInterface={
+                    onSetNodeInterfaceOverride &&
+                    (isDirectNode(node) || Boolean(node.interfaceName || node.configuredInterfaceName))
+                      ? () => setMappingNodeId(node.id)
+                      : undefined
+                  }
                   onSetRegionPin={onSetRegionPin}
                   onUseNodeExit={onUseNodeExit}
                   onVerifyNodes={onVerifyNodes}
@@ -776,6 +818,22 @@ export default function NodesPage({
           onToast={onToast}
         />
       )}
+      {mappingNode && onSetNodeInterfaceOverride && (
+        <LocalInterfaceOverrideModal
+          title="节点本机网卡映射"
+          subjectLabel={mappingNode.name}
+          configuredInterface={mappingNode.configuredInterfaceName ?? mappingNode.interfaceName}
+          effectiveInterface={mappingNode.interfaceName}
+          isOverridden={Boolean(mappingNode.interfaceOverridden)}
+          allowFollowDefault={!isDirectNode(mappingNode)}
+          onlineInterfaces={onlineInterfaces}
+          busy={busy === "node-nic-override"}
+          onClose={() => setMappingNodeId(null)}
+          onSave={(interfaceName, onError) =>
+            onSetNodeInterfaceOverride(mappingNode.id, interfaceName, onError)
+          }
+        />
+      )}
     </div>
   );
 }
@@ -795,6 +853,7 @@ function NodeCard({
   canCreateChain = true,
   onProbe,
   onShare,
+  onMapInterface,
   onSetRegionPin,
   onUseNodeExit,
   onVerifyNodes,
@@ -814,6 +873,7 @@ function NodeCard({
   canCreateChain?: boolean;
   onProbe: () => void;
   onShare: () => void;
+  onMapInterface?: () => void;
   onSetRegionPin: (region: string, nodeId: string | null) => void;
   onUseNodeExit: (nodeId: string, onError?: ActionErrorHandler) => Promise<boolean>;
   onVerifyNodes: (nodeIds: string[]) => void;
@@ -1011,6 +1071,18 @@ function NodeCard({
               aria-label={`测速与解锁 ${node.name}`}
             >
               <Zap size={13} aria-hidden="true" />
+            </button>
+          )}
+          {onMapInterface && (isDirect || node.interfaceOnline === false || node.interfaceOverridden || node.interfaceName) && (
+            <button
+              type="button"
+              className="node-icon-action"
+              disabled={disabled}
+              onClick={onMapInterface}
+              title="设置本机网卡映射（不影响云同步）"
+              aria-label={`映射网卡 ${node.name}`}
+            >
+              <Network size={13} aria-hidden="true" />
             </button>
           )}
           <button

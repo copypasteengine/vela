@@ -23,6 +23,7 @@ pub enum Action {
     Pin(String, Option<String>),
     Policy(RoutingPolicy),
     ConnectionMode(ConnectionMode),
+    ClearDefaultOutboundInterface,
     CopyTerminalProxy,
     Show(Page),
     Quit,
@@ -411,22 +412,47 @@ pub fn menu(
         Entry::group(
             "modes",
             format!("接管方式 · {mode_label}"),
-            vec![
-                Entry::check(
-                    "mode-system",
-                    "系统代理",
-                    can_route,
-                    s.connection_mode == ConnectionMode::SystemProxy,
-                    Action::ConnectionMode(ConnectionMode::SystemProxy),
-                ),
-                Entry::check(
-                    "mode-tun",
-                    "TUN 虚拟网卡",
-                    can_route,
-                    s.connection_mode == ConnectionMode::Tun,
-                    Action::ConnectionMode(ConnectionMode::Tun),
-                ),
-            ],
+            {
+                let mut items = vec![
+                    Entry::check(
+                        "mode-system",
+                        "系统代理",
+                        can_route,
+                        s.connection_mode == ConnectionMode::SystemProxy,
+                        Action::ConnectionMode(ConnectionMode::SystemProxy),
+                    ),
+                    Entry::check(
+                        "mode-tun",
+                        "TUN 虚拟网卡",
+                        can_route,
+                        s.connection_mode == ConnectionMode::Tun,
+                        Action::ConnectionMode(ConnectionMode::Tun),
+                    ),
+                    Entry::separator("modes-nic-separator"),
+                ];
+                if let Some(iface) = s
+                    .default_outbound_interface
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    items.push(Entry::info(
+                        "outbound-nic",
+                        format!("出站网卡 · {}", label(iface, 12)),
+                    ));
+                    let can_clear =
+                        can_route && !(c.connected && s.connection_mode == ConnectionMode::Tun);
+                    items.push(Entry::item(
+                        "clear-outbound-nic",
+                        "恢复默认跟随系统",
+                        can_clear,
+                        Some(Action::ClearDefaultOutboundInterface),
+                    ));
+                } else {
+                    items.push(Entry::info("outbound-nic", "出站网卡 · 跟随系统"));
+                }
+                items
+            },
         ),
         Entry::item(
             "copy-terminal-proxy",
@@ -528,7 +554,14 @@ pub fn tooltip(s: &AppSnapshot, route: Option<&StrategyExitView>) -> String {
             .map(|name| format!("当前节点 {}", label(name, 24)))
             .unwrap_or_default()
     };
-    format!("Vela · {state}\n{exit}\n{active}")
+    let nic = s
+        .default_outbound_interface
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|iface| format!(" · 网卡 {}", label(iface, 24)))
+        .unwrap_or_default();
+    format!("Vela · {state}{nic}\n{exit}\n{active}")
         .trim_end()
         .replace("&&", "&")
 }
