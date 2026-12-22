@@ -3092,8 +3092,14 @@ mod tests {
     async fn live_mihomo_routes_src_ip_in_name_in_port_and_rule_overrides() {
         use crate::core::{ProbeCore, ProbePorts};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let binary = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources/bin/mihomo");
+        let binary = std::env::var_os("VELA_TEST_CORE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/bin")
+                    .join(crate::core_manager::binary_name())
+            });
+        assert!(binary.is_file(), "missing test mihomo binary at {}", binary.display());
         let dir = crate::test_support::TestDir::new();
         let ports = ProbePorts::allocate().unwrap();
         let proxy_port = ports.proxy_port;
@@ -3265,9 +3271,14 @@ mod tests {
     #[ignore = "requires prepared Mihomo"]
     #[tokio::test]
     async fn live_mihomo_accepts_direct_nameserver_and_tun_interface_filters() {
-        let binary = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources/bin/mihomo");
-        assert!(binary.exists(), "missing test mihomo binary at {}", binary.display());
+        let binary = std::env::var_os("VELA_TEST_CORE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/bin")
+                    .join(crate::core_manager::binary_name())
+            });
+        assert!(binary.is_file(), "missing test mihomo binary at {}", binary.display());
         let dir = crate::test_support::TestDir::new();
         let mut state = crate::test_support::config();
         state.direct_only = true;

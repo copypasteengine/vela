@@ -31,11 +31,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Linux desktop and build dependencies
         if: runner.os == 'Linux'
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           sudo python3 scripts/prepare-linux-apt.py
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y build-essential dbus-x11 dconf-cli gsettings-desktop-schemas libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb openbox xdotool xclip scrot fonts-noto-cjk
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y build-essential dbus-x11 dconf-cli gsettings-desktop-schemas libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb openbox xdotool xclip scrot fonts-noto-cjk
       - uses: actions/setup-node@v7
         with:
           node-version: 22
