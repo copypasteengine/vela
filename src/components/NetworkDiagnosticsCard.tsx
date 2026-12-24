@@ -70,10 +70,10 @@ export default function NetworkDiagnosticsCard({
               type="button"
               onClick={() => void cleanup()}
               disabled={!canCleanupProxy || cleaning || loading}
-              title={canCleanupProxy ? "仅清理 Vela 残留的失效系统代理设置" : "请先断开系统代理连接后再清理"}
+              title={canCleanupProxy ? "清理 Vela 残留的失效系统代理设置，并刷新 Windows DNS 缓存（不含第三方代理设置）" : "请先断开系统代理连接后再清理"}
             >
               {cleaning ? <Spinner /> : null}
-              {cleaning ? "清理中" : "清理残留代理"}
+              {cleaning ? "清理中" : "清理残留状态"}
             </button>
           )}
           <button className="button subtle tiny" type="button" onClick={() => void check()} disabled={loading}>

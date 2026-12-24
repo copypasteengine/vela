@@ -854,6 +854,21 @@ fn stop_child_locked(state: &State) {
     if let Some(pumps) = pumps {
         pumps.finish();
     }
+    // Terminating the Windows core does not run sing-tun's graceful Close(),
+    // which is where it flushes the Windows DNS cache containing Fake-IP
+    // answers. Clear it here even when the app is no longer responding.
+    #[cfg(windows)]
+    {
+        let flushed = vela_runtime::flush_dns_cache();
+        helper_log(
+            state,
+            if flushed {
+                "windows dns resolver cache flushed"
+            } else {
+                "windows dns resolver cache flush failed"
+            },
+        );
+    }
     let _ = fs::remove_file(state.paths.data_dir.join("core.pid"));
     helper_log(state, "mihomo stopped");
 }
@@ -880,6 +895,7 @@ fn cleanup_stale_process(paths: &Paths) {
             let _ = vela_runtime::background_command("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .status();
+            let _ = vela_runtime::flush_dns_cache();
         }
     }
     let _ = fs::remove_file(pid_file);

@@ -90,6 +90,12 @@ tun:
 - **TUN 兼容性**：默认只显示“内网流量默认不进入 TUN”的状态说明与一个折叠的「高级 TUN 选项」（MTU、额外放行地址、网卡接管范围）。已有自定义值的用户仍直接看到展开的值，可一键恢复默认后折叠。
 - 设置搜索仍能找到被折叠的专家项，跳转时自动展开祖先 `details`。所有样式使用现有深 / 浅主题 token。
 
+## Windows 断开后的 DNS 缓存残留（后续修复）
+
+Windows 的 sing-tun 在 `NativeTun.Close()` 中调用 `windnsapi.FlushResolverCache()`，但 Vela 的 Windows 助手/本地内核是用终止进程方式停止 mihomo 的，不会执行这段优雅关闭。TUN 模式下 Windows DNS Client 可能继续缓存 mihomo 返回的 Fake-IP（`198.18.x.x`），于是断开后、甚至之后切到系统代理模式仍会把域名拨到已消失的虚拟地址；双网卡环境下看起来像出口和 DNS 一起被搞乱。
+
+修复：共享 `vela_runtime::flush_dns_cache()` 在 Windows 调用 `dnsapi!DnsFlushResolverCache`，失败回退隐藏窗口的 `ipconfig /flushdns`。调用点：助手 `stop_child_locked`（含心跳丢失、升级、服务停止）、应用 `cleanup_runtime`（断开/切换）、`RunEvent::Exit`、`State::new` 启动恢复、以及「诊断 → 清理残留状态」。macOS / Linux 保持原有信号优雅停止路径，此函数为空操作。
+
 ## 验证记录
 
 - `cargo test --manifest-path src-tauri/Cargo.toml --lib --offline`：通过，含新增的自动计划、手动退出、显式策略优先、Fake-IP 重叠、系统 DNS 解析、TUN 系统解析回退与内置 Mihomo `-t` 校验。

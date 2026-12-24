@@ -406,6 +406,7 @@ pub fn run() {
                     HelperCommand::Stop,
                     Duration::from_secs(4),
                 );
+                let _ = vela_runtime::flush_dns_cache();
             }
             _ => {}
         });

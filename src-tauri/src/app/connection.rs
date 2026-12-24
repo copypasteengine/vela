@@ -522,6 +522,14 @@ impl AppInner {
                 errors.push(format!("本地代理端口 {} 仍在监听", proxy_port));
             }
         }
+        // Windows TUN answers every lookup with Fake-IP addresses. The helper
+        // force-terminates mihomo, bypassing sing-tun's graceful cache flush,
+        // so clear the Windows DNS Client cache explicitly after every
+        // teardown. Otherwise browsers and other apps keep dialing 198.18.x.x
+        // even though Vela is disconnected and the system proxy is restored.
+        if !vela_runtime::flush_dns_cache() {
+            errors.push("刷新 Windows DNS 缓存失败，请在命令提示符运行 ipconfig /flushdns".into());
+        }
         if errors.is_empty() {
             Ok(())
         } else {

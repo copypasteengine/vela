@@ -978,11 +978,20 @@ impl AppInner {
             "当前正在使用系统代理连接，请先断开连接后再清理残留代理"
         );
         let data_dir = self.data_dir.clone();
-        let cleaned = tokio::task::spawn_blocking(move || crate::system_proxy::cleanup_stale(&data_dir))
+        let (cleaned, dns_flushed) = tokio::task::spawn_blocking(move || {
+            let cleaned = crate::system_proxy::cleanup_stale(&data_dir)?;
+            Ok::<_, anyhow::Error>((cleaned, vela_runtime::flush_dns_cache()))
+        })
             .await
             .map_err(|error| anyhow!("清理残留系统代理任务失败：{error}"))??;
+        anyhow::ensure!(
+            dns_flushed,
+            "残留系统代理已处理，但刷新 Windows DNS 缓存失败；请以管理员身份运行 ipconfig /flushdns"
+        );
         let message = if cleaned > 0 {
-            format!("已清理 {cleaned} 项残留的 Vela 系统代理设置")
+            format!("已清理 {cleaned} 项残留的 Vela 系统代理设置，并已刷新系统 DNS 缓存")
+        } else if cfg!(windows) {
+            "未发现残留的 Vela 系统代理设置；已刷新 Windows DNS 缓存".into()
         } else {
             "未发现残留的 Vela 系统代理设置".into()
         };

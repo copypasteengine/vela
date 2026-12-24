@@ -127,6 +127,16 @@ impl AppState {
         let mut startup_warning = crate::system_proxy::restore(&data_dir)
             .err()
             .map(|error| format!("启动时清理系统代理失败：{error}"));
+        // A crash or forced upgrade can stop the TUN core without running the
+        // graceful shutdown path. Drop any Fake-IP answers cached by the
+        // Windows DNS Client before the UI is shown.
+        if !vela_runtime::flush_dns_cache() {
+            let warning = "启动时刷新 Windows DNS 缓存失败，请在命令提示符运行 ipconfig /flushdns".to_string();
+            startup_warning = Some(match startup_warning {
+                Some(existing) => format!("{existing}；{warning}"),
+                None => warning,
+            });
+        }
         let data = Self::load_config(app, &data_dir)?;
         let recovering = data_dir.join("recovery-notice.txt").exists();
         if let Ok(notice) = std::fs::read_to_string(data_dir.join("recovery-notice.txt")) {
