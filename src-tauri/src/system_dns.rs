@@ -121,7 +121,10 @@ pub fn discover() -> SystemDnsInfo {
     SystemDnsInfo::default()
 }
 
-#[cfg(target_os = "macos")]
+// The parser is pure text processing; keep it available to unit tests on every
+// platform so Linux / Windows CI never compiles a test that references a
+// macOS-only item.
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn parse_scutil_dns(text: &str) -> SystemDnsInfo {
     #[derive(Default)]
     struct Block {
