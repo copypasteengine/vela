@@ -11,6 +11,87 @@ export function changelogSection(markdown, name) {
   return lines.slice(start + 1, next < 0 ? undefined : next).join("\n").trim();
 }
 
+/**
+ * Parse `## [Unreleased]` into individual changelog entries while preserving
+ * their `###` group headings and indented continuation lines.
+ *
+ * A release compares these entries with the same section in the previous
+ * release tag. Historically the section was kept as a growing backlog, so
+ * checking only `current !== previous` re-published every older bullet on each
+ * release. Entry-level identity lets old entries stay archived in the file
+ * without flooding the next GitHub Release.
+ */
+export function changelogEntries(markdown, name = "Unreleased") {
+  const section = changelogSection(markdown, name);
+  const entries = [];
+  let heading = null;
+  let current = null;
+  for (const raw of section.split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    const headingMatch = /^#{3,6}\s+/.exec(line);
+    if (headingMatch) {
+      current = null;
+      heading = line.trim();
+      continue;
+    }
+    if (line.startsWith("- ")) {
+      current = { heading, lines: [line] };
+      entries.push(current);
+      continue;
+    }
+    if (current && line.trim() !== "") {
+      // Wrapped prose and nested sub-bullets belong to the preceding entry.
+      current.lines.push(line);
+    }
+  }
+  return entries.map(entry => ({
+    heading: entry.heading,
+    text: entry.lines.join("\n").trim(),
+  }));
+}
+
+function renderEntries(entries) {
+  const blocks = [];
+  let heading = null;
+  let group = [];
+  const flush = () => {
+    if (!group.length) return;
+    blocks.push((heading ? `${heading}\n\n` : "") + group.join("\n"));
+    group = [];
+  };
+  for (const entry of entries) {
+    if (entry.heading !== heading) {
+      flush();
+      heading = entry.heading;
+    }
+    group.push(entry.text);
+  }
+  flush();
+  return blocks.join("\n\n");
+}
+
+/**
+ * Return only bullets added to `## [Unreleased]` since the previous release.
+ * Once the section is a clean pending list this is simply all of it; for the
+ * legacy growing backlog it still yields just the release's own new entries.
+ */
+export function incrementalChangelog(changelog, previousChangelog = "") {
+  const current = changelogSection(changelog, "Unreleased");
+  if (!current) return "";
+  if (!previousChangelog) return current;
+  const previous = changelogSection(previousChangelog, "Unreleased");
+  const currentEntries = changelogEntries(changelog);
+  const previousEntries = changelogEntries(previousChangelog);
+  if (!currentEntries.length) {
+    // Free-form section without bullets: only show it when it actually changed.
+    return previous.trim() === current ? "" : current;
+  }
+  const seen = new Set(previousEntries.map(entry => entry.text));
+  const added = currentEntries.filter(entry => !seen.has(entry.text));
+  if (!added.length) return "";
+  return renderEntries(added);
+}
+
 const escapeMarkdown = value => value.replace(/[\\`*_{}[\]<>]/g, "\\$&");
 
 export function renderReleaseNotes({ version, repository, commit, previousTag, runId, changelog, previousChangelog = "", commits = [] }) {
@@ -24,10 +105,10 @@ export function renderReleaseNotes({ version, repository, commit, previousTag, r
   const product = major > 0 || minor > 1 || (minor === 1 && patch >= 48) ? "Vela" : "PinRoute";
   const usesVelaIdentity = major > 0 || minor > 1 || (minor === 1 && patch >= 50);
   const download = `${base}/releases/download/${tag}`;
-  const current = changelogSection(changelog, "Unreleased");
-  const previous = changelogSection(previousChangelog, "Unreleased");
   const explicit = changelogSection(changelog, version);
-  let changes = explicit || (current !== previous ? current : "");
+  // An explicit version section is authoritative (used by historical and
+  // hand-curated releases). Otherwise diff entries against the previous tag.
+  let changes = explicit || incrementalChangelog(changelog, previousChangelog);
   if (!changes) {
     changes = "### 本次提交\n\n" + (commits.length ? commits.slice(0, 200).map(({ sha, title }) =>
       `- ${escapeMarkdown(title)}（[${sha.slice(0, 7)}](${base}/commit/${sha})）`).join("\n")

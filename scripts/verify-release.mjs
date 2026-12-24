@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { parse } from "yaml";
-import { renderReleaseNotes } from "./release-notes.mjs";
+import { changelogEntries, incrementalChangelog, renderReleaseNotes } from "./release-notes.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const workflow = parse(await readFile(join(root, ".github/workflows/release.yml"), "utf8"));
@@ -36,6 +36,88 @@ const stale = renderReleaseNotes({ ...identity, changelog: draftChangelog, previ
   commits: [{ sha: "b".repeat(40), title: "Fix current issue [details]" }] });
 assert(stale.includes("Fix current issue \\[details\\]"));
 assert(!stale.includes("当前测试版本的新功能"), "unchanged notes must not repeat old features");
+
+// A growing Unreleased backlog must still yield an incremental release body:
+// only entries absent from the previous release tag are published.
+const olderBacklog = `# 更新记录
+
+## [Unreleased]
+
+- 旧功能 A：已经随上一版发布。
+- 旧修复 B：已经随更早版本发布。
+
+## [0.1.1] - 2026-01-01
+
+- 历史内容。
+`;
+const growingBacklog = `# 更新记录
+
+## [Unreleased]
+
+- 本次新增 C：只应出现在这一版。
+- 旧功能 A：已经随上一版发布。
+- 旧修复 B：已经随更早版本发布。
+
+## [0.1.1] - 2026-01-01
+
+- 历史内容。
+`;
+const incremental = renderReleaseNotes({ ...identity, version: "0.1.998", changelog: growingBacklog, previousChangelog: olderBacklog });
+assert(incremental.includes("本次新增 C"));
+assert(!incremental.includes("旧功能 A") && !incremental.includes("旧修复 B"), "already released backlog entries must not be repeated");
+assert(incremental.includes("/compare/v0.1.37...v0.1.998"));
+assert(!incremental.includes("### 本次提交"), "new changelog entries take precedence over commit fallback");
+
+const groupedBefore = `## [Unreleased]
+
+### 修复
+
+- 旧的修复条目。
+
+### 新功能
+
+- 旧的功能条目。
+`;
+const groupedAfter = `## [Unreleased]
+
+### 新增
+
+- 本次新增的分组条目。
+
+### 修复
+
+- 本次修复的分组条目。
+- 旧的修复条目。
+
+### 新增
+
+- 另一个新增条目。
+
+### 新功能
+
+- 旧的功能条目。
+`;
+const groupedEntries = changelogEntries(groupedAfter);
+assert.equal(groupedEntries.length, 5);
+assert.equal(groupedEntries[1].heading, "### 修复");
+const groupedDelta = incrementalChangelog(groupedAfter, groupedBefore);
+assert.equal(groupedDelta, [
+  "### 新增\n\n- 本次新增的分组条目。",
+  "### 修复\n\n- 本次修复的分组条目。",
+  "### 新增\n\n- 另一个新增条目。",
+].join("\n\n"));
+assert(!groupedDelta.includes("旧的修复条目") && !groupedDelta.includes("旧的功能条目"), "old grouped bullets stay archived");
+
+const wrappedBefore = "## [Unreleased]\n\n- 旧条目第一行。\n  旧条目续行。\n";
+const wrappedAfter = "## [Unreleased]\n\n- 新条目第一行。\n  新条目续行。\n- 旧条目第一行。\n  旧条目续行。\n";
+assert.deepEqual(changelogEntries(wrappedAfter).map(entry => entry.text), [
+  "- 新条目第一行。\n  新条目续行。",
+  "- 旧条目第一行。\n  旧条目续行。",
+]);
+const wrappedDelta = incrementalChangelog(wrappedAfter, wrappedBefore);
+assert(wrappedDelta.includes("新条目续行") && !wrappedDelta.includes("旧条目"));
+assert.equal(incrementalChangelog(growingBacklog, growingBacklog), "", "an unchanged backlog has no new changelog delta");
+assert.equal(incrementalChangelog("## [Unreleased]\n\n- 待发布条目。\n", ""), "- 待发布条目。", "first release keeps its full pending list");
 
 const dir = await mkdtemp(join(tmpdir(), "vela-release-check-"));
 try {
@@ -97,7 +179,7 @@ if (args[0] === 'api' && args.includes('POST')) {
       assert(notes.includes(builtCommit) && notes.includes("SHA256SUMS.txt"));
     }
   }
-  console.log("PASS: version-specific notes, no stale feature claims, real note generation, native release gate, pinned tags, detailed create/rerun descriptions, mismatched-tag rejection.");
+  console.log("PASS: incremental per-release notes, version-specific notes, no stale feature claims, grouped/wrapped entries, commit fallback, real note generation, native release gate, pinned tags, detailed create/rerun descriptions, mismatched-tag rejection.");
 } finally {
   await rm(dir, { recursive: true, force: true });
 }
