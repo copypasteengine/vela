@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FocusEvent } from "react";
-import { Compass, Globe, Server, ShieldOff } from "lucide-react";
+import { ChevronDown, Compass, Globe, Server, ShieldOff } from "lucide-react";
 import { api } from "../api";
 import type {
   ActionResult,
@@ -7,7 +7,7 @@ import type {
   DnsTestResult,
   NodeView,
 } from "../types";
-import { Select, Spinner } from "./ui";
+import { Select, Spinner, Switch } from "./ui";
 import {
   DomainEntry,
   SavedIndicator,
@@ -104,20 +104,20 @@ const scopedPreferences = (
 
 const sections: Record<Section, { title: string; description: string }> = {
   service: {
-    title: "网站解析",
-    description: "自定义加密域名查询服务。",
+    title: "普通网站解析",
+    description: "这里只解析普通公网网站；公司内网域名请交给「内网直连」，不会使用这些公网加密 DNS。",
   },
   policies: {
     title: "指定网站解析",
-    description: "让指定域名跟随系统、其他 VPN 或特定 DNS。",
+    description: "高级：让个别域名改用指定 DNS、跟随系统或其他 VPN。",
   },
   hosts: {
     title: "设备网址",
-    description: "将内网域名直接映射到固定 IP（如 nas.home）。",
+    description: "高级：把内网域名固定映射到一个 IP（如 nas.home）。",
   },
   exceptions: {
     title: "解析兼容性",
-    description: "对智能 DNS 不兼容的网站或游戏改用真实 IP。",
+    description: "高级：对不兼容智能 DNS 的网站或游戏改用真实 IP；通常只需在虚拟网段冲突时调整。",
   },
 };
 
@@ -201,6 +201,7 @@ export default function DnsSettings({
   tunConnected = false,
   directNodes = [],
   onAction,
+  onSetEnhanced,
   hidden,
 }: {
   section: Section;
@@ -211,6 +212,7 @@ export default function DnsSettings({
   tunConnected?: boolean;
   directNodes?: NodeView[];
   onAction: (label: string, action: () => Promise<ActionResult>) => Promise<boolean>;
+  onSetEnhanced?: (enabled: boolean) => Promise<boolean>;
 }) {
   const currentConfiguration = JSON.stringify(preferences);
   const saved = JSON.stringify(draftOf(scopedPreferences(preferences, section)));
@@ -888,8 +890,8 @@ export default function DnsSettings({
       </div>
 
       {!enhanced && section === "service" && (
-        <p className="form-note">
-          智能 DNS 已关闭，当前跟随系统 DNS；下列配置仍用于节点核验。
+        <p className="form-note dns-enhanced-off-note">
+          智能 DNS 已关闭：当前所有解析跟随系统 DNS，TUN 下同样可用。下方加密服务仅在重新开启后生效；内网域名始终自动使用当前网络 DNS。
         </p>
       )}
 
@@ -901,10 +903,28 @@ export default function DnsSettings({
 
       {section === "service" && (
         <div className="dns-section-body">
+          {onSetEnhanced && (
+            <div className="settings-item-row dns-enhanced-row">
+              <div>
+                <span>智能 DNS 解析</span>
+                <small>
+                  推荐开启。普通公网网站使用加密 DNS，既防篡改又能让代理在远端解析域名；关闭后全部跟随系统
+                  DNS，TUN 下也能正常使用。内网域名始终自动走当前网络 DNS，不受这里影响。
+                </small>
+              </div>
+              <Switch
+                checked={enhanced}
+                onChange={(enabled) => onSetEnhanced(enabled)}
+                disabled={blocked}
+                label="智能 DNS 解析"
+              />
+            </div>
+          )}
+
           <div className="settings-item-row">
             <div>
               <span>普通网站查询方式</span>
-              <small>推荐使用阿里与腾讯的加密查询服务。</small>
+              <small>推荐使用阿里与腾讯的加密查询服务；内网域名不会发往这里。</small>
             </div>
             <div className="settings-row-select">
               <Select
@@ -957,51 +977,61 @@ export default function DnsSettings({
             </div>
           )}
 
-          <div className="dns-direct-block">
-            <div className="tun-addresses-head">
-              <span>直连出口 DNS（可选）</span>
-              <small>
-                仅用于直连连接的目标域名解析，留空时跟随默认服务。支持 IP、IP:端口、HTTPS 地址或 system。
-              </small>
-            </div>
-            {list(
-              "直连 DNS 地址",
-              draft.directNameserver,
-              "directNameserver",
-              (directNameserver) => change({ directNameserver }),
-              "例如 192.168.1.53",
-              (directNameserver) =>
-                void commitDraft({ ...draftRef.current, directNameserver }),
-            )}
-            <div className="settings-item-row">
-              <div>
-                <span>直连查询同时遵循域名专用 DNS</span>
+          <details className="settings-fold dns-service-advanced" data-setting-card="dns-service-advanced">
+            <summary>
+              <span>
+                <strong>高级解析选项</strong>
+                <small>直连出口 DNS、域名专用 DNS 与直连的配合 · 留空即自动，通常无需设置</small>
+              </span>
+              <ChevronDown size={15} aria-hidden="true" />
+            </summary>
+            <div className="dns-direct-block">
+              <div className="tun-addresses-head">
+                <span>直连出口 DNS（可选）</span>
                 <small>
-                  开启后，若域名命中「指定网站解析」，直连流量也会优先使用对应的专用 DNS。
+                  只用于直连连接的目标域名解析，留空时普通域名跟随默认加密服务，内网域名自动用当前网络
+                  DNS。支持 IP、IP:端口、HTTPS 地址或 system。
                 </small>
               </div>
-              <div className="settings-row-select">
-                <Select
-                  ariaLabel="直连查询同时遵循域名专用 DNS"
-                  value={draft.directNameserverFollowPolicy ? "on" : "off"}
-                  disabled={blocked}
-                  options={[
-                    { value: "off", label: "关闭（默认）" },
-                    { value: "on", label: "启用" },
-                  ]}
-                  onChange={(value) => {
-                    const nextFollow = value === "on";
-                    const nextDraft = {
-                      ...draftRef.current,
-                      directNameserverFollowPolicy: nextFollow,
-                    };
-                    change({ directNameserverFollowPolicy: nextFollow });
-                    void commitDraft(nextDraft);
-                  }}
-                />
+              {list(
+                "直连 DNS 地址",
+                draft.directNameserver,
+                "directNameserver",
+                (directNameserver) => change({ directNameserver }),
+                "例如 192.168.1.53",
+                (directNameserver) =>
+                  void commitDraft({ ...draftRef.current, directNameserver }),
+              )}
+              <div className="settings-item-row">
+                <div>
+                  <span>直连查询同时遵循域名专用 DNS</span>
+                  <small>
+                    开启后，若域名命中「指定网站解析」，直连流量也会优先使用对应的专用 DNS。
+                  </small>
+                </div>
+                <div className="settings-row-select">
+                  <Select
+                    ariaLabel="直连查询同时遵循域名专用 DNS"
+                    value={draft.directNameserverFollowPolicy ? "on" : "off"}
+                    disabled={blocked}
+                    options={[
+                      { value: "off", label: "关闭（默认）" },
+                      { value: "on", label: "启用" },
+                    ]}
+                    onChange={(value) => {
+                      const nextFollow = value === "on";
+                      const nextDraft = {
+                        ...draftRef.current,
+                        directNameserverFollowPolicy: nextFollow,
+                      };
+                      change({ directNameserverFollowPolicy: nextFollow });
+                      void commitDraft(nextDraft);
+                    }}
+                  />
+                </div>
               </div>
             </div>
-          </div>
+          </details>
 
           <div className="dns-test">
             <div className="dns-test-head">

@@ -16,6 +16,7 @@ mod geo;
 mod geodata;
 mod helper;
 mod http;
+mod intranet;
 mod launch;
 mod local_core;
 #[cfg(target_os = "macos")]
@@ -51,6 +52,7 @@ mod subscription;
 mod sync;
 mod sync_credentials;
 mod sync_util;
+mod system_dns;
 mod system_proxy;
 mod telemetry;
 pub mod telemetry_store;
@@ -250,6 +252,7 @@ pub fn run() {
             commands::get_kernel_status,
             commands::set_telemetry_demand,
             commands::get_network_diagnostics,
+            commands::get_system_dns_info,
             commands::get_launch_settings,
             commands::set_autostart,
             commands::set_silent_start,

@@ -819,6 +819,7 @@ async fn browser_backend() {
                 "get_lan_addresses" => {
                     serde_json::to_value(app.lan_addresses().await).unwrap()
                 }
+                "get_system_dns_info" => serde_json::to_value(crate::system_dns::discover()).unwrap(),
                 "list_network_interfaces" => match app
                     .list_network_interfaces(request["args"]["refresh"].as_bool().unwrap_or(false))
                     .await

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Shield } from "lucide-react";
+import { ChevronDown, ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import type { ActionResult, NetworkInterfaceView, TunPreferences } from "../types";
 import { Select } from "./ui";
@@ -82,6 +82,17 @@ export default function TunSettings({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedPulse, markSaved] = useTransientSaved();
+  // TUN works without any tuning. Keep expert controls folded for a fresh or
+  // default setup; people who already customised something see their values.
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () =>
+      !(
+        preferences.mtu === 9000 &&
+        preferences.excludedRoutes.length === 0 &&
+        !preferences.excludeInterfaces?.length &&
+        !preferences.includeInterfaces?.length
+      ),
+  );
 
   const errorRef = useRef<HTMLParagraphElement>(null);
   const routesRef = useRef(routes);
@@ -280,11 +291,11 @@ export default function TunSettings({
     <section className="setting-section tun-settings" hidden={hidden} data-setting-card="tun-compat">
       <div className="settings-card-head">
         <span className="settings-card-icon" aria-hidden="true">
-          <Shield size={15} />
+          <ShieldCheck size={15} />
         </span>
         <div>
-          <h2>连接兼容性</h2>
-          <p>仅在 TUN 连接异常时调整，修改后自动保存。</p>
+          <h2>TUN 兼容性</h2>
+          <p>默认自动兼容内网与常见 VPN。网络正常时无需修改。</p>
         </div>
         <div className="settings-head-right">
           <SavedIndicator saved={savedPulse} />
@@ -307,6 +318,7 @@ export default function TunSettings({
                 setErrors([]);
                 setError(null);
                 lastCommittedRef.current = null;
+                setAdvancedOpen(false);
                 void commitTun("9000", [], [], []);
               }}
             >
@@ -316,8 +328,21 @@ export default function TunSettings({
         </div>
       </div>
 
+      <div className="tun-assurance" role="note">
+        <span className="tun-assurance-mark" aria-hidden="true">
+          <ShieldCheck size={15} />
+        </span>
+        <div>
+          <strong>内网流量默认不进入 TUN</strong>
+          <p>
+            本机、局域网、打印机 / NAS 发现和公司内网域名会自动直连，内网域名由当前网络的 DNS
+            解析。遇到不常见的公司域名时，只需到「内网与 DNS → 内网直连」添加域名，无需改这里。
+          </p>
+        </div>
+      </div>
+
       {connected && (
-        <p className="form-note">当前正在使用 TUN，请先断开连接后再调整兼容设置。</p>
+        <p className="form-note">当前正在使用 TUN，请先断开连接后再调整高级选项。</p>
       )}
       {error && (
         <p className="form-error" role="alert" tabIndex={-1} ref={errorRef}>
@@ -325,6 +350,18 @@ export default function TunSettings({
         </p>
       )}
 
+      <details
+        className="settings-fold tun-advanced"
+        open={advancedOpen}
+        onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+      >
+        <summary>
+          <span>
+            <strong>高级 TUN 选项</strong>
+            <small>数据包大小、额外放行地址与网卡接管范围 · 仅特殊网络或排障时需要</small>
+          </span>
+          <ChevronDown size={15} aria-hidden="true" />
+        </summary>
       <div className="tun-fields-stack">
         <div className="field">
           <span>你遇到的是哪种情况</span>
@@ -396,10 +433,10 @@ export default function TunSettings({
         <div className="tun-addresses">
           <div className="tun-addresses-head">
             <span>
-              内网访问{routes.length ? ` · ${routes.filter((r) => r.trim()).length} 个地址` : ""}
+              额外放行地址{routes.length ? ` · ${routes.filter((r) => r.trim()).length} 个` : ""}
             </span>
             <small>
-              需要绕过 TUN 直连的内网设备 IP 或网段（如 192.168.1.10、10.0.0.0/8）。
+              常见内网网段已自动直连，这里只需补充其他希望绕过 TUN 的设备 IP 或网段（如 192.168.1.10、10.0.0.0/8）。
             </small>
           </div>
           <TextEntries
@@ -595,6 +632,7 @@ export default function TunSettings({
           })()}
         </div>
       </div>
+      </details>
     </section>
   );
 }

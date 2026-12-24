@@ -2847,6 +2847,11 @@ export function installDevPreviewBridge(): void {
         return ok(null, false);
       case "list_network_interfaces":
         return mockInterfaces;
+      case "get_system_dns_info":
+        return {
+          servers: ["192.168.5.1", "10.20.0.53"],
+          searchDomains: ["corp.example.com", "office.example.com", "lan"],
+        };
       case "set_default_outbound_interface": {
         if (connected && connectionMode === "tun") {
           throw new Error("当前处于 TUN 连接状态，请先断开连接后再更改默认出站网卡");

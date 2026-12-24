@@ -505,6 +505,7 @@ pub(crate) fn build_runtime_document_with_lan_ips(
     file_base: &Path,
     lan_bind_ips: &[String],
 ) -> Result<(Value, u16, String, u16)> {
+    let system_dns = crate::system_dns::discover_cached();
     build_runtime_document_with_lan_ips_inner(
         state,
         proxy_port,
@@ -512,6 +513,7 @@ pub(crate) fn build_runtime_document_with_lan_ips(
         controller,
         file_base,
         Some(lan_bind_ips),
+        &system_dns,
     )
 }
 
@@ -558,6 +560,7 @@ fn build_runtime_document_inner(
     controller: Option<(u16, &str, u16)>,
     file_base: &Path,
 ) -> Result<(Value, u16, String, u16)> {
+    let system_dns = crate::system_dns::discover_cached();
     build_runtime_document_with_lan_ips_inner(
         state,
         proxy_port,
@@ -565,6 +568,7 @@ fn build_runtime_document_inner(
         controller,
         file_base,
         None,
+        &system_dns,
     )
 }
 
@@ -575,6 +579,7 @@ fn build_runtime_document_with_lan_ips_inner(
     controller: Option<(u16, &str, u16)>,
     file_base: &Path,
     override_lan_bind_ips: Option<&[String]>,
+    system_dns: &crate::system_dns::SystemDnsInfo,
 ) -> Result<(Value, u16, String, u16)> {
     validate_for_connect(state)?;
     if !state.direct_only {
@@ -611,6 +616,7 @@ fn build_runtime_document_with_lan_ips_inner(
     };
 
     let (dns_outbound_aliases, dns_groups) = dns_outbound_aliases(state);
+    let intranet_plan = crate::intranet::plan_for(state, system_dns);
     let mut root = root_base(
         proxy_port,
         enable_tun,
@@ -622,6 +628,7 @@ fn build_runtime_document_with_lan_ips_inner(
         &state.dns,
         &state.tun,
         &dns_outbound_aliases,
+        &intranet_plan,
     )?;
     let (controller_port, controller_secret, exit_probe_port) = match controller {
         Some((port, secret, exit_port)) => (port, secret.to_string(), exit_port),
@@ -697,6 +704,12 @@ fn build_runtime_document_with_lan_ips_inner(
     );
 
     let mut rules = Vec::new();
+    // TUN captures traffic that the OS proxy bypass list would otherwise keep
+    // local. Emit the shared intranet DIRECT rules first so a company domain
+    // resolving to a public split-horizon address is still dialed locally.
+    if enable_tun && !state.direct_only {
+        rules.extend(intranet_plan.rules.iter().cloned().map(Value::String));
+    }
     if !state.direct_only && !state.global_proxy {
         let paused = state.rule_pause_reasons();
         for rule in rules_local_first(state)
@@ -1035,6 +1048,10 @@ pub fn build_probe_config_with_interface(
     dns.insert(Value::String("proxy-server-nameserver".into()), resolvers);
     let (dns_outbound_aliases, dns_groups) = dns_outbound_aliases(state);
     state.dns.apply_to(&mut root, &mut dns, &dns_outbound_aliases)?;
+    let system_dns = crate::system_dns::discover_cached();
+    crate::intranet::plan_for(state, &system_dns).apply_dns(&mut dns);
+    // Probe configs stay redir-host; fake-ip-filter is ignored in that mode.
+    dns.remove(Value::String("fake-ip-filter".into()));
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
     if !dns_groups.is_empty() {
         let groups = dns_groups
@@ -1244,6 +1261,7 @@ fn root_base(
     preferences: &crate::dns::DnsPreferences,
     tun_preferences: &crate::tun::TunPreferences,
     dns_outbound_aliases: &std::collections::BTreeMap<String, String>,
+    intranet_plan: &crate::intranet::IntranetPlan,
 ) -> Result<Mapping> {
     let mut root = Mapping::new();
     insert_num(&mut root, "mixed-port", proxy_port);
@@ -1283,9 +1301,15 @@ fn root_base(
     insert_bool(&mut profile, "store-fake-ip", dns_enhanced);
     root.insert(Value::String("profile".into()), Value::Mapping(profile));
 
+    // TUN captures port 53 for every process. Even when the user turned off
+    // "smart DNS", the kernel must answer those hijacked queries; in that mode
+    // it behaves as a transparent pass-through to the system resolver instead
+    // of disabling DNS (which used to leave TUN machines without working DNS).
+    let tun_dns_passthrough = enable_tun && !dns_enhanced;
+    let dns_active = dns_enhanced || tun_dns_passthrough;
     let mut dns = Mapping::new();
-    insert_bool(&mut dns, "enable", dns_enhanced);
-    insert_bool(&mut dns, "ipv6", ipv6_enabled && dns_enhanced);
+    insert_bool(&mut dns, "enable", dns_active);
+    insert_bool(&mut dns, "ipv6", ipv6_enabled && dns_active);
     if dns_enhanced {
         insert_str(&mut dns, "enhanced-mode", "fake-ip");
         insert_str(&mut dns, "fake-ip-range", &preferences.effective_fake_ip_range());
@@ -1310,20 +1334,19 @@ fn root_base(
         );
         dns.insert(Value::String("nameserver".into()), resolvers.clone());
         dns.insert(Value::String("proxy-server-nameserver".into()), resolvers);
-        dns.insert(
-            Value::String("fake-ip-filter".into()),
-            strings(&[
-                "*.lan",
-                "*.local",
-                "*.home.arpa",
-                "localhost.ptlogin2.qq.com",
-                "*.msftconnecttest.com",
-                "*.msftncsi.com",
-            ]),
-        );
+        // Intranet patterns are merged by the shared plan below.
+        dns.insert(Value::String("fake-ip-filter".into()), Value::Sequence(Vec::new()));
+    } else if tun_dns_passthrough {
+        insert_str(&mut dns, "enhanced-mode", "redir-host");
+        let system = strings(&["system"]);
+        dns.insert(Value::String("nameserver".into()), system.clone());
+        dns.insert(Value::String("proxy-server-nameserver".into()), system);
     }
     if dns_enhanced {
         preferences.apply_to(&mut root, &mut dns, dns_outbound_aliases)?;
+        // Explicit user policies were applied first; automatic intranet rules
+        // only fill gaps and never override them.
+        intranet_plan.apply_dns(&mut dns);
     }
     root.insert(Value::String("dns".into()), Value::Mapping(dns));
 
@@ -1356,8 +1379,20 @@ fn root_base(
         .clone()
         .normalized_with_fake_ip(preferences.effective_fake_ip_net())?;
     insert_num(&mut tun, "mtu", tun_preferences.mtu);
-    if !tun_preferences.excluded_routes.is_empty() {
-        tun.insert(Value::String("route-exclude-address".into()), Value::Sequence(tun_preferences.excluded_routes.into_iter().map(Value::String).collect()));
+    let excluded_route_list: Vec<String> = if enable_tun {
+        crate::intranet::merged_route_exclusions(
+            &tun_preferences.excluded_routes,
+            intranet_plan,
+            &preferences.effective_fake_ip_net(),
+        )
+    } else {
+        tun_preferences.excluded_routes.clone()
+    };
+    if !excluded_route_list.is_empty() {
+        tun.insert(
+            Value::String("route-exclude-address".into()),
+            Value::Sequence(excluded_route_list.into_iter().map(Value::String).collect()),
+        );
     }
     if !tun_preferences.exclude_interfaces.is_empty() {
         tun.insert(
@@ -1383,7 +1418,7 @@ fn root_base(
             ),
         );
     }
-    if dns_enhanced {
+    if dns_active {
         tun.insert(
             Value::String("dns-hijack".into()),
             strings(&["any:53", "tcp://any:53"]),
@@ -1705,7 +1740,12 @@ mod tests {
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>();
-        assert_eq!(rules, vec!["MATCH,PIN-CURRENT"]);
+        // Global mode still honours the shared intranet direct policy: company
+        // LAN names must not be sent to the proxy. The user's ordinary rules
+        // remain ignored and the default exit is still the catch-all.
+        assert_eq!(rules.last().copied(), Some("MATCH,PIN-CURRENT"));
+        assert!(rules.contains(&"DOMAIN-SUFFIX,local,DIRECT"));
+        assert!(!rules.iter().any(|rule| rule.contains("example.com")));
     }
 
     #[test]
@@ -1969,8 +2009,363 @@ mod tests {
         let config = build_runtime_config(&state, 17890, true, Path::new(".")).unwrap();
         let document = parsed(&config);
         assert_eq!(document["ipv6"].as_bool(), Some(false));
-        assert_eq!(document["dns"]["enable"].as_bool(), Some(false));
-        assert!(document["tun"].get("dns-hijack").is_none());
+        // TUN always hijacks port 53. With smart DNS switched off the built-in
+        // resolver transparently follows the system resolver instead of being
+        // disabled (which used to leave TUN sessions with broken DNS).
+        assert_eq!(document["dns"]["enable"].as_bool(), Some(true));
+        assert_eq!(document["dns"]["enhanced-mode"].as_str(), Some("redir-host"));
+        assert_eq!(document["dns"]["nameserver"][0].as_str(), Some("system"));
+        assert_eq!(
+            document["dns"]["proxy-server-nameserver"][0].as_str(),
+            Some("system")
+        );
+        assert!(document["tun"]["dns-hijack"].as_sequence().is_some());
+        assert!(document["dns"].get("fake-ip-range").is_none());
+
+        // Outside TUN the switch keeps its original meaning: mihomo DNS off.
+        state.ipv6_enabled = true;
+        let proxy_mode = build_runtime_config(&state, 17890, false, Path::new(".")).unwrap();
+        let proxy_doc = parsed(&proxy_mode);
+        assert_eq!(proxy_doc["dns"]["enable"].as_bool(), Some(false));
+        assert!(proxy_doc["dns"].get("nameserver").is_none());
+    }
+
+    fn strings_at(value: &Value) -> Vec<String> {
+        value
+            .as_sequence()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn policy_servers<'a>(doc: &'a Value, field: &str, key: &str) -> Vec<&'a str> {
+        doc["dns"][field]
+            .as_mapping()
+            .and_then(|map| map.get(Value::String(key.into())))
+            .and_then(Value::as_sequence)
+            .map(|items| items.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn tun_zero_config_bypasses_lan_and_resolves_intranet_dns_without_overriding_user_policy() {
+        let mut state = state_with_nodes();
+        state.system_proxy_bypass = crate::system_proxy::SystemProxyBypassPreferences {
+            use_defaults: true,
+            custom_entries: vec![
+                "*.partner.example".into(),
+                "nas.legacy.example".into(),
+                "*.vendor.example".into(),
+                "203.0.113.0/24".into(),
+                "198.51.100.7".into(),
+            ],
+        };
+        // An explicit advanced policy for the same company namespace must win
+        // over the automatic "use the system resolver" default.
+        state
+            .dns
+            .policies
+            .insert("+.vendor.example".into(), vec!["10.0.0.53".into()]);
+        state.rules.push(crate::models::RouteRule {
+            id: "company-via-proxy".into(),
+            match_type: MatchType::DomainSuffix,
+            value: "corp.example.com".into(),
+            target: RuleTarget {
+                kind: TargetKind::Default,
+                value: None,
+            },
+            outbound_interface: None,
+            enabled: true,
+            no_resolve: None,
+            subscription_id: None,
+        });
+        let system = crate::system_dns::SystemDnsInfo::from_parts(
+            ["192.168.5.1", "8.8.8.8"],
+            ["corp.example.com", "office.example", "lan"],
+        );
+        let (doc, _, _, _) = build_runtime_document_with_lan_ips_inner(
+            &state,
+            17890,
+            true,
+            None,
+            Path::new("."),
+            None,
+            &system,
+        )
+        .unwrap();
+
+        // 1. OS-level route exclusions: LAN / loopback / link-local / CGNAT /
+        // multicast, the machine's public resolver, and explicit user CIDRs.
+        let routes = strings_at(&doc["tun"]["route-exclude-address"]);
+        for expected in [
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "100.64.0.0/10",
+            "224.0.0.0/4",
+            "240.0.0.0/4",
+            "::1/128",
+            "fc00::/7",
+            "fe80::/10",
+            "ff00::/8",
+            "8.8.8.8/32",
+            "203.0.113.0/24",
+            "198.51.100.7/32",
+        ] {
+            assert!(routes.contains(&expected.to_string()), "missing route {expected}: {routes:?}");
+        }
+        assert!(!routes.iter().any(|route| route.contains("198.18.")));
+        assert!(!routes.contains(&"192.168.5.1/32".to_string()), "covered by 192.168.0.0/16");
+
+        // 2. DNS: private namespaces use the system resolver, while ordinary
+        // public sites keep the encrypted fake-IP resolver.
+        assert_eq!(doc["dns"]["enhanced-mode"].as_str(), Some("fake-ip"));
+        assert_eq!(doc["dns"]["nameserver"][0].as_str(), Some("https://dns.alidns.com/dns-query"));
+        for key in [
+            "+.lan",
+            "+.local",
+            "+.home.arpa",
+            "+.internal",
+            "+.localhost",
+            "+.in-addr.arpa",
+            "+.ip6.arpa",
+            "+.corp.example.com",
+            "+.office.example",
+            "+.partner.example",
+            "nas.legacy.example",
+        ] {
+            assert_eq!(policy_servers(&doc, "nameserver-policy", key), ["system"], "{key}");
+            assert_eq!(
+                policy_servers(&doc, "proxy-server-nameserver-policy", key),
+                ["system"],
+                "proxy server namespace {key}"
+            );
+        }
+        assert_eq!(
+            policy_servers(&doc, "nameserver-policy", "+.vendor.example"),
+            ["10.0.0.53"],
+            "explicit per-domain policy must win"
+        );
+        assert_eq!(
+            policy_servers(&doc, "proxy-server-nameserver-policy", "+.vendor.example"),
+            ["10.0.0.53"]
+        );
+        let filters = strings_at(&doc["dns"]["fake-ip-filter"]);
+        for expected in [
+            "+.lan",
+            "+.local",
+            "+.home.arpa",
+            "+.internal",
+            "+.in-addr.arpa",
+            "+.ip6.arpa",
+            "+.localhost",
+            "localhost.ptlogin2.qq.com",
+            "+.msftconnecttest.com",
+            "+.msftncsi.com",
+            "+.vendor.example",
+        ] {
+            assert!(filters.contains(&expected.to_string()), "missing fake-ip filter {expected}");
+        }
+        // Company domains that keep fake-IP still resolve to the real address
+        // when mihomo dials them DIRECT via nameserver-policy.
+        for domain in ["+.corp.example.com", "+.office.example", "+.partner.example", "nas.legacy.example"] {
+            assert!(!filters.contains(&domain.to_string()), "{domain} should keep fake-IP mapping");
+        }
+
+        // 3. DIRECT rules precede every user rule and the catch-all.
+        let rules = strings_at(&doc["rules"]);
+        for expected in [
+            "DOMAIN-SUFFIX,lan,DIRECT",
+            "DOMAIN-SUFFIX,local,DIRECT",
+            "DOMAIN-SUFFIX,internal,DIRECT",
+            "DOMAIN-SUFFIX,corp.example.com,DIRECT",
+            "DOMAIN-SUFFIX,office.example,DIRECT",
+            "DOMAIN-SUFFIX,partner.example,DIRECT",
+            "DOMAIN,nas.legacy.example,DIRECT",
+        ] {
+            assert!(rules.iter().any(|rule| rule == expected), "missing rule {expected}: {rules:?}");
+        }
+        let intranet_idx = rules
+            .iter()
+            .position(|rule| rule == "DOMAIN-SUFFIX,corp.example.com,DIRECT")
+            .unwrap();
+        let user_idx = rules
+            .iter()
+            .position(|rule| rule == "DOMAIN-SUFFIX,corp.example.com,PIN-CURRENT")
+            .unwrap();
+        assert!(intranet_idx < user_idx, "intranet bypass must win over user rules");
+        assert_eq!(rules.last().map(String::as_str), Some("MATCH,PIN-CURRENT"));
+        assert!(!rules.iter().any(|rule| rule.contains("in-addr.arpa")));
+    }
+
+    #[test]
+    fn disabling_automatic_intranet_defaults_leaves_only_explicit_entries() {
+        let mut state = state_with_nodes();
+        state.system_proxy_bypass = crate::system_proxy::SystemProxyBypassPreferences {
+            use_defaults: false,
+            custom_entries: vec![
+                "*.partner.example".into(),
+                "nas.legacy.example".into(),
+                "203.0.113.0/24".into(),
+            ],
+        };
+        let system = crate::system_dns::SystemDnsInfo::from_parts(
+            ["8.8.8.8"],
+            ["corp.example.com", "lan", "office.example"],
+        );
+        let (doc, _, _, _) = build_runtime_document_with_lan_ips_inner(
+            &state,
+            17890,
+            true,
+            None,
+            Path::new("."),
+            None,
+            &system,
+        )
+        .unwrap();
+        assert_eq!(
+            strings_at(&doc["tun"]["route-exclude-address"]),
+            vec!["203.0.113.0/24"]
+        );
+        let policy = doc["dns"]["nameserver-policy"].as_mapping().unwrap();
+        let mut keys: Vec<&str> = policy.keys().filter_map(Value::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["+.partner.example", "nas.legacy.example"]);
+        let filters = strings_at(&doc["dns"]["fake-ip-filter"]);
+        assert_eq!(
+            filters,
+            crate::intranet::AUTO_FAKE_IP_NOISE_FILTERS,
+            "only connectivity-check noise remains; LAN and company namespaces are manual"
+        );
+        assert_eq!(
+            strings_at(&doc["rules"]),
+            [
+                "DOMAIN-SUFFIX,partner.example,DIRECT",
+                "DOMAIN,nas.legacy.example,DIRECT",
+                "MATCH,PIN-CURRENT",
+            ]
+        );
+    }
+
+    #[test]
+    fn unenhanced_tun_dns_follows_system_while_custom_fake_pool_carves_out_exclusions() {
+        let mut state = state_with_nodes();
+        state.dns_enhanced = false;
+        let system = crate::system_dns::SystemDnsInfo::from_parts(["192.168.5.1"], ["corp.example.com"]);
+        let (doc, _, _, _) = build_runtime_document_with_lan_ips_inner(
+            &state,
+            17890,
+            true,
+            None,
+            Path::new("."),
+            None,
+            &system,
+        )
+        .unwrap();
+        assert_eq!(doc["dns"]["enable"].as_bool(), Some(true));
+        assert_eq!(doc["dns"]["enhanced-mode"].as_str(), Some("redir-host"));
+        assert_eq!(strings_at(&doc["dns"]["nameserver"]), ["system"]);
+        assert!(doc["dns"].get("fake-ip-filter").is_none());
+        assert!(doc["tun"]["dns-hijack"].as_sequence().is_some());
+        assert!(strings_at(&doc["tun"]["route-exclude-address"]).contains(&"10.0.0.0/8".to_string()));
+
+        let system = crate::system_dns::SystemDnsInfo::from_parts(["10.18.0.10"], ["lan"]);
+        let fake = "10.18.0.0/16".parse().unwrap();
+        let plan = crate::intranet::build_plan(&state.system_proxy_bypass, &system, &fake);
+        let merged = crate::intranet::merged_route_exclusions(&[], &plan, &fake);
+        assert!(!merged.iter().any(|route| route.starts_with("10.")), "custom fake pool must stay inside TUN: {merged:?}");
+        assert!(merged.contains(&"172.16.0.0/12".to_string()));
+        assert!(merged.contains(&"224.0.0.0/4".to_string()));
+    }
+
+    #[test]
+    fn bundled_mihomo_accepts_generated_intranet_routes_dns_policies_and_rules() {
+        let core = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/bin")
+            .join(crate::core_manager::binary_name());
+        if !core.is_file() {
+            return;
+        }
+        let mut state = state_with_nodes();
+        state.system_proxy_bypass = crate::system_proxy::SystemProxyBypassPreferences {
+            use_defaults: true,
+            custom_entries: vec![
+                "*.partner.example".into(),
+                "nas.legacy.example".into(),
+                "203.0.113.0/24".into(),
+                "198.51.100.7".into(),
+            ],
+        };
+        state.dns.direct_nameserver = vec!["system".into()];
+        state.dns.direct_nameserver_follow_policy = true;
+        let system = crate::system_dns::SystemDnsInfo::from_parts(
+            ["192.168.5.1", "8.8.8.8"],
+            ["corp.example.com", "office.example"],
+        );
+        let (doc, _, _, _) = build_runtime_document_with_lan_ips_inner(
+            &state,
+            17890,
+            true,
+            None,
+            Path::new("."),
+            None,
+            &system,
+        )
+        .unwrap();
+        let dir = crate::test_support::TestDir::new();
+        let file = dir.path().join("intranet-tun.yaml");
+        std::fs::write(&file, serde_yaml::to_string(&doc).unwrap()).unwrap();
+        let output = std::process::Command::new(&core)
+            .arg("-t")
+            .arg("-d")
+            .arg(dir.path())
+            .arg("-f")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mihomo rejected generated intranet config: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        // With smart DNS disabled, TUN still hijacks port 53 but transparently
+        // forwards queries to the system resolver in redir-host mode.
+        state.dns_enhanced = false;
+        let (passthrough, _, _, _) = build_runtime_document_with_lan_ips_inner(
+            &state,
+            17890,
+            true,
+            None,
+            Path::new("."),
+            None,
+            &system,
+        )
+        .unwrap();
+        let file = dir.path().join("intranet-tun-system-dns.yaml");
+        std::fs::write(&file, serde_yaml::to_string(&passthrough).unwrap()).unwrap();
+        let output = std::process::Command::new(&core)
+            .arg("-t")
+            .arg("-d")
+            .arg(dir.path())
+            .arg("-f")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "mihomo rejected TUN system-DNS passthrough config: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

@@ -59,6 +59,7 @@ import type {
   SyncPreferences,
   SyncProvider,
   SyncStatus,
+  SystemDnsInfo,
   SystemProxyBypassPreferences,
   ThemePreference,
   TunPreferences,
@@ -195,6 +196,7 @@ export const api = {
     invoke<ActionResult>("set_dns_enhanced", { enabled }),
   listNetworkInterfaces: (refresh = false) =>
     invoke<NetworkInterfaceView[]>("list_network_interfaces", { refresh }),
+  getSystemDnsInfo: () => invoke<SystemDnsInfo>("get_system_dns_info"),
   setDefaultOutboundInterface: (interfaceName: string | null) =>
     invoke<ActionResult>("set_default_outbound_interface", { interfaceName }),
   setNodeInterfaceOverride: (nodeId: string, interfaceName: string | null) =>

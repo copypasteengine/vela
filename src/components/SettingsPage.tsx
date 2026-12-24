@@ -24,6 +24,7 @@ import {
 import { useSlidingThumb } from "../hooks/useSlidingThumb";
 import {
   Activity,
+  ChevronDown,
   ChevronRight,
   Copy,
   Cpu,
@@ -88,7 +89,7 @@ const NAV_GROUPS: NavGroup[] = [
       },
       {
         id: "dns",
-        name: "DNS 与解析",
+        name: "内网与 DNS",
         icon: Globe2,
       },
     ],
@@ -179,12 +180,12 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
     keywords: "端口 port 7890 socks http 局域网 lan 共享 切换出口 切换线路 结束连接",
   },
   {
-    id: "system-proxy-bypass",
-    title: "系统代理忽略列表（Bypass）",
-    category: "代理与连接",
-    section: "proxy",
-    selector: '[data-setting-card="system-proxy-bypass"]',
-    keywords: "系统代理 忽略 绕过 bypass 内网 localhost 直连 proxyoverride ignore-hosts",
+    id: "intranet-bypass",
+    title: "内网直连（公司域名 / 内网地址）",
+    category: "内网与 DNS",
+    section: "dns",
+    selector: '[data-setting-card="intranet-bypass"]',
+    keywords: "系统代理 忽略 绕过 bypass 内网 公司 局域网 localhost 直连 TUN 内网域名 DNS 搜索域 proxyoverride ignore-hosts",
   },
   {
     id: "routing-strategy",
@@ -196,11 +197,11 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
   },
   {
     id: "network-basic",
-    title: "智能 DNS 与 IPv6 开关",
+    title: "IPv6 与协议开关",
     category: "代理与连接",
     section: "proxy",
     selector: '[data-setting-card="network-basic"]',
-    keywords: "dns 智能解析 ipv6 热更新 网络连接",
+    keywords: "ipv6 热更新 网络连接",
   },
   {
     id: "default-outbound-interface",
@@ -220,11 +221,11 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
   },
   {
     id: "tun-compat",
-    title: "TUN 连接兼容性（MTU / 内网排除）",
+    title: "TUN 兼容性与高级选项（MTU / 额外放行）",
     category: "代理与连接",
     section: "proxy",
     selector: ".tun-settings",
-    keywords: "tun mtu 兼容性 内网 排除 vpn 共存 nas",
+    keywords: "tun mtu 兼容性 内网 排除 额外放行 vpn 共存 nas 网卡",
   },
   {
     id: "terminal",
@@ -236,35 +237,35 @@ const SETTINGS_INDEX: SettingSearchItem[] = [
   },
   {
     id: "dns-service",
-    title: "网站解析服务（DoH / 备用 DNS）",
-    category: "DNS 与解析",
+    title: "普通网站解析（智能 DNS / 加密 DNS）",
+    category: "内网与 DNS",
     section: "dns",
     selector: ".dns-service",
-    keywords: "dns doh 加密 查询 服务器 备用 dns测试",
+    keywords: "dns 智能解析 doh 加密 查询 服务器 备用 dns测试 普通网站",
   },
   {
     id: "dns-policies",
-    title: "指定网站解析",
-    category: "DNS 与解析",
+    title: "高级：指定网站解析",
+    category: "内网与 DNS",
     section: "dns",
     selector: ".dns-policies",
-    keywords: "指定网站 域名 dns 分流 公司 内网 解析",
+    keywords: "指定网站 域名 dns 分流 公司 内网 解析 高级",
   },
   {
     id: "dns-hosts",
-    title: "设备网址映射（Hosts）",
-    category: "DNS 与解析",
+    title: "高级：设备网址映射（Hosts）",
+    category: "内网与 DNS",
     section: "dns",
     selector: ".dns-hosts",
-    keywords: "hosts 设备网址 本地域名 映射",
+    keywords: "hosts 设备网址 本地域名 映射 高级",
   },
   {
     id: "dns-exceptions",
-    title: "解析兼容性例外",
-    category: "DNS 与解析",
+    title: "高级：解析兼容性例外与虚拟地址段",
+    category: "内网与 DNS",
     section: "dns",
     selector: ".dns-exceptions",
-    keywords: "fakeip 过滤 例外 游戏 解析兼容性",
+    keywords: "fakeip 过滤 例外 游戏 解析兼容性 虚拟地址段 高级",
   },
   {
     id: "core",
@@ -529,6 +530,10 @@ export default function SettingsPage({
         if (!root) return;
         const target = root.querySelector<HTMLElement>(item.selector);
         if (!target) return;
+        // Search hits may live in folded expert panels; reveal every ancestor.
+        for (let node = target.closest("details"); node; node = node.parentElement?.closest("details") ?? null) {
+          node.open = true;
+        }
         target.scrollIntoView({ behavior: "smooth", block: "start" });
         target.classList.remove("setting-card-highlight");
         void target.offsetWidth;
@@ -1518,14 +1523,6 @@ export default function SettingsPage({
                 </div>
               </section>
 
-              <SystemProxyBypassSettings
-                hidden={activeSection !== "proxy"}
-                preferences={snapshot.systemProxyBypass}
-                busy={controlsDisabled}
-                activeSystemProxy={connected && snapshot.connectionMode === "systemProxy"}
-                onAction={onAction}
-              />
-
               <RoutingStrategySettings
                 hidden={activeSection !== "proxy"}
                 preferences={snapshot.routingStrategy}
@@ -1540,30 +1537,12 @@ export default function SettingsPage({
                     <Globe2 size={15} />
                   </span>
                   <div>
-                    <h3>解析与协议</h3>
-                    <p>修改后热更新。</p>
+                    <h3>协议与出站网卡</h3>
+                    <p>修改后热更新。智能 DNS 已移至「内网与 DNS」统一管理。</p>
                   </div>
                   <SavedIndicator saved={networkSaved} />
                 </div>
                 <div className="network-switches">
-                  <div className="inline-field">
-                    <div>
-                      <span>智能 DNS 解析</span>
-                      <small>
-                        使用加密 DNS，代理域名由远端解析；关闭则跟随系统 DNS。
-                      </small>
-                    </div>
-                    <Switch
-                      checked={snapshot.dnsEnhanced}
-                      onChange={(enabled) => {
-                        return onSetDnsEnhanced(enabled).then((ok) => {
-                          if (ok) markNetworkSaved();
-                        });
-                      }}
-                      disabled={controlsDisabled}
-                      label="智能 DNS 解析"
-                    />
-                  </div>
                   <div className="inline-field">
                     <div>
                       <span>启用 IPv6</span>
@@ -1702,21 +1681,59 @@ export default function SettingsPage({
                 />
               </section>
 
-              {(["service", "policies", "hosts", "exceptions"] as const).map((kind) => (
-                <DnsSettings
-                  key={kind}
-                  section={kind}
-                  hidden={activeSection !== "dns"}
-                  preferences={snapshot.dns}
-                  enhanced={snapshot.dnsEnhanced}
-                  busy={controlsDisabled || Boolean(busy?.startsWith("dns-"))}
-                  tunConnected={connected && snapshot.connectionMode === "tun"}
-                  directNodes={snapshot.nodes.filter(
-                    (node) => node.available && isDirectNode(node),
-                  )}
-                  onAction={onAction}
-                />
-              ))}
+              <SystemProxyBypassSettings
+                hidden={activeSection !== "dns"}
+                preferences={snapshot.systemProxyBypass}
+                busy={controlsDisabled}
+                activeSystemProxy={connected && snapshot.connectionMode === "systemProxy"}
+                onAction={onAction}
+              />
+
+              <DnsSettings
+                section="service"
+                hidden={activeSection !== "dns"}
+                preferences={snapshot.dns}
+                enhanced={snapshot.dnsEnhanced}
+                busy={controlsDisabled || Boolean(busy?.startsWith("dns-"))}
+                tunConnected={connected && snapshot.connectionMode === "tun"}
+                directNodes={snapshot.nodes.filter(
+                  (node) => node.available && isDirectNode(node),
+                )}
+                onAction={onAction}
+                onSetEnhanced={onSetDnsEnhanced}
+              />
+
+              <details
+                className="settings-fold dns-advanced-panel"
+                hidden={activeSection !== "dns"}
+                data-setting-card="dns-advanced"
+              >
+                <summary>
+                  <span>
+                    <strong>高级 DNS 规则</strong>
+                    <small>
+                      指定网站解析、设备网址映射、解析例外与虚拟地址段 · 日常无需修改
+                    </small>
+                  </span>
+                  <ChevronDown size={15} aria-hidden="true" />
+                </summary>
+                <div className="dns-advanced-body">
+                  {(["policies", "hosts", "exceptions"] as const).map((kind) => (
+                    <DnsSettings
+                      key={kind}
+                      section={kind}
+                      preferences={snapshot.dns}
+                      enhanced={snapshot.dnsEnhanced}
+                      busy={controlsDisabled || Boolean(busy?.startsWith("dns-"))}
+                      tunConnected={connected && snapshot.connectionMode === "tun"}
+                      directNodes={snapshot.nodes.filter(
+                        (node) => node.available && isDirectNode(node),
+                      )}
+                      onAction={onAction}
+                    />
+                  ))}
+                </div>
+              </details>
 
               {activeSection === "core" && (
                 <>

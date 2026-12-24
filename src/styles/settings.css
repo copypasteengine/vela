@@ -3010,3 +3010,407 @@
   overflow-wrap: anywhere;
   font-family: var(--mono);
 }
+
+/* ==========================================================================
+   Intranet-first TUN & DNS settings
+   One calm default surface (automatic intranet pass-through), with expert
+   TUN / DNS controls folded behind explicit disclosures.
+   ========================================================================== */
+
+.intranet-direct-card .intranet-auto-switch {
+  align-items: flex-start;
+}
+
+.intranet-auto-switch > div:first-child {
+  flex: 1 1 auto;
+  max-width: min(86%, 780px);
+}
+
+.intranet-auto-switch > div:first-child small {
+  max-width: 74ch;
+}
+
+.intranet-detected {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 6px;
+  padding: 12px 14px 13px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-recessed);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.intranet-detected.is-manual {
+  border-style: dashed;
+  background: transparent;
+}
+
+.intranet-detected-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.intranet-detected-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.intranet-detected-head strong {
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.intranet-detected-head small {
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.intranet-refresh {
+  flex: 0 0 auto;
+  gap: 5px;
+  color: var(--muted);
+}
+
+.intranet-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.intranet-facts > div {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.intranet-facts dt {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.75;
+}
+
+.intranet-facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+.intranet-token {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--bg-soft);
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: var(--fs-meta);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.intranet-token.is-server {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.intranet-builtin {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.intranet-empty {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+
+.intranet-extra-field {
+  margin-top: 14px;
+}
+
+.intranet-extra-field textarea {
+  min-height: 98px;
+}
+
+.intranet-extra-field small {
+  max-width: 78ch;
+}
+
+.intranet-apply-note {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.bypass-actions {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* Shared disclosure (advanced TUN options, expert DNS panels). */
+.settings-fold {
+  min-width: 0;
+  margin-top: 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-recessed);
+}
+
+.settings-fold[hidden] {
+  display: none !important;
+}
+
+.settings-fold > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 14px;
+  border-radius: calc(var(--radius-md) - 1px);
+  cursor: pointer;
+  list-style: none;
+  transition: background-color 140ms ease;
+}
+
+.settings-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-fold > summary > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-fold > summary strong {
+  color: var(--text-soft);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.settings-fold > summary small {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.settings-fold > summary > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform 180ms var(--ease-out), color 140ms ease;
+}
+
+.settings-fold[open] > summary > svg {
+  transform: rotate(180deg);
+}
+
+.settings-fold > summary:hover {
+  background: var(--bg-hover);
+}
+
+.settings-fold > summary:hover strong {
+  color: var(--text);
+}
+
+.settings-fold > summary:hover > svg {
+  color: var(--text-soft);
+}
+
+.settings-fold > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* TUN: the automatic status stays visible; expert values unfold below it. */
+.tun-assurance {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background:
+    linear-gradient(135deg, var(--accent-soft), transparent 58%),
+    var(--surface-recessed);
+}
+
+.tun-assurance-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.tun-assurance strong {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.tun-assurance p {
+  max-width: 76ch;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+
+.tun-advanced {
+  background: transparent;
+}
+
+.tun-advanced[open] {
+  padding-bottom: 16px;
+  background: var(--surface-recessed);
+}
+
+.tun-advanced[open] > summary {
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.tun-advanced[open] > .tun-fields-stack {
+  padding: 2px 14px 0;
+}
+
+.tun-advanced > .tun-fields-stack > .tun-addresses:first-child {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.tun-settings > .form-note {
+  margin-top: 12px;
+}
+
+/* DNS: smart DNS switch lives with the service it controls. */
+.dns-enhanced-row {
+  margin-top: 4px;
+  align-items: flex-start;
+}
+
+.dns-enhanced-row > div:first-child {
+  flex: 1 1 auto;
+  max-width: min(88%, 800px);
+}
+
+.dns-enhanced-row > div:first-child small {
+  max-width: 78ch;
+}
+
+.dns-enhanced-off-note {
+  margin-top: 10px;
+  max-width: 82ch;
+  line-height: 1.55;
+}
+
+.dns-service-advanced {
+  margin-top: 14px;
+}
+
+.dns-service-advanced > summary {
+  padding: 10px 12px;
+}
+
+.dns-service-advanced[open] > summary {
+  border-bottom: 1px solid var(--hairline-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.dns-service-advanced[open] > .dns-direct-block {
+  margin-top: 0;
+  padding: 6px 12px 12px;
+  border-top: 0;
+}
+
+/* Expert DNS rules: one closed disclosure instead of three stacked cards. */
+.settings-workbench.settings-two-pane .dns-advanced-panel {
+  display: block;
+  width: 100%;
+  margin-top: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-recessed);
+}
+
+.settings-workbench.settings-two-pane .dns-advanced-panel > summary {
+  padding: 14px 16px;
+}
+
+.settings-workbench.settings-two-pane .dns-advanced-panel > summary strong {
+  color: var(--text);
+  font-size: var(--fs-sub);
+  letter-spacing: var(--track-sub);
+}
+
+.dns-advanced-body {
+  padding: 0 16px 6px;
+  border-top: 1px solid var(--hairline-subtle);
+}
+
+.settings-workbench.settings-two-pane .dns-advanced-body .setting-section {
+  margin-top: 0;
+  padding: 18px 0 20px;
+  border-bottom: 1px solid var(--hairline-subtle);
+}
+
+.settings-workbench.settings-two-pane .dns-advanced-body .setting-section:last-child {
+  padding-bottom: 18px;
+  border-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .intranet-auto-switch > div:first-child,
+  .dns-enhanced-row > div:first-child {
+    max-width: none;
+  }
+
+  .intranet-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  .intranet-apply-note {
+    flex-basis: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-fold > summary > svg,
+  .intranet-detected {
+    transition: none;
+  }
+}

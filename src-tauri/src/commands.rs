@@ -27,6 +27,13 @@ pub async fn get_snapshot_update(state: State<'_, AppState>, catalogue_revision:
     Ok(state.inner.snapshot_update(catalogue_revision).await)
 }
 
+/// DNS servers and search domains the OS currently uses. The settings page
+/// shows them so "automatic intranet" behaviour is visible before connecting.
+#[tauri::command]
+pub fn get_system_dns_info() -> CommandResult<crate::system_dns::SystemDnsInfo> {
+    Ok(crate::system_dns::discover())
+}
+
 #[tauri::command]
 pub async fn get_network_diagnostics(
     state: State<'_, AppState>,

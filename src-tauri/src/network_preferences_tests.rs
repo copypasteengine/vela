@@ -46,7 +46,10 @@ async fn custom_dns_is_validated_and_shared_by_runtime_and_independent_probes() 
         .as_sequence()
         .unwrap();
     for domain in [
-        "*.lan",
+        "+.lan",
+        "+.local",
+        "+.home.arpa",
+        "+.in-addr.arpa",
         "+.corp.example",
         "+.device.example",
         "nas.corp.example",

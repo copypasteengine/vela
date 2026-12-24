@@ -43,7 +43,7 @@ impl SystemProxyBypassPreferences {
         }
         anyhow::ensure!(
             clean.len() <= MAX_CUSTOM_ENTRIES,
-            "系统代理忽略列表最多支持 {MAX_CUSTOM_ENTRIES} 条自定义项"
+            "内网直连名单最多支持 {MAX_CUSTOM_ENTRIES} 条自定义项"
         );
         self.custom_entries = clean;
         Ok(self)
@@ -152,7 +152,7 @@ fn merge_entries(defaults: &[&str], custom: &[String]) -> Vec<String> {
 
 pub fn validate_bypass_entry(entry: &str) -> Result<()> {
     if entry.is_empty() || entry.len() > MAX_ENTRY_LEN {
-        bail!("忽略项长度无效：{entry}");
+        bail!("直连条目长度无效：{entry}");
     }
     if entry.eq_ignore_ascii_case("<local>") {
         return Ok(());
@@ -162,7 +162,7 @@ pub fn validate_bypass_entry(entry: &str) -> Result<()> {
             || c.is_control()
             || matches!(c, ';' | '\'' | '"' | ',' | '\\' | '$' | '`' | '<' | '>')
     }) {
-        bail!("忽略项包含非法字符：{entry}");
+        bail!("直连条目包含非法字符：{entry}");
     }
     if entry.parse::<std::net::IpAddr>().is_ok() || entry.parse::<ipnet::IpNet>().is_ok() {
         return Ok(());
@@ -172,7 +172,7 @@ pub fn validate_bypass_entry(entry: &str) -> Result<()> {
     }) {
         return Ok(());
     }
-    bail!("忽略项格式不正确：{entry}（支持域名、*.后缀、IP/CIDR 或 <local>）")
+    bail!("直连条目格式不正确：{entry}（支持域名、*.后缀、IP/CIDR 或 <local>）")
 }
 
 #[cfg(test)]

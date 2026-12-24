@@ -155,6 +155,21 @@ try {
     await until(`(() => { const el = ${trigger}; return el?.getAttribute('aria-expanded') === 'false' && el.textContent.trim() === ${JSON.stringify(option)}; })()`);
   };
   const click = (container, text) => evaluate(`[...document.querySelectorAll(${JSON.stringify(container)} + ' button')].find(el => el.textContent.trim() === ${JSON.stringify(text)}).click()`);
+  // Expert TUN / DNS controls live in native <details> disclosures. Reveal the
+  // panel exactly as a user would before driving its controls.
+  const openDisclosure = async (selector) => {
+    await until(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+    await evaluate(`(() => { const d = document.querySelector(${JSON.stringify(selector)}); if (d && !d.open) d.querySelector(':scope > summary')?.click(); })()`);
+    await until(`document.querySelector(${JSON.stringify(selector)})?.open === true`);
+    await pause(180);
+  };
+  const openIntranetTab = async () => {
+    // The redesigned page opens on the zero-config view: the shared intranet
+    // card is visible without touching any advanced DNS/TUN field.
+    await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('内网与 DNS')).click()`);
+    await until(`document.querySelector('[data-setting-card="intranet-bypass"]')?.getClientRects().length > 0`);
+    assert(await evaluate(`document.querySelector('[data-setting-card="intranet-bypass"]')?.textContent.includes('自动放行本机、局域网和内网域名')`));
+  };
   await cdp("Runtime.enable"); await cdp("Page.enable");
   await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
   await cdp("Emulation.setDeviceMetricsOverride", { width: 1200, height: 780, deviceScaleFactor: 1, mobile: false });
@@ -687,6 +702,7 @@ try {
   await until(`!document.querySelector('[role="dialog"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
   await until(`document.querySelector('.tun-settings')?.getClientRects().length > 0`);
+  await openDisclosure('.tun-advanced');
   await choose('连接遇到的问题', '同时使用其他 VPN 时卡住');
   await until(`document.querySelector('[aria-label="连接遇到的问题"]')?.textContent.includes('同时使用其他 VPN 时卡住')`);
   await click('.tun-addresses', '添加内网地址');
@@ -707,7 +723,9 @@ try {
   await evaluate(`[...document.querySelectorAll('.tun-settings button')].find(el => el.textContent === '恢复默认').click()`);
   await until(`document.querySelector('[aria-label="连接遇到的问题"]')?.textContent.includes('默认') && !document.querySelector('[aria-label="内网地址 1"]')`);
   assert.equal((await invoke('get_snapshot')).tun, undefined);
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('DNS 与解析')).click()`);
+  await until(`!document.querySelector('.tun-advanced')?.open`);
+  await openIntranetTab();
+  assert.equal(await evaluate(`Boolean(document.querySelector('.dns-service-advanced')?.open) || Boolean(document.querySelector('.dns-advanced-panel')?.open)`), false, 'expert DNS panels start folded for a fresh setup');
   await until(`document.querySelector('.dns-service')?.getClientRects().length > 0`);
   const originalDns = (await invoke("get_snapshot")).dns;
   await choose('网站查询方式', '使用自己提供的查询服务');
@@ -740,6 +758,7 @@ try {
   const dns = (await invoke('get_snapshot')).dns;
   assert.deepEqual(dns.bootstrap, ['1.1.1.1', '9.9.9.9']);
   assert.deepEqual(dns.upstreams, ['https://cloudflare-dns.com/dns-query']);
+  await openDisclosure('.dns-advanced-panel');
   await click('.dns-policies', '添加网站');
   await until(`document.querySelector('[aria-label="网站 1"]')`);
   await fill('网站 1', 'https://corp.example/path');
@@ -1154,19 +1173,21 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await evaluate(`document.querySelector('[aria-label="启动后自动连接"]').click()`);
   await until(`(() => { const el = document.querySelector('[aria-label="启动后自动连接"]'); return Boolean(el && el.getAttribute('aria-checked') === 'false' && !el.hasAttribute('aria-busy') && !el.disabled); })()`);
 
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
-  await until(`document.querySelector('[aria-label="系统代理自定义忽略列表"]')`);
-  await evaluate(`(() => { const ta = document.querySelector('[aria-label="系统代理自定义忽略列表"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, '*.corp.internal\\n10.88.0.0/16'); ta.dispatchEvent(new Event('input', {bubbles:true})); })()`);
-  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存忽略列表') && !el.disabled)`);
-  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.includes('保存忽略列表')).click()`);
-  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存忽略列表') && el.disabled)`);
+  await openIntranetTab();
+  await until(`document.querySelector('[aria-label="内网直连额外域名或地址"]')`);
+  assert(await evaluate(`document.querySelector('[data-setting-card="intranet-bypass"]')?.textContent.includes('当前网络 DNS')`), 'intranet card shows the detected system DNS');
+  await evaluate(`(() => { const ta = document.querySelector('[aria-label="内网直连额外域名或地址"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(ta, '*.corp.company.com\\n10.88.0.0/16'); ta.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存直连名单') && !el.disabled)`);
+  await evaluate(`[...document.querySelectorAll('button')].find(el => el.textContent.includes('保存直连名单')).click()`);
+  await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存直连名单') && el.disabled)`);
   for (let i = 0; i < 40; i++) {
     const snap = await invoke('get_snapshot');
-    if (snap.systemProxyBypass?.customEntries?.includes('*.corp.internal')) break;
+    if (snap.systemProxyBypass?.customEntries?.includes('*.corp.company.com')) break;
     await pause(50);
   }
-  assert((await invoke('get_snapshot')).systemProxyBypass?.customEntries?.includes('*.corp.internal'), 'bypass entries persisted');
-
+  assert((await invoke('get_snapshot')).systemProxyBypass?.customEntries?.includes('*.corp.company.com'), 'shared intranet entries persisted');
+  assert((await invoke('get_snapshot')).systemProxyBypass?.customEntries?.includes('10.88.0.0/16'), 'explicit CIDR persisted for TUN route exclusion');
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
   await until(`[...document.querySelectorAll('[aria-label="自动选路策略"] button')].some(el => el.textContent.includes('稳定主备') && !el.disabled)`);
   await evaluate(`[...document.querySelectorAll('[aria-label="自动选路策略"] button')].find(el => el.textContent.includes('稳定主备')).click()`);
   await until(`[...document.querySelectorAll('button')].some(el => el.textContent.includes('保存策略') && !el.disabled)`);
@@ -1534,18 +1555,18 @@ rules: ['RULE-SET,sites,DIRECT']`;
   // 3. Settings -> DNS: verify single Fake-IP control, preset + custom CIDR + error recovery + DNS policy outbound binding
   await navigate('设置');
   await until(`document.querySelector('[aria-label="设置分类"]')`);
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('DNS 与解析')).click()`);
+  await openIntranetTab();
+  assert(await evaluate(`document.querySelector('[data-setting-card="intranet-bypass"]')?.textContent.includes('当前网络 DNS')`), 'intranet card shows the detected system DNS');
+  assert.equal(await evaluate(`Boolean(document.querySelector('.dns-service-advanced')?.open) || Boolean(document.querySelector('.dns-advanced-panel')?.open)`), false, 'advanced DNS stays folded until requested');
+  await openDisclosure('.dns-service-advanced');
+  await openDisclosure('.dns-advanced-panel');
   await until(`document.querySelector('.dns-exceptions [aria-label="智能 DNS 虚拟地址段"]')`);
   assert.equal(
     await evaluate(`document.querySelectorAll('[aria-label="智能 DNS 虚拟地址段"]').length`),
     1,
     'Fake-IP range control must render exactly once (only in exceptions card)',
   );
-  assert.equal(
-    await evaluate(`[...document.querySelectorAll('.dns-settings')].some(el => el.textContent.includes('公司'))`),
-    false,
-    'DNS settings must stay strictly generic (no 公司 wording)',
-  );
+  assert(await evaluate(`document.querySelector('.dns-service')?.textContent.includes('内网域名不会发往这里')`), 'DNS page explains that intranet names never use the public DoH upstream');
   await choose('智能 DNS 虚拟地址段', '备用网段 (198.19.0.1/16)');
   await until(`document.querySelector('[aria-label="智能 DNS 虚拟地址段"]')?.textContent.includes('198.19.0.1/16')`);
   for (let i = 0; i < 40; i++) {
@@ -1965,6 +1986,7 @@ rules: ['RULE-SET,sites,DIRECT']`;
   await navigate('设置');
   await until(`document.querySelector('[aria-label="设置分类"]')`);
   await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('代理与连接')).click()`);
+  await openDisclosure('.tun-advanced');
   await until(`document.querySelector('[aria-label="TUN 网卡接管范围"]')`);
   await choose('TUN 网卡接管范围', '排除指定网卡（其他网卡照常接管）');
   await until(`document.querySelector('[aria-label="手动输入网卡名称"]')`);
@@ -1983,7 +2005,8 @@ rules: ['RULE-SET,sites,DIRECT']`;
     await pause(50);
   }
 
-  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('DNS 与解析')).click()`);
+  await evaluate(`[...document.querySelectorAll('[aria-label="设置分类"] button')].find(el => el.textContent.includes('内网与 DNS')).click()`);
+  await openDisclosure('.dns-service-advanced');
   await until(`document.querySelector('[aria-label="直连查询同时遵循域名专用 DNS"]')`);
   await choose('直连查询同时遵循域名专用 DNS', '启用');
   for (let i = 0; i < 40; i++) {

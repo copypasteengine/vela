@@ -69,6 +69,9 @@ fn needs_core_config_validation(previous: &StoredState, next: &StoredState) -> b
         || previous.rule_interface_overrides != next.rule_interface_overrides
         || previous.dns != next.dns
         || previous.tun != next.tun
+        // The shared intranet list now feeds TUN route exclusions and DNS
+        // policies, so a live edit changes the kernel document.
+        || previous.system_proxy_bypass != next.system_proxy_bypass
         || previous.routing_strategy != next.routing_strategy
         || previous.geoip.enabled != next.geoip.enabled
         || previous.geoip_unavailable != next.geoip_unavailable
@@ -830,10 +833,25 @@ impl AppInner {
         preferences: crate::system_proxy::SystemProxyBypassPreferences,
     ) -> Result<ActionResult> {
         let normalized = preferences.normalized()?;
-        let _guard = self.lock_config_after_background_scan().await?;
-        self.ensure_not_scanning().await?;
         let connection = self.connection.lock().await.clone();
         anyhow::ensure!(!connection.starting, "正在连接，请稍候");
+        let current_mode = self.data.read().await.connection_mode;
+        if connection.connected && current_mode == ConnectionMode::Tun {
+            // TUN consumes the shared list as route exclusions, DNS policies
+            // and DIRECT rules. Rebuild and hot-reload the candidate atomically;
+            // on failure the previous settings and kernel config are restored.
+            self.transact_routing_data(|data| {
+                data.system_proxy_bypass = normalized.clone();
+                Ok(())
+            })
+            .await?;
+            return Ok(ActionResult {
+                snapshot: self.snapshot().await,
+                message: Some("内网直连名单已保存并已热更新，新建连接立即生效".into()),
+            });
+        }
+        let _guard = self.lock_config_after_background_scan().await?;
+        self.ensure_not_scanning().await?;
         let (previous, mode) = {
             let mut data = self.data.write().await;
             let prev = std::mem::replace(&mut data.system_proxy_bypass, normalized.clone());
@@ -863,9 +881,9 @@ impl AppInner {
         Ok(ActionResult {
             snapshot: self.snapshot().await,
             message: Some(if applied_live {
-                "系统代理忽略列表已保存并应用到当前连接".into()
+                "内网直连名单已保存并应用到当前系统代理".into()
             } else {
-                "系统代理忽略列表已保存，连接系统代理时生效".into()
+                "内网直连名单已保存，连接时自动生效".into()
             }),
         })
     }
@@ -1314,6 +1332,16 @@ mod tests {
         let mut dns_change = base.clone();
         dns_change.dns_enhanced = !base.dns_enhanced;
         assert!(needs_core_config_validation(&base, &dns_change));
+
+        let mut intranet_change = base.clone();
+        intranet_change
+            .system_proxy_bypass
+            .custom_entries
+            .push("*.corp.example.com".into());
+        assert!(
+            needs_core_config_validation(&base, &intranet_change),
+            "intranet bypass edits change generated TUN DNS/rules"
+        );
 
         let mut node_change = base.clone();
         node_change.nodes[0].server = "198.51.100.99".into();

@@ -9,6 +9,12 @@ export interface SystemProxyBypassPreferences {
   customEntries: string[];
 }
 
+/** DNS servers and search / split-DNS domains currently handed out by the OS. */
+export interface SystemDnsInfo {
+  servers: string[];
+  searchDomains: string[];
+}
+
 export type AutoSelectStrategy = "urlTest" | "fallback";
 
 export interface RoutingStrategyPreferences {
